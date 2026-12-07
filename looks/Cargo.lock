@@ -10,11 +10,12 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agent-core"
-version = "0.1.0"
+version = "2026.12.3"
 dependencies = [
  "anyhow",
  "serde",
  "serde_json",
+ "similar",
  "tokio",
 ]
 
@@ -70,20 +71,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "backend-claude"
-version = "0.1.0"
-dependencies = [
- "agent-core",
- "anyhow",
- "libc",
- "serde_json",
- "signal-hook",
- "tokio",
-]
-
-[[package]]
 name = "backend-wizard"
-version = "0.1.0"
+version = "2026.12.3"
 dependencies = [
  "agent-core",
  "anyhow",
@@ -232,7 +221,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "claudew"
-version = "0.1.0"
+version = "2026.12.3"
 dependencies = [
  "agent-core",
  "anyhow",
@@ -254,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "codexw"
-version = "0.1.0"
+version = "2026.12.3"
 dependencies = [
  "agent-core",
  "anyhow",
@@ -620,7 +609,7 @@ dependencies = [
 
 [[package]]
 name = "grokw"
-version = "0.1.0"
+version = "2026.12.3"
 dependencies = [
  "agent-core",
  "anyhow",
@@ -726,25 +715,6 @@ name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
-
-[[package]]
-name = "jcodew"
-version = "0.1.0"
-dependencies = [
- "agent-core",
- "anyhow",
- "backend-wizard",
- "crossterm",
- "futures-util",
- "pulldown-cmark",
- "ratatui",
- "serde_json",
- "similar",
- "syntect",
- "tokio",
- "tuikit",
- "unicode-width 0.2.2",
-]
 
 [[package]]
 name = "js-sys"
@@ -989,27 +959,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
-name = "openc"
-version = "0.1.0"
-dependencies = [
- "agent-core",
- "anyhow",
- "backend-claude",
- "crossterm",
- "futures-util",
- "pulldown-cmark",
- "ratatui",
- "serde_json",
- "similar",
- "tokio",
- "tuikit",
- "unicode-segmentation",
- "unicode-width 0.2.2",
-]
-
-[[package]]
 name = "openw"
-version = "0.1.0"
+version = "2026.12.3"
 dependencies = [
  "agent-core",
  "anyhow",
@@ -1187,17 +1138,16 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piw"
-version = "0.1.0"
+version = "2026.12.3"
 dependencies = [
  "agent-core",
  "anyhow",
- "backend-claude",
  "backend-wizard",
  "crossterm",
  "fancy-regex 0.16.2",
@@ -1445,28 +1395,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
-name = "runew"
-version = "0.1.0"
-dependencies = [
- "agent-core",
- "anyhow",
- "backend-wizard",
- "base64 0.22.1",
- "crossterm",
- "futures-util",
- "libc",
- "ratatui",
- "serde_json",
- "signal-hook",
- "similar",
- "tokio",
- "toml_edit",
- "tuikit",
- "unicode-segmentation",
- "vt100",
-]
-
-[[package]]
 name = "rustc_version"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1553,10 +1481,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash",
  "indexmap",
  "itoa",
  "memchr",
@@ -2181,7 +2110,7 @@ dependencies = [
 
 [[package]]
 name = "tuikit"
-version = "0.1.0"
+version = "2026.12.3"
 dependencies = [
  "agent-core",
  "anyhow",
@@ -2561,6 +2490,28 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "wizard-tui"
+version = "2026.12.3"
+dependencies = [
+ "agent-core",
+ "anyhow",
+ "backend-wizard",
+ "base64 0.22.1",
+ "crossterm",
+ "futures-util",
+ "libc",
+ "ratatui",
+ "serde_json",
+ "signal-hook",
+ "similar",
+ "tokio",
+ "toml_edit",
+ "tuikit",
+ "unicode-segmentation",
+ "vt100",
+]
 
 [[package]]
 name = "yaml-rust"

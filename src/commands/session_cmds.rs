@@ -22,15 +22,18 @@ pub fn rename(session: Option<&str>, name: &str) -> Result<String, String> {
     let current = current(session)?;
     let name = name.trim();
     if name.is_empty() {
-        return Ok(match crate::session_flags::name_for(current.path()) {
-            Some(name) => format!("this session is called '{name}'"),
-            None => format!(
-                "this session has no name ({}); /rename <name> gives it one",
-                current.id
-            ),
-        });
+        return Ok(
+            match crate::claude::session_flags::name_for(current.path()) {
+                Some(name) => format!("this session is called '{name}'"),
+                None => format!(
+                    "this session has no name ({}); /rename <name> gives it one",
+                    current.id
+                ),
+            },
+        );
     }
-    crate::session_flags::set_name(current.path(), name).map_err(|err| format!("{err:#}"))?;
+    crate::claude::session_flags::set_name(current.path(), name)
+        .map_err(|err| format!("{err:#}"))?;
     Ok(format!("session {} is now called '{name}'", current.id))
 }
 
@@ -43,7 +46,8 @@ pub fn branch(session: Option<&str>, name: &str) -> Result<(String, String), Str
         .map_err(|err| format!("{err:#}"))?;
     let name = name.trim();
     if !name.is_empty() {
-        crate::session_flags::set_name(copy.path(), name).map_err(|err| format!("{err:#}"))?;
+        crate::claude::session_flags::set_name(copy.path(), name)
+            .map_err(|err| format!("{err:#}"))?;
     }
     let message = format!(
         "branched {} into {}; the original stays as it was, /resume {} comes back to it",
@@ -125,7 +129,7 @@ pub fn background(session: Option<&str>, task: &str, root: &Path) -> Result<Stri
 /// `/stop [id]`: list the background sessions, or stop one.
 pub fn stop(which: &str) -> Result<String, String> {
     let me = std::process::id();
-    let live: Vec<_> = crate::session_registry::list()
+    let live: Vec<_> = crate::agent::session_registry::list()
         .into_iter()
         .filter(|row| !row.state.is_terminal() && row.pid != me)
         .collect();
@@ -157,7 +161,7 @@ pub fn stop(which: &str) -> Result<String, String> {
                     libc::kill(pid, libc::SIGTERM);
                 }
             }
-            crate::session_registry::remove(&row.id);
+            crate::agent::session_registry::remove(&row.id);
             Ok(format!("stopped {} ({})", row.id, row.name))
         }
         many => Err(format!(

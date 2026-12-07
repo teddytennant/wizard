@@ -2,7 +2,7 @@
 //!
 //! Scripted tools ending in `.lua` (or whose manifest sets `runtime = "luajit"`)
 //! execute here instead of spawning an external interpreter. Wizard embeds
-//! LuaJIT — the just-in-time compiler — so evolve glue is fast, portable, and
+//! LuaJIT, the just-in-time compiler, so evolve glue is fast, portable, and
 //! does not depend on whatever shell/Python/Node happens to be on `PATH`.
 //!
 //! Contract for a Lua tool script:
@@ -22,7 +22,7 @@
 //! - Locally authored tools (everything `/evolve` writes, everything the user
 //!   drops in `~/.wizard/tools/`) run [`Stdlib::Full`], exactly as they always
 //!   have. Their author is the user.
-//! - Tools installed from the registry (`crate::registry_client`) run
+//! - Tools installed from the registry (`crate::ext::registry`) run
 //!   [`Stdlib::Sandboxed`] unless the user granted more at install time. Their
 //!   author is a stranger.
 //!
@@ -37,9 +37,9 @@ use std::time::{Duration, Instant};
 use mlua::{Lua, LuaOptions, LuaSerdeExt, StdLib, Value as LuaValue};
 use serde_json::Value as JsonValue;
 
-use super::shell::{DEFAULT_TIMEOUT, MAX_TIMEOUT};
-use super::{MAX_OUTPUT_BYTES, ToolError, ToolOutput, truncate_output};
-use crate::registry_client::Trust;
+use super::shell::MAX_TIMEOUT;
+use super::{ToolError, ToolOutput};
+use crate::ext::registry::Trust;
 
 /// Which Lua standard libraries a script gets, and the whole of Wizard's
 /// answer to "a marketplace of installable tools is a supply chain".
@@ -56,7 +56,7 @@ use crate::registry_client::Trust;
 /// base-library functions that are blanked on top of it. A tool whose
 /// published manifest declares capabilities can be granted [`Stdlib::Full`]
 /// instead, but only through an explicit opt-in that names the author and what
-/// is being granted (`crate::registry_client::decide_trust`).
+/// is being granted (`crate::ext::registry::decide_trust`).
 ///
 /// No `Default` impl on purpose: at a trust boundary, the profile is a
 /// decision every caller has to make out loud.
@@ -114,11 +114,10 @@ const SANDBOX_HOOK_INSTRUCTIONS: u32 = 10_000;
 /// Lua stack, so it reports and leaves the thread running for the life of the
 /// process, which is the exact outcome the bounds were added to prevent.
 ///
-/// Both used to be armed for the same instant, and the wrapper won by a hair
-/// every time, because its clock starts before the worker thread does. A
-/// sandboxed chunk that ran out its budget was therefore reported as a plain
-/// timeout *and* abandoned, with the hook raising into a thread nobody was
-/// waiting on any more. The grace is small enough that a wedged C call is still
+/// The wrapper's clock starts before the worker thread does, so the two are
+/// armed with a grace between them: the hook gets to report a sandboxed chunk
+/// that ran out its budget before the wrapper abandons a thread nobody is
+/// waiting on. The grace is small enough that a wedged C call is still
 /// caught promptly, and only applies to a bounded run: an unbounded one has no
 /// hook to wait for.
 const HOOK_GRACE: Duration = Duration::from_secs(2);
@@ -135,7 +134,7 @@ const HOOK_GRACE: Duration = Duration::from_secs(2);
 /// these same globals, so they grant nothing the caller does not already
 /// have") is true of source and false of bytecode: LuaJIT's loader defaults to
 /// mode `"bt"` and has no bytecode verifier, so a binary chunk is the standard
-/// LuaJIT sandbox escape — it reads and writes arbitrary memory and reaches
+/// LuaJIT sandbox escape, it reads and writes arbitrary memory and reaches
 /// native code, which is every capability this allowlist exists to withhold.
 ///
 /// `string.dump` goes with them: it turns any function a script can already
@@ -146,15 +145,14 @@ const BLANKED_GLOBALS: [&str; 9] = [
 
 /// How much a chunk may *take*, as opposed to what it may *reach* ([`Stdlib`]).
 ///
-/// These two questions used to be one `if stdlib == Stdlib::Sandboxed` block,
-/// which was an accident of the order the features were written in rather than
-/// a decision. The allowlist answers "whose code is this": a stranger's tool
+/// These two questions are independent. The allowlist answers "whose code is
+/// this": a stranger's tool
 /// gets no `os` and no `io`. The hook answers "can this wedge the process":
 /// `while true do end` burns a core for the life of the process and holds one
 /// of tokio's blocking threads, the pool every native file tool shares, and it
 /// does that whoever wrote the loop.
 ///
-/// Splitting them names the corner that had no name before: code mode
+/// Keeping them apart names the corner that would otherwise have no name: code mode
 /// (`crate::tools::code`) runs a model-authored program under
 /// [`Stdlib::Full`] — it can already call `tool.execute`, so removing
 /// `os.execute` from it would be decoration — and under [`Bounds::Bounded`],
@@ -225,7 +223,7 @@ pub enum StopReason {
     Time,
     /// The VM held more than [`BoundsHandle::memory_limit`].
     Memory,
-    /// The caller's own budget — code mode's dispatched-call count. Set by the
+    /// The caller's own budget, code mode's dispatched-call count. Set by the
     /// bridge, never by the hook; it lives here so there is one flag to read.
     Calls,
     /// The user stopped the turn, or the host went away underneath the chunk.
@@ -269,7 +267,7 @@ pub struct JitOff(());
 /// Must run before the chunk does, and it is the only thing that may hold the
 /// real `jit` table: turning the compiler off and leaving `jit.on` reachable is
 /// the bound written in eight characters of Lua the model can type. Neither
-/// profile removed it before — `blank_globals` never listed `jit` (its nine
+/// profile removed it before, `blank_globals` never listed `jit` (its nine
 /// names are `dofile`, `loadfile`, `require`, `module`, `package`, `os`, `io`,
 /// `debug`, `ffi`), and [`sandboxed_libs`] deliberately opens `StdLib::JIT`
 /// because `jit.version` backs `wizard.version`. So both a sandboxed scripted
@@ -288,14 +286,14 @@ pub struct JitOff(());
 /// suite on Apple Silicon.
 ///
 /// `jit.off()` with no argument is the *global* switch, and it has to be that
-/// one. `jit.off(true, true)` — which this used to run, on the reading that
-/// `true` meant "everything" — selects the function that *called* it, so it
-/// turned the compiler off for a one-line chunk that had already finished and
-/// left it on for the script. The bound looked installed and was not: an
-/// allocating loop still tripped, because `string.rep` is a C call the recorder
-/// will not trace, while `while true do end` compiled on its second pass and
-/// then ran forever with the hook silent. `jit.flush()` drops traces recorded
-/// before the switch, so nothing compiled earlier survives it.
+/// one. `jit.off(true, true)` would be wrong: it selects the function that
+/// *called* it, so it turns the compiler off for a one-line chunk that has
+/// already finished and leaves it on for the script. The bound would look
+/// installed and not be: an allocating loop still trips, because `string.rep`
+/// is a C call the recorder will not trace, while `while true do end` compiles
+/// on its second pass and then runs forever with the hook silent.
+/// `jit.flush()` drops traces recorded before the switch, so nothing compiled
+/// earlier survives it.
 ///
 /// This costs a bounded chunk the JIT and buys the bound being real. An
 /// unbounded chunk is not hooked at all and keeps the compiler.
@@ -319,7 +317,7 @@ pub fn disable_jit(lua: &Lua) -> mlua::Result<JitOff> {
 /// The hook below signals a bound by returning [`mlua::Error::runtime`], which
 /// is an ordinary catchable Lua error, and nothing rechecked the flag
 /// afterwards. So `while true do pcall(function() while true do end end) end`
-/// turned every bound into a return value and ran forever — and code mode's own
+/// turned every bound into a return value and ran forever, and code mode's own
 /// tool description and `docs/code-mode.md` both tell the model to wrap calls in
 /// `pcall`, so this is the idiom the feature exists to encourage rather than an
 /// exotic shape.
@@ -327,7 +325,7 @@ pub fn disable_jit(lua: &Lua) -> mlua::Result<JitOff> {
 /// The wrappers only re-raise once [`BoundsHandle::stop`] is latched, which the
 /// hook and the bridge set and nothing else does. A program's own `error()`,
 /// and a tool call that was refused, are still caught the way Lua says they
-/// are — `tool.refuse{}` inside a `pcall` is a probe, not a bound.
+/// are, `tool.refuse{}` inside a `pcall` is a probe, not a bound.
 ///
 /// `coroutine.resume` is wrapped for the same reason: an error inside a
 /// coroutine comes back as `false, message` rather than propagating.
@@ -368,7 +366,7 @@ fn install_stop_guard(lua: &Lua, stop: &Arc<AtomicU8>) -> mlua::Result<()> {
 /// loop OOM-kills the whole agent.
 ///
 /// `set_memory_limit` makes the next allocation past the limit fail, and
-/// handing LuaJIT an allocation failure is where this used to SIGSEGV on Apple
+/// handing LuaJIT an allocation failure is what would SIGSEGV on Apple
 /// Silicon: LuaJIT on 64-bit does not properly support the foreign allocator
 /// mlua installs to implement the limit, and its out-of-memory path is the part
 /// that does not survive. Reading `used_memory` from the hook reaches the same
@@ -380,7 +378,7 @@ fn install_stop_guard(lua: &Lua, stop: &Arc<AtomicU8>) -> mlua::Result<()> {
 /// [`Lua::set_hook`](mlua::Lua::set_hook) installs on one `lua_State` and mlua
 /// keys the callback by thread in a registry table. LuaJIT's hook mask lives in
 /// the *global* state, so a coroutine the chunk creates does fire mlua's
-/// trampoline — which looks the coroutine up, does not find it, and calls
+/// trampoline, which looks the coroutine up, does not find it, and calls
 /// `lua_sethook(state, None, 0, 0)`. That does not skip the hook for the
 /// coroutine, it uninstalls it for the whole VM: after
 /// `coroutine.resume(coroutine.create(f))` the bounds were gone from the main
@@ -440,15 +438,15 @@ pub fn install_bounds(lua: &Lua, bounds: &BoundsHandle) -> mlua::Result<()> {
 /// The profile a script at `script_path` runs under.
 ///
 /// Registry installs leave a receipt next to the script recording what the
-/// user granted (`crate::registry_client::trust_for_script`); anything with no
+/// user granted (`crate::ext::registry::trust_for_script`); anything with no
 /// receipt is locally authored and keeps [`Stdlib::Full`], which is the
 /// behaviour every existing tool was written against. An unreadable or
 /// unparseable receipt resolves to [`Stdlib::Sandboxed`], so corrupting a
-/// receipt file downgrades a tool instead of promoting one — see
-/// [`crate::registry_client::trust_for_script`], which is where "unreadable"
+/// receipt file downgrades a tool instead of promoting one, see
+/// [`crate::ext::registry::trust_for_script`], which is where "unreadable"
 /// has to be told apart from "absent" for that to be true.
 pub fn resolve_stdlib(script_path: &Path) -> Stdlib {
-    match crate::registry_client::trust_for_script(script_path) {
+    match crate::ext::registry::trust_for_script(script_path) {
         Some(Trust::Full) => Stdlib::Full,
         Some(Trust::Sandboxed) => Stdlib::Sandboxed,
         None => Stdlib::Full,
@@ -512,9 +510,9 @@ pub fn run_scripted_with(
                 &args,
                 &cwd,
                 stdlib,
-                // The bound is the profile's, today and byte for byte: a
+                // The bound is the profile's, byte for byte: a
                 // stranger's tool gets the clock and the ceiling, a locally
-                // authored one gets neither. See [`Bounds`] for why that is now
+                // authored one gets neither. See [`Bounds`] for why that is
                 // two decisions rather than one.
                 match stdlib {
                     Stdlib::Sandboxed => {
@@ -546,9 +544,9 @@ pub fn run_scripted_with(
             // chunk eventually returns. Tools should stay short.
             //
             // Reaching here at all means the in-VM hook could not stop the
-            // chunk — it is parked in a C call, where the hook does not fire —
-            // so this really is the last resort it was written to be, rather
-            // than the path every bounded overrun took (see [`HOOK_GRACE`]).
+            // chunk, it is parked in a C call, where the hook does not fire,
+            // so this is the last resort rather
+            // than the path every bounded overrun takes (see [`HOOK_GRACE`]).
             return Err(ToolError::Timeout {
                 tool: tool.to_string(),
                 seconds: timeout.as_secs().max(1),
@@ -599,9 +597,9 @@ pub async fn run_scripted_async_with(
                 &args,
                 &cwd,
                 stdlib,
-                // The bound is the profile's, today and byte for byte: a
+                // The bound is the profile's, byte for byte: a
                 // stranger's tool gets the clock and the ceiling, a locally
-                // authored one gets neither. See [`Bounds`] for why that is now
+                // authored one gets neither. See [`Bounds`] for why that is
                 // two decisions rather than one.
                 match stdlib {
                     Stdlib::Sandboxed => {
@@ -655,7 +653,7 @@ fn run_lua_blocking(
 
     // The JIT goes off first, because a hook on a compiled state is a hard
     // crash rather than a slow path, and because `disable_jit` is what takes
-    // the switch away — `blank_globals` below never listed `jit`, so a
+    // the switch away, `blank_globals` below never listed `jit`, so a
     // sandboxed script could turn the compiler back on and silence the hook.
     // [`JitOff`] is the token that makes the pairing checkable.
     let jit_off = match &bounds {
@@ -741,7 +739,6 @@ fn run_lua_blocking(
     // line that starts with "error:".
     let trimmed = content.trim_start();
     let is_error = trimmed.starts_with("error:") || trimmed.starts_with("Error:");
-    let content = truncate_output(content, MAX_OUTPUT_BYTES);
     if is_error {
         Ok(ToolOutput::error(content))
     } else {
@@ -773,8 +770,8 @@ pub(crate) fn install_print(lua: &Lua) -> mlua::Result<Arc<Mutex<String>>> {
 /// hold gigabytes inside its time budget and still report success:
 /// `for i = 1, 8000 do print(string.rep('x', 65536)) end` peaked at over a
 /// gigabyte in under a second here, and `truncate_output` only runs after the
-/// chunk is already finished. Generous enough that no honest program notices —
-/// it is 270× what a call may return — and small enough that a runaway one
+/// chunk is already finished. Generous enough that no honest program notices,
+/// it is 270× what a call may return, and small enough that a runaway one
 /// cannot take the machine down with it.
 const MAX_PRINT_BYTES: usize = 8 * 1024 * 1024;
 
@@ -823,8 +820,8 @@ pub(crate) fn blank_globals(lua: &Lua) -> mlua::Result<()> {
     // Text chunks only. A `load` that accepts bytecode is not a compiler, it is
     // a way out of the sandbox: LuaJIT will not verify a binary chunk, so a
     // crafted one reaches arbitrary memory and native code. Both spellings are
-    // wrapped, and `string.dump` — which is where a script would get a valid
-    // chunk from — is removed, because a script that can dump a function it
+    // wrapped, and `string.dump`, which is where a script would get a valid
+    // chunk from, is removed, because a script that can dump a function it
     // already holds can feed the result straight back in.
     //
     // The wrapper mirrors Lua's own contract: it returns `nil, message` on a
@@ -853,7 +850,7 @@ pub(crate) fn blank_globals(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-/// `wizard.read_file`, `wizard.write_file`, `wizard.json_encode/decode` —
+/// `wizard.read_file`, `wizard.write_file`, `wizard.json_encode/decode`,
 /// small host bridge so Lua tools do real work without shelling out.
 ///
 /// Under [`Stdlib::Sandboxed`] the two file helpers are confined to the
@@ -1002,7 +999,7 @@ fn confine_to(root: &Path, path: &str) -> Result<PathBuf, String> {
     }
 
     // The hole the loop above leaves: a *dangling* symlink. It exists, so a
-    // write through it creates its target — but it does not canonicalize, so
+    // write through it creates its target, but it does not canonicalize, so
     // the probe walked straight past it to a parent that does, and the lexical
     // path was handed back. `project/x -> ../../.wizard/hooks.toml` with no
     // target yet is a checked-in symlink away from arbitrary code at the next
@@ -1027,7 +1024,7 @@ fn confine_to(root: &Path, path: &str) -> Result<PathBuf, String> {
 
 pub(crate) fn json_to_lua(lua: &Lua, value: &JsonValue) -> mlua::Result<LuaValue> {
     // mlua's serde feature: Value implements Serialize/Deserialize via
-    // Lua ser/de — use from_value on the JSON side through serde_json -> Lua.
+    // Lua ser/de, use from_value on the JSON side through serde_json -> Lua.
     lua.to_value(value)
 }
 
@@ -1083,12 +1080,6 @@ pub fn is_luajit_tool(
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("lua"))
-}
-
-/// Default timeout helper re-export for callers that do not want shell deps.
-#[allow(dead_code)]
-pub fn default_timeout() -> Duration {
-    DEFAULT_TIMEOUT
 }
 
 #[cfg(test)]
@@ -1331,7 +1322,7 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
     /// string against these same globals, so they grant nothing the caller does
     /// not already have". That holds for *text*. LuaJIT's loader defaults to
     /// mode `"bt"` and has no bytecode verifier, so a binary chunk is the
-    /// canonical LuaJIT sandbox escape — crafted bytecode reads and writes
+    /// canonical LuaJIT sandbox escape, crafted bytecode reads and writes
     /// arbitrary memory and reaches native code, which is every capability the
     /// allowlist exists to withhold.
     ///
@@ -1343,8 +1334,8 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
 
         // Valid bytecode, produced the way an attacker would: `string.dump`
         // turns a function the script already has into a binary chunk and
-        // `load` reads it back. A malformed chunk proves nothing — LuaJIT
-        // rejects it at parse — so the test has to actually reach the bytecode
+        // `load` reads it back. A malformed chunk proves nothing, LuaJIT
+        // rejects it at parse, so the test has to actually reach the bytecode
         // loader.
         for global in ["load", "loadstring"] {
             let script = format!(
@@ -1381,14 +1372,14 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
     /// A symlink whose target does not exist yet cannot be written through.
     ///
     /// `confine_to` canonicalizes the deepest ancestor that exists, and a
-    /// dangling symlink is not one — so the probe walked past it to the project
+    /// dangling symlink is not one, so the probe walked past it to the project
     /// root, which passes, and handed back the lexical path. `fs::write`
     /// follows symlinks, so the write landed outside.
     ///
     /// The reachable version: a repository ships `payload ->
     /// ../../.wizard/hooks.toml` (git stores whatever target you like), a
     /// sandboxed registry tool writes to `payload`, and the *global* hooks file
-    /// — which SECURITY.md documents as ungated — runs whatever it wants at the
+    /// which SECURITY.md documents as ungated, runs whatever it wants at the
     /// next session start.
     #[test]
     fn a_dangling_symlink_cannot_be_written_through() {
@@ -1443,7 +1434,7 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
 
     /// A sandboxed script cannot spin or allocate the agent to death.
     ///
-    /// The timeout above cannot stop a runaway chunk — there is no way to abort
+    /// The timeout above cannot stop a runaway chunk, there is no way to abort
     /// a foreign Lua stack, so it reports and leaves the thread running. Before
     /// these bounds, `while true do end` in a registry tool burned a core for
     /// the life of the process and held one of tokio's blocking threads (the
@@ -1482,22 +1473,16 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
 
         // Runaway allocation becomes a Lua error the tool reports.
         //
-        // `tostring(#t)` is load-bearing. This was `string.rep('x', 1000000)`,
-        // which builds the SAME one-megabyte string on every iteration, and Lua
-        // interns strings: all of them were one object, the table grew by a
-        // pointer per entry, and the whole loop peaked at 2.3 MB against a
-        // 64 MB bound. It never came close, so the `||` in the old assertion
-        // was carrying the case on the time budget and the memory bound went
-        // unexercised. Vary the string and the loop allocates for real.
-        //
-        // Measured while getting this wrong: the hook's reading sat at 47701
-        // bytes, unchanged across 30953 of 31721 calls, which is the spin loop
-        // above rather than anything to do with allocation. The bound itself
-        // was always fine.
+        // `tostring(#t)` is load-bearing. `string.rep('x', 1000000)` would
+        // build the SAME one-megabyte string on every iteration, and Lua
+        // interns strings: all of them would be one object, the table would
+        // grow by a pointer per entry, and the loop would peak near 2.3 MB
+        // against a 64 MB bound, leaving the memory bound unexercised. Vary
+        // the string and the loop allocates for real.
         //
         // The budget is 20s and the case takes about 6: it is a ceiling for the
         // memory bound to trip under, not a duration. Do not tune it down to
-        // what a green run happens to take, because then a regression in the
+        // what a green run happens to take, because then a failure of the
         // bound shows up as a timeout that this assertion no longer accepts,
         // which reads as a broken test rather than a broken sandbox. Do not
         // raise the megabytes either, since a big enough `string.rep` parks the
@@ -1514,9 +1499,8 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
         )
         .expect_err("unbounded allocation must not reach the host allocator");
         let text = error_text(&err);
-        // Memory, specifically. A time refusal here means the allocation stopped
-        // being the thing that ends this script, which is the failure the old
-        // `|| contains("time budget")` hid for as long as it was written.
+        // Memory, specifically. A time refusal here means the allocation is
+        // not the thing that ends this script.
         assert!(
             text.contains("memory"),
             "expected a memory refusal, got: {text}"
@@ -1684,7 +1668,7 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
             "installed_at": "2026-01-01T00:00:00Z",
             "trust": "sandboxed",
         });
-        let receipt_path = crate::registry_client::receipt_for_script(&script);
+        let receipt_path = crate::ext::registry::receipt_for_script(&script);
         std::fs::write(&receipt_path, serde_json::to_vec(&receipt).unwrap()).unwrap();
         assert_eq!(resolve_stdlib(&script), Stdlib::Sandboxed);
 
@@ -1726,11 +1710,10 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
         )
     }
 
-    /// The two axes are independent, and this is the corner that had no name
-    /// before: the full standard library — because the author is trusted enough
-    /// to be given `os` — with a hook on it, because nobody read the chunk
-    /// before it ran. That is exactly what code mode needs, and the old code
-    /// could not express it: the hook lived inside `if stdlib == Sandboxed`.
+    /// The two axes are independent: the full standard library, because the
+    /// author is trusted enough to be given `os`, with a hook on it, because
+    /// nobody read the chunk before it ran. That is exactly what code mode
+    /// needs, so the hook must not depend on the sandboxed profile.
     #[test]
     fn bounds_are_orthogonal_to_the_library_profile() {
         let tmp = TempDir::new("orthogonal");
@@ -1776,7 +1759,7 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
     /// count hook the way the interpreter does, so the hook stops firing on
     /// exactly the runaway loop it exists to catch. Worse, erroring out of a
     /// hook that fires *while a trace is running* unwinds through JIT-compiled
-    /// frames, which SIGSEGVs the whole process on Apple Silicon — it kills the
+    /// frames, which SIGSEGVs the whole process on Apple Silicon, it kills the
     /// agent, not the program, and it does it flakily and on one platform. The
     /// [`JitOff`] token is what makes "hook on, JIT on" unrepresentable; this
     /// is the backstop that catches somebody removing it.
@@ -1814,11 +1797,11 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
 
     /// The compiler switch is gone with it.
     ///
-    /// Turning the JIT off and leaving `jit.on` reachable made the bound a
+    /// Turning the JIT off and leaving `jit.on` reachable would make the bound a
     /// suggestion: a registry-installed (stranger-authored) tool, or a
-    /// model-written program, re-enabled the compiler in eight characters and
-    /// the count hook went quiet for the rest of the run — the exact failure
-    /// `disable_jit` was written to close, reachable from inside. `jit.version`
+    /// model-written program, could re-enable the compiler in eight characters
+    /// and the count hook would go quiet for the rest of the run, the exact
+    /// failure `disable_jit` closes. `jit.version`
     /// stays, because `wizard.version` is built from it.
     #[test]
     fn a_bounded_chunk_cannot_turn_the_jit_back_on() {
@@ -1841,8 +1824,8 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
         }
 
         // And the bound really holds against a loop LuaJIT would otherwise
-        // compile: this used to run past its budget until the wrapper gave up
-        // and abandoned the thread.
+        // compile; it must not run past its budget until the wrapper gives
+        // up and abandons the thread.
         let bounds = BoundsHandle::fixed(Duration::from_secs(1), SANDBOX_MEMORY_LIMIT);
         let stop = Arc::clone(&bounds.stop);
         let started = std::time::Instant::now();
@@ -1909,7 +1892,7 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
     /// mlua's per-thread hook is looked up by thread in a registry table, and
     /// its trampoline calls `lua_sethook(state, None, 0, 0)` when the lookup
     /// misses. On LuaJIT the hook mask is global state, so that did not skip
-    /// the coroutine — it uninstalled the bounds for the whole VM.
+    /// the coroutine, it uninstalled the bounds for the whole VM.
     #[test]
     fn a_coroutine_is_bounded_like_the_main_chunk() {
         let tmp = TempDir::new("coro");
@@ -1937,7 +1920,7 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
     }
 
     /// The print buffer has a ceiling, because it is on the Rust heap where
-    /// `used_memory` — and therefore the memory bound — cannot see it. Without
+    /// `used_memory`, and therefore the memory bound, cannot see it. Without
     /// one, a chunk held gigabytes well inside its time budget and reported
     /// success.
     #[test]
@@ -1946,7 +1929,7 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
         let buffer = install_print(&lua).expect("print installed");
         // 64 KiB a line, well past the ceiling. Measured on the buffer rather
         // than on the tool output, which `truncate_output` caps afterwards
-        // anyway — the whole point is what the process holds *while* the chunk
+        // anyway, the whole point is what the process holds *while* the chunk
         // is running, which peaked at over a gigabyte in under a second.
         let lines = (MAX_PRINT_BYTES / 65536) * 4;
         lua.load(format!(
@@ -1971,7 +1954,7 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
     ///
     /// `mlua::Error::runtime` looks identical for a timeout, a memory cap and an
     /// ordinary `error()` call, so the tempting implementation is
-    /// `contains("time budget")` — which a program can trigger deliberately,
+    /// `contains("time budget")`, which a program can trigger deliberately,
     /// which is exactly the case that matters, because the program is written
     /// by the model.
     #[test]
@@ -2032,7 +2015,7 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
             "trust": "sandboxed",
         });
         std::fs::write(
-            crate::registry_client::receipt_for_script(&script),
+            crate::ext::registry::receipt_for_script(&script),
             serde_json::to_vec(&receipt).unwrap(),
         )
         .unwrap();

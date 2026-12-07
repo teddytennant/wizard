@@ -69,9 +69,16 @@ fn items(s: &Settings, theme: &str) -> Vec<Item> {
         it(
             "hide-thinking",
             "Hide thinking",
-            "Hide thinking blocks in assistant responses",
+            "Collapse thinking to its last lines; click a block or press ctrl+t to expand",
             b(s.hide_thinking_block),
             BOOL,
+        ),
+        it(
+            "thinking-preview",
+            "Thinking preview lines",
+            "Lines a collapsed thinking block keeps (0 shows only \"Thinking...\")",
+            s.thinking_preview_lines.to_string(),
+            &["0", "1", "2", "3", "5", "8"],
         ),
         it(
             "collapse-changelog",
@@ -128,6 +135,7 @@ fn apply(s: &mut Settings, id: &str, v: &str) {
         "output-padding" => s.output_padding = v.parse().unwrap_or(1),
         "autocomplete-max-visible" => s.autocomplete_max_visible = v.parse().unwrap_or(5),
         "hide-thinking" => s.hide_thinking_block = v == "true",
+        "thinking-preview" => s.thinking_preview_lines = v.parse().unwrap_or(3),
         "collapse-changelog" => s.collapse_changelog = v == "true",
         "quiet-startup" => {
             s.quiet_startup = match v {
@@ -401,6 +409,7 @@ mod tests {
             width: 120,
             expanded: false,
             hide_thinking: false,
+            think_preview: 3,
             out_pad: 1,
             cwd: String::new(),
             home: String::new(),
@@ -448,7 +457,7 @@ mod tests {
     #[test]
     fn theme_submenu_previews_and_restores() {
         let mut s = SettingsSelector::new(&Settings::default(), "dark");
-        for _ in 0..9 {
+        for _ in 1..s.items.len() {
             s.on_key(k(KeyCode::Down));
         }
         s.on_key(k(KeyCode::Enter));

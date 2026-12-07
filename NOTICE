@@ -15,8 +15,8 @@ https://github.com/openai/codex
 Copyright (c) OpenAI
 Licensed under the Apache License, Version 2.0.
 
-Ported from codex-rs/tui/src/ into src/ui/codex.rs, src/ui/mod.rs,
-src/skin/blend.rs, src/skin/motion.rs and src/skin/layout.rs, and into
+Ported from codex-rs/tui/src/ into src/tui/ui/looks/codex.rs, src/tui/ui/mod.rs,
+src/tui/skin/blend.rs, src/tui/skin/motion.rs and src/tui/skin/layout.rs, and into
 looks/crates/codexw/ (the codex full look, wizard-ui-codex), which follows
 Codex 0.174.0-alpha.6 (openai/codex commit 06f334aa) with the modifications
 noted at each ported site.
@@ -29,8 +29,8 @@ Copyright (c) X.AI Corp.
 Licensed under the Apache License, Version 2.0.
 
 Ported from crates/codegen/xai-grok-pager/ and
-crates/codegen/xai-grok-pager-render/ into src/ui/grok/mod.rs, src/skin/layout.rs
-and src/skin/motion.rs.
+crates/codegen/xai-grok-pager-render/ into src/tui/ui/looks/grok/mod.rs,
+src/tui/skin/layout.rs and src/tui/skin/motion.rs.
 
 --------------------------------------------------------------------------------
 

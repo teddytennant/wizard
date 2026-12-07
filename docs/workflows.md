@@ -151,7 +151,7 @@ Invoke: Workflow(...)"), so the model calls the tool with your text as `args`.
 code-review workflow". A file named `deep-research.js` (and so on) in a
 `workflows/` directory replaces the bundled one, and
 `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1` hides all of them. The scripts are
-`src/workflow/bundled/*.js`; they are written for Wizard's tools (`WebSearch`,
+`src/agent/workflow/bundled/*.js`; they are written for Wizard's tools (`WebSearch`,
 `WebFetch`, `git`) and are not copies of Claude Code's.
 
 ## `/workflows`
@@ -216,10 +216,7 @@ prompt lists the script's description and phases. `bypassPermissions` runs it,
 
 ## What the default build does
 
-Workflows need QuickJS, the `plugin-js` Cargo feature, which is on in the default
-build (about 1.5 MB). Without it there is no `Workflow` tool and nothing registers
-it; `/workflows` still lists and shows runs on disk and `/workflow-authoring` still
-prints the reference.
+Workflows run on the embedded QuickJS engine (about 1.5 MB of the binary).
 
 ## Where it differs from Claude Code
 

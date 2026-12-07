@@ -1,0 +1,1951 @@
+//! Shell command text, split far enough for permission rules.
+//!
+//! Rules match command text, not a parsed program, and a rule is only as good
+//! as the text it can see. So the splitter is conservative in the direction
+//! that matters: a deny or ask rule gets to look at every piece it can find
+//! (each subcommand, and whatever sits inside `$(...)`, `<(...)`, `>(...)`
+//! and backticks), and an allow rule must cover every piece or it does not
+//! apply at all.
+
+/// Operators that end one command and start another.
+const SEPARATORS: [&str; 7] = ["&&", "||", "|&", ";", "|", "&", "\n"];
+
+/// A command line broken into the commands it runs.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Parts {
+    /// Each subcommand, trimmed, in order. Includes commands found inside
+    /// substitutions.
+    pub commands: Vec<String>,
+    /// True when the text could not be split with confidence (an unclosed
+    /// quote or substitution, a dangling `&&` or `||`). An allow rule must
+    /// not approve such a command.
+    pub unparseable: bool,
+}
+
+/// Split `line` on shell separators outside quotes, and descend into command
+/// substitutions.
+pub fn split(line: &str) -> Parts {
+    let mut parts = Parts {
+        commands: Vec::new(),
+        unparseable: false,
+    };
+    split_into(line, &mut parts, 0);
+    parts
+}
+
+fn split_into(line: &str, parts: &mut Parts, depth: usize) {
+    if depth > 8 {
+        parts.unparseable = true;
+        return;
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut dangling = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match quote {
+            Some(q) => {
+                if c == '\\' && q == '"' && i + 1 < chars.len() {
+                    current.push(c);
+                    current.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                if q == '"' && c == '$' && chars.get(i + 1) == Some(&'(') {
+                    i = take_substitution(&chars, i, &mut current, parts, depth);
+                    continue;
+                }
+                if q == '"' && c == '`' {
+                    i = take_backticks(&chars, i, &mut current, parts, depth);
+                    continue;
+                }
+                if c == q {
+                    quote = None;
+                }
+                current.push(c);
+            }
+            None => {
+                if c == '\\' && i + 1 < chars.len() {
+                    current.push(c);
+                    current.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                if c == '\'' || c == '"' {
+                    quote = Some(c);
+                    current.push(c);
+                } else if matches!(c, '$' | '<' | '>') && chars.get(i + 1) == Some(&'(') {
+                    i = take_substitution(&chars, i, &mut current, parts, depth);
+                    continue;
+                } else if c == '`' {
+                    i = take_backticks(&chars, i, &mut current, parts, depth);
+                    continue;
+                } else if let Some(op) = operator_at(&chars, i) {
+                    flush(&mut current, parts);
+                    dangling = op == "&&" || op == "||";
+                    i += op.chars().count();
+                    continue;
+                } else {
+                    current.push(c);
+                }
+            }
+        }
+        if !c.is_whitespace() {
+            dangling = false;
+        }
+        i += 1;
+    }
+    if quote.is_some() || dangling {
+        parts.unparseable = true;
+    }
+    flush(&mut current, parts);
+}
+
+fn operator_at(chars: &[char], i: usize) -> Option<&'static str> {
+    SEPARATORS.iter().copied().find(|op| {
+        op.chars()
+            .enumerate()
+            .all(|(k, oc)| chars.get(i + k) == Some(&oc))
+    })
+}
+
+fn flush(current: &mut String, parts: &mut Parts) {
+    let trimmed = current.trim();
+    if !trimmed.is_empty() {
+        parts.commands.push(trimmed.to_string());
+    }
+    current.clear();
+}
+
+/// Consume `$( ... )`, `<( ... )` or `>( ... )` starting at `chars[start]`;
+/// the inner text is split as its own command line. Returns the index after the closing paren.
+fn take_substitution(
+    chars: &[char],
+    start: usize,
+    current: &mut String,
+    parts: &mut Parts,
+    depth: usize,
+) -> usize {
+    let mut level = 0usize;
+    let mut i = start + 1;
+    while i < chars.len() {
+        match chars[i] {
+            '(' => level += 1,
+            ')' => {
+                level -= 1;
+                if level == 0 {
+                    let inner: String = chars[start + 2..i].iter().collect();
+                    split_into(&inner, parts, depth + 1);
+                    current.extend(&chars[start..=i]);
+                    return i + 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    parts.unparseable = true;
+    current.extend(&chars[start..]);
+    chars.len()
+}
+
+fn take_backticks(
+    chars: &[char],
+    start: usize,
+    current: &mut String,
+    parts: &mut Parts,
+    depth: usize,
+) -> usize {
+    match chars[start + 1..].iter().position(|c| *c == '`') {
+        Some(offset) => {
+            let end = start + 1 + offset;
+            let inner: String = chars[start + 1..end].iter().collect();
+            split_into(&inner, parts, depth + 1);
+            current.extend(&chars[start..=end]);
+            end + 1
+        }
+        None => {
+            parts.unparseable = true;
+            current.extend(&chars[start..]);
+            chars.len()
+        }
+    }
+}
+
+/// A bare number, or one with a `timeout` unit suffix (`5s`, `2m`, `1h`, `1d`).
+fn is_duration(word: &str) -> bool {
+    let number = word.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(word);
+    number.parse::<f64>().is_ok()
+}
+
+/// Words that run another command; rules see the command underneath.
+const WRAPPERS: [&str; 5] = ["time", "nohup", "nice", "timeout", "command"];
+
+/// `cmd` with leading `VAR=value` assignments and the process wrappers in
+/// [`WRAPPERS`] removed, so `FOO=1 timeout 5 rm x` is matched as `rm x`.
+pub fn strip_prefixes(cmd: &str) -> String {
+    let mut words: Vec<&str> = cmd.split_whitespace().collect();
+    while let Some(first) = words.first().copied() {
+        if is_assignment(first) {
+            words.remove(0);
+        } else if WRAPPERS.contains(&first) {
+            words.remove(0);
+            // `timeout 5`, `nice -n 5`: drop the wrapper's own arguments.
+            while words
+                .first()
+                .is_some_and(|w| w.starts_with('-') || is_duration(w))
+            {
+                words.remove(0);
+            }
+        } else {
+            break;
+        }
+    }
+    words.join(" ")
+}
+
+/// The flags a read-only program may get. Any other flag, including a
+/// shortened or misspelled long one, makes the command ask.
+///
+/// A flag's value counts only when it is attached (`-n5`, `--lines=5`): the
+/// word after a flag is always checked as a flag or operand in its own
+/// right. So a flag listed with the wrong arity can only make the check
+/// stricter, never let a word through that the program reads as a flag.
+struct Flags {
+    /// Short flags that take nothing, clustered as `-la`.
+    short: &'static str,
+    /// Short flags whose value is the rest of the word, as in `-n5` or `-d,`.
+    value: &'static str,
+    /// Long flags by full name, with or without `=value`.
+    long: &'static [&'static str],
+    /// `-5` is a count (`head -5`, `git log -3`), and digits may follow a
+    /// flag in a cluster (`git log -n5`).
+    count: bool,
+}
+
+const fn flags(short: &'static str, value: &'static str, long: &'static [&'static str]) -> Flags {
+    Flags {
+        short,
+        value,
+        long,
+        count: false,
+    }
+}
+
+/// The flags of a read-only program, or `None` when it is not one.
+fn read_only_flags(program: &str) -> Option<Flags> {
+    Some(match program {
+        "pwd" => flags("LP", "", &[]),
+        "cd" => flags("LPe@", "", &[]),
+        "type" => flags("afptP", "", &[]),
+        "which" => flags("as", "", &["all"]),
+        "whoami" => flags("", "", &[]),
+        "printenv" => flags("0", "", &["null"]),
+        "dirname" => flags("z", "", &["zero"]),
+        "basename" => flags("az", "s", &["multiple", "suffix", "zero"]),
+        "uname" => flags(
+            "asnrvmpio",
+            "",
+            &[
+                "all",
+                "kernel-name",
+                "nodename",
+                "kernel-release",
+                "kernel-version",
+                "machine",
+                "processor",
+                "hardware-platform",
+                "operating-system",
+            ],
+        ),
+        "id" => flags(
+            "aZgGnruz",
+            "",
+            &["context", "group", "groups", "name", "real", "user", "zero"],
+        ),
+        "realpath" => flags(
+            "eEmLPqsz",
+            "",
+            &[
+                "canonicalize-existing",
+                "canonicalize-missing",
+                "logical",
+                "physical",
+                "quiet",
+                "relative-to",
+                "relative-base",
+                "strip",
+                "no-symlinks",
+                "zero",
+            ],
+        ),
+        "ls" => flags(
+            "aAbBcCdDfFgGhHiklLmnNopqQrRsStuUvxXZ1",
+            "IwT",
+            &[
+                "all",
+                "almost-all",
+                "author",
+                "escape",
+                "block-size",
+                "ignore-backups",
+                "color",
+                "directory",
+                "dired",
+                "classify",
+                "file-type",
+                "format",
+                "full-time",
+                "group-directories-first",
+                "no-group",
+                "human-readable",
+                "si",
+                "dereference-command-line",
+                "dereference-command-line-symlink-to-dir",
+                "hide",
+                "hyperlink",
+                "indicator-style",
+                "inode",
+                "ignore",
+                "kibibytes",
+                "literal",
+                "numeric-uid-gid",
+                "quote-name",
+                "quoting-style",
+                "reverse",
+                "recursive",
+                "size",
+                "sort",
+                "time",
+                "time-style",
+                "tabsize",
+                "width",
+                "context",
+                "zero",
+                "dereference",
+            ],
+        ),
+        "tree" => flags(
+            "adlfxqNQpugshDFvtcUriASnCXJ",
+            "LPIHT",
+            &[
+                "gitignore",
+                "ignore-case",
+                "matchdirs",
+                "metafirst",
+                "prune",
+                "info",
+                "noreport",
+                "charset",
+                "filelimit",
+                "si",
+                "du",
+                "timefmt",
+                "inodes",
+                "device",
+                "dirsfirst",
+                "filesfirst",
+                "sort",
+                "nolinks",
+                "fromfile",
+            ],
+        ),
+        "cat" => flags(
+            "AbeEnstTuv",
+            "",
+            &[
+                "show-all",
+                "number-nonblank",
+                "show-ends",
+                "number",
+                "squeeze-blank",
+                "show-tabs",
+                "show-nonprinting",
+            ],
+        ),
+        "head" => Flags {
+            count: true,
+            ..flags(
+                "qvz",
+                "cn",
+                &[
+                    "bytes",
+                    "lines",
+                    "quiet",
+                    "silent",
+                    "verbose",
+                    "zero-terminated",
+                ],
+            )
+        },
+        "tail" => Flags {
+            count: true,
+            ..flags(
+                "fFqvz",
+                "cns",
+                &[
+                    "bytes",
+                    "follow",
+                    "lines",
+                    "pid",
+                    "quiet",
+                    "silent",
+                    "retry",
+                    "sleep-interval",
+                    "verbose",
+                    "zero-terminated",
+                    "max-unchanged-stats",
+                ],
+            )
+        },
+        "wc" => flags(
+            "clmwL",
+            "",
+            &[
+                "bytes",
+                "chars",
+                "lines",
+                "words",
+                "max-line-length",
+                "files0-from",
+                "total",
+            ],
+        ),
+        "nl" => flags(
+            "p",
+            "bdfhilnsvw",
+            &[
+                "body-numbering",
+                "section-delimiter",
+                "footer-numbering",
+                "header-numbering",
+                "line-increment",
+                "join-blank-lines",
+                "number-format",
+                "no-renumber",
+                "number-separator",
+                "starting-line-number",
+                "number-width",
+            ],
+        ),
+        "seq" => Flags {
+            count: true,
+            ..flags("w", "fs", &["format", "separator", "equal-width"])
+        },
+        "cut" => flags(
+            "nsz",
+            "bcdf",
+            &[
+                "bytes",
+                "characters",
+                "delimiter",
+                "fields",
+                "complement",
+                "only-delimited",
+                "output-delimiter",
+                "zero-terminated",
+            ],
+        ),
+        "tr" => flags(
+            "cCdst",
+            "",
+            &["complement", "delete", "squeeze-repeats", "truncate-set1"],
+        ),
+        "stat" => flags(
+            "Lft",
+            "c",
+            &[
+                "dereference",
+                "file-system",
+                "format",
+                "printf",
+                "terse",
+                "cached",
+            ],
+        ),
+        "du" => flags(
+            "0abcDhHklLmPsSx",
+            "BdtX",
+            &[
+                "null",
+                "all",
+                "apparent-size",
+                "block-size",
+                "bytes",
+                "total",
+                "dereference-args",
+                "max-depth",
+                "human-readable",
+                "inodes",
+                "si",
+                "dereference",
+                "count-links",
+                "no-dereference",
+                "separate-dirs",
+                "summarize",
+                "threshold",
+                "time",
+                "time-style",
+                "exclude-from",
+                "exclude",
+                "one-file-system",
+                "files0-from",
+            ],
+        ),
+        "df" => flags(
+            "ahHiklPTv",
+            "Btx",
+            &[
+                "all",
+                "block-size",
+                "human-readable",
+                "si",
+                "inodes",
+                "local",
+                "no-sync",
+                "sync",
+                "output",
+                "portability",
+                "print-type",
+                "type",
+                "exclude-type",
+                "total",
+            ],
+        ),
+        // Not `-o`/`--output` or `--compress-program`.
+        "sort" => flags(
+            "bdfgiMhnRrVcCmsuz",
+            "kStT",
+            &[
+                "ignore-leading-blanks",
+                "dictionary-order",
+                "ignore-case",
+                "general-numeric-sort",
+                "ignore-nonprinting",
+                "month-sort",
+                "human-numeric-sort",
+                "numeric-sort",
+                "random-sort",
+                "random-source",
+                "reverse",
+                "sort",
+                "version-sort",
+                "batch-size",
+                "check",
+                "debug",
+                "files0-from",
+                "key",
+                "merge",
+                "parallel",
+                "buffer-size",
+                "field-separator",
+                "temporary-directory",
+                "unique",
+                "zero-terminated",
+                "stable",
+            ],
+        ),
+        "uniq" => flags(
+            "cdDiuz",
+            "fsw",
+            &[
+                "count",
+                "repeated",
+                "all-repeated",
+                "skip-fields",
+                "group",
+                "ignore-case",
+                "skip-chars",
+                "unique",
+                "zero-terminated",
+                "check-chars",
+            ],
+        ),
+        // Not `-s`/`--set`.
+        "date" => flags(
+            "Ru",
+            "dfrI",
+            &[
+                "date",
+                "file",
+                "iso-8601",
+                "rfc-email",
+                "rfc-3339",
+                "reference",
+                "utc",
+                "universal",
+                "debug",
+                "resolution",
+            ],
+        ),
+        // Not `-C`/`--compile`, which writes a `.mgc`, or `-p`, which resets access times.
+        "file" => flags(
+            "bcEhiklLnNrsSvz0Z",
+            "eFfmP",
+            &[
+                "brief",
+                "checking-printout",
+                "exclude",
+                "exclude-quiet",
+                "separator",
+                "files-from",
+                "no-dereference",
+                "mime",
+                "mime-type",
+                "mime-encoding",
+                "keep-going",
+                "list",
+                "dereference",
+                "magic-file",
+                "no-buffer",
+                "no-pad",
+                "print0",
+                "parameter",
+                "raw",
+                "special-files",
+                "uncompress",
+                "uncompress-noreport",
+                "extension",
+                "apple",
+            ],
+        ),
+        // Never an operand, which would set it.
+        "hostname" => flags(
+            "aAdfiIsy",
+            "",
+            &[
+                "alias",
+                "all-fqdns",
+                "domain",
+                "fqdn",
+                "long",
+                "ip-address",
+                "all-ip-addresses",
+                "short",
+                "yp",
+                "nis",
+            ],
+        ),
+        "grep" => Flags {
+            count: true,
+            ..flags(
+                "EFGPiyvwxcLloqsbHhnTZzaIrRU",
+                "efmABCdD",
+                &[
+                    "extended-regexp",
+                    "fixed-strings",
+                    "basic-regexp",
+                    "perl-regexp",
+                    "regexp",
+                    "file",
+                    "ignore-case",
+                    "no-ignore-case",
+                    "word-regexp",
+                    "line-regexp",
+                    "null-data",
+                    "no-messages",
+                    "invert-match",
+                    "max-count",
+                    "byte-offset",
+                    "line-number",
+                    "no-line-number",
+                    "line-buffered",
+                    "with-filename",
+                    "no-filename",
+                    "label",
+                    "only-matching",
+                    "quiet",
+                    "silent",
+                    "binary-files",
+                    "text",
+                    "directories",
+                    "devices",
+                    "recursive",
+                    "dereference-recursive",
+                    "include",
+                    "exclude",
+                    "exclude-from",
+                    "exclude-dir",
+                    "files-without-match",
+                    "files-with-matches",
+                    "count",
+                    "initial-tab",
+                    "null",
+                    "before-context",
+                    "after-context",
+                    "context",
+                    "color",
+                    "colour",
+                    "binary",
+                ],
+            )
+        },
+        // Not `--pre`, `--search-zip`/`-z` or `--hostname-bin`, which run programs.
+        "rg" => flags(
+            "abcFHhiIlLnNopqsSuUvwx0.",
+            "ABCefgtTmjMEdr",
+            &[
+                "after-context",
+                "before-context",
+                "context",
+                "regexp",
+                "file",
+                "glob",
+                "iglob",
+                "type",
+                "type-not",
+                "type-add",
+                "max-count",
+                "threads",
+                "max-columns",
+                "encoding",
+                "replace",
+                "max-depth",
+                "max-filesize",
+                "color",
+                "colors",
+                "sort",
+                "sortr",
+                "path-separator",
+                "case-sensitive",
+                "ignore-case",
+                "smart-case",
+                "fixed-strings",
+                "word-regexp",
+                "line-regexp",
+                "invert-match",
+                "count",
+                "count-matches",
+                "files",
+                "files-with-matches",
+                "files-without-match",
+                "line-number",
+                "no-line-number",
+                "only-matching",
+                "pretty",
+                "heading",
+                "no-heading",
+                "with-filename",
+                "no-filename",
+                "hidden",
+                "no-hidden",
+                "no-ignore",
+                "no-ignore-vcs",
+                "no-ignore-dot",
+                "no-ignore-global",
+                "no-ignore-parent",
+                "no-ignore-exclude",
+                "follow",
+                "multiline",
+                "multiline-dotall",
+                "json",
+                "vimgrep",
+                "column",
+                "byte-offset",
+                "null",
+                "text",
+                "trim",
+                "quiet",
+                "stats",
+                "unrestricted",
+                "max-columns-preview",
+                "passthru",
+                "no-messages",
+                "type-list",
+                "debug",
+                "crlf",
+                "pcre2",
+                "auto-hybrid-regex",
+                "engine",
+                "binary",
+                "no-config",
+                "ignore-file",
+                "one-file-system",
+                "no-require-git",
+                "block-buffered",
+                "line-buffered",
+                "field-match-separator",
+                "field-context-separator",
+                "context-separator",
+                "no-unicode",
+                "unicode",
+                "include-zero",
+                "mmap",
+                "no-mmap",
+                "glob-case-insensitive",
+                "ignore-file-case-insensitive",
+            ],
+        ),
+        // Not `-l`/`--paginate`, which runs `pr`.
+        "diff" => flags(
+            "abBcdeEfhHiknNpPqrsStTuvwyZ",
+            "CDFILSUWxX",
+            &[
+                "normal",
+                "brief",
+                "report-identical-files",
+                "context",
+                "unified",
+                "ed",
+                "rcs",
+                "side-by-side",
+                "width",
+                "left-column",
+                "suppress-common-lines",
+                "show-c-function",
+                "show-function-line",
+                "label",
+                "expand-tabs",
+                "initial-tab",
+                "tabsize",
+                "suppress-blank-empty",
+                "new-file",
+                "unidirectional-new-file",
+                "ignore-case",
+                "ignore-file-name-case",
+                "no-ignore-file-name-case",
+                "ignore-tab-expansion",
+                "ignore-trailing-space",
+                "ignore-space-change",
+                "ignore-all-space",
+                "ignore-blank-lines",
+                "ignore-matching-lines",
+                "text",
+                "strip-trailing-cr",
+                "recursive",
+                "no-dereference",
+                "exclude",
+                "exclude-from",
+                "starting-file",
+                "from-file",
+                "to-file",
+                "minimal",
+                "speed-large-files",
+                "horizon-lines",
+                "color",
+                "palette",
+                "old-line-format",
+                "new-line-format",
+                "unchanged-line-format",
+                "line-format",
+                "old-group-format",
+                "new-group-format",
+                "changed-group-format",
+                "unchanged-group-format",
+            ],
+        ),
+        _ => return None,
+    })
+}
+
+/// Git subcommands that do not change the repository.
+const READ_ONLY_GIT: [&str; 9] = [
+    "status",
+    "diff",
+    "log",
+    "show",
+    "blame",
+    "rev-parse",
+    "ls-files",
+    "describe",
+    "shortlog",
+];
+
+/// Options of the read-only git subcommands. Short ones are read as taking
+/// nothing unless git always gives them a value (`-S`, `-G`, `-L`, `-O`).
+/// Not `--output`, `--ext-diff`, `--textconv` or `--show-signature`, which
+/// write a file or run a configured program.
+const GIT_FLAGS: Flags = Flags {
+    short: "abcdefhilmnpqrstuvwxzBCDEFHIMNPRUW",
+    value: "SGLO",
+    long: &[
+        "stat",
+        "numstat",
+        "shortstat",
+        "dirstat",
+        "name-only",
+        "name-status",
+        "raw",
+        "patch",
+        "no-patch",
+        "summary",
+        "patch-with-stat",
+        "patch-with-raw",
+        "compact-summary",
+        "oneline",
+        "graph",
+        "decorate",
+        "no-decorate",
+        "all",
+        "branches",
+        "tags",
+        "remotes",
+        "abbrev-commit",
+        "no-abbrev-commit",
+        "abbrev",
+        "full-index",
+        "binary",
+        "color",
+        "no-color",
+        "word-diff",
+        "word-diff-regex",
+        "color-words",
+        "color-moved",
+        "no-color-moved",
+        "ignore-space-change",
+        "ignore-all-space",
+        "ignore-blank-lines",
+        "ignore-space-at-eol",
+        "ignore-cr-at-eol",
+        "minimal",
+        "patience",
+        "histogram",
+        "diff-algorithm",
+        "find-renames",
+        "find-copies",
+        "no-renames",
+        "relative",
+        "text",
+        "cached",
+        "staged",
+        "merge-base",
+        "no-index",
+        "exit-code",
+        "quiet",
+        "check",
+        "no-ext-diff",
+        "no-textconv",
+        "unified",
+        "inter-hunk-context",
+        "function-context",
+        "src-prefix",
+        "dst-prefix",
+        "no-prefix",
+        "format",
+        "pretty",
+        "date",
+        "since",
+        "after",
+        "until",
+        "before",
+        "author",
+        "committer",
+        "grep",
+        "invert-grep",
+        "all-match",
+        "regexp-ignore-case",
+        "extended-regexp",
+        "fixed-strings",
+        "perl-regexp",
+        "max-count",
+        "skip",
+        "first-parent",
+        "merges",
+        "no-merges",
+        "reverse",
+        "follow",
+        "topo-order",
+        "date-order",
+        "author-date-order",
+        "left-right",
+        "cherry-pick",
+        "cherry-mark",
+        "cherry",
+        "boundary",
+        "ancestry-path",
+        "simplify-by-decoration",
+        "full-history",
+        "no-walk",
+        "walk-reflogs",
+        "children",
+        "parents",
+        "encoding",
+        "notes",
+        "no-notes",
+        "expand-tabs",
+        "no-expand-tabs",
+        "log-size",
+        "source",
+        "use-mailmap",
+        "mailmap",
+        "numbered",
+        "email",
+        "group",
+        "ignore-submodules",
+        "submodule",
+        "stat-width",
+        "stat-name-width",
+        "stat-count",
+        "line-prefix",
+        "output-indicator-new",
+        "output-indicator-old",
+        "output-indicator-context",
+        "diff-filter",
+        "pickaxe-all",
+        "pickaxe-regex",
+        "porcelain",
+        "short",
+        "long",
+        "branch",
+        "show-stash",
+        "verbose",
+        "untracked-files",
+        "ignored",
+        "column",
+        "no-column",
+        "ahead-behind",
+        "no-ahead-behind",
+        "renames",
+        "null",
+        "show-toplevel",
+        "git-dir",
+        "absolute-git-dir",
+        "git-common-dir",
+        "is-inside-work-tree",
+        "is-inside-git-dir",
+        "is-bare-repository",
+        "is-shallow-repository",
+        "show-cdup",
+        "show-prefix",
+        "abbrev-ref",
+        "symbolic-full-name",
+        "symbolic",
+        "verify",
+        "sq",
+        "show-object-format",
+        "git-path",
+        "path-format",
+        "default",
+        "deleted",
+        "modified",
+        "others",
+        "stage",
+        "killed",
+        "directory",
+        "no-empty-directory",
+        "unmerged",
+        "exclude",
+        "exclude-from",
+        "exclude-standard",
+        "error-unmatch",
+        "full-name",
+        "eol",
+        "deduplicate",
+        "contains",
+        "candidates",
+        "exact-match",
+        "match",
+        "always",
+        "dirty",
+        "broken",
+        "root",
+        "show-stats",
+        "line-porcelain",
+        "incremental",
+        "contents",
+        "progress",
+        "no-progress",
+        "ignore-rev",
+        "ignore-revs-file",
+        "show-name",
+        "show-number",
+        "show-email",
+        "color-lines",
+        "color-by-age",
+    ],
+    count: true,
+};
+
+/// `find` primaries that only test or print to stdout. Not `-exec`,
+/// `-execdir`, `-ok`, `-okdir`, `-delete`, or the `-f*` ones that write a file.
+const FIND_PRIMARIES: &[&str] = &[
+    "-name",
+    "-iname",
+    "-path",
+    "-ipath",
+    "-wholename",
+    "-iwholename",
+    "-regex",
+    "-iregex",
+    "-regextype",
+    "-lname",
+    "-ilname",
+    "-type",
+    "-xtype",
+    "-maxdepth",
+    "-mindepth",
+    "-newer",
+    "-anewer",
+    "-cnewer",
+    "-mtime",
+    "-mmin",
+    "-atime",
+    "-amin",
+    "-ctime",
+    "-cmin",
+    "-used",
+    "-size",
+    "-perm",
+    "-user",
+    "-group",
+    "-uid",
+    "-gid",
+    "-nouser",
+    "-nogroup",
+    "-links",
+    "-inum",
+    "-samefile",
+    "-empty",
+    "-readable",
+    "-writable",
+    "-executable",
+    "-fstype",
+    "-print",
+    "-print0",
+    "-printf",
+    "-ls",
+    "-prune",
+    "-quit",
+    "-true",
+    "-false",
+    "-not",
+    "-and",
+    "-or",
+    "-a",
+    "-o",
+    "-depth",
+    "-d",
+    "-xdev",
+    "-mount",
+    "-follow",
+    "-daystart",
+    "-noleaf",
+    "-ignore_readdir_race",
+    "-noignore_readdir_race",
+    "-L",
+    "-H",
+    "-P",
+];
+
+/// True when one subcommand cannot change anything: a read-only program
+/// with only flags known to be harmless, no redirection that writes, and no
+/// substitution that could smuggle something in. Anything it cannot
+/// classify is not read-only.
+pub fn is_read_only(cmd: &str) -> bool {
+    let Some(words) = words(cmd) else {
+        return false;
+    };
+    let Some((program, args)) = words.split_first() else {
+        return false;
+    };
+    if program.kind != Kind::Exact {
+        return false;
+    }
+    match program.text.as_str() {
+        // Nothing they are given can make them write or run anything.
+        "echo" | "true" | "false" | "test" => true,
+        "git" => git_reads(args),
+        "find" => args.iter().all(|w| match w.kind {
+            Kind::Unknown | Kind::LongFlag => false,
+            Kind::Operands => true,
+            // A value that starts with `-` (`-mtime -7`) is checked as a
+            // primary too, and a number is never one.
+            Kind::Exact => {
+                !w.text.starts_with('-')
+                    || FIND_PRIMARIES.contains(&w.text.as_str())
+                    || w.text[1..].parse::<f64>().is_ok()
+            }
+        }),
+        program => {
+            let Some(allowed) = read_only_flags(program) else {
+                return false;
+            };
+            let Some(operands) = operands(args, &allowed) else {
+                return false;
+            };
+            match program {
+                // `uniq in out` writes `out`.
+                "uniq" => operands.len() <= 1,
+                "hostname" => operands.is_empty(),
+                _ => true,
+            }
+        }
+    }
+}
+
+/// `git [-C dir] [--no-pager] <read-only subcommand> ...` with only
+/// [`GIT_FLAGS`]. Every other global option is refused: `-c` and
+/// `--config-env` can name a program (`core.fsmonitor`, `core.pager`) and
+/// `--exec-path` moves where git finds its own.
+fn git_reads(args: &[Word]) -> bool {
+    let mut rest = args.iter();
+    while let Some(word) = rest.next() {
+        if word.kind != Kind::Exact {
+            return false;
+        }
+        match word.text.as_str() {
+            "-C" => {
+                if rest.next().is_none_or(|dir| dir.kind != Kind::Exact) {
+                    return false;
+                }
+            }
+            "--no-pager" | "-P" | "--no-optional-locks" => {}
+            sub => {
+                return READ_ONLY_GIT.contains(&sub)
+                    && operands(rest.as_slice(), &GIT_FLAGS).is_some();
+            }
+        }
+    }
+    false
+}
+
+/// The operands among `args`, or `None` when a word is a flag `allowed`
+/// does not list, or could expand to one.
+fn operands<'a>(args: &'a [Word], allowed: &Flags) -> Option<Vec<&'a Word>> {
+    let mut operands = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.kind {
+            Kind::Unknown => return None,
+            Kind::Operands => operands.push(word),
+            Kind::LongFlag | Kind::Exact if word.text.starts_with("--") && word.text != "--" => {
+                let long = &word.text[2..];
+                let name = long.split_once('=').map_or(long, |(name, _)| name);
+                if !allowed.long.contains(&name) {
+                    return None;
+                }
+            }
+            Kind::LongFlag => return None,
+            Kind::Exact if word.text == "--" => {
+                // The rest are operands, but each must still be one word.
+                for word in words.by_ref() {
+                    if word.kind == Kind::Unknown {
+                        return None;
+                    }
+                    operands.push(word);
+                }
+            }
+            Kind::Exact if !is_option(&word.text) => operands.push(word),
+            Kind::Exact => {
+                if !cluster_allowed(&word.text[1..], allowed) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(operands)
+}
+
+/// `cluster` (a short-flag word without its `-`) holds only flags `allowed`
+/// lists, up to the first one whose value is the rest of the word.
+fn cluster_allowed(cluster: &str, allowed: &Flags) -> bool {
+    for c in cluster.chars() {
+        if allowed.value.contains(c) {
+            return true;
+        }
+        if !(allowed.short.contains(c) || allowed.count && c.is_ascii_digit()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// `-x`, `--long` or `-`, the last being stdin rather than a file.
+fn is_option(word: &str) -> bool {
+    word.starts_with('-') && word != "-"
+}
+
+/// Some word in `args` is, or could expand to, one of the given options: a
+/// letter of `short` anywhere in a `-abc` cluster, or a `--long` name or any
+/// prefix of one, since GNU getopt reads `--out` as `--output`.
+fn has_flag(args: &[Word], short: &str, long: &[&str]) -> bool {
+    args.iter().any(|w| match w.kind {
+        Kind::Unknown | Kind::LongFlag => true,
+        Kind::Operands => false,
+        Kind::Exact => match w.text.strip_prefix("--") {
+            Some("") => false,
+            Some(rest) => {
+                let name = rest.split('=').next().unwrap_or(rest);
+                long.iter().any(|l| l.starts_with(name))
+            }
+            None => w
+                .text
+                .strip_prefix('-')
+                .is_some_and(|cluster| cluster.chars().any(|c| short.contains(c))),
+        },
+    })
+}
+
+/// How much the read-only check can know about one word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// The program gets exactly this text.
+    Exact,
+    /// Zero or more words, none starting with `-`: a glob or `~` or a quoted
+    /// variable after a literal start (`src/*.rs`, `~/x`, `"a$X"`).
+    Operands,
+    /// One or more words, each the same `--name=` and then something: the
+    /// literal start fixes which flag it is (`--include=*.rs`).
+    LongFlag,
+    /// Anything at all, flags included (`$X` splits into words, `*` can
+    /// match a file named `-delete`, `"$X"` can be `--output=f`).
+    Unknown,
+}
+
+/// One word of a command with its quotes removed.
+#[derive(Debug)]
+struct Word {
+    text: String,
+    kind: Kind,
+}
+
+/// A word being read.
+#[derive(Default)]
+struct Scan {
+    text: String,
+    started: bool,
+    lead: Option<char>,
+    expands: bool,
+    /// Expands before any literal character, so it can start with `-`.
+    head_expands: bool,
+    /// Holds an unquoted `$`, which word splitting can turn into many words.
+    splits: bool,
+    /// How much of `text` came before the first expansion.
+    literal_len: Option<usize>,
+}
+
+impl Scan {
+    fn literal(&mut self, c: char) {
+        self.started = true;
+        self.lead.get_or_insert(c);
+        self.text.push(c);
+    }
+
+    fn expansion(&mut self, c: char, splits: bool) {
+        if self.lead.is_none() {
+            self.head_expands = true;
+        }
+        self.started = true;
+        self.expands = true;
+        self.splits |= splits;
+        self.literal_len.get_or_insert(self.text.len());
+        self.text.push(c);
+    }
+
+    fn word(self) -> Word {
+        let kind = if !self.expands {
+            Kind::Exact
+        } else if !self.splits && !self.head_expands && self.lead != Some('-') {
+            Kind::Operands
+        } else if !self.splits
+            && self.text.starts_with("--")
+            && self
+                .literal_len
+                .is_some_and(|len| self.text[..len].contains('='))
+        {
+            Kind::LongFlag
+        } else {
+            Kind::Unknown
+        };
+        Word {
+            text: self.text,
+            kind,
+        }
+    }
+}
+
+/// The words of one subcommand, quotes removed and harmless redirections
+/// (`< in`, `2>/dev/null`) dropped. `None` when it holds anything a word list
+/// cannot describe: a substitution of any kind, a subshell, a separator, an
+/// unclosed quote, or a redirection that writes a file.
+fn words(cmd: &str) -> Option<Vec<Word>> {
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut out = Vec::new();
+    let mut scan = Scan::default();
+    // `<` or `>` still waiting for the word it names.
+    let mut redirect: Option<char> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        match c {
+            ' ' | '\t' => finish(&mut scan, &mut redirect, &mut out)?,
+            '\'' => {
+                let len = chars[i + 1..].iter().position(|&q| q == '\'')?;
+                scan.started = true;
+                for &q in &chars[i + 1..i + 1 + len] {
+                    scan.literal(q);
+                }
+                i += len + 1;
+            }
+            '"' => {
+                scan.started = true;
+                i += 1;
+                loop {
+                    match *chars.get(i)? {
+                        '"' => break,
+                        '\\' if matches!(chars.get(i + 1), Some('$' | '`' | '"' | '\\')) => {
+                            scan.literal(chars[i + 1]);
+                            i += 1;
+                        }
+                        '\\' if chars.get(i + 1) == Some(&'\n') => i += 1,
+                        '$' if chars.get(i + 1) == Some(&'(') => return None,
+                        '$' => scan.expansion('$', false),
+                        '`' => return None,
+                        q => scan.literal(q),
+                    }
+                    i += 1;
+                }
+            }
+            '\\' => {
+                let escaped = next?;
+                if escaped != '\n' {
+                    scan.literal(escaped);
+                }
+                i += 1;
+            }
+            '$' if next == Some('(') => return None,
+            '$' => scan.expansion('$', true),
+            '*' | '?' | '[' | '{' => scan.expansion(c, false),
+            '~' if !scan.started => {
+                scan.literal('~');
+                scan.expands = true;
+            }
+            '`' | '(' | ')' | ';' | '&' | '|' | '\n' => return None,
+            '<' | '>' => {
+                if next == Some('(') {
+                    return None;
+                }
+                // The digits of `2>` name a descriptor, not an argument.
+                if scan.started && !scan.expands && scan.text.chars().all(|d| d.is_ascii_digit()) {
+                    scan = Scan::default();
+                }
+                finish(&mut scan, &mut redirect, &mut out)?;
+                let mut j = i;
+                while chars.get(j) == Some(&c) {
+                    j += 1;
+                }
+                if c == '>' && chars.get(j) == Some(&'|') {
+                    j += 1;
+                }
+                // `>&`, `<&`, `<>`: descriptor games and read-write opens.
+                if matches!(chars.get(j), Some('&' | '<' | '>')) || redirect.is_some() {
+                    return None;
+                }
+                redirect = Some(c);
+                i = j;
+                continue;
+            }
+            _ => scan.literal(c),
+        }
+        i += 1;
+    }
+    finish(&mut scan, &mut redirect, &mut out)?;
+    redirect.is_none().then_some(out)
+}
+
+/// End the word being read. A word a `<` names is dropped; one a `>` names
+/// must be `/dev/null`.
+fn finish(scan: &mut Scan, redirect: &mut Option<char>, out: &mut Vec<Word>) -> Option<()> {
+    if !scan.started {
+        return Some(());
+    }
+    let word = std::mem::take(scan).word();
+    match redirect.take() {
+        Some('>') if !(word.kind == Kind::Exact && word.text == "/dev/null") => return None,
+        Some(_) => {}
+        None => out.push(word),
+    }
+    Some(())
+}
+
+/// True when one subcommand throws work away with no way back: a recursive
+/// or forced `rm`, `git reset --hard`, a forced `git clean` or `git push`,
+/// `find -delete`, and the disk tools. `sudo` and `xargs` in front are looked
+/// past. This reads the text, so it is a seat belt and not a sandbox: a
+/// script that deletes is not seen.
+pub fn is_destructive(cmd: &str) -> bool {
+    let stripped = strip_prefixes(cmd);
+    let mut words: Vec<&str> = stripped.split_whitespace().collect();
+    while matches!(words.first(), Some(&"sudo" | &"xargs")) {
+        words.remove(0);
+        while words.first().is_some_and(|word| word.starts_with('-')) {
+            words.remove(0);
+        }
+    }
+    let Some((program, rest)) = words.split_first() else {
+        return false;
+    };
+    // `-rf` carries `r` and `f`; `--force` is itself.
+    let flag = |short: char, long: &str| {
+        rest.iter().any(|word| match word.strip_prefix("--") {
+            Some(name) => name == long || name.starts_with(&format!("{long}-")),
+            None => word.starts_with('-') && word.contains(short),
+        })
+    };
+    match *program {
+        "rm" => flag('r', "recursive") || flag('R', "recursive") || flag('f', "force"),
+        "git" => match git_subcommand(rest.iter().copied()) {
+            Some("reset") => rest.contains(&"--hard"),
+            Some("clean" | "push") => flag('f', "force"),
+            _ => false,
+        },
+        "find" => rest.contains(&"-delete"),
+        "dd" | "shred" | "wipefs" => true,
+        other => other.starts_with("mkfs"),
+    }
+}
+
+/// The subcommand in the words after `git`. `-C` and `-c` take a value,
+/// which is skipped: `git -C dir reset` is a `reset`.
+fn git_subcommand<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    while let Some(word) = words.next() {
+        if matches!(word, "-C" | "-c") {
+            words.next();
+        } else if !word.starts_with('-') {
+            return Some(word);
+        }
+    }
+    None
+}
+
+/// Programs `acceptEdits` runs without asking, because all they do is
+/// create, move, copy or rewrite files inside the project.
+const FILE_COMMANDS: [&str; 7] = ["mkdir", "touch", "rm", "rmdir", "mv", "cp", "sed"];
+
+/// True when one subcommand is a [`FILE_COMMANDS`] program whose every
+/// operand stays inside `cwd`. Operands that cannot be resolved by reading
+/// them (`~`, `$VAR`, globs that climb out) are not inside.
+pub fn is_file_command(cmd: &str, cwd: &std::path::Path) -> bool {
+    is_file_command_in(cmd, cwd, &[])
+}
+
+/// [`is_file_command`] with more directories that count as inside.
+pub fn is_file_command_in(cmd: &str, cwd: &std::path::Path, extra: &[std::path::PathBuf]) -> bool {
+    if cmd.contains(['$', '~']) {
+        return false;
+    }
+    let Some(words) = words(&strip_prefixes(cmd)) else {
+        return false;
+    };
+    let Some((program, args)) = words.split_first() else {
+        return false;
+    };
+    let operands = match program.text.as_str() {
+        _ if program.kind != Kind::Exact => return false,
+        "sed" => match sed_files(args) {
+            Some(files) => files,
+            None => return false,
+        },
+        // `-t dir` and `--suffix` name a destination the operands don't show.
+        "cp" | "mv" if has_flag(args, "tS", &["target-directory", "suffix"]) => return false,
+        name if FILE_COMMANDS.contains(&name) => {
+            args.iter().filter(|w| !is_option(&w.text)).collect()
+        }
+        _ => return false,
+    };
+    operands.iter().all(|w| within(cwd, extra, &w.text))
+}
+
+/// The files a `sed` command edits, or `None` unless every script is
+/// [`plain_sed`] and every option is one this check knows. `-f` reads a
+/// script nothing here can see, and an `-i` suffix with a `/` puts the
+/// backup in another directory.
+fn sed_files(args: &[Word]) -> Option<Vec<&Word>> {
+    let mut scripts = Vec::new();
+    let mut files = Vec::new();
+    let mut rest = args.iter();
+    while let Some(word) = rest.next() {
+        if matches!(word.kind, Kind::Unknown | Kind::LongFlag) {
+            return None;
+        }
+        let text = word.text.as_str();
+        if word.kind == Kind::Operands {
+            files.push(word);
+            continue;
+        }
+        if let Some(long) = text.strip_prefix("--").filter(|l| !l.is_empty()) {
+            let (name, value) = long.split_once('=').unzip();
+            match name.unwrap_or(long) {
+                "expression" => scripts.push(match value {
+                    Some(script) => script,
+                    None => rest.next()?.text.as_str(),
+                }),
+                "in-place" if !value.is_some_and(|v| v.contains('/')) => {}
+                "quiet" | "silent" | "regexp-extended" | "null-data" | "separate" | "posix"
+                | "debug" | "sandbox" | "unbuffered" => {}
+                _ => return None,
+            }
+        } else if let Some(cluster) = text.strip_prefix('-').filter(|c| !c.is_empty()) {
+            for (at, flag) in cluster.char_indices() {
+                let tail = &cluster[at + 1..];
+                match flag {
+                    'n' | 'E' | 'r' | 's' | 'z' | 'u' => {}
+                    'i' if !tail.contains('/') => break,
+                    'e' if tail.is_empty() => {
+                        scripts.push(rest.next()?.text.as_str());
+                        break;
+                    }
+                    'e' => {
+                        scripts.push(tail);
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+        } else {
+            files.push(word);
+        }
+    }
+    if scripts.is_empty() {
+        let script = files.first().filter(|w| w.kind == Kind::Exact)?;
+        scripts.push(script.text.as_str());
+        files.remove(0);
+    }
+    scripts.into_iter().all(plain_sed).then_some(files)
+}
+
+/// A sed script made only of `s`, `d` and `p` commands, each with an
+/// optional address of line numbers, `$` or `/regex/`. `e`, `w`, `r` and the
+/// `s` flags `e` and `w` run programs or touch files no operand names.
+fn plain_sed(script: &str) -> bool {
+    let s: Vec<char> = script.chars().collect();
+    let mut i = 0;
+    loop {
+        while s.get(i).is_some_and(|c| c.is_whitespace() || *c == ';') {
+            i += 1;
+        }
+        if i == s.len() {
+            return true;
+        }
+        for _ in 0..2 {
+            if s[i] == '/' {
+                let Some(end) = past_delimiter(&s, i + 1, '/', true) else {
+                    return false;
+                };
+                i = end;
+            } else {
+                while s.get(i).is_some_and(|c| c.is_ascii_digit() || *c == '$') {
+                    i += 1;
+                }
+            }
+            if s.get(i) != Some(&',') {
+                break;
+            }
+            i += 1;
+        }
+        if s.get(i) == Some(&'!') {
+            i += 1;
+        }
+        match s.get(i) {
+            Some('d' | 'p') => i += 1,
+            Some('s') => {
+                let Some(&delim) = s.get(i + 1).filter(|d| !d.is_whitespace() && **d != '\\')
+                else {
+                    return false;
+                };
+                let Some(end) = past_delimiter(&s, i + 2, delim, true)
+                    .and_then(|mid| past_delimiter(&s, mid, delim, false))
+                else {
+                    return false;
+                };
+                i = end;
+                while s
+                    .get(i)
+                    .is_some_and(|c| "gpiImM".contains(*c) || c.is_ascii_digit())
+                {
+                    i += 1;
+                }
+            }
+            _ => return false,
+        }
+        if !s.get(i).is_none_or(|c| c.is_whitespace() || *c == ';') {
+            return false;
+        }
+    }
+}
+
+/// The index just past the next `delim` at or after `from` that no
+/// backslash escapes. In a regex an unescaped `[` gives up: GNU sed reads
+/// `[/]` as a bracket, so the delimiter inside it would end nothing.
+fn past_delimiter(s: &[char], mut from: usize, delim: char, regex: bool) -> Option<usize> {
+    while from < s.len() {
+        match s[from] {
+            '\\' => from += 2,
+            '[' if regex => return None,
+            c if c == delim => return Some(from + 1),
+            _ => from += 1,
+        }
+    }
+    None
+}
+
+/// `path`, resolved against `cwd` with `..` folded away, is under `cwd` or
+/// any directory in `extra`.
+pub fn within(cwd: &std::path::Path, extra: &[std::path::PathBuf], path: &str) -> bool {
+    use std::path::Component;
+    let joined = cwd.join(path);
+    let mut folded = std::path::PathBuf::new();
+    for part in joined.components() {
+        match part {
+            Component::ParentDir => {
+                folded.pop();
+            }
+            Component::CurDir => {}
+            other => folded.push(other.as_os_str()),
+        }
+    }
+    folded.starts_with(cwd) || extra.iter().any(|dir| folded.starts_with(dir))
+}
+
+/// True when the command line has a `cd` next to something that is not read
+/// only: Claude Code will not guess which directory the rest runs in.
+pub fn changes_directory(commands: &[String]) -> bool {
+    commands
+        .iter()
+        .any(|cmd| strip_prefixes(cmd).split_whitespace().next() == Some("cd"))
+}
+
+fn is_assignment(word: &str) -> bool {
+    match word.split_once('=') {
+        Some((name, _)) => {
+            !name.is_empty()
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        }
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cmds(line: &str) -> Vec<String> {
+        split(line).commands
+    }
+
+    #[test]
+    fn splits_on_every_operator() {
+        assert_eq!(
+            cmds("a && b || c ; d | e |& f & g\nh"),
+            ["a", "b", "c", "d", "e", "f", "g", "h"]
+        );
+    }
+
+    #[test]
+    fn quotes_hide_operators() {
+        assert_eq!(
+            cmds(r#"echo "a && b" 'c ; d'"#),
+            [r#"echo "a && b" 'c ; d'"#]
+        );
+    }
+
+    #[test]
+    fn substitutions_are_commands_too() {
+        let parts = split("echo $(rm x) `ls`");
+        assert!(parts.commands.contains(&"rm x".to_string()));
+        assert!(parts.commands.contains(&"ls".to_string()));
+        assert!(!parts.unparseable);
+        let parts = split(r#"echo "$(rm x)""#);
+        assert!(parts.commands.contains(&"rm x".to_string()));
+        let parts = split("diff <(rm x) >(rm y)");
+        assert!(parts.commands.contains(&"rm x".to_string()));
+        assert!(parts.commands.contains(&"rm y".to_string()));
+    }
+
+    #[test]
+    fn a_dangling_operator_or_open_quote_is_unparseable() {
+        assert!(split("a &&").unparseable);
+        assert!(split("echo 'oops").unparseable);
+        assert!(split("echo $(oops").unparseable);
+        assert!(!split("a && b").unparseable);
+    }
+
+    #[test]
+    fn read_only_commands_are_recognised() {
+        for yes in [
+            "echo hi",
+            "ls -la",
+            "git status",
+            "git -C x diff --stat",
+            "find . -name x",
+            "cat a b",
+        ] {
+            assert!(is_read_only(yes), "{yes}");
+        }
+        for no in [
+            "touch x",
+            "echo hi > out",
+            "echo $(rm x)",
+            "git push",
+            "git commit -m x",
+            "find . -delete",
+            "find . -exec rm {} ;",
+            "rm -rf x",
+            "",
+        ] {
+            assert!(!is_read_only(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn read_only_sees_through_quotes_substitutions_and_write_flags() {
+        for no in [
+            "cat <(touch x)",
+            "diff <(ls) >(tee x)",
+            "cat <> x",
+            "echo hi >| x",
+            "cat x 2>out",
+            "find . '-exec' rm {} +",
+            r"find . \-delete",
+            r#"find . -ex"ec" rm {} +"#,
+            "find . -okdir rm {} +",
+            "find . -fprint0 out",
+            "find . -fls out",
+            "find . $X",
+            "sort -o out in",
+            "sort -uo out in",
+            "sort --output=out in",
+            "sort --out=out in",
+            "sort --compress-program=sh in",
+            "sort $X in",
+            "git diff --output=out",
+            "git log --output out",
+            "git -c core.fsmonitor=./x status",
+            "git --config-env=core.pager=X log",
+            "git --exec-path=/tmp status",
+            "git -C $D status",
+            "git $SUB",
+            "git log \"$REV\"",
+            "uniq in out",
+            "uniq -c in out",
+            "tree -o out",
+            "tree -R",
+            "file -C -m x",
+            "date -s now",
+            "date --set=now",
+            "hostname evil",
+            "hostname -F f",
+            "rg --pre=sh x",
+            "rg --hostname-bin=sh x",
+            "rg x \"$F\"",
+            // `"$F"` can be any flag at all.
+            "cat \"$F\"",
+        ] {
+            assert!(!is_read_only(no), "{no}");
+        }
+        for yes in [
+            "grep '>' file",
+            "grep -n 'a|b' file",
+            "cat < in",
+            "ls 2>/dev/null",
+            "git log --oneline -5",
+            "git -C /x --no-pager diff --stat",
+            "git show HEAD@{1}",
+            "sort -u in",
+            "sort -t, -k2 in",
+            "uniq -c in",
+            "rg foo src/*.rs ~/notes",
+            "rg --pretty foo",
+            "find . -name '*.rs' -type f",
+            "date +%s",
+            "hostname -f",
+            "tree -L 2",
+            "file -b x",
+            "echo $HOME",
+            "cat \"a$F\"",
+        ] {
+            assert!(is_read_only(yes), "{yes}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_or_shortened_flag_asks() {
+        for no in [
+            "ls --frobnicate",
+            "cat -Z x",
+            "ls --al",
+            "sort --rev in",
+            "grep --colour-me x f",
+            "git log --frobnicate",
+            "git diff --ext-diff",
+            "git log --show-signature",
+            "diff -l a b",
+            "file -p x",
+            "rg -z foo",
+            "find . -newerXY x",
+            "head -x f",
+        ] {
+            assert!(!is_read_only(no), "{no}");
+        }
+        for yes in [
+            "head -n5 f",
+            "head -5 f",
+            "tail -n +3 f",
+            "grep -rn --include=*.rs foo .",
+            "grep -A3 -e -x f",
+            "sort -k2,2n -t, f",
+            "git log -n5 --stat -- src",
+            "git diff -U3 --name-only HEAD~1",
+            "git log -S foo --oneline",
+            "find . -mtime -7 -type f -o -name '*.rs' -print",
+            "find . ! \\( -name a \\) -perm -644",
+            "date -Iseconds",
+            "uniq -f1 in",
+            "ls -la --color=auto",
+            "wc -l -- -odd-name",
+        ] {
+            assert!(is_read_only(yes), "{yes}");
+        }
+    }
+
+    #[test]
+    fn commands_that_throw_work_away_are_destructive() {
+        for yes in [
+            "rm -rf build",
+            "rm -r build",
+            "rm -f a.txt",
+            "rm --recursive --force x",
+            "sudo rm -rf /",
+            "FOO=1 timeout 5 rm -fr x",
+            "xargs -0 rm -rf",
+            "git reset --hard HEAD~1",
+            "git -C sub reset --hard",
+            "git clean -fd",
+            "git push --force-with-lease origin main",
+            "git push -f",
+            "find . -name '*.o' -delete",
+            "dd if=/dev/zero of=disk.img",
+            "mkfs.ext4 /dev/sdb1",
+        ] {
+            assert!(is_destructive(yes), "{yes}");
+        }
+        for no in [
+            "rm a.txt",
+            "rmdir empty",
+            "git reset HEAD a.txt",
+            "git clean -n",
+            "git push origin main",
+            "git commit -m 'rm -rf'",
+            "echo rm -rf build",
+            "cargo build --release",
+            "find . -name '*.o'",
+            "",
+        ] {
+            assert!(!is_destructive(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn prefixes_and_wrappers_are_stripped() {
+        assert_eq!(strip_prefixes("FOO=1 BAR=2 rm x"), "rm x");
+        assert_eq!(strip_prefixes("timeout 5 rm x"), "rm x");
+        assert_eq!(strip_prefixes("timeout 5s rm x"), "rm x");
+        assert_eq!(strip_prefixes("timeout 1.5m rm x"), "rm x");
+        assert_eq!(strip_prefixes("nice -n 5 time rm x"), "rm x");
+        assert_eq!(strip_prefixes("rm FOO=1"), "rm FOO=1");
+    }
+}

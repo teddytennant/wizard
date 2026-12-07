@@ -6,8 +6,7 @@
 //! called, what it does, and (through [`CommandSpec::tui`] / [`CommandSpec::gui`]
 //! / [`CommandSpec::gateway`]) how each [`Surface`] executes it. The TUI
 //! completes and dispatches from it, the GUI derives `GET /api/commands` from
-//! it, the Telegram gateway answers a chat out of it, and the agent's
-//! `run_command` allowlist ([`agent_commands`]) is filtered out of it. A second
+//! it, and the Telegram gateway answers a chat out of it. A second
 //! hand-kept list on any surface is how the surfaces drift, so there is only
 //! this one.
 //!
@@ -42,11 +41,13 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::agent::RewindWhat;
+use crate::claude::import::ImportSelection;
 use crate::config::{Config, Mode, ProviderKind, ReasoningEffort, UltraConfig};
-use crate::import_claude::ImportSelection;
 
 pub mod claude;
 mod cloud;
+pub mod doctor;
 mod loop_cmd;
 mod misc;
 pub mod plugin;
@@ -69,9 +70,9 @@ pub enum SlashCommand {
     Clear,
     /// `/model [tag]` — show current model, or switch to `tag`.
     Model(Option<String>),
-    /// `/mode [genie|sovereign]` — show or switch mode.
+    /// `/mode [genie|sovereign]`, show or switch mode.
     Mode(Option<Mode>),
-    /// `/effort [low|medium|high|xhigh|default]` — set the reasoning effort sent to
+    /// `/effort [low|medium|high|xhigh|default]`, set the reasoning effort sent to
     /// models that support it. `None` opens the picker; `Some(None)` clears
     /// back to the provider default; `Some(Some(e))` sets the level.
     Effort(Option<Option<ReasoningEffort>>),
@@ -86,16 +87,17 @@ pub enum SlashCommand {
     /// plan is approved via `exit_plan`.
     Plan,
     /// Toggle omakase (chef's-choice) mode: plan mode where the agent decides
-    /// the approach itself and auto-approves its own plan — no interview, no
+    /// the approach itself and auto-approves its own plan, no interview, no
     /// review gate.
     Omakase,
-    /// `/rewind [turn]` — restore file checkpoints and truncate history.
-    /// `None` opens the turn picker; `Some` rewinds to before that turn.
-    Rewind(Option<u64>),
+    /// `/rewind [turn [what]]`: go back to before a turn, as far as `what` says
+    /// (the files, the conversation, both, or a summary of what follows).
+    /// `None` opens the turn picker.
+    Rewind(Option<(u64, RewindWhat)>),
     /// `/resume [id]` — reopen a past session and continue it. `None` opens
     /// the session picker; `Some` resumes that session id directly.
     Resume(Option<String>),
-    /// `/resume-claude [id]` — take a conversation out of Claude Code's own
+    /// `/resume-claude [id]`, take a conversation out of Claude Code's own
     /// history and continue it here. `None` opens the picker; `Some` is a
     /// Claude Code session id, or a unique prefix of one.
     ///
@@ -103,12 +105,12 @@ pub enum SlashCommand {
     /// because opening one of these rows is a different act: a `/resume` row
     /// reopens a file Wizard owns, and this one reads another program's live
     /// state and writes a **new** Wizard session from it. Two gestures, two
-    /// commands. `~/.claude` is only ever read — see [`crate::claude_session`].
+    /// commands. `~/.claude` is only ever read — see [`crate::claude::session`].
     ResumeClaude(Option<String>),
-    /// `/compact` — summarize older history into a progress note now, instead
+    /// `/compact`, summarize older history into a progress note now, instead
     /// of waiting for the automatic threshold.
     Compact,
-    /// `/agents` — open the subagent roster picker (browse the available
+    /// `/agents`, open the subagent roster picker (browse the available
     /// subagents and what each does; Enter pre-fills a delegation request).
     Agents,
     /// Toggle the git diff sidebar.
@@ -125,10 +127,10 @@ pub enum SlashCommand {
     /// `/computer`: whether computer use is set up, what this system is, and
     /// how to set it up.
     Computer,
-    /// `/memory [read|forget <name>]` — inspect and manage the saved project
+    /// `/memory [read|forget <name>]`, inspect and manage the saved project
     /// memories the agent writes with the `memory` tool.
     Memory(MemoryAction),
-    /// `/turing` — preference log of the user's judgments.
+    /// `/turing`, preference log of the user's judgments.
     Turing(TuringAction),
     /// Run the environment diagnostics (same checks as `wizard doctor`).
     Doctor,
@@ -138,11 +140,11 @@ pub enum SlashCommand {
     /// `/bashes` — list background tasks (`execute` with
     /// `run_in_background`), running and finished, with id/status/command.
     Bashes,
-    /// `/btw <question>` — one-shot side question against the current
+    /// `/btw <question>`, one-shot side question against the current
     /// conversation context. The exchange is *not* appended to history or
     /// the session file (token-cheap asides mid-task).
     Btw(String),
-    /// `/fork <task>` — spawn a background side quest that inherits the full
+    /// `/fork <task>`, spawn a background side quest that inherits the full
     /// conversation context (history, tools, system prompt). Runs in parallel
     /// with the main session; its report is injected into history when done.
     Fork(String),
@@ -150,12 +152,12 @@ pub enum SlashCommand {
     /// shows the current goal; `Some` sets it (drives sovereign/continuous
     /// mode), persisting to `<project_root>/.wizard/mission.toml`.
     Goal(Option<String>),
-    /// `/goal clear` — stop any goal loop and drop the standing goal.
+    /// `/goal clear`, stop any goal loop and drop the standing goal.
     GoalClear,
-    /// `/goal resume` — pick the standing goal's loop back up, keeping its
+    /// `/goal resume`, pick the standing goal's loop back up, keeping its
     /// clock and its round count.
     GoalResume,
-    /// `/publish [branch]` — fork Wizard and get a one-line installer.
+    /// `/publish [branch]`, fork Wizard and get a one-line installer.
     Publish {
         branch: Option<String>,
     },
@@ -171,20 +173,9 @@ pub enum SlashCommand {
     /// dealt across the fusion panel's providers rather than each candidate
     /// re-running the whole panel.
     Ultra(UltraAction),
-    /// `/provider ...` — add, remove, or switch LLM providers.
+    /// `/provider ...`, add, remove, or switch LLM providers.
     Provider(ProviderAction),
-    /// Finalize an interactive provider setup: add the provider (storing the
-    /// API key in `~/.wizard/credentials.toml` when present) and switch to it.
-    /// Emitted internally by the inline prompt flow, never parsed from text —
-    /// hence the primitive fields (so `SlashCommand` can stay `Eq`).
-    ProviderSetup {
-        name: String,
-        kind: ProviderKind,
-        base_url: String,
-        model: String,
-        api_key: Option<String>,
-    },
-    /// `/server ...` — status / start / stop the local llama-server.
+    /// `/server ...`, status / start / stop the local llama-server.
     Server(ServerAction),
     /// `/login <provider> [force]`: OAuth sign-in for providers that support it
     /// (currently `xai`). `force` replaces a session already on disk.
@@ -192,15 +183,16 @@ pub enum SlashCommand {
         provider: String,
         force: bool,
     },
-    /// `/settings` — open the in-app settings menu (a reusable picker).
+    /// `/settings`, open the in-app settings menu (a reusable picker).
     Settings,
-    /// `/vim` — toggle modal (vim-style) editing of the input composer.
+    /// `/vim`, toggle modal (vim-style) editing of the input composer.
     Vim,
     /// `/ui [name]`: list the available interfaces (`wizard`, `codex`, `grok`,
-    /// `opencode`, `pi`, `jcode`, `claude`, `rune`), or wear one. `None` lists; `Some` switches. A full
-    /// look restarts into `wizard-ui-*`; `wizard` stays in this process.
+    /// `opencode`, `pi`, `claude`), or wear one. `None` lists; `Some` switches. A full
+    /// look restarts into `wizard-ui-*` (`wizard-tui` for `wizard`); `codex` stays in this
+    /// process when its binary is not installed.
     ///
-    /// Separate from [`Self::Theme`] because they are separate settings: a
+    /// Separate from `Self::Theme` because they are separate settings: a
     /// skin is the shape of the chrome, a theme is its palette, and wanting
     /// Codex's layout in `ember`'s colors is a reasonable thing to want.
     Ui(Option<String>),
@@ -215,7 +207,7 @@ pub enum SlashCommand {
     /// typed command; dispatched from the `/settings` import picker, which is
     /// why it carries the [`ImportSelection`].
     ImportClaude(ImportSelection),
-    /// `/plugins [terms|list|install <spec>|remove <name>]` — install Pi
+    /// `/plugins [terms|list|install <spec>|remove <name>]`, install Pi
     /// packages as Wizard plugins (beta), for Pi, or for both.
     Plugins(PluginsAction),
     Quit,
@@ -232,7 +224,7 @@ pub enum SlashCommand {
     /// closed. A built-in variant carries *parsed* arguments because the one
     /// dispatcher owns what they mean; a plugin's arguments mean whatever the
     /// plugin says, so the raw tail is the only honest thing to carry. The
-    /// [`PluginCommand`] itself is deliberately not in here — it holds an
+    /// [`PluginCommand`] itself is deliberately not in here, it holds an
     /// `Arc<dyn CommandHandler>`, which is neither `PartialEq` nor `Debug`, and
     /// `SlashCommand` being both is what a dozen tests are written against. It
     /// is looked up at dispatch instead, which also means a command whose
@@ -249,7 +241,7 @@ pub enum SlashCommand {
 pub enum FusionAction {
     /// `/fusion` (no args): toggle the provider council on/off.
     Toggle,
-    /// `/fusion config` — open the panel/synthesizer configurator.
+    /// `/fusion config`, open the panel/synthesizer configurator.
     Config,
 }
 
@@ -258,7 +250,7 @@ pub enum FusionAction {
 pub enum UltraAction {
     /// `/ultra` (no args): toggle the lens council on/off.
     Toggle,
-    /// `/ultra config` — open the lens/judge roster editor.
+    /// `/ultra config`, open the lens/judge roster editor.
     Config,
     /// Save the roster chosen at that editor. Not a typed command: the picker
     /// emits it on Enter, which is why it carries the whole [`UltraConfig`]
@@ -270,14 +262,20 @@ pub enum UltraAction {
 /// What a `/provider` subcommand does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderAction {
-    /// `/provider` (no args) — open the interactive two-level picker (switch
+    /// `/provider` (no args), open the interactive two-level picker (switch
     /// providers, or add a new one).
     Menu,
-    /// `/provider list` — show configured providers.
+    /// `/provider list`, show configured providers.
     List,
-    /// `/provider use <name>` — switch the active provider.
+    /// `/provider use <name>`, switch the active provider.
     Use(String),
-    /// `/provider add <name> <kind> <base_url> <model> [API_KEY_ENV]`.
+    /// `/provider add <what> [key] [model]`: a name from the key list,
+    /// `ollama`, `claude-code`, `cursor`, or a base URL, resolved by
+    /// [`crate::config::providers::plan_add`]. Bare `/provider add` has an
+    /// empty `what`.
+    Connect { what: String, args: Vec<String> },
+    /// `/provider add <name> <kind> <base_url> <model> [API_KEY_ENV]`, every
+    /// field spelled out.
     Add {
         name: String,
         kind: ProviderKind,
@@ -290,28 +288,28 @@ pub enum ProviderAction {
 }
 
 /// What a `/plugins` subcommand does. Each one is the terminal spelling of a
-/// `wizard plugins` verb, and runs the same code ([`crate::pi_plugins`]).
+/// `wizard plugins` verb, and runs the same code ([`crate::ext::pi`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginsAction {
-    /// `/plugins [terms]` — search the Pi gallery and pick one to install.
+    /// `/plugins [terms]`, search the Pi gallery and pick one to install.
     Browse(String),
-    /// `/plugins list` — what is installed for Wizard; pick one to remove.
+    /// `/plugins list`, what is installed for Wizard; pick one to remove.
     List,
     /// `/plugins install <spec> [--for wizard|pi|both]`.
     Install {
         spec: String,
-        target: crate::pi_plugins::Target,
+        target: crate::ext::pi::Target,
     },
     /// `/plugins remove <name> [--for wizard|pi|both]`.
     Remove {
         name: String,
-        target: crate::pi_plugins::Target,
+        target: crate::ext::pi::Target,
     },
 }
 
 /// Parse the arguments to `/plugins` (everything after the command word).
 fn parse_plugins(args: &[&str]) -> Result<SlashCommand, String> {
-    use crate::pi_plugins::Target;
+    use crate::ext::pi::Target;
     let target = |rest: &[&str]| -> Result<Target, String> {
         let value = match rest {
             [] => return Ok(Target::Wizard),
@@ -354,21 +352,13 @@ fn parse_provider(args: &[&str]) -> Result<SlashCommand, String> {
             Some(name) => ProviderAction::Use((*name).to_string()),
             None => return Err("usage: /provider use <name>".to_string()),
         },
+        // Up to three words after `add` is the short form; five or more
+        // is the long one, which no short form can be.
+        Some("add") if args.len() < 5 => ProviderAction::Connect {
+            what: args.get(1).copied().unwrap_or_default().to_string(),
+            args: args.iter().skip(2).map(|arg| arg.to_string()).collect(),
+        },
         Some("add") => {
-            if args.len() < 5 {
-                // The kinds are listed from what is installed, not from a
-                // literal. The literal that used to be here had drifted:
-                // `chatgptoauth` was a valid kind the config file loaded and
-                // this line never mentioned.
-                let kinds = crate::llm::registry::kinds()
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("|");
-                return Err(format!(
-                    "usage: /provider add <name> <{kinds}> <base_url> <model> [API_KEY_ENV]"
-                ));
-            }
             // Validated against what is registered rather than against a
             // second copy of the same list.
             let kind = ProviderKind::new(args[2]);
@@ -399,24 +389,24 @@ fn parse_provider(args: &[&str]) -> Result<SlashCommand, String> {
 /// What a `/memory` subcommand does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemoryAction {
-    /// `/memory` (no args) — list the saved memories: name, type, description.
+    /// `/memory` (no args), list the saved memories: name, type, description.
     List,
-    /// `/memory read <name>` — show one memory's content.
+    /// `/memory read <name>`, show one memory's content.
     Read(String),
-    /// `/memory forget <name>` — delete one memory.
+    /// `/memory forget <name>`, delete one memory.
     Forget(String),
 }
 
 /// What a `/turing` subcommand does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TuringAction {
-    /// `/turing` (no args) — counts and open questions.
+    /// `/turing` (no args), counts and open questions.
     Status,
-    /// `/turing compile [task]` — short slice ranked for the task.
+    /// `/turing compile [task]`, short slice ranked for the task.
     Compile(String),
-    /// `/turing question` — existing open question, if any.
+    /// `/turing question`, existing open question, if any.
     Question,
-    /// `/turing answer <id> <text>` — record the user's answer.
+    /// `/turing answer <id> <text>`, record the user's answer.
     Answer { id: String, text: String },
     /// `/turing veto <target> --why <reason>`.
     Veto {
@@ -513,11 +503,11 @@ fn parse_memory(args: &[&str]) -> Result<SlashCommand, String> {
 /// What a `/server` subcommand does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerAction {
-    /// `/server` / `/server status` — health of the local llama-server.
+    /// `/server` / `/server status`, health of the local llama-server.
     Status,
-    /// `/server start` — start llama-server for the active provider.
+    /// `/server start`, start llama-server for the active provider.
     Start,
-    /// `/server stop` — stop the llama-server Wizard started.
+    /// `/server stop`, stop the llama-server Wizard started.
     Stop,
 }
 
@@ -591,13 +581,21 @@ impl SlashCommand {
             "reload" => Ok(Self::Reload),
             "plan" => Ok(Self::Plan),
             "omakase" => Ok(Self::Omakase),
-            "rewind" => match args.first() {
-                None => Ok(Self::Rewind(None)),
-                Some(arg) => arg
-                    .parse::<u64>()
-                    .map(|turn| Self::Rewind(Some(turn)))
-                    .map_err(|_| "usage: /rewind [turn]".to_string()),
-            },
+            "rewind" => {
+                const USAGE: &str = "usage: /rewind [turn [code|conversation|both|summary]]";
+                let what = match args.get(1) {
+                    None => Some(RewindWhat::Both),
+                    Some(word) => RewindWhat::parse(word),
+                };
+                match (args.first(), what) {
+                    (None, _) => Ok(Self::Rewind(None)),
+                    (Some(arg), Some(what)) => arg
+                        .parse::<u64>()
+                        .map(|turn| Self::Rewind(Some((turn, what))))
+                        .map_err(|_| USAGE.to_string()),
+                    (Some(_), None) => Err(USAGE.to_string()),
+                }
+            }
             "resume" => Ok(Self::Resume(args.first().map(|s| s.to_string()))),
             "resume-claude" => Ok(Self::ResumeClaude(args.first().map(|s| s.to_string()))),
             "compact" => Ok(Self::Compact),
@@ -615,7 +613,7 @@ impl SlashCommand {
             "bashes" => Ok(Self::Bashes),
             "btw" => {
                 // Keep the question intact (spaces, punctuation) rather than
-                // rejoining whitespace-split tokens — the whole rest of the
+                // rejoining whitespace-split tokens, the whole rest of the
                 // line is the question.
                 let rest = input.trim().strip_prefix('/').unwrap_or(input).trim_start();
                 let question = rest
@@ -815,7 +813,7 @@ impl SlashCommand {
                 Err("`/evolve` is a heavyweight self-edit; leave it to the user".into())
             }
             Publish { .. } => Err("`/publish` forks the tool; leave it to the user".into()),
-            Provider(_) | ProviderSetup { .. } => {
+            Provider(_) => {
                 Err("provider setup is the user's call; use `/model` to switch models".into())
             }
             Server(_) => {
@@ -835,8 +833,8 @@ impl SlashCommand {
 
             // Plugin commands are not on the agent's allowlist, and this is a
             // deliberate stop rather than an oversight. Every `Ok` above is an
-            // argument about *that command's* semantics — is it read-only, does
-            // it need a human at a picker, does it reach outside the session —
+            // argument about *that command's* semantics, is it read-only, does
+            // it need a human at a picker, does it reach outside the session,
             // and a plugin cannot make that argument on its own behalf: an
             // `agent_runnable = true` field would be a plugin grading its own
             // homework, and the tool that dispatches it would be handing the
@@ -862,7 +860,7 @@ impl SlashCommand {
     /// The table row this command belongs to, by name. Aliases fold into the
     /// command they are aliases *of* (`/genie` into `/mode`, `/q` into
     /// `/quit`), and the two variants the pickers emit rather than the parser
-    /// (`ProviderSetup`, `ImportClaude`) fold into the command that opened the
+    /// (`ImportClaude`) fold into the command that opened the
     /// picker. So every parsed built-in has exactly one row, and
     /// [`dispatch`](surface::dispatch) can ask the table who runs it. A
     /// [`SlashCommand::Plugin`] names itself instead, which is why this returns
@@ -902,7 +900,7 @@ impl SlashCommand {
             Publish { .. } => "publish",
             Fusion(_) => "fusion",
             Ultra(_) => "ultra",
-            Provider(_) | ProviderSetup { .. } => "provider",
+            Provider(_) => "provider",
             Server(_) => "server",
             Login { .. } => "login",
             Settings | ImportClaude(_) => "settings",
@@ -916,7 +914,7 @@ impl SlashCommand {
     }
 
     /// The [`CommandSpec`] for this command, or `None` for a
-    /// [`SlashCommand::Plugin`] — the one variant with no table row, because
+    /// [`SlashCommand::Plugin`], the one variant with no table row, because
     /// its row is a [`PluginCommand`] in the runtime registry instead.
     ///
     /// Still total over the built-ins: every other variant's
@@ -958,7 +956,7 @@ impl SlashCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Execution {
     /// Applied to the live [`Agent`](crate::agent::Agent), answering as the
-    /// same [`AgentEvent`](crate::agent::AgentEvent)s a turn carries — a
+    /// same [`AgentEvent`](crate::agent::AgentEvent)s a turn carries, a
     /// notice, a context reading, an error.
     Agent,
     /// The surface's own: a picker, a panel, an overlay, a list. There is
@@ -985,7 +983,7 @@ impl Execution {
 
 /// One built-in slash command. Drives the TUI's suggestion popup and ghost-text
 /// prediction, the GUI's command menu, and the allowlist the agent's
-/// `run_command` tool dispatches through — one table, so no two surfaces can
+/// `run_command` tool dispatches through, one table, so no two surfaces can
 /// drift into offering different commands.
 ///
 /// The per-surface [`Execution`] columns are named fields rather than a list,
@@ -1002,7 +1000,7 @@ pub struct CommandSpec {
     pub takes_args: bool,
     /// How the terminal UI runs it.
     pub tui: Execution,
-    /// How the GUI — the iced window — runs it. Still named `gui` because the
+    /// How the GUI, the iced window, runs it. Still named `gui` because the
     /// column was the browser GUI's and the window inherited it rather than
     /// growing a duplicate; see [`Surface::Gui`](crate::commands::Surface::Gui).
     pub gui: Execution,
@@ -1014,13 +1012,6 @@ pub struct CommandSpec {
     /// Android app). Text in, text out, like the gateway, but the client draws
     /// its own thread list and model menu (see [`Surface::Acp`]).
     pub acp: Execution,
-    /// A valid argument for the commands whose bare form opens an interactive
-    /// picker (`/model`, `/mode`, `/effort`), which [`SlashCommand::agent_runnable`]
-    /// refuses for want of the choice a human would have made. [`agent_commands`]
-    /// parses `/name` plus this before asking the gate, so a picker command is
-    /// not mistaken for one the agent may never run. Empty when the bare form
-    /// already parses into what the agent would ask for.
-    pub agent_arg: &'static str,
 }
 
 /// One row of a Claude Code command with a body in `claude::run`.
@@ -1035,7 +1026,6 @@ macro_rules! compat_row {
             gui: Execution::Agent,
             gateway: compat_row!(@chat $where),
             acp: compat_row!(@chat $where),
-            agent_arg: "",
         }
     };
     (@chat everywhere) => {
@@ -1044,6 +1034,157 @@ macro_rules! compat_row {
     (@chat local) => {
         Execution::Unavailable
     };
+}
+
+/// What typing a command while a turn runs does, for every surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuringTurn {
+    /// Touches neither the conversation nor the running model call: a view, a panel, a setting
+    /// of the screen. Runs at once.
+    Now,
+    /// Changes what the agent is built from (model, effort, mode, provider, plugins). It takes
+    /// effect at the next request, and is run when the turn ends, with a notice saying so.
+    AtEnd,
+    /// Changes the conversation or the turn itself, or is a prompt to the model: waits like a
+    /// message, or says why it cannot.
+    Wait,
+}
+
+impl DuringTurn {
+    /// The word a client reads in `_meta.duringTurn` of an advertised command.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Now => "now",
+            Self::AtEnd => "at_end",
+            Self::Wait => "wait",
+        }
+    }
+}
+
+/// [`DuringTurn`] of every command in [`COMMANDS`], and nothing else. One place for every surface.
+#[rustfmt::skip]
+const DURING_TURN: &[(&str, DuringTurn)] = &{
+    use DuringTurn::{AtEnd, Now, Wait};
+    [
+        ("model", AtEnd),
+        ("mode", AtEnd),
+        ("genie", AtEnd),
+        ("sovereign", AtEnd),
+        ("chat", AtEnd),
+        ("effort", AtEnd),
+        ("plan", AtEnd),
+        ("omakase", AtEnd),
+        ("rewind", Wait),
+        ("resume", Wait),
+        ("resume-claude", Wait),
+        ("compact", Wait),
+        ("btw", Now),
+        ("fork", Wait),
+        ("agents", Now),
+        ("evolve", Wait),
+        ("publish", Wait),
+        ("provider", AtEnd),
+        ("fusion", AtEnd),
+        ("ultra", AtEnd),
+        ("server", Now),
+        ("login", AtEnd),
+        ("diff", Now),
+        ("todos", Now),
+        ("dashboard", Now),
+        ("cost", Now),
+        ("usage", Now),
+        ("computer", Wait),
+        ("memory", Now),
+        ("turing", Wait),
+        ("status", Now),
+        ("bashes", Now),
+        ("goal", Wait),
+        ("plugins", AtEnd),
+        ("permissions", AtEnd),
+        ("hooks", Now),
+        ("context", Now),
+        ("mcp", AtEnd),
+        ("output-style", AtEnd),
+        ("release-notes", Now),
+        ("skills", Now),
+        ("feedback", Now),
+        ("schedule", Now),
+        ("terminal-setup", Now),
+        ("ide", Now),
+        ("loop", Wait),
+        ("branch", Wait),
+        ("rename", Now),
+        ("cd", Wait),
+        ("background", Now),
+        ("stop", Now),
+        ("statusline", Now),
+        ("autocompact", AtEnd),
+        ("fast", AtEnd),
+        ("advisor", AtEnd),
+        ("color", Now),
+        ("voice", Now),
+        ("usage-credits", Now),
+        ("passes", Now),
+        ("upgrade", Now),
+        ("rate-limit-options", Now),
+        ("privacy-settings", Now),
+        ("heapdump", Now),
+        ("insights", Wait),
+        ("restart", Wait),
+        ("setup-bedrock", AtEnd),
+        ("setup-vertex", AtEnd),
+        ("autofix-pr", Wait),
+        ("chrome", Now),
+        ("design", Wait),
+        ("design-sync", Wait),
+        ("design-login", Now),
+        ("design-consent", Now),
+        ("design-revoke", Now),
+        ("install-github-app", Now),
+        ("install-slack-app", Now),
+        ("mobile", Now),
+        ("powerup", Now),
+        ("radio", Now),
+        ("remote-env", Now),
+        ("sandbox", AtEnd),
+        ("stickers", Now),
+        ("teleport", Wait),
+        ("artifacts", Now),
+        ("remote-control", Now),
+        ("desktop", Now),
+        ("tui", Now),
+        ("web-setup", Now),
+        ("workflows", Now),
+        ("claude-api", Wait),
+        ("dataviz", Wait),
+        ("plugin-authoring", Wait),
+        ("auto-mode-setup", AtEnd),
+        ("keybindings", Now),
+        ("logout", AtEnd),
+        ("import", Wait),
+        ("export", Now),
+        ("copy", Now),
+        ("plugin", AtEnd),
+        ("settings", Now),
+        ("vim", Now),
+        ("ui", Now),
+        ("view", Now),
+        ("doctor", Now),
+        ("reload", Wait),
+        ("clear", Wait),
+        ("help", Now),
+        ("quit", Now),
+        ("exit", Now),
+    ]
+};
+
+/// What `/name` does while a turn runs. A command not in the table (a plugin's, a user's) is a
+/// prompt to the model, so it waits.
+pub fn during_turn(name: &str) -> DuringTurn {
+    DURING_TURN
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map_or(DuringTurn::Wait, |(_, when)| *when)
 }
 
 /// All slash commands, in display order.
@@ -1057,7 +1198,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "gpt-5",
     },
     CommandSpec {
         name: "mode",
@@ -1068,7 +1208,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "sovereign",
     },
     CommandSpec {
         name: "genie",
@@ -1079,7 +1218,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "sovereign",
@@ -1090,7 +1228,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "chat",
@@ -1101,7 +1238,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "effort",
@@ -1112,7 +1248,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "high",
     },
     CommandSpec {
         name: "plan",
@@ -1123,7 +1258,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "omakase",
@@ -1134,12 +1268,11 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "rewind",
-        args: "[turn]",
-        description: "rewind files and conversation to before a turn",
+        args: "[turn [what]]",
+        description: "go back to before a turn: code, conversation, both or summary",
         takes_args: false,
         tui: Execution::Agent,
         gui: Execution::Agent,
@@ -1148,7 +1281,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // `/rewind <turn>` is typeable in a chat.
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "resume",
@@ -1165,7 +1297,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // The client's thread history is the session list (`session/list`,
         // `session/load`), so there is nothing for a command to open.
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "resume-claude",
@@ -1180,7 +1311,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // it to show what is being taken.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "compact",
@@ -1191,7 +1321,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "btw",
@@ -1202,7 +1331,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "fork",
@@ -1213,7 +1341,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "agents",
@@ -1222,11 +1349,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         takes_args: false,
         tui: Execution::Ui,
         gui: Execution::Agent,
-        // No picker, so `dispatch` answers with the roster itself — which is
+        // No picker, so `dispatch` answers with the roster itself, which is
         // the same text the picker is drawn over.
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "evolve",
@@ -1237,7 +1363,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "publish",
@@ -1249,12 +1374,11 @@ pub const COMMANDS: &[CommandSpec] = &[
         // Long, but its whole result is a one-line installer: text.
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "provider",
         args: "",
-        description: "add or switch LLM providers (interactive)",
+        description: "add, switch or remove providers",
         takes_args: false,
         tui: Execution::Ui,
         gui: Execution::Ui,
@@ -1266,7 +1390,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // the way the `model` option does; `add` and `remove` write the
         // config every surface shares.
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "fusion",
@@ -1277,7 +1400,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "ultra",
@@ -1288,13 +1410,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "server",
         args: "[status|start|stop]",
         // Names no backend, because this row exists on builds that have
-        // none: the body is a plugin's (see `crate::server`) and a build
+        // none: the body is a plugin's (see `crate::llm::server`) and a build
         // without one answers with a sentence rather than dropping the row.
         description: "manage a model server running on this machine",
         takes_args: false,
@@ -1304,7 +1425,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // gateway runs too; status/start/stop all report back as text.
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "login",
@@ -1317,7 +1437,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // person in the chat is not sitting at it.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "diff",
@@ -1330,7 +1449,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gateway: Execution::Unavailable,
         // No sidebar: the diff comes back as the command's answer.
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "todos",
@@ -1339,11 +1457,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         takes_args: false,
         tui: Execution::Ui,
         gui: Execution::Ui,
-        // Same — a band above a composer. `/status` carries the counts instead.
+        // Same, a band above a composer. `/status` carries the counts instead.
         gateway: Execution::Unavailable,
         // No band: the list comes back as the command's answer.
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "dashboard",
@@ -1355,7 +1472,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // A live, machine-wide session view. There is no screen to hold it.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "cost",
@@ -1366,7 +1482,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "usage",
@@ -1377,7 +1492,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "computer",
@@ -1388,7 +1502,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "memory",
@@ -1399,7 +1512,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "turing",
@@ -1410,7 +1522,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "status",
@@ -1421,7 +1532,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "bashes",
@@ -1432,23 +1542,21 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "goal",
         args: "[text|clear|resume]",
-        description: "show the standing goal, or set one and work on it under an independent critic",
+        description: "show the goal, or set one and work on it under an independent critic",
         takes_args: false,
         tui: Execution::Agent,
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "plugins",
         args: "[search|list|install <spec>|remove <name>]",
-        description: "install Pi plugins for Wizard (beta), Pi, or both",
+        description: "install Pi plugins (beta)",
         takes_args: false,
         tui: Execution::Ui,
         // Wizard GUI has a Plugins page of its own.
@@ -1458,7 +1566,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // terminal and the desktop app are where that is decided.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     // Claude Code commands with a body in `claude::run`. A report runs
     // everywhere; one that writes the operator's files or reaches the clipboard
@@ -1800,7 +1907,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     compat_row!(
         "plugin",
         "[list|install|uninstall|enable|disable|validate|marketplace ...]",
-        "manage Claude-format plugins and marketplaces",
+        "manage plugins",
         local
     ),
     CommandSpec {
@@ -1813,7 +1920,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // An in-app menu; every entry of it is a choice made at a picker.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "vim",
@@ -1825,11 +1931,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         // Modal editing of a composer this surface does not have.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "ui",
-        args: "[wizard|codex|grok|opencode|pi|jcode|claude|rune]",
+        args: "[wizard|codex|grok|opencode|pi|claude]",
         description: "list the looks, or switch to one",
         takes_args: false,
         tui: Execution::Ui,
@@ -1840,7 +1945,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gateway: Execution::Unavailable,
         // A full look talks to wizard over ACP, and this is its way back.
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "view",
@@ -1853,7 +1957,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // A chat only ever gets the answer.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "doctor",
@@ -1864,7 +1967,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "reload",
@@ -1875,7 +1977,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "clear",
@@ -1891,12 +1992,11 @@ pub const COMMANDS: &[CommandSpec] = &[
         // the client owns this thread's id. A fresh conversation is a new
         // thread in the client.
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "help",
         args: "",
-        description: "show available commands and keys",
+        description: "list the commands",
         takes_args: false,
         tui: Execution::Ui,
         gui: Execution::Agent,
@@ -1905,7 +2005,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // the agent, like everything else here.
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "quit",
@@ -1920,7 +2019,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // machine that runs it.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "exit",
@@ -1932,7 +2030,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // The alias, and the same reasoning.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
 ];
 
@@ -1956,7 +2053,7 @@ pub fn commands_for(
 /// The merged view of [`COMMANDS`] and the [`plugin`] registry, and the only
 /// thing a surface should build its completion, its help or its advertised menu
 /// out of. Owned `String`s rather than borrows because half the rows come from
-/// behind an `RwLock` and the other half are `&'static` — a type that could
+/// behind an `RwLock` and the other half are `&'static`, a type that could
 /// express both would be a lifetime puzzle for no gain, and this is built once
 /// per keystroke at most.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1967,11 +2064,11 @@ pub struct Listing {
     pub description: String,
     /// Completion appends a trailing space and waits for arguments.
     pub takes_args: bool,
-    /// How this surface runs it — [`Execution::Unavailable`] included, because
+    /// How this surface runs it, [`Execution::Unavailable`] included, because
     /// the window lists those dimmed rather than hiding them.
     pub execution: Execution,
     /// A plugin registered it rather than [`COMMANDS`]. Nothing branches on
-    /// this today — the whole point is that a surface does not have to — but it
+    /// this today, the whole point is that a surface does not have to, but it
     /// is what a `/help` that ever groups by origin would read, and it is what
     /// the tests assert a plugin row actually is.
     pub from_plugin: bool,
@@ -2004,16 +2101,19 @@ pub fn listing(surface: Surface) -> Vec<Listing> {
     builtin.chain(registered).collect()
 }
 
-/// [`listing`] minus what `surface` cannot run. What completion offers and what
+/// [`listing`] minus what `surface` cannot run, and minus the Claude Code
+/// names whose whole answer is "not available here": those still answer when
+/// typed, but a menu is for what works. What completion offers and what
 /// `/help` lists.
 pub fn available(surface: Surface) -> Vec<Listing> {
     listing(surface)
         .into_iter()
         .filter(|row| row.execution != Execution::Unavailable)
+        .filter(|row| misc::not_available(&row.name).is_none())
         .collect()
 }
 
-/// Whether `name` is a command word this build knows — a built-in, one of the
+/// Whether `name` is a command word this build knows, a built-in, one of the
 /// parser's aliases, or a plugin registration.
 ///
 /// The question the TUI asks to decide whether `/word` with bad arguments earns
@@ -2037,24 +2137,6 @@ pub fn unknown<'a>(text: &'a str, custom: &[CustomCommand]) -> Option<&'a str> {
         && !crate::agent::load_skills().iter().any(|s| s.name == name)
         && !std::path::Path::new("/").join(name).exists())
     .then_some(name)
-}
-
-/// The commands the agent may queue through `run_command` on a surface that
-/// runs [`Execution::Agent`] commands against the Agent (the GUI): those
-/// entries, minus the ones [`SlashCommand::agent_runnable`] refuses whatever
-/// their arguments.
-///
-/// Derived from the one table and the one gate — never a second list — so the
-/// tool cannot promise the model a command the executor does not run, nor
-/// refuse one it does.
-pub fn agent_commands() -> &'static [&'static str] {
-    static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-    NAMES.get_or_init(|| {
-        commands_for(Surface::Gui, Execution::Agent)
-            .filter(|spec| spec.agent_runnable())
-            .map(|spec| spec.name)
-            .collect()
-    })
 }
 
 impl CommandSpec {
@@ -2084,18 +2166,6 @@ impl CommandSpec {
             _ => self.description,
         }
     }
-
-    /// Whether the agent may queue this command at all — whether *some*
-    /// invocation of it passes [`SlashCommand::agent_runnable`]. Argument-level
-    /// gating stays in that gate; this is its by-name half, which is all a
-    /// dispatch allowlist can express.
-    fn agent_runnable(&self) -> bool {
-        let line = format!("/{} {}", self.name, self.agent_arg);
-        matches!(
-            SlashCommand::parse(&line),
-            Some(Ok(command)) if command.agent_runnable().is_ok()
-        )
-    }
 }
 
 /* ---------------------------------------------------------------------- */
@@ -2119,7 +2189,7 @@ pub struct CustomCommand {
 }
 
 impl CustomCommand {
-    /// Whether the template references any argument placeholder — drives the
+    /// Whether the template references any argument placeholder, drives the
     /// `[args]` hint and Enter-to-complete behavior in the TUI.
     pub fn expects_args(&self) -> bool {
         let bytes = self.template.as_bytes();
@@ -2153,10 +2223,12 @@ impl CustomCommand {
 /// (`plugin:name`), then `~/.claude/commands`, `~/.wizard/commands`,
 /// `<project>/.claude/commands` and `<project>/.wizard/commands`. A later
 /// source shadows an earlier one, so a project file beats a user file and a
-/// `.wizard` file beats a `.claude` one at the same level.
+/// `.wizard` file beats a `.claude` one at the same level. The exception is
+/// the user level, where the more recently edited file wins (see
+/// [`user_commands`]).
 pub fn load(project_root: &Path) -> Vec<CustomCommand> {
     // `--disable-slash-commands`: no custom commands, bundled ones included.
-    if crate::claude_dir::slash_commands_disabled() {
+    if crate::claude::dir::slash_commands_disabled() {
         return Vec::new();
     }
     let mut by_name: std::collections::BTreeMap<String, CustomCommand> = claude::bundled()
@@ -2164,28 +2236,58 @@ pub fn load(project_root: &Path) -> Vec<CustomCommand> {
         .map(|command| (command.name.clone(), command))
         .collect();
     // `--bare` leaves Claude's directories and plugins out; Wizard's own stay.
-    let claude = !crate::claude_dir::bare();
-    for (name, path) in crate::claude_dir::plugins::commands(project_root) {
+    let claude = !crate::claude::dir::bare();
+    for (name, path) in crate::claude::dir::plugins::commands(project_root) {
         if let Some(command) = read_command(&name, path) {
             by_name.insert(name, command);
         }
     }
-    let mut dirs = Vec::new();
-    if claude && let Some(user) = crate::claude_dir::user_dir() {
-        dirs.push(user.join("commands"));
-    }
-    match Config::wizard_dir() {
-        Ok(dir) => dirs.push(dir.join("commands")),
-        Err(err) => tracing::warn!("could not resolve ~/.wizard for commands: {err}"),
-    }
+    let claude_user = claude.then(crate::claude::dir::user_dir).flatten();
+    let wizard_user = match Config::wizard_dir() {
+        Ok(dir) => Some(dir.join("commands")),
+        Err(err) => {
+            tracing::warn!("could not resolve ~/.wizard for commands: {err}");
+            None
+        }
+    };
+    let mut project_dirs = Vec::new();
     if claude {
-        dirs.push(crate::claude_dir::project_dir(project_root).join("commands"));
+        project_dirs.push(crate::claude::dir::project_dir(project_root).join("commands"));
     }
-    dirs.push(project_root.join(".wizard").join("commands"));
-    for command in load_from_dirs(&dirs) {
+    project_dirs.push(project_root.join(".wizard").join("commands"));
+    let user = user_commands(
+        claude_user.map(|dir| dir.join("commands")).as_deref(),
+        wizard_user.as_deref(),
+    );
+    for command in user.into_iter().chain(load_from_dirs(&project_dirs)) {
         by_name.insert(command.name.clone(), command);
     }
     by_name.into_values().collect()
+}
+
+/// The user-level commands: `~/.claude/commands` and `~/.wizard/commands`.
+/// On a name collision the file edited last wins, and `~/.wizard` wins a tie.
+/// Importing from Claude Code copies its commands into `~/.wizard`, and a copy
+/// that always won would hide every later edit to the original.
+fn user_commands(claude: Option<&Path>, wizard: Option<&Path>) -> Vec<CustomCommand> {
+    let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let mut by_name: std::collections::BTreeMap<String, (CustomCommand, _)> =
+        std::collections::BTreeMap::new();
+    for dir in [claude, wizard].into_iter().flatten() {
+        for (name, path) in crate::claude::dir::namespaced_markdown(dir) {
+            let when = modified(&path);
+            if let Some((_, earlier)) = by_name.get(&name)
+                && when.is_some()
+                && when < *earlier
+            {
+                continue;
+            }
+            if let Some(command) = read_command(&name, path) {
+                by_name.insert(name, (command, when));
+            }
+        }
+    }
+    by_name.into_values().map(|(command, _)| command).collect()
 }
 
 /// One command file. `None` (logged) when it cannot be read.
@@ -2197,7 +2299,7 @@ fn read_command(name: &str, path: PathBuf) -> Option<CustomCommand> {
             return None;
         }
     };
-    let (meta, body) = crate::skills::split_frontmatter(&raw);
+    let (meta, body) = crate::agent::skills::split_frontmatter(&raw);
     Some(CustomCommand {
         name: name.to_string(),
         description: meta.description,
@@ -2216,7 +2318,7 @@ pub fn load_from_dirs(dirs: &[PathBuf]) -> Vec<CustomCommand> {
     // Subdirectories namespace a command (`team/deploy.md` is `/team:deploy`),
     // as in Claude Code.
     for dir in dirs {
-        for (name, path) in crate::claude_dir::namespaced_markdown(dir) {
+        for (name, path) in crate::claude::dir::namespaced_markdown(dir) {
             if let Some(command) = read_command(&name, path) {
                 by_name.insert(name, command);
             }
@@ -2388,6 +2490,9 @@ pub struct Preprocessed {
     /// Absolute paths of image files referenced via `@path` (and any other
     /// image attachments the caller may merge in before the agent turn).
     pub images: Vec<PathBuf>,
+    /// `text` is a shell command typed after `!`, run as the user's own
+    /// `execute` call rather than sent to the model.
+    pub shell: bool,
 }
 
 impl Preprocessed {
@@ -2396,6 +2501,7 @@ impl Preprocessed {
         Self {
             text: text.into(),
             images: Vec::new(),
+            shell: false,
         }
     }
 }
@@ -2414,7 +2520,7 @@ pub fn is_image_path(path: &Path) -> bool {
 /// A token expands only when `@` starts a whitespace-delimited token and the
 /// rest resolves to an existing file (relative to `project_root`, absolute,
 /// or `~/`-prefixed). Everything else — `@@escaped` tokens, email-like
-/// `user@host`, `@missing-paths` — passes through unchanged. Image files
+/// `user@host`, `@missing-paths`, passes through unchanged. Image files
 /// expand to a short `[image: name]` placeholder and their absolute paths are
 /// collected in [`Preprocessed::images`] for vision-capable providers.
 pub fn expand_file_refs(input: &str, project_root: &Path) -> Preprocessed {
@@ -2443,7 +2549,11 @@ pub fn expand_file_refs(input: &str, project_root: &Path) -> Preprocessed {
         }
         rest = &rest[token_end..];
     }
-    Preprocessed { text: out, images }
+    Preprocessed {
+        text: out,
+        images,
+        shell: false,
+    }
 }
 
 /// Result of expanding one `@` token.
@@ -2544,6 +2654,30 @@ pub fn preprocess(input: &str, commands: &[CustomCommand], project_root: &Path) 
 mod tests {
     use super::*;
 
+    /// A command added to [`COMMANDS`] has to be classified: which of the three it is decides
+    /// whether typing it mid-turn is refused, run now or run at the end.
+    #[test]
+    fn every_command_is_classified_once_and_nothing_else_is() {
+        for spec in COMMANDS {
+            let rows = DURING_TURN.iter().filter(|(n, _)| *n == spec.name).count();
+            assert_eq!(
+                rows, 1,
+                "/{} is in the during-turn table {rows} times",
+                spec.name
+            );
+        }
+        for (name, _) in DURING_TURN {
+            assert!(
+                COMMANDS.iter().any(|c| c.name == *name),
+                "/{name} is not a command"
+            );
+        }
+        assert_eq!(during_turn("usage"), DuringTurn::Now);
+        assert_eq!(during_turn("model"), DuringTurn::AtEnd);
+        assert_eq!(during_turn("clear"), DuringTurn::Wait);
+        assert_eq!(during_turn("a-user-command"), DuringTurn::Wait);
+    }
+
     fn write(dir: &Path, name: &str, content: &str) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join(name), content).unwrap();
@@ -2563,7 +2697,7 @@ mod tests {
                 "/{} is in the table twice",
                 spec.name
             );
-            let line = format!("/{} {}", spec.name, spec.agent_arg);
+            let line = format!("/{}", spec.name);
             match SlashCommand::parse(&line) {
                 // `/evolve` and friends parse only with the argument they exist
                 // to carry; what matters here is that the word is known.
@@ -2578,45 +2712,10 @@ mod tests {
         }
     }
 
-    /// The agent's allowlist is the intersection of what a surface runs against
-    /// the Agent and what the gate lets the model ask for — derived, so it cannot
-    /// drift from either.
     #[test]
-    fn the_agent_allowlist_is_the_server_table_minus_what_the_gate_refuses() {
-        let allowed = agent_commands();
-        assert!(allowed.contains(&"goal"), "the agent may set the mission");
+    fn clearing_or_resuming_the_goal_is_the_users_call() {
         assert!(SlashCommand::GoalClear.agent_runnable().is_err());
         assert!(SlashCommand::GoalResume.agent_runnable().is_err());
-        assert!(allowed.contains(&"model"), "and switch its own model");
-        assert!(allowed.contains(&"effort"));
-        assert!(allowed.contains(&"status"));
-
-        // Runs here, but is the user's call: restoring checkpoints, forking the
-        // tool, rebuilding the binary, or taking the local model server down.
-        for refused in ["rewind", "publish", "evolve", "server", "agents"] {
-            assert_eq!(
-                spec(refused).map(|spec| spec.gui),
-                Some(Execution::Agent),
-                "/{refused} is executed against the agent"
-            );
-            assert!(
-                !allowed.contains(&refused),
-                "/{refused} is the user's call, not the agent's"
-            );
-        }
-
-        // Nothing the page owns, or the terminal owns, is offered to the agent
-        // here — it would be queued and then answered with an error it never
-        // reads.
-        for spec in COMMANDS {
-            if spec.gui != Execution::Agent {
-                assert!(
-                    !allowed.contains(&spec.name),
-                    "/{} does not run against the Agent",
-                    spec.name
-                );
-            }
-        }
     }
 
     /// Every parsed command folds onto a row of the table, so
@@ -2661,13 +2760,6 @@ mod tests {
             SlashCommand::Fusion(FusionAction::Toggle),
             SlashCommand::Ultra(UltraAction::Toggle),
             SlashCommand::Provider(ProviderAction::Menu),
-            SlashCommand::ProviderSetup {
-                name: "x".into(),
-                kind: ProviderKind::OLLAMA,
-                base_url: "u".into(),
-                model: "m".into(),
-                api_key: None,
-            },
             SlashCommand::Server(ServerAction::Status),
             SlashCommand::Login {
                 provider: "xai".into(),
@@ -2694,7 +2786,7 @@ mod tests {
     }
 
     /// A picker command's bare form is refused for want of the choice a human
-    /// would have made at the picker — which is a *usage* refusal, not a policy
+    /// would have made at the picker, which is a *usage* refusal, not a policy
     /// one. The allowlist has to tell them apart, or `/model` looks like `/quit`.
     #[test]
     fn a_picker_command_is_not_mistaken_for_one_the_agent_may_never_run() {
@@ -2712,7 +2804,6 @@ mod tests {
                 .agent_runnable()
                 .is_ok()
         );
-        assert!(agent_commands().contains(&"model"));
     }
 
     #[test]
@@ -2794,7 +2885,11 @@ mod tests {
     fn rewind_takes_a_turn_number_or_opens_the_picker() {
         let parse = |line: &str| SlashCommand::parse(line).expect("a slash command");
         assert_eq!(parse("/rewind"), Ok(SlashCommand::Rewind(None)));
-        assert_eq!(parse("/rewind 3"), Ok(SlashCommand::Rewind(Some(3))));
+        let some = |turn, what| Ok(SlashCommand::Rewind(Some((turn, what))));
+        assert_eq!(parse("/rewind 3"), some(3, RewindWhat::Both));
+        assert_eq!(parse("/rewind 3 code"), some(3, RewindWhat::Code));
+        assert_eq!(parse("/rewind 4 summary"), some(4, RewindWhat::Summary));
+        assert!(matches!(parse("/rewind 3 never"), Err(message) if message.contains("usage")));
         assert!(matches!(parse("/rewind three"), Err(message) if message.contains("usage")));
         assert!(matches!(parse("/rewind -1"), Err(message) if message.contains("usage")));
     }
@@ -2804,7 +2899,6 @@ mod tests {
     /// exists on a build that has them. The arity and unknown-kind halves
     /// below hold either way and are covered by
     /// `an_unregistered_kind_parses_and_fails_later`.
-    #[cfg(all(feature = "provider-ollama", feature = "provider-openai"))]
     fn provider_add_parses_kind_and_arity() {
         let parse = |line: &str| SlashCommand::parse(line).expect("a slash command");
         assert_eq!(
@@ -2835,11 +2929,22 @@ mod tests {
                 api_key_env: Some("OPENROUTER_KEY".to_string()),
             }))
         );
-        assert!(
-            matches!(parse("/provider add local ollama"), Err(message) if message.contains("usage"))
+        assert_eq!(
+            parse("/provider add openai sk-test"),
+            Ok(SlashCommand::Provider(ProviderAction::Connect {
+                what: "openai".to_string(),
+                args: vec!["sk-test".to_string()],
+            }))
+        );
+        assert_eq!(
+            parse("/provider add"),
+            Ok(SlashCommand::Provider(ProviderAction::Connect {
+                what: String::new(),
+                args: Vec::new(),
+            }))
         );
         assert!(
-            matches!(parse("/provider add x bogus url model"), Err(message) if message.contains("unknown provider kind"))
+            matches!(parse("/provider add x bogus url model env"), Err(message) if message.contains("unknown provider kind"))
         );
         assert!(matches!(parse("/provider use"), Err(message) if message.contains("usage")));
         assert!(
@@ -2976,7 +3081,7 @@ mod tests {
         );
         assert_eq!(parse("/btw"), Err("usage: /btw <question>".to_string()));
         assert_eq!(parse("/btw   "), Err("usage: /btw <question>".to_string()));
-        // A side question is the user's call — the agent may not queue one.
+        // A side question is the user's call, the agent may not queue one.
         assert!(SlashCommand::Btw("hi".into()).agent_runnable().is_err());
     }
 
@@ -3127,6 +3232,58 @@ mod tests {
         assert_eq!(commands[0].name, "ship");
         assert_eq!(commands[0].description, None);
         assert!(!commands[0].expects_args());
+    }
+
+    #[test]
+    fn an_edited_claude_command_beats_its_older_imported_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claude = tmp.path().join("claude");
+        let wizard = tmp.path().join("wizard");
+        write(&wizard, "ship.md", "old imported copy");
+        write(&wizard, "mine.md", "wizard only");
+        write(&claude, "ship.md", "edited since the import");
+        write(&claude, "tidy.md", "claude only");
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(wizard.join("ship.md"))
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        let commands = user_commands(Some(&claude), Some(&wizard));
+        let template = |name: &str| {
+            commands
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| c.template.clone())
+        };
+        assert_eq!(template("ship").as_deref(), Some("edited since the import"));
+        assert_eq!(template("mine").as_deref(), Some("wizard only"));
+        assert_eq!(template("tidy").as_deref(), Some("claude only"));
+        // Nothing was removed or rewritten.
+        assert_eq!(
+            std::fs::read_to_string(wizard.join("ship.md")).unwrap(),
+            "old imported copy"
+        );
+    }
+
+    #[test]
+    fn a_wizard_command_edited_after_the_claude_one_keeps_winning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claude = tmp.path().join("claude");
+        let wizard = tmp.path().join("wizard");
+        write(&claude, "ship.md", "claude version");
+        write(&wizard, "ship.md", "my own edit");
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(claude.join("ship.md"))
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        let commands = user_commands(Some(&claude), Some(&wizard));
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].template, "my own edit");
     }
 
     #[test]
@@ -3457,11 +3614,9 @@ mod look_hints {
 
     use super::{Surface, available};
 
-    const LOOKS: &[&str] = &[
-        "openw", "codexw", "grokw", "piw", "jcodew", "claudew", "runew",
-    ];
+    const LOOKS: &[&str] = &["openw", "codexw", "grokw", "piw", "claudew", "wizard-tui"];
     /// Path segments that read like a command inside a string.
-    const PATHS: &[&str] = &["tmp"];
+    const PATHS: &[&str] = &["proc", "tmp"];
 
     fn crates() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("looks/crates")

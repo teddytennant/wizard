@@ -436,6 +436,7 @@ mod tests {
             name: name.into(),
             description: description.into(),
             input_hint: String::new(),
+            ..Default::default()
         })
         .collect();
         crate::commands::menu(&advertised)

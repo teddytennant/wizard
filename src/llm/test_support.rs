@@ -1,18 +1,17 @@
 //! Fixtures and loopback servers shared by the provider adapters' tests.
 //!
-//! Compiled only under `cfg(test)`, so none of it — the recorded stream, the
-//! two throwaway TCP servers — reaches a release build.
+//! Compiled only under `cfg(test)`, so none of it, the recorded stream, the
+//! two throwaway TCP servers, reaches a release build.
 //!
-//! Half of these fixtures used to live inside `openai.rs` as an
-//! `openai::testing` module, which meant the tests of `ollama`, `llamacpp`
-//! and `cloudflare` all reached into one provider's file for them. That is
-//! the same coupling the `wire`/`openai` split exists to remove, one layer
-//! down: a shared fixture is not OpenAI's, it is the family's.
+//! A shared fixture is not OpenAI's, it is the family's: if it lived inside
+//! one provider's file, the tests of `ollama`, `llamacpp` and `cloudflare`
+//! would all reach into that file, the same coupling the `wire`/`openai`
+//! split exists to remove.
 //!
-//! Which is also why it stays in core now that the adapters are plugins in
-//! `src/plugins/`. A fixture module that lived in one of them would be a
-//! dependency edge between plugins, and deleting that plugin would take four
-//! other plugins' tests with it.
+//! It stays in core because the adapters are plugins in `src/ext/plugins/`. A
+//! fixture module that lived in one of them would be a dependency edge between
+//! plugins, and deleting that plugin would take four other plugins' tests with
+//! it.
 //!
 //! The point of serving a recording over a real socket, rather than feeding
 //! bytes to a decoder in-process, is that it captures **the request the
@@ -69,7 +68,7 @@ pub(crate) async fn one_shot_http_server(response: &'static str) -> String {
 /// `read_file`, so a name lookup has two answers and picks one.
 ///
 /// **The bytes live on disk**, not in this literal, and they are the same
-/// bytes `tests/recorded_provider.rs` serves over a socket. An inline
+/// bytes `tests/integration/recorded_provider.rs` serves over a socket. An inline
 /// literal asserts what the author believed the wire format was and keeps
 /// asserting it after the provider changes; a fixture at least fails in
 /// one place when it is re-recorded, and cannot drift from the copy the

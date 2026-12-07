@@ -68,9 +68,12 @@ pub fn inline_with(
                         let url: String = chars[close + 2..end].iter().collect();
                         if !label.is_empty() && !url.contains(' ') {
                             flush(&mut plain, &mut out);
-                            if hyperlinks() {
+                            let cwd = std::env::current_dir().unwrap_or_default();
+                            // only a label that does not hide where it goes stands for its link
+                            let target = tuikit::link::markdown(&label, &url, &cwd);
+                            if let Some(target) = target.filter(|_| hyperlinks()) {
                                 if let Some(l) = links.as_deref_mut() {
-                                    l.push((label.clone(), url));
+                                    l.push((label.clone(), target));
                                 }
                                 out.push((label, base.fg(LINK)));
                             } else {
@@ -379,6 +382,14 @@ mod tests {
 
     fn texts(rows: &[Row]) -> Vec<String> {
         rows.iter().map(|r| r.text()).collect()
+    }
+
+    #[test]
+    fn single_newlines_stay_line_breaks() {
+        let mut links = Vec::new();
+        let md = "a\nb\n\n- c\nd\n\n> q\n> r";
+        let rows = render(&Theme::dark(), md, 117, &mut links);
+        assert_eq!(texts(&rows), ["a", "b", "", "- c", "d", "", "▎ q", "▎ r"]);
     }
 
     #[test]

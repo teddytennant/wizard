@@ -71,6 +71,8 @@ impl Harness {
             ..Default::default()
         };
         let mut app = App::new(opts, tx, mtx);
+        // a test presses its keys at once; the ones about the wait set it back
+        app.quiet = agent_core::quiet::Quiet::new(std::time::Duration::ZERO);
         app.size = (w, h);
         app.clock.freeze(Duration::from_millis(1_000));
         app.fixed_hm = Some((21, 41));

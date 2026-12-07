@@ -358,7 +358,6 @@ fn md_options(conceal: bool, t: &Theme) -> MarkdownOptions {
     MarkdownOptions {
         conceal,
         grid_tables: true,
-        soft_break_newline: true,
         opencode_inline: true,
         punct_wrap: true,
         opencode_blocks: true,
@@ -998,6 +997,8 @@ pub struct Geometry {
     pub col_x: u16,
     pub col_w: u16,
     pub transcript: Rect,
+    /// The subagent rows, under the transcript. Empty when none runs.
+    pub subagents: Rect,
     pub prompt: Rect,
     pub hint: Rect,
 }
@@ -1028,7 +1029,9 @@ pub fn geometry(app: &App) -> Geometry {
             .max(1)
     };
     let prompt_y = h.saturating_sub(1 + hint_h + ph);
-    let tr_h = prompt_y.saturating_sub(1);
+    let runs = agent_core::subagents::lines(&app.transcript.subagents, col_w as usize).len();
+    let runs_h = (runs as u16).min(prompt_y.saturating_sub(4));
+    let tr_h = prompt_y.saturating_sub(1 + runs_h);
     Geometry {
         main_w,
         sidebar: sb.shown.then(|| {
@@ -1047,6 +1050,7 @@ pub fn geometry(app: &App) -> Geometry {
         col_x,
         col_w,
         transcript: Rect::new(col_x, 0, col_w, tr_h),
+        subagents: Rect::new(col_x, tr_h, col_w, runs_h),
         prompt: Rect::new(
             col_x,
             prompt_y,
@@ -1063,6 +1067,11 @@ pub fn geometry(app: &App) -> Geometry {
 
 pub fn draw(buf: &mut Buffer, app: &mut App) -> Option<(u16, u16)> {
     let g = geometry(app);
+    let runs = agent_core::subagents::lines(&app.transcript.subagents, g.col_w as usize);
+    let muted = Style::new().fg(app.theme.text_muted);
+    for (row, y) in runs.iter().zip(g.subagents.y..g.subagents.bottom()) {
+        tuikit::paint::put_str(buf, g.subagents.x, y, row, muted, g.subagents);
+    }
     // a visible scrollbar takes its column and one of padding from the viewport
     let content_w = g
         .col_w
@@ -1139,10 +1148,44 @@ pub fn draw(buf: &mut Buffer, app: &mut App) -> Option<(u16, u16)> {
     } else {
         app.draw_ask(buf, g.prompt)
     };
+    draw_reply(buf, app, &g);
     if let Some(sb) = g.sidebar {
         sidebar::draw(buf, app, sb, g.overlay);
     }
     cursor
+}
+
+/// A command's reply that came during a turn, over the foot of the transcript, above the prompt.
+/// Esc closes it.
+fn draw_reply(buf: &mut Buffer, app: &App, g: &Geometry) {
+    let Some(text) = app.reply.text() else { return };
+    let w = g.col_w.saturating_sub(2) as usize;
+    let mut rows: Vec<String> = text
+        .lines()
+        .flat_map(|l| tuikit::width::wrap(l, w.max(1)))
+        .collect();
+    let most = (g.transcript.height as usize).saturating_sub(2).max(1);
+    let cut = rows.len() > most;
+    rows.truncate(most);
+    rows.push(
+        if cut {
+            "... esc to close"
+        } else {
+            "esc to close"
+        }
+        .into(),
+    );
+    let h = rows.len() as u16;
+    let top = g.prompt.y.saturating_sub(h);
+    let area = Rect::new(g.transcript.x, top, g.col_w, h);
+    let th = &app.theme;
+    tuikit::paint::fill(buf, area, Style::new().bg(th.background_panel));
+    let last = rows.len() - 1;
+    for (i, row) in rows.iter().enumerate() {
+        let fg = if i == last { th.text_muted } else { th.text };
+        let style = Style::new().fg(fg).bg(th.background_panel);
+        tuikit::paint::put_str(buf, area.x + 1, top + i as u16, row, style, area);
+    }
 }
 
 /// Cells of text inside the selection, one `(row, from, to)` per row. Padding on either side

@@ -68,7 +68,7 @@ pub fn bash(c: &ToolCall, cx: &RenderCx) -> Vec<Block> {
     let mut inner: Vec<Rows> = Vec::new();
     if running {
         let first = braille_frame(cx.anim).to_string();
-        let rows: Rows = wrap_text(&cmd, w.saturating_sub(2))
+        let mut rows: Rows = wrap_text(&cmd, w.saturating_sub(2))
             .into_iter()
             .enumerate()
             .map(|(n, l)| {
@@ -83,6 +83,16 @@ pub fn bash(c: &ToolCall, cx: &RenderCx) -> Vec<Block> {
                 }
             })
             .collect();
+        // a command that holds the turn can be moved out of its way
+        if c.input.get("run_in_background").and_then(|v| v.as_bool()) != Some(true) {
+            rows.push(vec![
+                Span::raw("  "),
+                Span::styled(
+                    format!("({})", agent_core::turn_keys::background_hint()),
+                    Style::new().fg(t.text_muted),
+                ),
+            ]);
+        }
         inner.push(rows);
     } else {
         inner.push(text_rows(&format!("$ {cmd}"), w, text));

@@ -1,18 +1,16 @@
 //! Preference log of the user's judgments.
 //!
 //! Same on-disk JSONL as the `turing` CLI. Compile is offline. Writes go
-//! through [`crate::turing`], never through a persona store.
+//! through [`crate::agent::turing`], never through a persona store.
 
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::agent::turing;
 use crate::commands::TuringAction;
-use crate::turing;
 
-use super::{
-    MAX_OUTPUT_BYTES, Tool, ToolContext, ToolError, ToolOutput, parse_args, truncate_output,
-};
+use super::{MAX_OUTPUT_BYTES, Tool, ToolContext, ToolError, ToolOutput, parse_args};
 
 /// Native `turing` tool.
 pub struct TuringTool;
@@ -92,14 +90,14 @@ impl Tool for TuringTool {
         })
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let parsed: TuringArgs = parse_args(self.name(), args)?;
         let action = action_from_args(&parsed).map_err(|message| ToolError::InvalidArgs {
             tool: self.name().to_string(),
             message,
         })?;
         match turing::run(&action) {
-            Ok(text) => Ok(ToolOutput::ok(truncate_output(text, MAX_OUTPUT_BYTES))),
+            Ok(text) => Ok(ToolOutput::ok(ctx.truncate(text, MAX_OUTPUT_BYTES))),
             Err(err) => Ok(ToolOutput::error(format!("{err:#}"))),
         }
     }
@@ -164,7 +162,7 @@ mod tests {
 
     #[tokio::test]
     async fn compile_empty_log_is_honest() {
-        let _g = crate::turing::TestLogGuard::new();
+        let _g = crate::agent::turing::TestLogGuard::new();
         let out = TuringTool
             .execute(json!({"action": "compile"}), &ctx())
             .await
@@ -175,7 +173,7 @@ mod tests {
 
     #[tokio::test]
     async fn veto_then_compile_keeps_the_why() {
-        let _g = crate::turing::TestLogGuard::new();
+        let _g = crate::agent::turing::TestLogGuard::new();
         let tool = TuringTool;
         tool.execute(
             json!({
@@ -220,7 +218,7 @@ mod tests {
 
     #[tokio::test]
     async fn pair_records_the_winner() {
-        let _g = crate::turing::TestLogGuard::new();
+        let _g = crate::agent::turing::TestLogGuard::new();
         let out = TuringTool
             .execute(
                 json!({

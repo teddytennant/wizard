@@ -43,8 +43,9 @@
 #                     no prompts. You choose the model: Wizard does not ship,
 #                     endorse, or maintain third-party model weights; you are
 #                     responsible for their licenses.
-#   WIZARD_MINIMAL=1  binary only — like the default but also skips the
-#                     loadout; the first `wizard` run starts onboarding
+#   WIZARD_MINIMAL=1  wizard and its TUI only — like the default but
+#                     also skips the loadout and the other looks; the first
+#                     `wizard` run starts onboarding
 #
 # Environment variables:
 #   WIZARD_INSTALL_DIR           where to place the binary    (default /usr/local/bin;
@@ -66,25 +67,6 @@
 #   WIZARD_USE_OLLAMA            1 = local flavor on Ollama instead of llama.cpp
 #                                    (implies WIZARD_LOCAL)    (default 0)
 #   WIZARD_SKIP_OLLAMA_INSTALL   1 = Ollama managed elsewhere (default 0)
-#   WIZARD_PROFILE               which plugins to build in: minimal, pi, server,
-#                                default or full. Unset (the default) installs
-#                                the published binary, which is the `default`
-#                                profile. Anything else is a different cargo
-#                                feature set, so it is built from source here.
-#                                  minimal  one API key and git — CI containers,
-#                                           second machines
-#                                  pi       a local model, no cloud provider,
-#                                           no JS backend — Raspberry Pi, small ARM
-#                                  server   the stock build without the P2P mesh
-#                                           — headless boxes
-#                                  default  every backend and every tool, no
-#                                           window (what a release binary is)
-#                                  full     default plus the GUI, in one binary
-#                                `wizard plugin profiles` prints this list off
-#                                an installed binary. See docs/plugins.md.
-#                                NOTE: unrelated to WIZARD_MINIMAL, which is
-#                                about what the installer sets up, not about
-#                                which plugins the binary has.
 #   WIZARD_WITH_TOOLCHAIN        1 = eagerly install a Rust toolchain for deep evolve (default 0)
 #                                    (WIZARD_APP is the old name, still honored.)
 #                                    (default 0)
@@ -205,7 +187,7 @@ else
 fi
 # The minisign public key wizard releases are signed with. It is the exact key
 # line published at the repository root as wizard-release.pub, and the exact key
-# compiled into the binary (src/update.rs), so the installer and `wizard update`
+# compiled into the binary (src/platform/update.rs), so the installer and `wizard update`
 # trust one key and a test asserts the two copies have not drifted. Editing this
 # line is editing what this script will install.
 WIZARD_RELEASE_PUBKEY="RWQVojXCTN+B/wZ//qcSQpiznLrxQd6DKKnhovJjGLrjWk2Gfftu3Gbi"
@@ -258,93 +240,10 @@ say()  { printf '==> %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-# --- build profiles (WIZARD_PROFILE) ------------------------------------
-#
-# A profile is a named plugin set: five answers to "what kind of machine is
-# this", each one a cargo feature list. Wizard ships eighteen plugin features
-# and every one of them can be left out; asking somebody to decide eighteen
-# times while a curl pipe is running is how a feature list stays decorative.
-#
-# The same table is in src/plugins/profile.rs, which is where the rationale for
-# each name lives. It has to be in two places: this script is fetched and piped
-# to bash by people who have no checkout, so it cannot read a file from the
-# repository, and that module cannot be consulted before the binary it is
-# compiled into exists. The Rust test `the_installer_agrees_about_every_profile`
-# sources this script and diffs the answers, so the two copies cannot drift
-# without a red test.
-#
-# Nothing below runs unless WIZARD_PROFILE is set. A stock install is untouched.
-
-# Cargo's `default` feature list, alphabetically. Restated rather than read out
-# of Cargo.toml for the reason above: at this point there is no checkout to read
-# it from, and the profile has to be resolved before the clone.
-WIZARD_DEFAULT_FEATURES="acp,fleet,gateway,graph,mcp,mesh,plugin-js,provider-anthropic,provider-chatgpt,provider-claude-code,provider-cloudflare,provider-cursor,provider-llamacpp,provider-ollama,provider-openai,provider-xai,tool-git,tool-json,tool-publish,tool-web"
-
-# The default list with the named features removed, comma-joined.
-#
-# A filter over the whole list rather than a substring delete, because a feature
-# that another kept feature enables is not removed by dropping it from the list:
-# `graph = ["mesh"]`, so `server` has to drop both or cargo turns the mesh back
-# on. Written with `if` rather than `[ ... ] && x=1` because callers run under
-# `set -e`, where a test that is simply false is a failed command.
-profile_default_minus() {
-    local out="" f d skip
-    for f in $(printf '%s' "$WIZARD_DEFAULT_FEATURES" | tr ',' ' '); do
-        skip=0
-        for d in "$@"; do
-            if [ "$f" = "$d" ]; then skip=1; fi
-        done
-        if [ "$skip" = "0" ]; then
-            if [ -z "$out" ]; then out="$f"; else out="${out},${f}"; fi
-        fi
-    done
-    printf '%s' "$out"
-}
-
-# The features one profile resolves to, comma-joined. Non-zero for a name that
-# is not a profile, which is how the caller tells a typo from a valid set.
-profile_features() {
-    case "${1:-}" in
-        minimal) printf 'provider-anthropic,provider-openai,tool-git' ;;
-        pi)      printf 'provider-llamacpp,provider-ollama,tool-git' ;;
-        server)  profile_default_minus graph mesh ;;
-        default) printf '%s' "$WIZARD_DEFAULT_FEATURES" ;;
-        *)       return 1 ;;
-    esac
-}
-
-# The cargo flags that build one profile.
-#
-# `default` prints nothing, and the emptiness is the whole opt-in promise: a
-# stock run has to invoke exactly the command it invoked before profiles
-# existed, which it does by being handed no flags rather than by being handed
-# the default list spelled out. `--no-default-features --features <every
-# default>` is one feature resolution away from the stock build and the
-# difference would be invisible until it bit.
-profile_cargo_flags() {
-    case "${1:-}" in
-        default) printf '' ;;
-        minimal|pi|server)
-            printf -- '--no-default-features --features %s' "$(profile_features "$1")" ;;
-        *) return 1 ;;
-    esac
-}
-
-WIZARD_PROFILE="${WIZARD_PROFILE:-}"
-# Spliced into `cargo build --release` unquoted, so an empty value adds no
-# argument at all. Set only by the block below.
-CARGO_FEATURE_FLAGS=""
-if [ -n "$WIZARD_PROFILE" ]; then
-    profile_features "$WIZARD_PROFILE" >/dev/null 2>&1 \
-        || die "WIZARD_PROFILE='${WIZARD_PROFILE}' is not a profile — pick one of: minimal, pi, server, default (see docs/plugins.md)"
-    CARGO_FEATURE_FLAGS="$(profile_cargo_flags "$WIZARD_PROFILE")"
-    # A profile is a *build*, and the published release assets are all the
-    # default one, so anything else has to be compiled here. `default` is the
-    # exception and stays on the download path, which is what makes
-    # WIZARD_PROFILE=default a no-op rather than a slow no-op.
-    if [ "$WIZARD_PROFILE" != "default" ]; then
-        WIZARD_BUILD_FROM_SOURCE=1
-    fi
+# WIZARD_PROFILE picked a feature set before the features were removed; the
+# one build has everything, so a stale setting is noted and ignored.
+if [ -n "${WIZARD_PROFILE:-}" ]; then
+    warn "WIZARD_PROFILE is ignored: there is one build, with every plugin in it"
 fi
 
 # --- input validation ---------------------------------------------------
@@ -949,7 +848,7 @@ detect_memory() {
     # MemTotal below, which already excludes what the kernel keeps for itself:
     # an "8 GB" Linux laptop reads 7 GB there while an 8 GB Mac would read a
     # flat 8 here, clear the 8 GB tier boundary and be handed a model macOS
-    # will not let it load. Net off the same 6% (src/hardware.rs's
+    # will not let it load. Net off the same 6% (src/platform/hardware.rs's
     # OS_RESERVED_PERCENT) so both readings mean the same thing, and MEM_GB is
     # usable memory rather than the machine's nameplate figure.
     if [ "$OS" = "macos" ]; then
@@ -1007,7 +906,7 @@ select_model() {
     fi
     say "Detected ${MEM_GB} GB of ${MEM_SOURCE} usable by models"
 
-    # These boundaries are the shell copy of src/hardware.rs's tier table
+    # These boundaries are the shell copy of src/platform/hardware.rs's tier table
     # (suggest_ollama_model / suggest_gguf_model); the two are pinned together
     # by install_sh_tier_table_matches_the_rust_tier_table. When they drift the
     # installer downloads one model and wizard's preflight refuses it.
@@ -1201,7 +1100,7 @@ resolve_mirror_base() {
     local host="$WIZARD_MIRROR" tag
     # Case-insensitively, and with `tr` rather than bash 4's ${x,,}: macOS still
     # ships bash 3.2 and this script runs there. Same off-switches as
-    # `mirror_root` in src/update.rs, so one documented spelling works on both.
+    # `mirror_root` in src/platform/update.rs, so one documented spelling works on both.
     case "$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" in
         "" | 0 | off | none | false) return 0 ;;
     esac
@@ -1586,7 +1485,7 @@ verify_signature() {
 # True when the trusted comment $1 names the release tag $2.
 #
 # A whole-word match rather than a fixed wording, mirroring binds_to_tag() in
-# src/update.rs so the installer and `wizard update` agree: the release workflow
+# src/platform/update.rs so the installer and `wizard update` agree: the release workflow
 # signs `-t "wizard <tag> checksums, signed by the wizard release key"`, and that
 # sentence must be free to change without breaking verification. What it cannot
 # do is match a *different* release's comment, which is the whole point.
@@ -1937,14 +1836,9 @@ build_from_source() {
     ensure_c_linker \
         || die "a C linker (cc) is required to build from source and none could be installed — install your distro's compiler package (build-essential on Debian/Ubuntu, gcc on Fedora, base-devel on Arch, build-base on Alpine) and re-run"
     ensure_rust_toolchain
-    # Unquoted on purpose: empty means no argument, which is the stock build.
-    # See the WIZARD_PROFILE block near the top for why that has to be the
-    # literal command and not the default feature list spelled out.
-    # shellcheck disable=SC2086
-    say "Running cargo build --release ${CARGO_FEATURE_FLAGS} (this may take several minutes) ..."
-    # shellcheck disable=SC2086
-    ( cd "$src_dir" && cargo build --release $CARGO_FEATURE_FLAGS ) \
-        || die "cargo build --release ${CARGO_FEATURE_FLAGS} failed — see output above for details"
+    say "Running cargo build --release (this may take several minutes) ..."
+    ( cd "$src_dir" && cargo build --release ) \
+        || die "cargo build --release failed — see output above for details"
     local bin="${src_dir}/target/release/wizard"
     [ -f "$bin" ] \
         || die "build succeeded but target/release/wizard not found in ${src_dir}"
@@ -1959,14 +1853,31 @@ build_from_source() {
 # --- full looks ---------------------------------------------------------
 #
 # Current releases ship wizard-ui-opencode, wizard-ui-pi, wizard-ui-codex,
-# wizard-ui-grok, wizard-ui-jcode, wizard-ui-claude and wizard-ui-rune in the same tarball as
+# wizard-ui-grok, wizard-ui-claude and wizard-tui in the same tarball as
 # wizard. install_bundled_looks places those. The clone-and-build below is only the fallback for an old release, a
 # source install, or a tarball that did not contain them. A missing toolchain
 # or a failed build is a warning: wizard itself is already installed, and /ui
 # says which look is missing.
 
+# A look's installed name and the cargo package that builds it. `tui` is
+# Wizard's own TUI, the others are the borrowed looks.
+look_bin() {
+    case "$1" in
+        tui) echo "wizard-tui" ;;
+        *) echo "wizard-ui-$1" ;;
+    esac
+}
+
+look_pkg() {
+    case "$1" in
+        tui) echo "wizard-tui" ;;
+        opencode) echo "openw" ;;
+        *) echo "${1}w" ;;
+    esac
+}
+
 # Names already placed from the release tarball, space-padded so a substring
-# match cannot accept "pi" inside "opencode".
+# match is exact.
 BUNDLED_LOOKS=" "
 
 look_bundled() {
@@ -1978,29 +1889,31 @@ look_bundled() {
 
 install_bundled_looks() {
     local unpack="$1" name bin
-    for name in opencode pi codex grok jcode claude rune; do
-        bin="$(find "$unpack" -type f -name "wizard-ui-${name}" | head -n1 || true)"
+    for name in opencode pi codex grok claude tui; do
+        bin="$(find "$unpack" -type f -name "$(look_bin "$name")" | head -n1 || true)"
         if [ -z "$bin" ]; then
             continue
         fi
         chmod 755 "$bin"
         if ! "$bin" --version >/dev/null 2>&1; then
-            warn "wizard-ui-${name} is in the release but did not run on this system"
+            warn "$(look_bin "$name") is in the release but did not run on this system"
             continue
         fi
-        place_binary "$bin" "wizard-ui-${name}"
+        place_binary "$bin" "$(look_bin "$name")"
         BUNDLED_LOOKS="${BUNDLED_LOOKS}${name} "
-        say "Installed wizard-ui-${name} to ${PLACED_PATH}"
+        say "Installed $(look_bin "$name") to ${PLACED_PATH}"
     done
 }
 
 install_looks() {
+    # the TUI is the look wizard opens, so a minimal install still gets it
+    local wanted="codex grok opencode pi claude tui"
     if [ "$WIZARD_MINIMAL" = "1" ]; then
-        say "Minimal install: skipping the full looks (wizard-ui-*)"
-        return
+        say "Minimal install: only the Wizard TUI (wizard-tui)"
+        wanted="tui"
     fi
     local missing=0 name
-    for name in opencode pi codex grok jcode claude rune; do
+    for name in $wanted; do
         look_bundled "$name" || missing=1
     done
     if [ "$missing" = 0 ]; then
@@ -2008,7 +1921,7 @@ install_looks() {
     fi
     if ! cargo_works; then
         warn "this release did not include every look, and cargo is not available to build the rest."
-        warn "wizard still runs. /ui names the missing look. Re-run the installer against a current release, or build looks/ in ${WIZARD_REPO} and copy wizard-ui-codex, wizard-ui-grok, wizard-ui-jcode, wizard-ui-opencode, wizard-ui-pi, wizard-ui-claude, wizard-ui-rune next to wizard."
+        warn "wizard still runs. /ui names the missing look. Re-run the installer against a current release, or build looks/ in ${WIZARD_REPO} and copy wizard-ui-codex, wizard-ui-grok, wizard-ui-opencode, wizard-ui-pi, wizard-ui-claude, wizard-tui next to wizard."
         return
     fi
     # A source install has already cloned the tree the looks are in.
@@ -2032,26 +1945,28 @@ install_looks() {
             return
         fi
     fi
-    say "Building the full looks (codex, grok, jcode, opencode, pi, claude, rune) ..."
-    if ! ( cd "${src}/looks" && cargo build --release -p codexw -p grokw -p jcodew -p openw -p piw -p claudew -p runew ); then
-        warn "the full looks failed to build; wizard is installed without them"
+    local packages=""
+    for name in $wanted; do
+        packages="$packages -p $(look_pkg "$name")"
+    done
+    say "Building the looks ($wanted) ..."
+    # shellcheck disable=SC2086 # one word per package flag
+    if ! ( cd "${src}/looks" && cargo build --release $packages ); then
+        warn "the looks failed to build; wizard is installed without them and draws the codex look"
         return
     fi
-    local name bin
-    for name in codex grok jcode opencode pi claude rune; do
+    local bin
+    for name in $wanted; do
         if look_bundled "$name"; then
             continue
         fi
-        case "$name" in
-            opencode) bin="${src}/looks/target/release/openw" ;;
-            *) bin="${src}/looks/target/release/${name}w" ;;
-        esac
+        bin="${src}/looks/target/release/$(look_pkg "$name")"
         if [ ! -f "$bin" ]; then
             warn "build produced no ${name} binary"
             continue
         fi
-        place_binary "$bin" "wizard-ui-${name}"
-        say "Installed wizard-ui-${name} to ${PLACED_PATH}"
+        place_binary "$bin" "$(look_bin "$name")"
+        say "Installed $(look_bin "$name") to ${PLACED_PATH}"
     done
 }
 
@@ -2533,7 +2448,7 @@ main() {
 # Sourced with WIZARD_SELFTEST=1, the script stops here: every function above is
 # defined and nothing is installed, so the suite can drive the download and
 # verification helpers directly against a stub `curl` (see the installer tests in
-# `src/update.rs`). Any other invocation runs the installer, which is what the
+# `src/platform/update.rs`). Any other invocation runs the installer, which is what the
 # `curl | bash` one-liner does.
 if [ "${WIZARD_SELFTEST:-0}" != "1" ]; then
     main "$@"

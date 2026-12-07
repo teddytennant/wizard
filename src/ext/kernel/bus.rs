@@ -1,0 +1,796 @@
+//! The async event bus: ordered handlers that may observe, rewrite, or veto.
+//!
+//! The hook engine fires lifecycle events here after the shell hooks for the
+//! same moment ([`crate::ext::hooks::HookEngine::run_event`]), and plugins emit
+//! their own through `ctx.emit`.
+//!
+//! - Handlers run by ascending priority, ties in subscription order, so whether
+//!   a veto lands never depends on hash order.
+//! - A rewrite changes the payload every later handler sees, and the caller's.
+//! - A handler that errors or panics is logged and skipped, so a broken plugin
+//!   cannot wedge a turn.
+//! - A veto stops the chain.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use futures_util::FutureExt;
+use serde_json::Value;
+
+use super::lifecycle::PluginId;
+use crate::ext::hooks::HookEvent;
+
+/// A lifecycle point a plugin can subscribe to.
+///
+/// The hook engine fires every event [`Event::from_hook`] maps, plus
+/// `turn_start`. `pre_model_call`, `post_model_call`, `checkpoint`,
+/// `plugin_loaded`, `plugin_unloaded` and `config_reload` are reserved names: a
+/// plugin may subscribe to them and emit them itself, but Wizard does not fire
+/// them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Event {
+    SessionStart,
+    SessionEnd,
+    UserPrompt,
+    TurnStart,
+    TurnEnd,
+    PreToolUse,
+    PostToolUse,
+    PreModelCall,
+    PostModelCall,
+    Compaction,
+    Checkpoint,
+    PluginLoaded,
+    PluginUnloaded,
+    ConfigReload,
+}
+
+impl Event {
+    /// Every event, in the order `docs/plugins.md` lists them.
+    pub const ALL: [Event; 14] = [
+        Event::SessionStart,
+        Event::SessionEnd,
+        Event::UserPrompt,
+        Event::TurnStart,
+        Event::TurnEnd,
+        Event::PreToolUse,
+        Event::PostToolUse,
+        Event::PreModelCall,
+        Event::PostModelCall,
+        Event::Compaction,
+        Event::Checkpoint,
+        Event::PluginLoaded,
+        Event::PluginUnloaded,
+        Event::ConfigReload,
+    ];
+
+    /// The snake_case spelling a plugin subscribes with, from Lua or from
+    /// `hooks.toml`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Event::SessionStart => "session_start",
+            Event::SessionEnd => "session_end",
+            Event::UserPrompt => "user_prompt",
+            Event::TurnStart => "turn_start",
+            Event::TurnEnd => "turn_end",
+            Event::PreToolUse => "pre_tool_use",
+            Event::PostToolUse => "post_tool_use",
+            Event::PreModelCall => "pre_model_call",
+            Event::PostModelCall => "post_model_call",
+            Event::Compaction => "compaction",
+            Event::Checkpoint => "checkpoint",
+            Event::PluginLoaded => "plugin_loaded",
+            Event::PluginUnloaded => "plugin_unloaded",
+            Event::ConfigReload => "config_reload",
+        }
+    }
+
+    /// The event spelled `raw`, or `None` for a name that is not one.
+    pub fn parse(raw: &str) -> Option<Event> {
+        Event::ALL.into_iter().find(|event| event.name() == raw)
+    }
+
+    /// The plugin event a hook event is the same instant as. The hook engine
+    /// fires these on the bus after the shell hooks for the same event.
+    pub fn from_hook(event: HookEvent) -> Option<Event> {
+        Some(match event {
+            HookEvent::SessionStart => Event::SessionStart,
+            HookEvent::SessionEnd => Event::SessionEnd,
+            HookEvent::UserPromptSubmit => Event::UserPrompt,
+            HookEvent::TurnEnd => Event::TurnEnd,
+            HookEvent::PreToolUse => Event::PreToolUse,
+            HookEvent::PostToolUse => Event::PostToolUse,
+            HookEvent::PreCompact => Event::Compaction,
+            _ => return None,
+        })
+    }
+}
+
+impl std::fmt::Display for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// What one handler decided.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Verdict {
+    /// Saw it, changed nothing.
+    Continue,
+    /// Replace the payload for every handler after this one, and for the
+    /// caller.
+    Rewrite(Value),
+    /// Stop the chain and refuse the action, with a reason the caller shows
+    /// the model or the user.
+    Veto(String),
+}
+
+/// Default priority. Signed, so a plugin can run before everything without
+/// knowing how many others exist.
+pub const DEFAULT_PRIORITY: i32 = 0;
+
+/// Handle to one subscription, and the only way to take it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct HandlerId(u64);
+
+impl std::fmt::Display for HandlerId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "handler#{}", self.0)
+    }
+}
+
+/// The future a handler returns: a Rust closure's or a round trip into a
+/// script VM, held in one ordered list.
+pub type HandlerFuture = Pin<Box<dyn Future<Output = anyhow::Result<Verdict>> + Send + 'static>>;
+
+/// Something that can be subscribed to an event.
+pub trait EventHandler: Send + Sync + 'static {
+    fn handle(&self, event: Event, payload: Value) -> HandlerFuture;
+}
+
+impl<F, Fut> EventHandler for F
+where
+    F: Fn(Event, Value) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = anyhow::Result<Verdict>> + Send + 'static,
+{
+    fn handle(&self, event: Event, payload: Value) -> HandlerFuture {
+        Box::pin(self(event, payload))
+    }
+}
+
+/// A handler that errored or panicked and was skipped, with the plugin to
+/// blame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub plugin: String,
+    pub handler: HandlerId,
+    pub message: String,
+    /// A panic is a plugin bug; an `Err` is a plugin reporting a condition.
+    pub panicked: bool,
+}
+
+/// Who vetoed, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Veto {
+    pub plugin: String,
+    pub handler: HandlerId,
+    pub reason: String,
+}
+
+/// What one [`EventBus::emit`] did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dispatch {
+    /// The payload as it stands after every rewrite. Equal to the payload
+    /// passed in when nothing rewrote it.
+    pub payload: Value,
+    /// Set when a handler refused. The chain stopped there.
+    pub veto: Option<Veto>,
+    /// Handlers that ran to completion, including ones that vetoed.
+    pub ran: usize,
+    /// Handlers that rewrote the payload.
+    pub rewrites: usize,
+    /// Handlers that errored or panicked and were skipped.
+    pub failures: Vec<Failure>,
+}
+
+impl Dispatch {
+    #[cfg(test)]
+    pub fn is_vetoed(&self) -> bool {
+        self.veto.is_some()
+    }
+
+    /// The veto reason, for a caller that only needs to turn it into a message.
+    #[cfg(test)]
+    pub fn veto_reason(&self) -> Option<&str> {
+        self.veto.as_ref().map(|veto| veto.reason.as_str())
+    }
+}
+
+/// One live subscription.
+struct Subscription {
+    id: HandlerId,
+    plugin: PluginId,
+    priority: i32,
+    handler: Arc<dyn EventHandler>,
+}
+
+#[derive(Default)]
+struct BusState {
+    subscriptions: HashMap<Event, Vec<Subscription>>,
+}
+
+/// The bus. Every clone is the same bus.
+#[derive(Clone, Default)]
+pub struct EventBus {
+    state: Arc<Mutex<BusState>>,
+    next_id: Arc<AtomicU64>,
+}
+
+impl EventBus {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Attach `handler` to `event` on behalf of `plugin`.
+    pub fn subscribe(
+        &self,
+        plugin: &PluginId,
+        event: Event,
+        priority: i32,
+        handler: Arc<dyn EventHandler>,
+    ) -> HandlerId {
+        let id = HandlerId(self.next_id.fetch_add(1, Ordering::SeqCst));
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let list = state.subscriptions.entry(event).or_default();
+        let subscription = Subscription {
+            id,
+            plugin: plugin.clone(),
+            priority,
+            handler,
+        };
+        // Insert after every handler of equal or lower priority, so ties run
+        // in subscription order.
+        let at = list
+            .iter()
+            .position(|existing| existing.priority > priority)
+            .unwrap_or(list.len());
+        list.insert(at, subscription);
+        id
+    }
+
+    /// Detach one subscription. Returns whether it was there.
+    pub fn unsubscribe(&self, id: HandlerId) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        for list in state.subscriptions.values_mut() {
+            if let Some(at) = list.iter().position(|sub| sub.id == id) {
+                list.remove(at);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Detach everything `plugin` subscribed, and return how many went. The
+    /// ledger has the ids too; this sweep catches any path that forgot to
+    /// record one, which would leave a dead plugin vetoing tool calls.
+    pub fn unsubscribe_plugin(&self, plugin: &PluginId) -> usize {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut removed = 0;
+        for list in state.subscriptions.values_mut() {
+            let before = list.len();
+            list.retain(|sub| &sub.plugin != plugin);
+            removed += before - list.len();
+        }
+        state.subscriptions.retain(|_, list| !list.is_empty());
+        removed
+    }
+
+    /// Total live subscriptions across every event.
+    pub fn len(&self) -> usize {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.subscriptions.values().map(Vec::len).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// How many handlers are attached to one event.
+    pub fn subscriber_count(&self, event: Event) -> usize {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.subscriptions.get(&event).map_or(0, Vec::len)
+    }
+
+    /// Run every handler for `event` in order. The list is copied out and the
+    /// lock dropped first: a handler that emits would otherwise deadlock.
+    pub async fn emit(&self, event: Event, payload: Value) -> Dispatch {
+        let handlers: Vec<(HandlerId, PluginId, Arc<dyn EventHandler>)> = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state
+                .subscriptions
+                .get(&event)
+                .map(|list| {
+                    list.iter()
+                        .map(|sub| (sub.id, sub.plugin.clone(), Arc::clone(&sub.handler)))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+
+        let mut dispatch = Dispatch {
+            payload,
+            veto: None,
+            ran: 0,
+            rewrites: 0,
+            failures: Vec::new(),
+        };
+
+        for (id, plugin, handler) in handlers {
+            let payload = dispatch.payload.clone();
+            // Called inside the guarded future, so a panic while building the
+            // future is caught as well as one at an await.
+            let outcome = AssertUnwindSafe(async move { handler.handle(event, payload).await })
+                .catch_unwind()
+                .await;
+            match outcome {
+                Ok(Ok(Verdict::Continue)) => dispatch.ran += 1,
+                Ok(Ok(Verdict::Rewrite(next))) => {
+                    dispatch.ran += 1;
+                    dispatch.rewrites += 1;
+                    dispatch.payload = next;
+                }
+                Ok(Ok(Verdict::Veto(reason))) => {
+                    dispatch.ran += 1;
+                    tracing::debug!(
+                        event = event.name(),
+                        plugin = %plugin,
+                        reason = %reason,
+                        "plugin vetoed"
+                    );
+                    dispatch.veto = Some(Veto {
+                        plugin: plugin.to_string(),
+                        handler: id,
+                        reason,
+                    });
+                    break;
+                }
+                Ok(Err(err)) => {
+                    tracing::warn!(
+                        event = event.name(),
+                        plugin = %plugin,
+                        error = %err,
+                        "plugin event handler failed; skipping it"
+                    );
+                    dispatch.failures.push(Failure {
+                        plugin: plugin.to_string(),
+                        handler: id,
+                        message: err.to_string(),
+                        panicked: false,
+                    });
+                }
+                Err(panic) => {
+                    let message = crate::platform::text::panic_message(&*panic);
+                    tracing::error!(
+                        event = event.name(),
+                        plugin = %plugin,
+                        panic = %message,
+                        "plugin event handler panicked; skipping it"
+                    );
+                    dispatch.failures.push(Failure {
+                        plugin: plugin.to_string(),
+                        handler: id,
+                        message,
+                        panicked: true,
+                    });
+                }
+            }
+        }
+
+        dispatch
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn plugin(name: &str) -> PluginId {
+        PluginId::new(name)
+    }
+
+    /// A handler built from a plain closure, which is the shape every test
+    /// here wants and the blanket impl above exists to allow.
+    fn handler<F>(f: F) -> Arc<dyn EventHandler>
+    where
+        F: Fn(Event, Value) -> anyhow::Result<Verdict> + Send + Sync + 'static,
+    {
+        Arc::new(move |event, payload| {
+            let verdict = f(event, payload);
+            async move { verdict }
+        })
+    }
+
+    #[test]
+    fn every_event_round_trips_through_its_name() {
+        for event in Event::ALL {
+            assert_eq!(Event::parse(event.name()), Some(event), "{event}");
+            assert_eq!(event.to_string(), event.name());
+        }
+        assert_eq!(Event::parse("pre_tool"), None);
+    }
+
+    #[test]
+    fn hook_events_map_onto_plugin_events_of_the_same_name() {
+        for hook in HookEvent::ALL {
+            if let Some(event) = Event::from_hook(hook) {
+                let expected = match event {
+                    Event::UserPrompt => "user_prompt_submit",
+                    Event::Compaction => "pre_compact",
+                    other => other.name(),
+                };
+                assert_eq!(hook.name(), expected, "{event}");
+            }
+        }
+        assert_eq!(Event::from_hook(HookEvent::Stop), None);
+    }
+
+    #[tokio::test]
+    async fn an_emit_with_no_subscribers_returns_the_payload_unchanged() {
+        let bus = EventBus::new();
+        assert!(bus.is_empty());
+        let dispatch = bus.emit(Event::TurnStart, json!({"n": 1})).await;
+        assert_eq!(dispatch.payload, json!({"n": 1}));
+        assert_eq!(dispatch.ran, 0);
+        assert!(!dispatch.is_vetoed());
+        assert!(dispatch.failures.is_empty());
+    }
+
+    #[tokio::test]
+    async fn handlers_run_in_priority_order_then_subscription_order() {
+        let bus = EventBus::new();
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let record = |order: &Arc<Mutex<Vec<&'static str>>>, tag: &'static str| {
+            let order = Arc::clone(order);
+            handler(move |_, _| {
+                order.lock().unwrap().push(tag);
+                Ok(Verdict::Continue)
+            })
+        };
+
+        bus.subscribe(
+            &plugin("late"),
+            Event::TurnStart,
+            10,
+            record(&order, "late"),
+        );
+        bus.subscribe(
+            &plugin("early"),
+            Event::TurnStart,
+            -10,
+            record(&order, "early"),
+        );
+        // Two at the default priority: the earlier subscription runs first.
+        bus.subscribe(
+            &plugin("mid-a"),
+            Event::TurnStart,
+            DEFAULT_PRIORITY,
+            record(&order, "mid-a"),
+        );
+        bus.subscribe(
+            &plugin("mid-b"),
+            Event::TurnStart,
+            DEFAULT_PRIORITY,
+            record(&order, "mid-b"),
+        );
+
+        let dispatch = bus.emit(Event::TurnStart, Value::Null).await;
+        assert_eq!(dispatch.ran, 4);
+        assert_eq!(
+            *order.lock().unwrap(),
+            ["early", "mid-a", "mid-b", "late"],
+            "priority ascending, ties in subscription order"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rewrite_is_what_the_next_handler_sees() {
+        let bus = EventBus::new();
+        bus.subscribe(
+            &plugin("first"),
+            Event::UserPrompt,
+            0,
+            handler(|_, payload| {
+                assert_eq!(payload, json!({"text": "hi"}));
+                Ok(Verdict::Rewrite(json!({"text": "hi there"})))
+            }),
+        );
+        bus.subscribe(
+            &plugin("second"),
+            Event::UserPrompt,
+            1,
+            handler(|_, payload| {
+                // The point of the test: the second handler is handed the
+                // first one's output, not the caller's input.
+                assert_eq!(payload, json!({"text": "hi there"}));
+                Ok(Verdict::Rewrite(json!({"text": "hi there!"})))
+            }),
+        );
+
+        let dispatch = bus.emit(Event::UserPrompt, json!({"text": "hi"})).await;
+        assert_eq!(dispatch.payload, json!({"text": "hi there!"}));
+        assert_eq!(dispatch.rewrites, 2);
+        assert_eq!(dispatch.ran, 2);
+    }
+
+    #[tokio::test]
+    async fn a_veto_stops_the_chain_and_names_the_plugin() {
+        let bus = EventBus::new();
+        let after = Arc::new(AtomicUsize::new(0));
+        bus.subscribe(
+            &plugin("guard"),
+            Event::PreToolUse,
+            0,
+            handler(|_, _| Ok(Verdict::Veto("rm -rf is not happening".into()))),
+        );
+        let counter = Arc::clone(&after);
+        bus.subscribe(
+            &plugin("downstream"),
+            Event::PreToolUse,
+            1,
+            handler(move |_, _| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok(Verdict::Continue)
+            }),
+        );
+
+        let dispatch = bus
+            .emit(Event::PreToolUse, json!({"tool": "execute"}))
+            .await;
+        assert!(dispatch.is_vetoed());
+        assert_eq!(dispatch.veto_reason(), Some("rm -rf is not happening"));
+        assert_eq!(dispatch.veto.as_ref().unwrap().plugin, "guard");
+        assert_eq!(dispatch.ran, 1);
+        assert_eq!(
+            after.load(Ordering::SeqCst),
+            0,
+            "nothing after a veto should run"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_handler_that_errors_is_skipped_and_the_rest_still_run() {
+        let bus = EventBus::new();
+        bus.subscribe(
+            &plugin("broken"),
+            Event::TurnEnd,
+            0,
+            handler(|_, _| Err(anyhow::anyhow!("the config file went missing"))),
+        );
+        bus.subscribe(
+            &plugin("healthy"),
+            Event::TurnEnd,
+            1,
+            handler(|_, _| Ok(Verdict::Rewrite(json!("still ran")))),
+        );
+
+        let dispatch = bus.emit(Event::TurnEnd, Value::Null).await;
+        assert_eq!(dispatch.payload, json!("still ran"));
+        assert_eq!(
+            dispatch.ran, 1,
+            "the broken one did not count as having run"
+        );
+        assert_eq!(dispatch.failures.len(), 1);
+        let failure = &dispatch.failures[0];
+        assert_eq!(failure.plugin, "broken");
+        assert!(!failure.panicked);
+        assert!(failure.message.contains("config file"));
+    }
+
+    #[tokio::test]
+    async fn a_handler_that_panics_is_skipped_and_the_rest_still_run() {
+        let bus = EventBus::new();
+        bus.subscribe(
+            &plugin("exploding"),
+            Event::SessionStart,
+            0,
+            handler(|_, _| panic!("index out of bounds in a plugin")),
+        );
+        bus.subscribe(
+            &plugin("healthy"),
+            Event::SessionStart,
+            1,
+            handler(|_, _| Ok(Verdict::Continue)),
+        );
+
+        // The default hook would print a backtrace per panic and drown the
+        // suite's output; the panic still unwinds into catch_unwind.
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let dispatch = bus.emit(Event::SessionStart, Value::Null).await;
+        std::panic::set_hook(previous);
+
+        assert_eq!(dispatch.ran, 1);
+        assert_eq!(dispatch.failures.len(), 1);
+        assert!(dispatch.failures[0].panicked);
+        assert!(dispatch.failures[0].message.contains("index out of bounds"));
+    }
+
+    #[tokio::test]
+    async fn a_panic_at_the_await_point_is_caught_too() {
+        // The construction of the future is fine and the panic happens when it
+        // is polled, which is the shape a dead Lua VM produces.
+        let bus = EventBus::new();
+        bus.subscribe(
+            &plugin("late-panic"),
+            Event::Checkpoint,
+            0,
+            Arc::new(|_event, _payload| async move {
+                tokio::task::yield_now().await;
+                panic!("the VM went away");
+            }),
+        );
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let dispatch = bus.emit(Event::Checkpoint, Value::Null).await;
+        std::panic::set_hook(previous);
+        assert_eq!(dispatch.failures.len(), 1);
+        assert!(dispatch.failures[0].panicked);
+        assert!(dispatch.failures[0].message.contains("VM went away"));
+    }
+
+    #[tokio::test]
+    async fn a_handler_only_hears_the_event_it_subscribed_to() {
+        let bus = EventBus::new();
+        bus.subscribe(
+            &plugin("p"),
+            Event::SessionEnd,
+            0,
+            handler(|event, _| {
+                assert_eq!(event, Event::SessionEnd);
+                Ok(Verdict::Continue)
+            }),
+        );
+        assert_eq!(bus.subscriber_count(Event::SessionEnd), 1);
+        assert_eq!(bus.subscriber_count(Event::SessionStart), 0);
+        let dispatch = bus.emit(Event::SessionStart, Value::Null).await;
+        assert_eq!(dispatch.ran, 0);
+    }
+
+    #[tokio::test]
+    async fn unsubscribing_detaches_exactly_one_handler() {
+        let bus = EventBus::new();
+        let id = bus.subscribe(
+            &plugin("p"),
+            Event::TurnStart,
+            0,
+            handler(|_, _| Ok(Verdict::Continue)),
+        );
+        bus.subscribe(
+            &plugin("p"),
+            Event::TurnStart,
+            0,
+            handler(|_, _| Ok(Verdict::Continue)),
+        );
+        assert_eq!(bus.len(), 2);
+        assert!(bus.unsubscribe(id));
+        assert_eq!(bus.len(), 1);
+        assert!(!bus.unsubscribe(id), "a second unsubscribe finds nothing");
+        assert_eq!(bus.emit(Event::TurnStart, Value::Null).await.ran, 1);
+    }
+
+    #[tokio::test]
+    async fn unsubscribing_a_plugin_takes_every_event_it_was_on() {
+        let bus = EventBus::new();
+        let doomed = plugin("doomed");
+        let keeper = plugin("keeper");
+        for event in [Event::TurnStart, Event::TurnEnd, Event::Compaction] {
+            bus.subscribe(&doomed, event, 0, handler(|_, _| Ok(Verdict::Continue)));
+        }
+        bus.subscribe(
+            &keeper,
+            Event::TurnStart,
+            0,
+            handler(|_, _| Ok(Verdict::Continue)),
+        );
+
+        assert_eq!(bus.unsubscribe_plugin(&doomed), 3);
+        assert_eq!(bus.len(), 1);
+        assert_eq!(bus.subscriber_count(Event::TurnEnd), 0);
+        assert_eq!(bus.subscriber_count(Event::TurnStart), 1);
+        assert_eq!(
+            bus.unsubscribe_plugin(&doomed),
+            0,
+            "a second sweep finds nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_handler_can_emit_without_deadlocking_the_bus() {
+        // The subscription list is copied out before the first handler runs;
+        // without that this test hangs rather than fails.
+        let bus = EventBus::new();
+        let inner = bus.clone();
+        bus.subscribe(
+            &plugin("chatty"),
+            Event::TurnStart,
+            0,
+            Arc::new(move |_event, _payload| {
+                let inner = inner.clone();
+                async move {
+                    inner.emit(Event::TurnEnd, json!("from a handler")).await;
+                    Ok(Verdict::Continue)
+                }
+            }),
+        );
+        let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sink = Arc::clone(&seen);
+        bus.subscribe(
+            &plugin("listener"),
+            Event::TurnEnd,
+            0,
+            handler(move |_, payload| {
+                sink.lock().unwrap().push(payload);
+                Ok(Verdict::Continue)
+            }),
+        );
+
+        let dispatch = bus.emit(Event::TurnStart, Value::Null).await;
+        assert_eq!(dispatch.ran, 1);
+        assert_eq!(*seen.lock().unwrap(), [json!("from a handler")]);
+    }
+
+    #[tokio::test]
+    async fn a_subscription_added_during_an_emit_does_not_run_in_that_emit() {
+        // Falls out of copying the list, and is the behaviour to want: a
+        // plugin that subscribes from inside a handler must not be able to
+        // make its own subscription fire for the event that is already in
+        // flight, which would be an unbounded loop written by accident.
+        let bus = EventBus::new();
+        let inner = bus.clone();
+        let ran_late = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&ran_late);
+        bus.subscribe(
+            &plugin("subscriber"),
+            Event::ConfigReload,
+            0,
+            handler(move |_, _| {
+                let counter = Arc::clone(&counter);
+                inner.subscribe(
+                    &plugin("late"),
+                    Event::ConfigReload,
+                    99,
+                    handler(move |_, _| {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        Ok(Verdict::Continue)
+                    }),
+                );
+                Ok(Verdict::Continue)
+            }),
+        );
+
+        bus.emit(Event::ConfigReload, Value::Null).await;
+        assert_eq!(ran_late.load(Ordering::SeqCst), 0);
+        bus.emit(Event::ConfigReload, Value::Null).await;
+        assert_eq!(ran_late.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_handler_id_prints_something_a_log_line_can_use() {
+        let bus = EventBus::new();
+        let id = bus.subscribe(
+            &plugin("p"),
+            Event::TurnStart,
+            0,
+            handler(|_, _| Ok(Verdict::Continue)),
+        );
+        assert!(id.to_string().starts_with("handler#"));
+    }
+}

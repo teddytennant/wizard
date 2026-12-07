@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::term::Terminal;
 use agent_core::{
-    Backend, BackendHandle, Config, DecideScope, Event, HistoryItem, NoticeLevel,
+    place_diff, Backend, Config, DecideScope, DuringTurn, Event, HistoryItem, NoticeLevel,
     PermissionRequest, Request, SessionInfo, SlashCommand, StopReason, Todo, ToolCall, ToolKind,
     ToolStatus, Usage,
 };
@@ -276,6 +276,8 @@ pub enum Hint {
 
 pub struct App {
     pub opts: AppOpts,
+    /// The links on screen, written as OSC 8 after each frame.
+    pub link_pass: tuikit::link::Links,
     pub tx: UnboundedSender<Request>,
     /// The conversation as `/export` writes it.
     pub export: agent_core::export::Log,
@@ -299,6 +301,9 @@ pub struct App {
     pub files: Vec<String>,
     pub blocks: Vec<Block>,
     pub todos: Vec<Todo>,
+    pub subagents: Vec<agent_core::Subagent>,
+    /// Keeps what was being typed from answering a permission prompt that opens under it.
+    pub quiet: agent_core::quiet::Quiet,
     pub show_todos: bool,
     pub usage: Usage,
     pub editor: Editor,
@@ -316,6 +321,8 @@ pub struct App {
     pub menu: Menu,
     pub shortcuts: bool,
     pub dialog: Option<Dialog>,
+    /// The provider picker, `/provider`.
+    pub providers: tuikit::provider_picker::Picker,
     pub detail: bool,
     /// Rows the transcript is scrolled up from its end.
     pub scroll: usize,
@@ -341,6 +348,8 @@ pub struct App {
     pub cursor: Option<(u16, u16)>,
     /// Rows of the last transcript draw: content height and viewport height.
     pub last_view: (usize, usize),
+    /// Transcript text selected with the mouse.
+    pub sel: tuikit::selection::Selection,
     pending_prompts: Vec<String>,
     /// Link texts and their targets in the last transcript draw, wrapped in OSC 8 after it.
     pub links: std::cell::RefCell<Vec<(String, String)>>,
@@ -441,6 +450,7 @@ impl App {
         let plan = opts.plan || handed.is_some();
         let pending_prompts = opts.prompts.clone();
         let mut app = App {
+            link_pass: tuikit::link::Links::default(),
             truecolor: crate::truecolor::supported(),
             opts,
             tx,
@@ -460,6 +470,8 @@ impl App {
             files: Vec::new(),
             blocks: Vec::new(),
             todos: Vec::new(),
+            subagents: Vec::new(),
+            quiet: Default::default(),
             show_todos: true,
             usage: Usage::default(),
             editor: Editor::new(),
@@ -475,6 +487,7 @@ impl App {
             menu: Menu::None,
             shortcuts: false,
             dialog: None,
+            providers: Default::default(),
             detail: false,
             scroll: 0,
             hint: None,
@@ -494,6 +507,7 @@ impl App {
             resume_all: false,
             cursor: None,
             last_view: (0, 0),
+            sel: Default::default(),
             pending_prompts,
             links: Default::default(),
             link_spots: Vec::new(),
@@ -572,6 +586,7 @@ impl App {
                     name: name.clone(),
                     description,
                     input_hint: String::new(),
+                    ..Default::default()
                 });
             }
             if !self.custom.contains(&name) {
@@ -649,6 +664,7 @@ impl App {
     }
 
     fn remember(&mut self, text: &str) {
+        let text = agent_core::commands::for_history(text);
         let cwd = self.opts.cwd.to_string_lossy().into_owned();
         self.prompts.push(text.to_string());
         self.prompt_times.push(self.now_unix);
@@ -903,6 +919,9 @@ impl App {
 
     pub fn on_event(&mut self, ev: Event) {
         self.dirty = true;
+        if self.providers.event(&ev) {
+            return self.pump_providers();
+        }
         self.export.apply(&ev);
         match ev {
             Event::Ready { session_id, config } => {
@@ -1096,6 +1115,8 @@ impl App {
             }
             // the tasks sit in a panel above the prompt, not in the transcript
             Event::Todos(t) => self.todos = t,
+            // only the Wizard TUI sends a pi extension's message on
+            Event::UserMessage(_) => {}
             Event::Usage(u) => self.usage = u,
             // the side question's turn: it never ends the user's turn, and nothing was sent
             // behind it, so a held prompt or a mode change goes next
@@ -1137,6 +1158,12 @@ impl App {
                 }
                 self.no_session = true;
             }
+            // drawn above the prompt, not in the transcript
+            Event::Subagents(runs) => self.subagents = runs,
+            Event::Steered { text, read } => self.blocks.push(Block::Notice {
+                level: NoticeLevel::Info,
+                text: agent_core::subagents::steer_note(&text, read),
+            }),
             Event::Notice { text, .. }
                 if text.starts_with("Could not change the setting") && self.waiting_on_option() =>
             {
@@ -1193,7 +1220,10 @@ impl App {
                 self.rewind_answer = Some(text);
             }
             // the answer to /btw goes in its panel
-            Event::Notice { text, .. } if self.btw_turn => {
+            Event::Notice { text, .. }
+                if self.btw_turn
+                    || matches!(&self.dialog, Some(Dialog::Btw { answer: None, .. })) =>
+            {
                 if let Some(Dialog::Btw { answer, .. }) = &mut self.dialog {
                     *answer = Some(text);
                 }
@@ -1262,6 +1292,7 @@ impl App {
                 self.feedback_cur = 0;
                 self.plan_saved = false;
                 self.dialog = Some(Dialog::Permission { req, sel: 0 });
+                self.quiet.opened();
             }
             Event::RewindPreview(_) => {}
         }
@@ -1376,6 +1407,23 @@ impl App {
     // ---- prompts ------------------------------------------------------------------------
 
     /// Send `text` as the user typed it: a local command, a shell line or a prompt.
+    /// Open the provider picker.
+    pub fn open_providers(&mut self) {
+        self.providers.open();
+        self.pump_providers();
+    }
+
+    /// Send what the picker asks wizard, and show what wizard said when it closed.
+    fn pump_providers(&mut self) {
+        let out = self.providers.drain();
+        for line in out.prompts {
+            self.send(Request::Prompt(line));
+        }
+        if let Some(said) = out.said {
+            self.on_event(tuikit::provider_picker::Picker::notice(said));
+        }
+    }
+
     pub fn submit(&mut self, text: String) {
         let text = text.trim_end().to_string();
         if text.is_empty() {
@@ -1412,12 +1460,22 @@ impl App {
             });
             return;
         }
+        if agent_core::provider_flow::opens(&text) {
+            match self.busy {
+                Some(_) => self.output("Providers open when the turn ends.", String::new()),
+                None => self.open_providers(),
+            }
+            return;
+        }
         // a turn running, or a mode change not yet confirmed: the prompt waits for it, so it
         // never runs in a mode on the way to the one pressed
         // panels the look opens itself (help and the pickers) need no wizard mode
         let local = matches!(name.as_str(), "help" | "resume")
             || (matches!(name.as_str(), "model" | "mode" | "rewind" | "effort") && arg.is_empty());
-        if self.busy.is_some() || (self.modes_pending() && !local) {
+        // a message, or a command that changes the conversation, waits for the turn; the rest
+        // (wizard's table says which) run beside it
+        let waits = agent_core::commands::during_turn(&self.commands, &text) == DuringTurn::Wait;
+        if (self.busy.is_some() && waits) || (self.modes_pending() && !local) {
             let queued = crate::paste::prompt_with_images(&text, &self.pastes);
             self.pastes.clear();
             self.queued.push(queued);
@@ -1439,7 +1497,8 @@ impl App {
                     answer: None,
                     scroll: 0,
                 });
-                self.btw_turn = true;
+                // beside a running turn it is answered as a notice and owns no turn
+                self.btw_turn = self.busy.is_none();
                 self.send(Request::Prompt(text));
                 return;
             }
@@ -1594,6 +1653,11 @@ impl App {
             text: shown,
             bash: false,
         });
+        // beside a running turn: its answer arrives as a notice, and it owns no turn
+        if self.busy.is_some() {
+            self.send(Request::Prompt(sent));
+            return;
+        }
         self.turns += 1;
         // the user's own commands are prompts for the model once wizard expands them
         self.command_turn = !name.is_empty() && !self.custom.contains(&name);
@@ -1757,6 +1821,10 @@ impl App {
 
     pub fn on_key(&mut self, key: KeyEvent) {
         self.dirty = true;
+        self.sel.clear();
+        if self.providers.key(key) {
+            return self.pump_providers();
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -1821,17 +1889,14 @@ impl App {
             KeyCode::Char('g') if ctrl => self.edit_request = true,
             KeyCode::Char('s') if ctrl && chord => {
                 self.chord = false;
-                if self.busy.is_some() && !self.queued.is_empty() {
-                    self.send(Request::Cancel);
-                }
+                self.send_now();
             }
+            // the command the turn waits on keeps running as a background task; ctrl+x ctrl+b
+            // is the same for tmux, which takes the first ctrl+b
+            KeyCode::Char('b') if ctrl && self.busy.is_some() => self.send(Request::Background),
             KeyCode::Char('x') if ctrl => self.chord = true,
             // ctrl+enter, where the terminal reports it, sends the queue now too
-            KeyCode::Enter if ctrl && !self.queued.is_empty() => {
-                if self.busy.is_some() {
-                    self.send(Request::Cancel);
-                }
-            }
+            KeyCode::Enter if ctrl && self.busy.is_some() => self.send_now(),
             KeyCode::Char('s') if ctrl => self.toggle_stash(),
             KeyCode::Char('p') if alt => self.open_model(),
             KeyCode::BackTab => self.cycle_mode(),
@@ -1970,6 +2035,28 @@ impl App {
     fn insert_newline(&mut self) {
         self.editor.insert_newline();
         self.refresh_menu();
+    }
+
+    /// ctrl+enter: what is typed and what is queued reach the running turn at its next step, and
+    /// the command the turn waits on moves to the background so that step comes at once.
+    pub(crate) fn send_now(&mut self) {
+        if self.busy.is_none() {
+            return;
+        }
+        if !self.editor.text().trim().is_empty() {
+            self.enter();
+        }
+        let messages = agent_core::commands::take_messages(&self.commands, &mut self.queued, |q| q);
+        if messages.is_empty() {
+            return;
+        }
+        let all = messages.join("\n\n");
+        self.blocks.push(Block::User {
+            text: all.clone(),
+            bash: false,
+        });
+        self.send(Request::Steer(all));
+        self.send(Request::Background);
     }
 
     fn enter(&mut self) {
@@ -2432,6 +2519,12 @@ impl App {
         let Some(dialog) = self.dialog.clone() else {
             return;
         };
+        // Esc turns a permission prompt down at once; any other key waits for a quiet moment.
+        // A paste never reaches a dialog at all.
+        let asks = matches!(dialog, Dialog::Permission { .. });
+        if asks && key.code != KeyCode::Esc && !self.quiet.allows() {
+            return;
+        }
         if let Dialog::Permission { req, sel } = &dialog {
             if is_plan(req) {
                 return self.plan_key(req.clone(), *sel, key);
@@ -2586,6 +2679,17 @@ impl App {
                     }
                     KeyCode::Char(c @ '1'..='4') if (c as usize - '1' as usize) < n => {
                         self.decide(req, options[c as usize - '1' as usize].1)
+                    }
+                    // the letters every look takes: y allow, a always allow, n deny
+                    KeyCode::Char(c @ ('y' | 'a' | 'n')) => {
+                        let want = match c {
+                            'y' => Choice::Yes,
+                            'a' => Choice::Always,
+                            _ => Choice::No,
+                        };
+                        if options.iter().any(|(_, o)| *o == want) {
+                            self.decide(req, want)
+                        }
                     }
                     KeyCode::Enter => self.decide(req, options[sel].1),
                     KeyCode::Tab => self.amend = Some(String::new()),
@@ -3082,16 +3186,64 @@ impl App {
         self.effort_preview = Some(self.cfg.efforts[(at + step).clamp(0, n - 1) as usize].clone());
     }
 
-    pub fn on_mouse(&mut self, m: MouseEvent) {
+    /// The wheel scrolls; a drag over the transcript selects, and the text it returns is for the
+    /// clipboard.
+    pub fn on_mouse(&mut self, m: MouseEvent) -> Option<String> {
+        use crossterm::event::MouseButton::Left;
+        let view = self.last_view.1;
+        let (row, col) = (m.row as usize, m.column as usize);
         match m.kind {
             MouseEventKind::ScrollUp => self.scroll_by(3),
             MouseEventKind::ScrollDown => self.scroll_by(-3),
-            _ => return,
+            MouseEventKind::Down(Left) => {
+                self.sel.clear();
+                if row < view {
+                    self.sel.down((self.top_row() + row, col));
+                }
+            }
+            MouseEventKind::Drag(Left) => {
+                // a drag held at the top or bottom edge takes the transcript along
+                match row {
+                    0 => self.scroll_by(1),
+                    r if r >= view => self.scroll_by(-1),
+                    _ => {}
+                }
+                let row = row.min(view.saturating_sub(1));
+                self.sel.drag((self.top_row() + row, col));
+            }
+            MouseEventKind::Up(Left) => {
+                self.dirty = true;
+                if !self.sel.up() {
+                    return None;
+                }
+                let text = self.selected_text();
+                return (!text.trim().is_empty()).then_some(text);
+            }
+            _ => return None,
         }
         self.dirty = true;
+        None
+    }
+
+    /// The transcript row on screen row 0 of the last draw.
+    fn top_row(&self) -> usize {
+        let (rows, view) = self.last_view;
+        rows.saturating_sub(view).saturating_sub(self.scroll)
+    }
+
+    fn selected_text(&self) -> String {
+        let w = self.size.0 as usize;
+        let rows = crate::ui::transcript::rows(self, w, self.detail);
+        let first = self.sel.first_row();
+        // rows are wrapped to the width less the bullet's column
+        let text = rows.iter().skip(first).map(|r| r.text());
+        self.sel.text(text, w.saturating_sub(1))
     }
 
     pub fn on_paste(&mut self, s: &str) {
+        if self.providers.paste(s) {
+            return;
+        }
         if self.dialog.is_some() || self.detail {
             return;
         }
@@ -3122,6 +3274,7 @@ impl App {
     pub fn on_resize(&mut self, w: u16, h: u16) {
         self.size = (w, h);
         self.scroll = 0;
+        self.sel.clear();
         self.dirty = true;
     }
 
@@ -3207,10 +3360,10 @@ impl App {
     }
 
     fn started_by_wizard(&self) -> bool {
-        std::env::var_os("CLAUDEW_WIZARD_BIN").is_some_and(|b| !b.is_empty())
+        std::env::var_os("WIZARD_BIN").is_some_and(|b| !b.is_empty())
     }
 
-    /// What the user types to come back. Started by `wizard` (it sets CLAUDEW_WIZARD_BIN),
+    /// What the user types to come back. Started by `wizard` (it sets WIZARD_BIN),
     /// that is `wizard --resume`, which opens the session just closed, the latest in this
     /// directory. Run on its own, it is this binary with the id.
     pub fn resume_command(&self) -> String {
@@ -3283,39 +3436,6 @@ pub fn permission_options(req: &PermissionRequest, auto: bool) -> Vec<(String, C
     }
     v.push(("No".to_string(), Choice::No));
     v
-}
-
-/// An edit's diff with the whole file around it. Wizard sends only the replaced snippet, so
-/// it is found in the file: the new text once the edit is made, the old text before. With the
-/// file on both sides the diff shows real line numbers and the lines around the change.
-pub fn place_diff(cwd: &Path, d: agent_core::FileDiff) -> agent_core::FileDiff {
-    let Some(old) = d.old.clone().filter(|o| !o.is_empty() && !d.new.is_empty()) else {
-        return d;
-    };
-    let path = if Path::new(&d.path).is_absolute() {
-        PathBuf::from(&d.path)
-    } else {
-        cwd.join(&d.path)
-    };
-    let Ok(file) = std::fs::read_to_string(&path) else {
-        return d;
-    };
-    if file == d.new || file == old {
-        return d;
-    }
-    let (before, after) = if file.contains(&d.new) && !file.contains(&old) {
-        (file.replacen(&d.new, &old, 1), file)
-    } else if file.contains(&old) {
-        let after = file.replacen(&old, &d.new, 1);
-        (file, after)
-    } else {
-        return d;
-    };
-    agent_core::FileDiff {
-        path: d.path,
-        old: Some(before),
-        new: after,
-    }
 }
 
 /// `(turn, prompt)` pairs from a wizard session file, for `/rewind <turn>`.
@@ -3624,19 +3744,12 @@ pub fn spawn_backend(
 ) -> Result<(UnboundedSender<Request>, tokio::task::JoinHandle<()>)> {
     let cwd = opts.cwd.clone();
     let resume = opts.resume.clone();
-    let BackendHandle { tx, mut rx } = match &opts.backend {
+    let handle = match &opts.backend {
         BackendKind::Mock => agent_core::mock::MockBackend::spawn(cwd, resume)?,
         BackendKind::Replay(path) => crate::replay::spawn(path)?,
-        BackendKind::Wizard => backend_wizard::WizardBackend::spawn_with(cwd, resume, true, true)?,
+        BackendKind::Wizard => backend_wizard::WizardBackend::spawn_with(cwd, resume, true)?,
     };
-    let fwd = tokio::spawn(async move {
-        while let Some(ev) = rx.recv().await {
-            if msg_tx.send(Msg::Backend(ev)).is_err() {
-                break;
-            }
-        }
-    });
-    Ok((tx, fwd))
+    Ok(handle.forward(msg_tx, Msg::Backend))
 }
 
 fn draw_frame(terminal: &mut Terminal, app: &mut App) -> Result<()> {
@@ -3649,6 +3762,7 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App) -> Result<()> {
             if app.truecolor {
                 crate::truecolor::paint(f.buffer_mut(), app.opts.light);
             }
+            app.link_pass.scan(f.buffer_mut());
             // no terminal cursor is set: ui::draw paints the inverse cell Claude Code uses
         })?;
         Ok(())
@@ -3658,6 +3772,7 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App) -> Result<()> {
     // rewrite: the whole screen goes again
     if before.iter().any(|s| !app.link_spots.contains(s)) {
         terminal.clear()?;
+        app.link_pass.forget();
         frame(terminal, app)?;
     }
     if !app.link_spots.is_empty() {
@@ -3687,6 +3802,7 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App) -> Result<()> {
         let _ = crossterm::queue!(out, RestorePosition);
         let _ = std::io::Write::flush(&mut out);
     }
+    app.link_pass.write(&mut std::io::stdout())?;
     Ok(())
 }
 
@@ -3705,6 +3821,7 @@ pub async fn run(
         if app.repaint {
             app.repaint = false;
             terminal.clear()?;
+            app.link_pass.forget();
             app.dirty = true;
         }
         if app.dirty {
@@ -3824,7 +3941,11 @@ pub async fn run(
 fn handle(app: &mut App, ev: TermEvent<Msg>) {
     match ev {
         TermEvent::Key(k) => app.on_key(k),
-        TermEvent::Mouse(m) => app.on_mouse(m),
+        TermEvent::Mouse(m) => {
+            if let Some(text) = app.on_mouse(m) {
+                tuikit::selection::copy(&text);
+            }
+        }
         TermEvent::Paste(s) => app.on_paste(&s),
         TermEvent::Resize(w, h) => app.on_resize(w, h),
         TermEvent::FocusGained => app.repaint = true,

@@ -8,6 +8,7 @@
 pub mod keymap;
 pub mod multi_select;
 pub mod names;
+pub mod providers;
 pub mod resume;
 pub mod selection;
 pub mod theme;
@@ -130,11 +131,6 @@ pub fn model_params(cfg: &Config) -> SelectionParams {
 }
 
 impl<W: Write> App<W> {
-    /// `/model [id]`: the model picker, or switch straight to a named model.
-    pub fn open_model_picker(&mut self) {
-        self.open_model_picker_with("");
-    }
-
     pub fn open_model_picker_with(&mut self, rest: &str) {
         if !self.ready {
             self.push_cell(Box::new(InfoCell {

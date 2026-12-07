@@ -131,6 +131,7 @@ mod tests {
             width,
             expanded,
             hide_thinking: false,
+            think_preview: 3,
             out_pad: 1,
             cwd: "/home/me".into(),
             home: "/home/me".into(),

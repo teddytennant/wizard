@@ -21,7 +21,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Local, Timelike, Utc};
 use serde_json::{Value, json};
 
 use super::{invalid, str_arg};
-use crate::schedule::{self, ScheduleEntry};
+use crate::services::schedule::{self, ScheduleEntry};
 use crate::tools::{Tool, ToolAccess, ToolContext, ToolError, ToolOutput};
 
 /// Recurring jobs delete themselves after this long, like Claude Code's.
@@ -123,8 +123,8 @@ fn scheduler_note() -> &'static str {
     if schedule::daemon_running() {
         ""
     } else {
-        " The scheduler is not running, so nothing fires until `wizard scheduler` is started \
-         (`wizard scheduler install` keeps it running)."
+        " The scheduler is not running, so nothing fires until `wizard schedule daemon` is started \
+         (`wizard schedule service install` keeps it running)."
     }
 }
 
@@ -146,7 +146,7 @@ impl Tool for CronCreateTool {
          (minute hour day-of-month month day-of-week). recurring: false fires once and \
          deletes itself; a recurring job expires after 7 days. The job is written to \
          ~/.wizard/schedule.toml and runs as a headless Wizard session in this directory \
-         (1 hour cap) when `wizard scheduler` is running; it does not run inside this \
+         (1 hour cap) when `wizard schedule daemon` is running; it does not run inside this \
          session. Pick a minute other than :00 and :30 unless the user named one."
     }
 
@@ -196,7 +196,8 @@ impl Tool for CronCreateTool {
             max_hours: Some(RUN_HOURS),
             enabled: true,
             once: !recurring,
-            expires_at: Some(Utc::now() + ChronoDuration::days(MAX_AGE_DAYS)),
+            // Only a recurring job ages out; a one-shot waits for its date.
+            expires_at: recurring.then(|| Utc::now() + ChronoDuration::days(MAX_AGE_DAYS)),
         };
         let Some(next) = next_fire(&entry) else {
             return Ok(invalid(
@@ -382,7 +383,7 @@ impl Tool for ScheduleWakeupTool {
     fn description(&self) -> &str {
         "Pick when a self-paced loop runs again: delaySeconds from now (clamped to 60-3600; the \
          scheduler works in whole minutes), with the prompt to run then. stop: true ends the \
-         loop and cancels pending wakeups. Like CronCreate it needs `wizard scheduler` \
+         loop and cancels pending wakeups. Like CronCreate it needs `wizard schedule daemon` \
          running and the wakeup is a headless session in this directory, not this one. Do not \
          use a short delay to poll work you started; long delays cost less."
     }
@@ -587,6 +588,7 @@ mod tests {
         assert!(out.content.contains("fire once then auto-delete"));
         let stored = schedule::load_schedule(&dir.path().join("schedule.toml")).unwrap();
         assert!(stored.entries[0].once);
+        assert_eq!(stored.entries[0].expires_at, None);
         assert!(
             list.execute(json!({}), &ctx)
                 .await

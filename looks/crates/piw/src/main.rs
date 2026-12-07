@@ -5,96 +5,82 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use agent_core::flags::{self, Extra, Look};
 use agent_core::Request;
 use anyhow::{Context, Result};
-use piw::app::{self, App, AppOpts, Msg, VERSION};
+use piw::app::{self, App, AppOpts, Msg};
 use piw::theme::COLOR_QUERY_TIMEOUT;
 use tokio::sync::mpsc::unbounded_channel;
 use tuikit::input::Input;
 use tuikit::term::{TermGuard, TermOptions};
 
-const HELP: &str = "Wizard (pi look)
+const LOOK: Look = Look {
+    name: "wizard-ui-pi",
+    takes: &[
+        "--print",
+        "--continue",
+        "--resume",
+        "--model",
+        "--effort",
+        "--cwd",
+        "--permission-mode",
+        "--name",
+    ],
+    extras: &[
+        Extra {
+            flag: "--theme",
+            value: Some("NAME|PATH"),
+            help: "Theme for this run: dark, light, system, or a Pi theme file",
+        },
+        Extra {
+            flag: "--verbose",
+            value: None,
+            help: "Accepted for Pi compatibility",
+        },
+    ],
+    aliases: &[("--use-theme", "--theme")],
+    ignored: &[],
+    ignored_value: &[],
+    refused: &[],
+    env: "  PIW_BACKEND=mock   Scripted backend, no model calls
+  PIW_STATE_DIR      Where prompt history is kept
+  PIW_CONFIG_DIR     Where settings.json is kept
+  PIW_WIZARD_BIN     Path to the wizard binary
+",
+};
 
-Usage:
-  wizard-ui-pi [options] [messages...]
-  piw [options] [messages...]
-
-Options:
-  --continue, -c          Continue the latest session in this directory
-  --resume, -r            Select a session to resume
-  --session <id>          Open a session by id
-  --model <pattern>       Model id or name, e.g. xai-oauth/grok-4.6
-  --thinking <level>      Set the thinking level (the backend's own list)
-  --name, -n <name>       Set the session display name
-  --print, -p             Non-interactive: send the messages, print the answer, exit
-  --use-theme <name>      Theme for this run: dark, light or system
-  --theme <path>          Load a Pi theme file and use it
-  --verbose               Accepted for Pi compatibility
-  --                      End option parsing; treat the rest as messages
-  --help, -h              Show this help
-  --version, -v           Show the version
-
-Environment:
-  PIW_BACKEND=mock        Scripted backend, no model calls
-  PIW_STATE_DIR           Where prompt history is kept
-  PIW_CONFIG_DIR          Where settings.json is kept
-  PIW_WIZARD_BIN          Path to the wizard binary
-";
-
-enum Parsed {
-    Run(Box<AppOpts>, bool),
-    Exit(String),
-}
+type Parsed = flags::Parsed<(Box<AppOpts>, bool)>;
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
-    let mut o = AppOpts::default();
-    let mut print = false;
-    let mut it = args.into_iter();
-    let mut rest_is_messages = false;
-    while let Some(a) = it.next() {
-        if rest_is_messages || !a.starts_with('-') || a == "-" {
-            o.prompts.push(a);
-            continue;
+    flags::parse(&LOOK, args)?.build(|f| {
+        let mock = std::env::var("PIW_BACKEND").is_ok_and(|v| v == "mock");
+        let o = AppOpts {
+            cwd: f.cwd()?,
+            continue_latest: f.continue_latest,
+            pick_session: f.resume_bare,
+            resume: f.resume.clone(),
+            model: f.model.clone(),
+            thinking: f.effort.clone(),
+            // Pi sends each message as its own turn
+            prompts: f.prompt.iter().chain(&f.words).cloned().collect(),
+            theme: f.extra("--theme").map(str::to_string),
+            name: f.name.clone(),
+            mock,
+            state_dir: flags::state_dir("PIW_STATE_DIR", "piw", mock),
+            config_dir: match std::env::var_os("PIW_CONFIG_DIR") {
+                Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
+                _ if mock => None,
+                _ => piw::settings::default_dir(),
+            },
+            verbose: f.has("--verbose"),
+            guard_exe: std::env::current_exe().ok(),
+            ..AppOpts::default()
+        };
+        if let Some(t) = &o.theme {
+            app::check_theme(t)?;
         }
-        let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
-        match a.as_str() {
-            "-h" | "--help" => return Ok(Parsed::Exit(HELP.to_string())),
-            "-v" | "--version" => return Ok(Parsed::Exit(format!("piw {VERSION}"))),
-            "-c" | "--continue" => o.continue_latest = true,
-            "-r" | "--resume" => o.pick_session = true,
-            "--session" => o.resume = Some(value("--session")?),
-            "--model" => o.model = Some(value("--model")?),
-            "--thinking" => o.thinking = Some(value("--thinking")?),
-            "-n" | "--name" => o.name = Some(value("--name")?),
-            "-p" | "--print" => print = true,
-            "--use-theme" | "--theme" => o.theme = Some(value(&a)?),
-            "--verbose" => o.verbose = true,
-            "--" => rest_is_messages = true,
-            s => return Err(format!("unknown option {s}\n\n{HELP}")),
-        }
-    }
-    if let Some(t) = &o.theme {
-        app::check_theme(t)?;
-    }
-    o.cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    o.mock = std::env::var("PIW_BACKEND").is_ok_and(|v| v == "mock");
-    o.guard_exe = std::env::current_exe().ok();
-    o.state_dir = match std::env::var_os("PIW_STATE_DIR") {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ if o.mock => None,
-        _ => std::env::var_os("XDG_STATE_HOME")
-            .filter(|s| !s.is_empty())
-            .map(|s| PathBuf::from(s).join("piw"))
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state/piw"))
-            }),
-    };
-    o.config_dir = match std::env::var_os("PIW_CONFIG_DIR") {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ if o.mock => None,
-        _ => piw::settings::default_dir(),
-    };
-    Ok(Parsed::Run(Box::new(o), print))
+        Ok((Box::new(o), f.print))
+    })
 }
 
 /// The answer goes to the terminal as the model wrote it only when it is piped; on a terminal it
@@ -166,7 +152,7 @@ async fn real_main(opts: AppOpts) -> Result<()> {
     )?;
     let mut app = App::new(opts, tx, msg_tx.clone());
     app.fwd = Some(fwd);
-    app.branch = app::git_branch(&app.opts.cwd);
+    app.branch = tuikit::git::head(&app.opts.cwd).map(|h| h.name().to_string());
     let cwd = app.opts.cwd.clone();
     let files_tx = msg_tx.clone();
     tokio::task::spawn_blocking(move || {
@@ -242,21 +228,21 @@ async fn real_main(opts: AppOpts) -> Result<()> {
 fn main() -> ExitCode {
     // `piw --guard sh -c <line>` owns the process tree of a `!cmd`; it never touches the terminal
     if std::env::args_os().nth(1).is_some_and(|a| a == "--guard") {
-        let code = backend_claude::guard::run(std::env::args_os().skip(2).collect());
+        let code = piw::guard::run(std::env::args_os().skip(2).collect());
         return ExitCode::from(code.clamp(0, 255) as u8);
     }
-    // the shared wizard backend reads OPENW_WIZARD_BIN
+    // the shared wizard backend reads the old name, OPENW_WIZARD_BIN
     if let Some(bin) = std::env::var_os("PIW_WIZARD_BIN") {
         std::env::set_var("OPENW_WIZARD_BIN", bin);
     }
     let (opts, print) = match parse_args(std::env::args().skip(1)) {
-        Ok(Parsed::Run(o, p)) => (*o, p),
+        Ok(Parsed::Run((o, p))) => (*o, p),
         Ok(Parsed::Exit(text)) => {
             println!("{text}");
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            eprintln!("piw: {e}");
+            eprintln!("wizard-ui-pi: {e}");
             return ExitCode::from(2);
         }
     };
@@ -267,7 +253,7 @@ fn main() -> ExitCode {
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("piw: {e}");
+            eprintln!("wizard-ui-pi: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -279,7 +265,7 @@ fn main() -> ExitCode {
     match res {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("piw: {e:#}");
+            eprintln!("wizard-ui-pi: {e:#}");
             ExitCode::FAILURE
         }
     }
@@ -295,7 +281,7 @@ mod tests {
 
     #[test]
     fn flags_parse() {
-        let Ok(Parsed::Run(o, print)) = parse_args(args(&[
+        let Ok(Parsed::Run((o, print))) = parse_args(args(&[
             "-c",
             "--model",
             "a/b",
@@ -313,12 +299,12 @@ mod tests {
         assert_eq!(o.theme.as_deref(), Some("light"));
         assert_eq!(o.thinking.as_deref(), Some("high"));
         assert_eq!(o.prompts, ["hello", "world"]);
-        let Ok(Parsed::Run(o, print)) = parse_args(args(&["-p", "--", "- bullet"])) else {
+        let Ok(Parsed::Run((o, print))) = parse_args(args(&["-p", "--", "- bullet"])) else {
             panic!()
         };
         assert!(print);
         assert_eq!(o.prompts, ["- bullet"]);
-        let Ok(Parsed::Run(o, _)) = parse_args(args(&["-r", "--session", "abc"])) else {
+        let Ok(Parsed::Run((o, _))) = parse_args(args(&["-r", "--session", "abc"])) else {
             panic!()
         };
         assert!(o.pick_session);
@@ -328,7 +314,7 @@ mod tests {
     #[test]
     fn version_help_and_errors() {
         assert!(
-            matches!(parse_args(args(&["--version"])), Ok(Parsed::Exit(s)) if s.starts_with("piw "))
+            matches!(parse_args(args(&["--version"])), Ok(Parsed::Exit(s)) if s.starts_with("wizard-ui-pi "))
         );
         assert!(matches!(parse_args(args(&["--help"])), Ok(Parsed::Exit(_))));
         assert!(parse_args(args(&["--bogus"])).is_err());

@@ -5,101 +5,85 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use agent_core::flags::{self, Extra, Look};
 use agent_core::Request;
 use anyhow::{Context, Result};
-use openw::app::{self, App, AppOpts, Msg, VERSION};
+use openw::app::{self, App, AppOpts, Msg};
 use tokio::sync::mpsc::unbounded_channel;
 use tuikit::term::{TermGuard, TermOptions};
 
-const HELP: &str = "Wizard (opencode look)
+const LOOK: Look = Look {
+    name: "wizard-ui-opencode",
+    takes: &[
+        "--prompt",
+        "--continue",
+        "--resume",
+        "--model",
+        "--cwd",
+        "--permission-mode",
+    ],
+    extras: &[Extra {
+        flag: "--theme",
+        value: Some("NAME"),
+        help: "Theme name (default: opencode)",
+    }],
+    aliases: &[("-s", "--session")],
+    ignored: &[],
+    ignored_value: &[],
+    refused: &[],
+    env: "  OPENW_BACKEND=mock   Scripted backend, no model calls
+  OPENW_WIZARD_BIN     Path to the wizard binary
+  OPENW_STATE_DIR      Where history and settings are kept
+",
+};
 
-Usage: wizard-ui-opencode [options] [project]
-       openw [options] [project]
-
-Options:
-  -c, --continue          continue the latest session in this directory
-  -s, --session <id>      open a session by id
-  -m, --model <id>        model to use, e.g. xai-oauth/grok-4.6
-      --prompt <text>     send this prompt once the backend is ready
-      --cwd <dir>         working directory (default: current)
-      --theme <name>      theme name (default: opencode)
-  -v, --version           print the version
-  -h, --help              print this help
-
-Environment:
-  OPENW_BACKEND=mock      scripted backend, no model calls
-  OPENW_WIZARD_BIN        path to the wizard binary
-  OPENW_STATE_DIR         where history and settings are kept
-";
-
-enum Parsed {
-    Run(Box<AppOpts>),
-    Exit(String),
-}
+type Parsed = flags::Parsed<Box<AppOpts>>;
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
-    let mut o = AppOpts::default();
-    let mut cwd: Option<PathBuf> = None;
-    let mut it = args.into_iter();
-    while let Some(a) = it.next() {
-        let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
-        match a.as_str() {
-            "-h" | "--help" => return Ok(Parsed::Exit(HELP.to_string())),
-            "-v" | "--version" => return Ok(Parsed::Exit(format!("openw {VERSION}"))),
-            "-c" | "--continue" => o.continue_latest = true,
-            "-s" | "--session" => o.resume = Some(value("--session")?),
-            "-m" | "--model" => o.model = Some(value("--model")?),
-            "--prompt" => o.prompt = Some(value("--prompt")?),
-            "--cwd" => cwd = Some(PathBuf::from(value("--cwd")?)),
-            "--theme" => {
-                let name = value("--theme")?;
-                if tuikit::Theme::builtin_mode(&name, tuikit::Mode::Dark).is_none() {
-                    return Err(format!("unknown theme {name}"));
-                }
-                o.theme = Some(name);
+    flags::parse(&LOOK, args)?.build(|f| {
+        let mut o = AppOpts {
+            continue_latest: f.continue_latest || f.resume_bare,
+            resume: f.resume.clone(),
+            model: f.model.clone(),
+            prompt: f.prompt.clone(),
+            ..AppOpts::default()
+        };
+        if let Some(name) = f.extra("--theme") {
+            if tuikit::Theme::builtin_mode(name, tuikit::Mode::Dark).is_none() {
+                return Err(format!("unknown theme {name}"));
             }
-            s if s.starts_with('-') => return Err(format!("unknown option {s}\n\n{HELP}")),
-            s => cwd = Some(PathBuf::from(s)),
+            o.theme = Some(name.to_string());
         }
-    }
-    let cwd = match cwd {
-        Some(c) => std::path::absolute(&c).map_err(|e| format!("bad directory: {e}"))?,
-        None => std::env::current_dir().map_err(|e| e.to_string())?,
-    };
-    if !cwd.is_dir() {
-        return Err(format!("not a directory: {}", cwd.display()));
-    }
-    o.cwd = cwd;
-    o.mock = std::env::var("OPENW_BACKEND").is_ok_and(|v| v == "mock");
-    o.state_dir = match std::env::var_os("OPENW_STATE_DIR") {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ if o.mock => None,
-        _ => std::env::var_os("XDG_STATE_HOME")
-            .filter(|s| !s.is_empty())
-            .map(|s| PathBuf::from(s).join("openw"))
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state/openw"))
-            }),
-    };
-    o.config_dir = match std::env::var_os("OPENW_CONFIG_DIR") {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ if o.mock => None,
-        _ => openw::ui::dialogs::prefs::default_dir(),
-    };
-    o.wizard_dir = match std::env::var_os("OPENW_WIZARD_DIR") {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ if o.mock => None,
-        _ => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".wizard")),
-    };
-    o.seed = std::env::var("OPENW_SEED")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or_else(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.subsec_nanos() as u64 / 7)
-        });
-    Ok(Parsed::Run(Box::new(o)))
+        // `wizard-ui-opencode [project]`: one word that names a directory opens it
+        let mut cwd = f.cwd.clone();
+        match f.words.as_slice() {
+            [dir] if cwd.is_none() && std::path::Path::new(dir).is_dir() => cwd = Some(dir.into()),
+            [] => {}
+            _ => o.prompt = f.task(),
+        }
+        o.cwd = flags::absolute_dir(cwd.as_deref())?;
+        o.mock = std::env::var("OPENW_BACKEND").is_ok_and(|v| v == "mock");
+        o.state_dir = flags::state_dir("OPENW_STATE_DIR", "openw", o.mock);
+        o.config_dir = match std::env::var_os("OPENW_CONFIG_DIR") {
+            Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
+            _ if o.mock => None,
+            _ => openw::ui::dialogs::prefs::default_dir(),
+        };
+        o.wizard_dir = match std::env::var_os("OPENW_WIZARD_DIR") {
+            Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
+            _ if o.mock => None,
+            _ => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".wizard")),
+        };
+        o.seed = std::env::var("OPENW_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.subsec_nanos() as u64 / 7)
+            });
+        Ok(Box::new(o))
+    })
 }
 
 async fn real_main(opts: AppOpts) -> Result<()> {
@@ -111,7 +95,7 @@ async fn real_main(opts: AppOpts) -> Result<()> {
         msg_tx.clone(),
     )?;
     let mut app = App::new(opts, tx, msg_tx.clone());
-    app.branch = app::git_branch(&app.opts.cwd);
+    app.branch = tuikit::git::head(&app.opts.cwd).map(|h| h.short());
 
     let cwd = app.opts.cwd.clone();
     let files_tx = msg_tx.clone();
@@ -154,7 +138,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            eprintln!("openw: {e}");
+            eprintln!("wizard-ui-opencode: {e}");
             return ExitCode::from(2);
         }
     };
@@ -165,14 +149,14 @@ fn main() -> ExitCode {
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("openw: {e}");
+            eprintln!("wizard-ui-opencode: {e}");
             return ExitCode::FAILURE;
         }
     };
     match rt.block_on(real_main(opts)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("openw: {e:#}");
+            eprintln!("wizard-ui-opencode: {e:#}");
             ExitCode::FAILURE
         }
     }
@@ -206,7 +190,7 @@ mod tests {
     #[test]
     fn version_help_and_errors() {
         assert!(
-            matches!(parse_args(args(&["--version"])), Ok(Parsed::Exit(s)) if s.starts_with("openw "))
+            matches!(parse_args(args(&["--version"])), Ok(Parsed::Exit(s)) if s.starts_with("wizard-ui-opencode "))
         );
         assert!(matches!(parse_args(args(&["--help"])), Ok(Parsed::Exit(_))));
         assert!(parse_args(args(&["--bogus"])).is_err());

@@ -1,4 +1,4 @@
-//! `advisor`: ask a second model for guidance mid-task. See [`crate::advisor`].
+//! `advisor`: ask a second model for guidance mid-task. See [`crate::agent::advisor`].
 
 use std::sync::Arc;
 
@@ -56,7 +56,8 @@ impl Tool for AdvisorTool {
         };
         let context = args.get("context").and_then(Value::as_str).unwrap_or("");
         Ok(
-            match crate::advisor::consult_configured(question, context, ctx.usage.as_deref()).await
+            match crate::agent::advisor::consult_configured(question, context, ctx.usage.as_deref())
+                .await
             {
                 Ok(text) => ToolOutput::ok(text),
                 Err(err) => ToolOutput::error(err),
@@ -73,7 +74,7 @@ mod tests {
     async fn without_a_setting_the_call_says_how_to_set_one() {
         // SAFETY of the env read: the test only needs ENV unset, which it is
         // unless the developer exported it; the settings file is the test dir's.
-        if crate::advisor::configured().is_some() {
+        if crate::agent::advisor::configured().is_some() {
             return;
         }
         let out = AdvisorTool

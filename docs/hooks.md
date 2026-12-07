@@ -2,7 +2,7 @@
 
 Hooks are commands (or an HTTP call, a model prompt, an MCP tool) that Wizard runs at fixed points in the agent's lifecycle: before and after every tool call, when a prompt is submitted, when the model stops, around compaction and model switches, and at session boundaries. There are 34 events. They fire in **every mode** (genie TUI, sovereign headless, perpetual `--continuous`, and the gateway) and apply to subagent tool calls too. Use them to enforce policy (block dangerous commands), inject context (project status, time of day), or log activity.
 
-Wizard has no per-call approval prompt for the model's tool calls. Hooks and [permission rules](permissions.md) are the programmable seam where you put guardrails instead. There *is* one prompt about hooks themselves: a project's own hook files need a trust decision before they load, see [Project trust](#project-trust).
+Wizard doesn't ask before the model's tool calls unless you turn [permission prompts](permissions.md) on. Hooks and permission rules are the programmable seam for guardrails. There *is* one prompt about hooks themselves: a project's own hook files need a trust decision before they load, see [Project trust](#project-trust).
 
 Hooks come from two kinds of file. Wizard's own `hooks.toml` is described first. Claude Code's `settings.json` format works too, see [Claude-format hooks](#claude-format-hooks).
 
@@ -105,22 +105,24 @@ Exactly two surfaces make the declaration, and both do it in the same place: onc
 When it does ask, it names the file and takes one answer:
 
 ```
-This project ships files that Wizard would run as shell commands:
+This project ships files that Wizard would run as commands:
   /home/you/src/theirrepo/.wizard/hooks.toml
+  /home/you/src/theirrepo/.mcp.json
+    MCP server db: npx -y @example/db-mcp
 
 There is no trust decision on record for /home/you/src/theirrepo.
-Read those files first: a hook runs unsandboxed, with your privileges.
-Trust this project and run its hooks? [y/N]
+Read those files first: what they run runs unsandboxed, with your privileges.
+Trust this project and run them? [y/N]
 ```
 
-Anything but `y` / `yes` (including end of input) is a no. The file is never quoted back at you, only named: its contents are whatever its author wrote, and echoing them would hand a repository your terminal's escape sequences. Read it yourself.
+Anything but `y` / `yes` (including end of input) is a no. A hooks file is never quoted back at you, only named: its contents are whatever its author wrote, and echoing them would hand a repository your terminal's escape sequences. Read it yourself. A `.mcp.json` server is shown as the command it would start, with control characters escaped. Editing either file asks again.
 
 The answer is recorded either way, and it is recorded once for the whole process: the rebuilds later in the session read it back and ask nothing. A `y` typed at a `wizard -p` run is as durable as one typed at the TUI.
 
 **Everywhere the question cannot be put, the answer is no.** Those surfaces load no project hooks and say why:
 
 ```
-not running project hooks (/srv/app/.wizard/hooks.toml): /srv/app has no trust decision
+not running project hooks or MCP servers (/srv/app/.wizard/hooks.toml): /srv/app has no trust decision
 on record and there is no terminal to ask on. Start wizard once interactively in that
 directory to decide, or set WIZARD_TRUST_PROJECT=1 for unattended runs.
 ```
@@ -363,3 +365,15 @@ event = "turn_end"
 command = "date >> ~/.wizard/logs/turns.log"
 timeout_secs = 5
 ```
+
+Ask HOL Guard (installed separately) about every shell command, using the adapter in `contrib/`:
+
+```toml
+[[hooks]]
+event = "pre_tool_use"
+matcher = "execute"
+command = "python3 /path/to/wizard/contrib/hol-guard-hook.py"
+timeout_secs = 15
+```
+
+The adapter runs `hol-guard command test <command> --json` and exits 0 only when Guard calls the command explicitly benign with a minimum action of `allow`. Anything else, including a missing `hol-guard` or output it cannot parse, exits 2 and the call is blocked. Guard gets 10 seconds; keep `timeout_secs` above that, because a hook that times out does not block. It checks `execute` calls only.

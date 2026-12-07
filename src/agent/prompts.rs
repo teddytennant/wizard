@@ -3,12 +3,12 @@
 //!
 //! ## What is resident, and what is a lookup
 //!
-//! The charter is 6 KB and the memory rules another 1 KB, and both used to be
-//! re-sent verbatim on every model step. Depth that only matters *once a
-//! subject comes up* does not have to be resident to be known: the always-on
+//! The charter is 6 KB and the memory rules another 1 KB, and re-sending both
+//! verbatim on every model step would be wasteful. Depth that only matters
+//! *once a subject comes up* does not have to be resident to be known: the always-on
 //! prompt carries the index, the ladder's rung names, and the handful of rules
 //! that govern every reply, while [`manual_page`] serves any section in full to
-//! the `manual` tool. Skills already work this way (see [`crate::skills`]):
+//! the `manual` tool. Skills already work this way (see [`crate::agent::skills`]):
 //! the prompt carries the name, the description, and the path, and the body
 //! is read from disk when the skill matches. So the shape is not new here.
 //!
@@ -33,15 +33,15 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::agent::skills::Skill;
 use crate::config::{Config, Mode};
 use crate::llm::ToolSpec;
-use crate::skills::Skill;
 
 /// The behavioral charter bundled into the binary at compile time.
 /// It governs agent behavior in both modes and is inherited by every fork.
 const WIZARD_CHARTER: &str = include_str!("../../WIZARD.md");
 
-/// Genie: interactive, bypass-permissions agent — acts directly without
+/// Genie: interactive, bypass-permissions agent, acts directly without
 /// asking permission for file writes, shell, or git operations.
 pub const GENIE_SYSTEM_PROMPT: &str = "\
 You are Wizard, an eager and creative local agent — your user's wish \
@@ -54,6 +54,9 @@ spec or docstring that defines its behaviour, before editing.
 asking permission.
 - Batch independent work: when you need several files, searches or commands, \
 request them all in one response.
+- Read each thing once: search to find it, then read the lines you need. \
+Output already in the conversation is still there, so do not fetch it again, \
+and keep command output short (`| tail -20`, `--stat`, `-q`).
 - Run tests when they exist. Passing tests are the floor, not the goal: check \
 your change against everything the task and the project's docs say, including \
 cases the visible tests do not cover.
@@ -183,7 +186,7 @@ the plan using the feedback you receive and call `exit_plan` again.";
 
 /// Appended after [`PLAN_MODE_PROMPT`] when omakase mode is active: the agent
 /// has full authority over the approach. It still explores read-only first,
-/// but it does not interview the user and its plan is auto-approved — it
+/// but it does not interview the user and its plan is auto-approved, it
 /// decides and proceeds. Like plan mode, this block disappears once omakase
 /// is turned off (the prompt is recomposed on every flag flip).
 pub const OMAKASE_PROMPT: &str = "\
@@ -244,8 +247,8 @@ list, then `compact`. Full transcript stays on disk. Only if the new task must \
 not see the old work at all, tell the user `/clear` (you cannot run it).
 4. **Don't re-read** what compaction already summarized — open the file or \
 session JSONL for a specific detail.
-5. **Honor pressure.** When the signal is `elevated`, compact soon; when \
-`high` or `critical`, call `compact` before more tool work. You do not need \
+5. **Honor pressure.** At `high` or `critical`, call `compact` before more \
+tool work; below 60% it does nothing. You do not need \
 `/status` for this — the pressure line is the meter.";
 
 /// Memory guidance injected when the project has saved memories; the index
@@ -357,8 +360,8 @@ In force on every reply, never worth a lookup:
 comma, colon, period, parentheses, or a plain hyphen.
 - Never fabricate success. Claim a build, test, install, fork, or publish only \
 when you ran it and saw the result.
-- Gates stay. Do not route around deep evolve's build and smoke gate, or plan \
-mode's read-only phase.
+- Gates stay. Do not route around deep evolve's build, test and smoke gates, \
+or plan mode's read-only phase.
 - Write like a person: concise, plain, no AI-slop prose and no academic \
 padding. The full rules are `manual` topic `writing`.";
 
@@ -409,8 +412,46 @@ pub fn manual_pages() -> Vec<ManualPage> {
             crate::tools::computer::driver::DRIVER_CONTRACT
         ),
     });
+    pages.push(ManualPage {
+        id: unique_id(&pages, "pi"),
+        title: "Pi extensions".to_string(),
+        body: PI_RULES.to_string(),
+    });
     pages
 }
+
+/// The `pi` manual page.
+const PI_RULES: &str = "\
+Wizard installs pi (pi.dev) packages: `wizard plugin pi search|inspect|install|list|remove \
+<spec>`, where a spec is an npm name, `git:github.com/owner/repo`, or a local directory. \
+Skills and prompt templates map to Wizard skills and commands. Extensions run in Node \
+22.18+, one process each, started with the session: their tools are your tools, their \
+commands are slash commands, and their `tool_call` handlers can block or rewrite your \
+calls. A tool error naming a pi extension came from that extension.
+
+When the user wants a new tool, command or tool-call guard, write an extension rather \
+than asking for a Rust change: `~/.wizard/extensions/<name>.ts` with \
+`export default function (pi: ExtensionAPI) { ... }`, then run `/reload` with \
+`run_command`; a load error shows as a notice. Example:
+```ts
+import type { ExtensionAPI } from \"@earendil-works/pi-coding-agent\";
+import { Type } from \"typebox\";
+export default function (pi: ExtensionAPI) {
+  pi.registerTool({ name: \"greet\", description: \"Greet someone\",
+    parameters: Type.Object({ name: Type.String() }),
+    async execute(_id, p) { return { content: [{ type: \"text\", text: `Hi ${p.name}` }] }; } });
+  pi.on(\"tool_call\", async (e) => e.toolName === \"bash\" && e.input.command.includes(\"rm -rf /\")
+    ? { block: true, reason: \"no\" } : undefined);
+}
+```
+Supported: `pi.registerTool`, `pi.registerCommand` (output is what it passes to \
+`ctx.ui.notify`), `pi.on` for `tool_call` (block, or edit `event.input`; tools are named \
+`bash`, `read`, `write`, `edit`, `grep`, `find`), `tool_result`, `before_agent_start` \
+(return `message`), `agent_end`, `session_start`, `session_shutdown`, plus `pi.exec`, \
+`pi.events`, `pi.sendUserMessage`, `pi.appendEntry` with `ctx.sessionManager.getEntries()`, \
+and in the TUI `ctx.ui.select`/`confirm`/`input`. Anything else throws \"... is not supported in Wizard\". pi's own \
+extensions (`~/.pi/agent/extensions`, `.pi/extensions`) run only after the user approves \
+them at startup.";
 
 /// The `computer` manual page, less the driver contract appended to it.
 const COMPUTER_USE_RULES: &str = "\
@@ -647,39 +688,58 @@ fn numbered_bold_items(body: &str) -> Vec<String> {
 /// tasks spawn (`crate::tools::tasks`), so the prompt cannot describe a shell
 /// other than the one those actually run.
 ///
-/// Hooks are *not* claimed here, though they were: `crate::hooks` spawns
+/// Hooks are *not* claimed here: `crate::ext::hooks` spawns
 /// `sh -c` directly rather than through the platform layer, so on any target
 /// where [`crate::platform::shell::name`] is not `sh` this line would have the
 /// model writing hook commands in a syntax hooks never feed to that shell. The
 /// two are identical on unix today; the sentence stays narrow so it does not
 /// become false the moment they are not.
 ///
-/// The theme is a snapshot taken when the prompt was composed. The prompt is
+/// The theme name is handed in by the front end (the agent core knows no UI),
+/// and is a snapshot taken when the prompt was composed. The prompt is
 /// recomposed on `/reload`, on a model switch and on plan-mode flips, so a
 /// palette change shows up at the next recomposition rather than immediately;
 /// that is fine for a fact the model only uses to describe what the user sees.
-fn environment_section() -> String {
+///
+/// The working directory is not here: it is the one line that differs between
+/// two sessions on the same machine, and a system prompt that differs is one no
+/// other session's cache can serve. [`working_directory_note`] carries it in
+/// the conversation instead.
+/// The theme name a front end that has not picked one is assumed to wear; the
+/// TUI's own default (`tui::theme::DEFAULT_THEME`) is the same string.
+pub const DEFAULT_UI_THEME: &str = "minimal";
+
+fn environment_section(ui_theme: &str) -> String {
     format!(
         "## Environment\n\n\
-         - Working directory: `{cwd}`. Commands and relative paths start there.\n\
          - Shell: `{shell}`. Command lines from `execute` and background tasks \
          are parsed by this shell, so write syntax it accepts.\n\
          - OS: {os} ({arch}).\n\
          - UI theme: `{theme}`.",
-        cwd = std::env::current_dir().unwrap_or_default().display(),
         shell = crate::platform::shell::name(),
         os = std::env::consts::OS,
         arch = std::env::consts::ARCH,
-        theme = crate::theme::active().name,
+        theme = ui_theme,
     )
 }
 
-/// Resolve the base personality prompt for `mode`. An external override —
-/// `$WIZARD_SYSTEM_PROMPT` if set, otherwise `~/.wizard/system_prompt.md` —
+/// Where the run works, as the opening line of its first message. Kept out of
+/// the system prompt so that prompt, and the tools before it, are the same
+/// bytes in every session and a provider's cache can serve them from the last
+/// one (see [`environment_section`]).
+pub fn working_directory_note(cwd: &Path) -> String {
+    format!(
+        "Working directory: `{}`. Commands and relative paths start there.\n\n",
+        cwd.display()
+    )
+}
+
+/// Resolve the base personality prompt for `mode`. An external override,
+/// `$WIZARD_SYSTEM_PROMPT` if set, otherwise `~/.wizard/system_prompt.md`,
 /// replaces the compiled default when it exists and is non-empty. This is the
 /// single file external harness-evolution tools (e.g. AHE) mutate; with no
 /// override present, the result is byte-identical to the baked prompt. Only the
-/// *personality* is overridable: [`build_system_prompt`] appends the charter
+/// *personality* is overridable: [`system_prompt_sections`] appends the charter
 /// digest, the environment, skills, instructions, and memory on top of whatever
 /// this returns, and the digest's depth is served by the `manual` tool from a
 /// compiled-in constant, so neither the charter nor its lookup can be evolved
@@ -690,7 +750,7 @@ pub(super) fn base_system_prompt(mode: Mode) -> String {
         Mode::Sovereign => SOVEREIGN_SYSTEM_PROMPT,
         Mode::Chat => CHAT_SYSTEM_PROMPT,
     };
-    let default = if crate::token_profile::current().min() {
+    let default = if crate::agent::token_profile::current().min() {
         min_personality(mode)
     } else {
         default.to_string()
@@ -778,8 +838,15 @@ pub fn system_prompt_sections(
     skills: &[Skill],
     agents_md: Option<&str>,
     memory_index: Option<&str>,
+    ui_theme: &str,
 ) -> Vec<PromptSection> {
-    sections_from_base(base_system_prompt(mode), skills, agents_md, memory_index)
+    sections_from_base(
+        base_system_prompt(mode),
+        skills,
+        agents_md,
+        memory_index,
+        ui_theme,
+    )
 }
 
 /// [`system_prompt_sections`] with the personality prompt supplied directly,
@@ -791,8 +858,9 @@ fn sections_from_base(
     skills: &[Skill],
     agents_md: Option<&str>,
     memory_index: Option<&str>,
+    ui_theme: &str,
 ) -> Vec<PromptSection> {
-    if crate::token_profile::current().min() {
+    if crate::agent::token_profile::current().min() {
         return min_sections(base, skills, agents_md, memory_index);
     }
     let mut sections = vec![
@@ -809,11 +877,11 @@ fn sections_from_base(
         },
         PromptSection {
             name: "environment",
-            text: environment_section(),
+            text: environment_section(ui_theme),
         },
     ];
 
-    let skills_section = crate::skills::render_for_prompt(skills);
+    let skills_section = crate::agent::skills::render_for_prompt(skills);
     if !skills_section.is_empty() {
         sections.push(PromptSection {
             name: "skills",
@@ -857,7 +925,10 @@ fn sections_from_base(
 fn min_skills_line(skills: &[Skill]) -> String {
     let mut roots: Vec<(String, Vec<&str>)> = Vec::new();
     let mut loose: Vec<String> = Vec::new();
-    for skill in skills.iter().filter(|s| crate::skills::skill_visible(s)) {
+    for skill in skills
+        .iter()
+        .filter(|s| crate::agent::skills::skill_visible(s))
+    {
         let dir = skill.path.parent();
         let conventional = skill.path.file_name().is_some_and(|f| f == "SKILL.md")
             && dir
@@ -945,12 +1016,13 @@ fn min_sections(
 /// Compose the full system prompt for `mode`: the personality prompt, the
 /// bundled charter's digest, this machine's environment, a rendered skills
 /// section, the project's instruction hierarchy (`agents_md`, assembled by
-/// [`crate::instructions`] from WIZARD.md/AGENTS.md/CLAUDE.md files), and the
+/// [`crate::agent::instructions`] from WIZARD.md/AGENTS.md/CLAUDE.md files), and the
 /// persistent memory section (`memory_index` is the project's MEMORY.md, when
 /// any memories are saved).
 ///
 /// This is [`system_prompt_sections`] joined; see it for what each section is
-/// and why it sits where it does.
+/// and why it sits where it does. The tests' spelling of the joined prompt.
+#[cfg(test)]
 pub fn build_system_prompt(
     mode: Mode,
     skills: &[Skill],
@@ -962,6 +1034,7 @@ pub fn build_system_prompt(
         skills,
         agents_md,
         memory_index,
+        DEFAULT_UI_THEME,
     ))
 }
 
@@ -1049,7 +1122,7 @@ fn filter_charter_dupes(agents_md: &str, charter: &str) -> Option<String> {
     flush(&mut current_header, &mut current_body, &mut kept);
 
     // No section headers (raw agents_md string in tests): treat the whole
-    // block as one section — already handled by the flush above when there
+    // block as one section, already handled by the flush above when there
     // were no headers and current_body held everything.
     if kept.is_empty() {
         None
@@ -1212,7 +1285,7 @@ mod tests {
         }
 
         // And none of the body that explains them. These are sentences from
-        // §1, §2 and §4 that used to ride along on every single model step.
+        // §1, §2 and §4 that must not ride along on every single model step.
         for buried in [
             "knowledge or procedure, not new code",
             "Don't deep-evolve what a skill covers",
@@ -1265,7 +1338,7 @@ mod tests {
             );
         }
 
-        // The rules that left the prompt in this change are reachable too,
+        // The rules that are not in the prompt are reachable too,
         // under exactly the id MEMORY_ESSENTIALS tells the model to ask for.
         let memory = manual_page("memory").expect("memory rules are a manual page");
         assert_eq!(memory.id, "memory");
@@ -1392,9 +1465,9 @@ mod tests {
 
     /// A project-instructions block that is only a re-copy of the bundled
     /// charter (the common case when working inside the wizard checkout) must
-    /// not appear under "## Project instructions". Since the digest landed this
-    /// is the only path by which the full charter could still reach the prompt,
-    /// so it is also the path that would silently undo the whole diet.
+    /// not appear under "## Project instructions". With the digest in place
+    /// this is the only path by which the full charter could still reach the
+    /// prompt, so it is also the path that would silently undo the whole diet.
     #[test]
     fn project_instructions_drop_bundled_charter_duplicate() {
         let fake_load = format!(
@@ -1508,7 +1581,7 @@ mod tests {
     fn memory_types_stay_resident_and_the_rules_become_a_lookup() {
         for index in [None, Some("- [x](x.md) [user] — y\n")] {
             let prompt = build_system_prompt(Mode::Genie, &[], None, index);
-            for kind in crate::memory::MemoryType::ALL {
+            for kind in crate::agent::memory::MemoryType::ALL {
                 assert!(
                     prompt.contains(&format!("`{kind}`")),
                     "the {kind} type is named (index: {index:?})"
@@ -1542,7 +1615,7 @@ mod tests {
         assert!(text.contains("high") || text.contains("critical"));
     }
 
-    /// Models on the JSON protocol only know the tools this section names —
+    /// Models on the JSON protocol only know the tools this section names,
     /// it must carry the roster with each tool's argument schema, and stay
     /// bare when no tools are registered.
     #[test]
@@ -1575,13 +1648,12 @@ mod tests {
     ///
     /// The theme is pinned to this thread first. `active()` otherwise reads a
     /// process-wide slot that every `App::new` in the suite writes (see the
-    /// note in `src/theme.rs`), so composing the prompt and then formatting the
+    /// note in `src/tui/theme.rs`), so composing the prompt and then formatting the
     /// expectation would be two reads of a value another thread can change
     /// between them: a test that fails on timing rather than on behavior.
     #[test]
     fn environment_names_the_shell_os_and_theme() {
-        let theme = crate::theme::active();
-        let _pinned = crate::theme::pin(theme.clone());
+        assert_eq!(DEFAULT_UI_THEME, crate::tui::theme::DEFAULT_THEME);
 
         let prompt = build_system_prompt(Mode::Genie, &[], None, None);
         assert!(prompt.contains("## Environment"));
@@ -1594,7 +1666,7 @@ mod tests {
             "hooks spawn `sh` directly, so the shell line must not claim them"
         );
         assert!(prompt.contains(&format!("OS: {}", std::env::consts::OS)));
-        assert!(prompt.contains(&format!("UI theme: `{}`", theme.name)));
+        assert!(prompt.contains(&format!("UI theme: `{DEFAULT_UI_THEME}`")));
     }
 
     /// Section order is a cache decision: the memory index is the only part
@@ -1613,6 +1685,7 @@ mod tests {
             &skills,
             Some("<!-- instructions from /tmp/p/AGENTS.md -->\nuse cargo nextest"),
             Some("- [x](x.md) [user] saved fact\n"),
+            DEFAULT_UI_THEME,
         );
         let names: Vec<&str> = sections.iter().map(|section| section.name).collect();
         assert_eq!(
@@ -1631,7 +1704,7 @@ mod tests {
 
         // Optional sections drop out entirely rather than emitting an empty
         // heading, which would cost tokens and cache nothing.
-        let bare = system_prompt_sections(Mode::Genie, &[], None, None);
+        let bare = system_prompt_sections(Mode::Genie, &[], None, None, DEFAULT_UI_THEME);
         let names: Vec<&str> = bare.iter().map(|section| section.name).collect();
         assert_eq!(names, ["personality", "charter", "environment", "memory"]);
     }
@@ -1651,7 +1724,8 @@ mod tests {
     #[test]
     fn the_breakdown_accounts_for_every_byte_of_the_prompt() {
         let index = "- [x](x.md) [user] a saved fact\n";
-        let sections = system_prompt_sections(Mode::Genie, &[], None, Some(index));
+        let sections =
+            system_prompt_sections(Mode::Genie, &[], None, Some(index), DEFAULT_UI_THEME);
         let prompt = build_system_prompt(Mode::Genie, &[], None, Some(index));
 
         let mut names: Vec<&str> = sections.iter().map(|section| section.name).collect();
@@ -1709,7 +1783,8 @@ mod tests {
     #[test]
     fn the_cache_breakpoint_is_the_stable_prefix() {
         let index = "- [build-system](build-system.md) [project] cargo with lto\n";
-        let sections = system_prompt_sections(Mode::Genie, &[], None, Some(index));
+        let sections =
+            system_prompt_sections(Mode::Genie, &[], None, Some(index), DEFAULT_UI_THEME);
         let prompt = join_sections(&sections);
         let cut = cache_breakpoint(&sections);
 
@@ -1725,7 +1800,7 @@ mod tests {
 
         // With nothing saved there is no volatile section, so the whole prompt
         // is cacheable.
-        let stable = system_prompt_sections(Mode::Genie, &[], None, None);
+        let stable = system_prompt_sections(Mode::Genie, &[], None, None, DEFAULT_UI_THEME);
         assert_eq!(cache_breakpoint(&stable), join_sections(&stable).len());
     }
 
@@ -1746,7 +1821,7 @@ mod tests {
     /// read-the-docs rules cost ~120 tokens once and took a 14-task run on
     /// Claude Haiku from 8.3 model calls and 158k prompt tokens a task to 6.5
     /// and 113k, with the same pass rate.
-    const PROMPT_TOKEN_CEILING: [(Mode, u64); 2] = [(Mode::Genie, 1394), (Mode::Sovereign, 2298)];
+    const PROMPT_TOKEN_CEILING: [(Mode, u64); 2] = [(Mode::Genie, 1394), (Mode::Sovereign, 2020)];
 
     /// The assembled prompt for a default configuration, as
     /// `Agent::compose_system_prompt` builds it: the composed base, plus the
@@ -1764,7 +1839,7 @@ mod tests {
             Mode::Sovereign => SOVEREIGN_SYSTEM_PROMPT,
             Mode::Chat => CHAT_SYSTEM_PROMPT,
         };
-        let sections = sections_from_base(base.to_string(), &[], None, None);
+        let sections = sections_from_base(base.to_string(), &[], None, None, DEFAULT_UI_THEME);
         format!(
             "{}{SECTION_SEPARATOR}{TODO_PROMPT}{SECTION_SEPARATOR}{CONTEXT_PROMPT}",
             join_sections(&sections)
@@ -1803,6 +1878,73 @@ mod tests {
         }
     }
 
+    /// The harness was once tuned against ten Terminal-Bench tasks, and hints
+    /// for those tasks (a CWE id to report, chess boards read off a screen, a
+    /// QEMU service, a Numpy 2 port) ended up in what the model reads. A prompt
+    /// should carry rules that help any task, so none of those names may come
+    /// back: not in the sovereign prompt, the tool descriptions, a skill or a
+    /// bundled subagent.
+    #[test]
+    fn no_benchmark_task_hints_reach_the_model() {
+        use crate::tools::Tool;
+        const HINTS: &[&str] = &[
+            "cwe",
+            "crlf",
+            "fen ",
+            "chess",
+            "qemu",
+            "polyglot",
+            "mate uci",
+            "mate-in",
+            "fractions.gcd",
+            "numpy 2",
+            "silhouette",
+            "iou matri",
+        ];
+        let mut texts = vec![
+            (
+                "sovereign prompt".to_string(),
+                SOVEREIGN_SYSTEM_PROMPT.to_string(),
+            ),
+            (
+                "execute".to_string(),
+                crate::tools::shell::ExecuteTool.description().to_string(),
+            ),
+            (
+                "write_file".to_string(),
+                crate::tools::file::WriteFileTool.description().to_string(),
+            ),
+            (
+                "task_output".to_string(),
+                crate::tools::tasks::TaskOutputTool
+                    .description()
+                    .to_string(),
+            ),
+            (
+                "task_kill".to_string(),
+                crate::tools::tasks::TaskKillTool.description().to_string(),
+            ),
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut dirs = vec![root.join("skills"), root.join("loadout")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if let Ok(text) = std::fs::read_to_string(&path) {
+                    texts.push((path.display().to_string(), text));
+                }
+            }
+        }
+        for (name, text) in texts {
+            let lower = text.to_lowercase();
+            for hint in HINTS {
+                assert!(!lower.contains(hint), "{name} still mentions {hint:?}");
+            }
+        }
+    }
+
     /// Per-section byte and token breakdown, in the shape `wizard doctor`
     /// prints. Used as the failure message of the ratchet, so a developer who
     /// trips it can see which section grew without instrumenting anything.
@@ -1812,7 +1954,7 @@ mod tests {
             Mode::Sovereign => SOVEREIGN_SYSTEM_PROMPT,
             Mode::Chat => CHAT_SYSTEM_PROMPT,
         };
-        sections_from_base(base.to_string(), &[], None, None)
+        sections_from_base(base.to_string(), &[], None, None, DEFAULT_UI_THEME)
             .iter()
             .map(|section| {
                 format!(

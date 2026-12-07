@@ -44,15 +44,6 @@ pub fn dark_palette() -> Palette {
     )
 }
 
-/// The light capture terminal: fg #1a1a1a on bg #ffffff.
-pub fn light_palette() -> Palette {
-    Palette::new(
-        Some((26, 26, 26)),
-        Some((255, 255, 255)),
-        ColorLevel::TrueColor,
-    )
-}
-
 /// Remove OSC sequences (terminal title writes), which byte comparisons ignore.
 pub fn strip_osc(b: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(b.len());
@@ -676,13 +667,15 @@ pub fn harness_with(cols: u16, rows: u16, mut opts: AppOpts) -> Harness {
     }
     opts.home.get_or_insert_with(|| "/tmp/cxw-home".into());
     opts.model.get_or_insert_with(|| "gpt-5.5".into());
-    let app = App::new(
+    let mut app = App::new(
         opts,
         tx,
         out.clone(),
         Size::new(cols, rows),
         Position::new(0, 0),
     );
+    // a test presses its keys at once; the ones about the wait set it back
+    app.approval_quiet = agent_core::quiet::Quiet::new(std::time::Duration::ZERO);
     Harness {
         app,
         out,

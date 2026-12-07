@@ -6,7 +6,7 @@
 //! and every write emits [`AgentEvent::TodoUpdated`] so the TUI overlay
 //! above the composer and the headless printer can mirror progress. The tool is classified
 //! [`ToolAccess::ReadOnly`]: it touches nothing outside the agent, so todo
-//! upkeep stays available in plan mode — planning is exactly when the list
+//! upkeep stays available in plan mode, planning is exactly when the list
 //! gets drafted.
 
 use async_trait::async_trait;
@@ -91,6 +91,24 @@ pub fn summary_line(items: &[TodoItem]) -> String {
     }
 }
 
+/// The list as the last `todo` write in `history` left it.
+///
+/// The list lives in memory, so a resumed session rebuilds it from its
+/// transcript. Empty when the history
+/// holds no write, which includes one that a compaction has since summarized.
+pub fn last_written(history: &[crate::llm::ChatMessage]) -> TodoList {
+    history
+        .iter()
+        .rev()
+        .flat_map(|message| message.tool_calls().into_iter().rev())
+        .filter(|call| call.function.name == TODO_TOOL_NAME)
+        .find_map(|call| {
+            let args = crate::agent::normalize_args(&call.function.arguments);
+            serde_json::from_value(args.get("items")?.clone()).ok()
+        })
+        .unwrap_or_default()
+}
+
 /// What a `todo` call does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,7 +117,7 @@ enum Action {
     Read,
 }
 
-/// `todo` — maintain the session's working todo list.
+/// `todo`, maintain the session's working todo list.
 pub struct TodoTool;
 
 #[async_trait]
@@ -150,7 +168,7 @@ impl Tool for TodoTool {
     }
 
     /// Mutates only agent-local state (never the filesystem), so it stays
-    /// usable in plan mode — drafting the todo list is part of planning.
+    /// usable in plan mode, drafting the todo list is part of planning.
     fn access(&self) -> ToolAccess {
         ToolAccess::ReadOnly
     }

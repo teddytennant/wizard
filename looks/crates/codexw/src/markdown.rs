@@ -41,7 +41,7 @@
 
 use crate::highlight::highlight_code_to_lines;
 use crate::hyperlink::{
-    HyperlinkLine, annotate_web_urls_in_line, remap_wrapped_line, visible_lines, web_destination,
+    HyperlinkLine, annotate_links_in_line, remap_wrapped_line, visible_lines, web_destination,
 };
 use crate::line_utils::line_to_static;
 use crate::width::{char_width, display_width};
@@ -294,28 +294,6 @@ struct TableColumnMetrics {
     body_token_width: usize,
     /// Classification derived from body token density and average cell content.
     kind: TableColumnKind,
-}
-
-/// Render markdown with default wrapping behavior.
-///
-/// Use this when the caller does not have a concrete render width yet (for
-/// example, snapshot tests or contexts that intentionally defer wrapping). If
-/// a viewport width is known, prefer [`render_markdown_text_with_width`] so
-/// table fallback and line wrapping decisions match the visible terminal.
-pub fn render_markdown_text(input: &str) -> Text<'static> {
-    render_markdown_text_with_width(input, /*width*/ None)
-}
-
-/// Render markdown constrained to a known terminal width.
-///
-/// The renderer preserves columnar table structure while values remain
-/// scannable and falls back to key/value records when body rows cannot fit
-/// readably. Passing `None` keeps intrinsic line widths and disables
-/// width-driven wrapping in the markdown writer. Local file links render
-/// relative to the current process working directory.
-pub(crate) fn render_markdown_text_with_width(input: &str, width: Option<usize>) -> Text<'static> {
-    let cwd = std::env::current_dir().ok();
-    render_markdown_text_with_width_and_cwd(input, width, cwd.as_deref())
 }
 
 /// Render markdown with an explicit working directory for local file links.
@@ -1073,7 +1051,7 @@ where
         } else if self.link.is_some() || self.in_code_block {
             HyperlinkLine::new(Line::from(span))
         } else {
-            annotate_web_urls_in_line(Line::from(span))
+            annotate_links_in_line(Line::from(span))
         };
         if let Some(table_state) = self.table_state.as_mut()
             && let Some(cell) = table_state.current_cell.as_mut()
@@ -2016,7 +1994,7 @@ where
         } else if self.link.is_some() || self.in_code_block {
             HyperlinkLine::new(Line::from(span))
         } else {
-            annotate_web_urls_in_line(Line::from(span))
+            annotate_links_in_line(Line::from(span))
         };
         self.push_annotated(annotated);
     }

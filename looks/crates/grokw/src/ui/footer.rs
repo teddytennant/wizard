@@ -281,9 +281,16 @@ pub fn draw_strips(buf: &mut Buffer, app: &mut App, lay: &Layout) {
     }
 }
 
-fn draw_dock(buf: &mut Buffer, app: &App, y0: u16, _h: u16, lay: &Layout) {
+fn draw_dock(buf: &mut Buffer, app: &App, mut y0: u16, _h: u16, lay: &Layout) {
     let th = &app.theme;
+    for row in subagent_rows(app) {
+        put(buf, lay.hpad + 1, y0, &row, st(th.gray));
+        y0 += 1;
+    }
     let n = app.queue.len();
+    if n == 0 {
+        return;
+    }
     let x = lay.hpad + 1;
     let right = lay.w.saturating_sub(lay.hpad);
     let nx = put(buf, x, y0, "▾ ", st(th.gray));
@@ -373,11 +380,15 @@ pub fn draw_todo(buf: &mut Buffer, app: &App, lay: &Layout) {
 }
 
 pub fn dock_rows(app: &App) -> u16 {
-    if app.queue.is_empty() {
-        0
-    } else {
-        1 + app.queue.len().min(3) as u16
-    }
+    let queue = match app.queue.len() {
+        0 => 0,
+        n => 1 + n.min(3) as u16,
+    };
+    subagent_rows(app).len() as u16 + queue
+}
+
+fn subagent_rows(app: &App) -> Vec<String> {
+    agent_core::subagents::lines(&app.tr.subagents, app.size.0.saturating_sub(6) as usize)
 }
 
 pub fn banner_text(app: &App) -> Option<()> {
@@ -587,6 +598,97 @@ pub fn draw_bar(buf: &mut Buffer, app: &App, lay: &Layout) {
             return;
         }
     }
+}
+
+/// Wizard's permission request, on the last row of the transcript: what it wants to do, then
+/// the keys that answer.
+pub fn draw_ask(buf: &mut Buffer, app: &App, lay: &Layout) {
+    let room = lay.w.saturating_sub(lay.hpad * 2) as usize;
+    let Some(what) = tuikit::ask::what(&app.asks, room) else {
+        return;
+    };
+    let th = &app.theme;
+    let y = lay.view.bottom().saturating_sub(1);
+    tuikit::paint::fill(buf, Rect::new(0, y, lay.w, 1), Style::new().bg(th.bg_base));
+    let x = put(buf, lay.hpad, y, &what, bold(th.warning).bg(th.bg_base));
+    put(buf, x, y, &app.asks.keys(), st(th.gray).bg(th.bg_base));
+    // the change it would make, on the rows above, newest at the bottom
+    let Some(preview) = app
+        .asks
+        .preview(usize::from(y.saturating_sub(lay.view.y) / 2).min(12))
+    else {
+        return;
+    };
+    let digits = preview
+        .rows
+        .iter()
+        .map(|r| r.line)
+        .max()
+        .unwrap_or(0)
+        .to_string()
+        .len();
+    let mut lines = vec![(preview.heading(), th.gray)];
+    for row in &preview.rows {
+        let color = match row.mark {
+            agent_core::permit::Mark::Add => th.accent_success,
+            agent_core::permit::Mark::Del => th.accent_error,
+            agent_core::permit::Mark::Context => th.gray,
+        };
+        lines.push((row.line(digits), color));
+    }
+    if preview.more > 0 {
+        lines.push((format!("... {} more lines", preview.more), th.gray));
+    }
+    let top = y.saturating_sub(lines.len() as u16);
+    for (i, (text, color)) in lines.iter().enumerate() {
+        let row = top + i as u16;
+        tuikit::paint::fill(
+            buf,
+            Rect::new(0, row, lay.w, 1),
+            Style::new().bg(th.bg_base),
+        );
+        put(
+            buf,
+            lay.hpad,
+            row,
+            &tuikit::width::truncate(text, room),
+            st(*color).bg(th.bg_base),
+        );
+    }
+}
+
+/// A command's reply that came during a turn, over the bottom of the scrollback, above the
+/// composer. Esc closes it.
+pub fn draw_reply(buf: &mut Buffer, app: &App, lay: &Layout) {
+    let Some(text) = app.reply.text() else { return };
+    let th = &app.theme;
+    let room = lay.w.saturating_sub(lay.hpad * 2 + 2) as usize;
+    let mut rows: Vec<String> = text
+        .lines()
+        .flat_map(|l| tuikit::width::wrap(l, room.max(1)))
+        .collect();
+    let most = (lay.view.height as usize).saturating_sub(2).max(1);
+    let cut = rows.len() > most;
+    rows.truncate(most);
+    let hint = if cut {
+        "... Esc to close"
+    } else {
+        "Esc to close"
+    };
+    let top = lay.view.bottom().saturating_sub(rows.len() as u16 + 1);
+    let area = Rect::new(0, top, lay.w, rows.len() as u16 + 1);
+    tuikit::paint::fill(buf, area, Style::new().bg(th.bg_light));
+    for (i, row) in rows.iter().enumerate() {
+        put(
+            buf,
+            lay.hpad + 1,
+            top + i as u16,
+            row,
+            st(th.text_primary).bg(th.bg_light),
+        );
+    }
+    let y = top + rows.len() as u16;
+    put(buf, lay.hpad + 1, y, hint, st(th.gray).bg(th.bg_light));
 }
 
 pub fn draw_toast(buf: &mut Buffer, app: &App, lay: &Layout) {

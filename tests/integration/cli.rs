@@ -55,9 +55,9 @@ fn run_wizard(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
 #[test]
 fn help_prints_usage_and_documented_flags() {
     let home = TempDir::new();
-    let output = run_wizard(&home.0, &["--help"], &[]);
+    let output = run_wizard(&home.0, &["help", "all"], &[]);
 
-    assert!(output.status.success(), "--help must exit 0");
+    assert!(output.status.success(), "help all must exit 0");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Usage:"), "help shows usage:\n{stdout}");
     for flag in [
@@ -77,8 +77,86 @@ fn help_prints_usage_and_documented_flags() {
     }
     assert!(
         !home.0.join(".wizard").exists(),
-        "--help must not create state"
+        "help must not create state"
     );
+}
+
+/// The same output from the old spelling of a command and the new one.
+fn assert_same_output(home: &Path, new: &[&str], old: &[&str]) {
+    let (new, old) = (run_wizard(home, new, &[]), run_wizard(home, old, &[]));
+    assert!(new.status.success() && old.status.success());
+    assert_eq!(new.stdout, old.stdout, "{old:?}");
+}
+
+#[test]
+fn the_old_plugin_names_answer_like_the_new_ones() {
+    let home = TempDir::new();
+    assert_same_output(
+        &home.0,
+        &["plugin", "builtins", "list"],
+        &["builtins", "list"],
+    );
+    let output = run_wizard(&home.0, &["plugin", "pi", "--help"], &[]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("inspect"));
+}
+
+#[test]
+fn short_help_is_a_screen_and_points_to_the_long_one() {
+    let home = TempDir::new();
+    let output = run_wizard(&home.0, &["-h"], &[]);
+    assert!(output.status.success(), "-h must exit 0");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.lines().count() <= 35, "-h is too long:\n{stdout}");
+    assert!(stdout.contains("wizard help all"), "{stdout}");
+    assert!(!stdout.contains("--evolve"), "{stdout}");
+}
+
+#[test]
+fn long_help_is_the_short_one_with_flags_first() {
+    let home = TempDir::new();
+    let output = run_wizard(&home.0, &["--help"], &[]);
+    assert!(output.status.success(), "--help must exit 0");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.lines().count() <= 35,
+        "--help is too long:\n{stdout}"
+    );
+    let (flags, commands) = (stdout.find("Options:"), stdout.find("Commands:"));
+    assert!(flags < commands, "flags come before commands:\n{stdout}");
+    assert!(!stdout.contains("teleport"), "{stdout}");
+}
+
+#[test]
+fn the_old_trigger_name_answers_like_the_new_one() {
+    let home = TempDir::new();
+    assert_same_output(
+        &home.0,
+        &["schedule", "trigger", "list"],
+        &["trigger", "list"],
+    );
+}
+
+#[test]
+fn schedule_add_without_cwd_uses_the_current_directory() {
+    let home = TempDir::new();
+    let output = run_wizard(
+        &home.0,
+        &[
+            "schedule",
+            "add",
+            "nightly",
+            "--cron",
+            "0 3 * * *",
+            "--prompt",
+            "x",
+        ],
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "add must succeed:\n{stderr}");
+    let file = std::fs::read_to_string(home.0.join(".wizard").join("schedule.toml")).unwrap();
+    let here = home.0.canonicalize().unwrap();
+    assert!(file.contains(&here.to_string_lossy().to_string()), "{file}");
 }
 
 #[test]
@@ -91,7 +169,23 @@ fn version_prints_name_and_version() {
     assert!(stdout.starts_with("wizard "), "got: {stdout}");
 }
 
-#[cfg(feature = "provider-ollama")]
+#[test]
+fn help_wraps_where_there_is_no_terminal_to_ask() {
+    let home = TempDir::new();
+    for args in [
+        &["--help"][..],
+        &["help", "all"],
+        &["schedule", "--help"],
+        &["doctor", "--help"],
+    ] {
+        let output = run_wizard(&home.0, args, &[]);
+        assert!(output.status.success(), "{args:?} must exit 0");
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            assert!(line.chars().count() <= 100, "{args:?}: {line}");
+        }
+    }
+}
+
 #[test]
 fn unreachable_ollama_provider_fails_with_actionable_error() {
     let home = TempDir::new();
@@ -138,7 +232,6 @@ fn unreachable_ollama_provider_fails_with_actionable_error() {
 /// each needs its plugin compiled in: without it the config resolves to a kind
 /// nothing answers to and the error is the registry's, not the transport's.
 /// That degrade is asserted in `plugins::a_kind_is_installed_exactly_when_its_plugin_is_compiled_in`.
-#[cfg(feature = "provider-llamacpp")]
 #[test]
 fn unreachable_llamacpp_host_fails_with_actionable_error() {
     let home = TempDir::new();
@@ -185,7 +278,6 @@ fn write_config(home: &Path, contents: &str) {
     std::fs::write(dir.join("config.toml"), contents).expect("write config.toml");
 }
 
-#[cfg(feature = "provider-llamacpp")]
 #[test]
 fn fresh_config_resolves_to_the_llamacpp_provider() {
     let home = TempDir::new();
@@ -211,7 +303,6 @@ fn fresh_config_resolves_to_the_llamacpp_provider() {
     );
 }
 
-#[cfg(feature = "provider-llamacpp")]
 #[test]
 fn legacy_ollama_config_resolves_to_llamacpp() {
     let home = TempDir::new();
@@ -747,15 +838,8 @@ fn harness_export_writes_a_complete_bundle() {
     assert!(!prompt.trim().is_empty(), "exported prompt is non-empty");
 
     // One description file per compiled-in tool, contents matching the compiled
-    // defaults' non-empty guarantee. `web_search` is a plugin tool
-    // (`--features tool-web`), so it is only expected when this build has it:
-    // the bundle describes what the binary can do, not what some other build
-    // could.
-    let mut tools = vec!["read_file", "write_file", "execute"];
-    if cfg!(feature = "tool-web") {
-        tools.push("web_search");
-    }
-    for tool in tools {
+    // defaults' non-empty guarantee.
+    for tool in ["read_file", "write_file", "execute", "web_search"] {
         let path = bundle.join("tool_descriptions").join(format!("{tool}.md"));
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|_| panic!("bundle has tool_descriptions/{tool}.md"));
@@ -783,14 +867,6 @@ fn harness_export_writes_a_complete_bundle() {
 /// `wizard gateway <verb>` reaches the gateway plugin, or says which build it is
 /// not in.
 ///
-/// The gateway is the first plugin to own two entrypoints, and they are two
-/// *names* rather than one name at two argument types, because the service
-/// registry keys on the name alone — see `entrypoint::GATEWAY_SERVICE`. A unit
-/// test asserts both registrations and both argument types; only a process can
-/// prove that `crate::run`'s dispatch arm looks one of them up successfully,
-/// since a lookup at the wrong name or the wrong type reads exactly like a
-/// plugin that was never compiled in.
-///
 /// `gateway status` rather than `gateway setup`, which is interactive, and
 /// rather than `--gateway`, which dispatches after config load and then does
 /// not return until Ctrl-C. The present-build assertion is deliberately weak:
@@ -808,43 +884,25 @@ fn the_gateway_admin_surface_reaches_the_plugin_or_says_it_is_absent() {
         String::from_utf8_lossy(&run.stderr)
     );
 
-    if !cfg!(feature = "gateway") {
-        assert!(!run.status.success(), "{said}");
-        assert!(said.contains("--features gateway"), "{said}");
-        return;
-    }
-
     assert!(
         !said.contains("not in this build"),
-        "`wizard gateway status` did not reach the plugin: {said}"
+        "`wizard gateway status` did not reach the gateway: {said}"
     );
 }
 
-/// `wizard mcp-serve` speaks the protocol, or says which build it is not in.
+/// `wizard mcp-serve` speaks the protocol.
 ///
 /// The one thing a unit test cannot check about this surface: whether a whole
-/// process, started from the `clap` variant in core and dispatched through a
-/// lookup, actually answers JSON-RPC on its stdout. `serve::handle` is unit
-/// tested against a registry built in-process; only a subprocess proves the
-/// entrypoint in between finds a body and that the body reaches stdin.
+/// process, started from the `clap` variant, actually answers JSON-RPC on its
+/// stdout.
 ///
-/// `initialize` rather than `tools/list`, because the roster depends on which
-/// tool plugins this leg compiled in and the handshake does not. Stdin is
-/// closed after the one request, which is how the loop is meant to end.
+/// Stdin is closed after the one request, which is how the loop is meant to end.
 #[test]
-fn mcp_serve_answers_a_handshake_or_says_it_is_absent() {
+fn mcp_serve_answers_a_handshake() {
     use std::io::Write;
     use std::process::Stdio;
 
     let home = TempDir::new();
-
-    if !cfg!(feature = "mcp") {
-        let run = run_wizard(&home.0, &["mcp-serve"], &[]);
-        let stderr = String::from_utf8_lossy(&run.stderr).to_string();
-        assert!(!run.status.success(), "{stderr}");
-        assert!(stderr.contains("--features mcp"), "{stderr}");
-        return;
-    }
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
         .arg("mcp-serve")
@@ -869,140 +927,45 @@ fn mcp_serve_answers_a_handshake_or_says_it_is_absent() {
     assert!(stdout.contains(r#""name":"wizard""#), "{stdout}");
 }
 
-/// `wizard peers` reaches the mesh plugin, or says which build it is not in.
-///
-/// The one thing a unit test cannot check about this subcommand: whether the
-/// two clap parsers — core's, which takes an unparsed vector, and the plugin's,
-/// which takes eight subcommands and a three-state trust enum — actually meet
-/// in a running binary. `src/cli.rs` proves the arguments cross unchanged and
-/// `plugins::mesh::cli` proves what they mean; only a process can prove the
-/// lookup in between finds anything.
-///
-/// Both sides are asserted against the same feature flag, so the leg in
-/// `contrib/check-tool-plugins.sh` that builds without the mesh checks the
-/// degrade path rather than skipping it.
+/// `help all` lists the subcommands that used to be optional.
 #[test]
-fn peers_reaches_the_mesh_plugin_or_says_it_is_absent() {
+fn help_lists_every_subcommand() {
     let home = TempDir::new();
-
-    let listed = run_wizard(&home.0, &["peers", "list"], &[]);
-    let stdout = String::from_utf8_lossy(&listed.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&listed.stderr).to_string();
-
-    if !cfg!(feature = "mesh") {
-        assert!(!listed.status.success(), "{stdout}{stderr}");
-        assert!(stderr.contains("this build has no mesh"), "{stderr}");
-        return;
-    }
-
-    assert!(listed.status.success(), "{stdout}{stderr}");
-    assert!(stdout.contains("no peers on this machine"), "{stdout}");
-
-    // The plugin's parser, not core's: the usage line and the eight
-    // subcommands are what somebody sees after mistyping one. Core's
-    // passthrough variant would have printed `wizard peers [ARGS]...` and
-    // listed nothing, which is why `disable_help_flag` is on it.
-    let help = run_wizard(&home.0, &["peers", "--help"], &[]);
-    let help_text = String::from_utf8_lossy(&help.stdout).to_string();
-    assert!(help.status.success(), "{help_text}");
-    for subcommand in [
-        "list", "address", "add", "trust", "forget", "ping", "refresh", "watch",
-    ] {
-        assert!(help_text.contains(subcommand), "{subcommand}: {help_text}");
-    }
-
-    // A trust state the store cannot record is refused by the store's own
-    // enum, reached through core's passthrough. This is the assertion the
-    // whole `Subcommand` seam exists for: core cannot name `Trust`, so this
-    // list can only have come from the plugin.
-    let bad = run_wizard(&home.0, &["peers", "trust", "wiz1abc", "allowed"], &[]);
-    let refusal = String::from_utf8_lossy(&bad.stderr).to_string();
-    assert!(!bad.status.success(), "{refusal}");
-    assert!(refusal.contains("blocked, known, trusted"), "{refusal}");
-}
-
-/// `wizard help peers` prints the same document `wizard peers --help` does.
-///
-/// clap's help *subcommand* is not reached by `disable_help_flag`, so it used
-/// to render core's passthrough variant — "Usage: wizard peers [ARGS]..." and
-/// nothing else — while the flag spelling one word away printed the plugin's
-/// eight subcommands. Two spellings of one request; two different answers, one
-/// of them useless.
-///
-/// Asserted as byte equality rather than by looking for the subcommands in
-/// both, because "they both mention `refresh`" is exactly what was true before
-/// and after the wrong one. On a build with no mesh there is nothing to
-/// forward to and clap keeps the request, which is the other half of the
-/// claim.
-#[test]
-fn the_help_subcommand_and_the_help_flag_print_the_same_thing_for_a_plugin_tree() {
-    let home = TempDir::new();
-
-    let via_subcommand = run_wizard(&home.0, &["help", "peers"], &[]);
-    let subcommand_text = String::from_utf8_lossy(&via_subcommand.stdout).to_string();
-    assert!(via_subcommand.status.success(), "{subcommand_text}");
-
-    if !cfg!(feature = "mesh") {
-        // Nothing registered `peers`, so nothing was forwarded and clap
-        // answered from core's own variant. What matters is that it is still
-        // an answer and not a crash.
-        assert!(subcommand_text.contains("Usage:"), "{subcommand_text}");
-        return;
-    }
-
-    let via_flag = run_wizard(&home.0, &["peers", "--help"], &[]);
-    let flag_text = String::from_utf8_lossy(&via_flag.stdout).to_string();
-    assert!(via_flag.status.success(), "{flag_text}");
-    assert_eq!(subcommand_text, flag_text);
-    assert!(
-        subcommand_text.contains("wizard peers <COMMAND>"),
-        "the plugin's usage line, not core's `[ARGS]...`:\n{subcommand_text}"
-    );
-}
-
-/// `--help` lists a plugin-owned subcommand exactly when this build has one,
-/// and describes it in the plugin's words.
-///
-/// The bug: the descriptions were doc comments on core's `clap` variants, so
-/// a `--no-default-features` binary advertised an ACP server and a fleet it
-/// could not start, in the present tense, and there was no build on which that
-/// text was wrong enough to notice.
-///
-/// `gui` is not plugin-owned: it launches Wizard GUI, a separate app, so it is
-/// listed on every build.
-#[test]
-fn help_lists_a_plugin_subcommand_exactly_when_this_build_has_it() {
-    let home = TempDir::new();
-    let output = run_wizard(&home.0, &["--help"], &[]);
+    let output = run_wizard(&home.0, &["help", "all"], &[]);
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-
-    // One line per subcommand, so the row is "  <name>  <description>" and a
-    // dropped row leaves no line starting with the name.
     let listed = |name: &str| {
         stdout
             .lines()
             .any(|line| line.trim_start().starts_with(&format!("{name} ")))
     };
-
-    for (compiled_in, name) in [
-        (cfg!(feature = "acp"), "acp"),
-        (cfg!(feature = "fleet"), "fleet"),
-        (cfg!(feature = "mcp"), "mcp-serve"),
-        (cfg!(feature = "mesh"), "peers"),
-    ] {
-        assert_eq!(listed(name), compiled_in, "`{name}` in --help:\n{stdout}");
+    for name in ["acp", "fleet", "mcp-serve", "gui"] {
+        assert!(listed(name), "`{name}` in help all:\n{stdout}");
     }
+    assert!(!listed("peers"), "{stdout}");
+}
 
-    // Core's own subcommand, listed on every build.
-    assert!(listed("gui"), "{stdout}");
-
-    // A subcommand `--help` no longer lists still parses and still explains
-    // itself, which is the whole reason dropping the row is acceptable.
-    if !cfg!(feature = "acp") {
-        let absent = run_wizard(&home.0, &["acp"], &[]);
-        let stderr = String::from_utf8_lossy(&absent.stderr).to_string();
-        assert!(!absent.status.success(), "{stderr}");
-        assert!(stderr.contains("--features acp"), "{stderr}");
-    }
+#[test]
+fn doctor_reads_the_mcp_servers_and_hooks_the_listings_read() {
+    let home = TempDir::new();
+    std::fs::write(
+        home.0.join(".mcp.json"),
+        r#"{"mcpServers":{"probe-me":{"command":"/nonexistent/mcp-server"}}}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.0.join(".claude")).unwrap();
+    std::fs::write(
+        home.0.join(".claude/settings.json"),
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/bin/true"}]}]}}"#,
+    )
+    .unwrap();
+    let trusted = [("WIZARD_TRUST_PROJECT", "1")];
+    let doctor =
+        String::from_utf8_lossy(&run_wizard(&home.0, &["doctor"], &trusted).stdout).into_owned();
+    let list = String::from_utf8_lossy(&run_wizard(&home.0, &["mcp", "list"], &trusted).stdout)
+        .into_owned();
+    assert!(list.contains("probe-me"), "{list}");
+    assert!(doctor.contains("mcp probe-me"), "{doctor}");
+    assert!(!doctor.contains("no MCP servers configured"), "{doctor}");
+    assert!(doctor.contains("hook(s) from"), "{doctor}");
 }

@@ -1,6 +1,6 @@
 //! Tool system: the [`Tool`] trait implemented by native tools
-//! ([`file`], [`shell`]), agent-authored [`scripted`] tools, MCP tools
-//! (`crate::mcp`) and plugin tools (`crate::plugins`, Rust, Lua or
+//! ([`mod@file`], [`shell`]), agent-authored [`scripted`] tools, MCP tools
+//! (`crate::ext::mcp`) and plugin tools (`crate::ext::plugins`, Rust, Lua or
 //! JavaScript). All four present a uniform interface through
 //! [`registry::ToolRegistry`], so the model calls them identically.
 
@@ -38,8 +38,8 @@ pub mod todo;
 pub mod tool_search;
 pub mod trigger;
 pub mod turing;
+pub mod web;
 /// Claude Code's `Workflow` tool: a JavaScript script that fans subagents out.
-#[cfg(feature = "plugin-js")]
 pub mod workflow;
 
 use std::path::PathBuf;
@@ -61,7 +61,7 @@ pub enum ToolKind {
 }
 
 /// How a tool touches the world. Drives the plan-mode read-only gate and
-/// checkpoint snapshots of `Edit`-class targets — never prompting.
+/// checkpoint snapshots of `Edit`-class targets, never prompting.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ToolAccess {
     /// Observes only (reads files, queries state).
@@ -77,7 +77,7 @@ pub enum ToolAccess {
 ///
 /// A live `events` channel implies none of them: headless and gateway runs have
 /// one too, streaming to a printer that cannot apply a command. The tool gates
-/// on this so it never reports success for work that would never run — and, on a
+/// on this so it never reports success for work that would never run, and, on a
 /// surface that implements a subset, refuses the rest *in the tool result*,
 /// which is the only place the model reads before the turn ends.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -86,7 +86,7 @@ pub enum CommandDispatch {
     #[default]
     None,
     /// Every command [`SlashCommand::agent_runnable`](crate::commands::SlashCommand)
-    /// allows — the interactive TUI, which has a surface for all of them.
+    /// allows, the interactive TUI, which has a surface for all of them.
     All,
     /// Only these command names, in a surface whose executor implements a subset
     /// of them (the GUI: `/vim` and the interactive pickers have nowhere to land
@@ -171,13 +171,13 @@ pub struct ToolContext {
     /// dispatcher and the subagent loop snapshot `Edit`-class targets into
     /// it before execution. `None` outside an agent (direct registry
     /// execution in tests).
-    pub checkpoints: Option<Arc<crate::checkpoint::CheckpointStore>>,
+    pub checkpoints: Option<Arc<crate::agent::checkpoint::CheckpointStore>>,
     /// Where images produced during this session are written, set by the agent
     /// at construction (`~/.wizard/images/<session>/`). The agent loop and the
     /// subagent loop persist through it before announcing an image to the
     /// surfaces. `None` outside an agent (direct registry execution in tests),
     /// in which case images still reach the model but land nowhere on disk.
-    pub images: Option<Arc<crate::images::ImageStore>>,
+    pub images: Option<Arc<crate::agent::images::ImageStore>>,
     /// Where code the model drafts in its reasoning is saved
     /// (`~/.wizard/drafts/<session>/`), set by the agent at construction. The
     /// turn loop writes through it; no tool reads it. `None` outside an agent.
@@ -198,7 +198,7 @@ pub struct ToolContext {
     /// subagent model call here, so `/cost` and the status bar account for a
     /// fan-out (`spawn_subagent`, every `/ultra` candidate and judge) instead
     /// of reporting the main loop alone. `None` outside an agent.
-    pub usage: Option<Arc<crate::usage::UsageTracker>>,
+    pub usage: Option<Arc<crate::llm::usage::UsageTracker>>,
     /// The `TaskCreate` board (see [`compat::board`]).
     pub board: Arc<Mutex<compat::board::TaskBoard>>,
     /// Messages other agents have sent this one (`SendMessage`).
@@ -211,6 +211,13 @@ pub struct ToolContext {
     /// The report a subagent gave through `SubagentHandback`; the subagent
     /// loop returns it in place of the last message.
     pub handback: Arc<Mutex<Option<String>>>,
+    /// Extra environment for every command a tool runs: the `env` map of
+    /// Claude-format `settings.json` files, set at agent construction. Per
+    /// session, because one process hosts many (`wizard acp`, the gateway).
+    pub env: Arc<Vec<(String, String)>>,
+    /// Where this session's oversized tool output goes instead of being cut
+    /// (see [`spill`]). `None` outside an agent: plain truncation.
+    pub spill: Option<Arc<spill::SpillSink>>,
 }
 
 impl ToolContext {
@@ -236,6 +243,8 @@ impl ToolContext {
             parent_inbox: None,
             worktree: Arc::default(),
             handback: Arc::default(),
+            env: Arc::default(),
+            spill: None,
         }
     }
 
@@ -257,20 +266,6 @@ impl ToolContext {
         }
     }
 
-    /// Declare which queued slash commands the attached surface will run
-    /// (see [`CommandDispatch`]). Anything but `None` enables `run_command`.
-    ///
-    /// Nothing calls this. Every surface declares it after the agent exists,
-    /// through [`crate::agent::Agent::set_command_dispatch`] — the TUI, ACP
-    /// and the browser GUI all do. Kept as the builder-time spelling of the
-    /// same field for a caller assembling a registry by hand, and named here
-    /// so the next reader does not go looking for the builder call that wires
-    /// the real surfaces.
-    pub fn with_command_dispatch(mut self, dispatch: CommandDispatch) -> Self {
-        self.command_dispatch = dispatch;
-        self
-    }
-
     /// This context with `web` tool settings applied (agent construction).
     pub fn with_web(mut self, web: crate::config::WebConfig) -> Self {
         self.web = Arc::new(web);
@@ -283,6 +278,29 @@ impl ToolContext {
         self
     }
 
+    /// This context with the session's command environment (agent
+    /// construction).
+    pub fn with_env(mut self, env: &[(String, String)]) -> Self {
+        self.env = Arc::new(env.to_vec());
+        self
+    }
+
+    /// `command` with the session's extra environment applied.
+    pub fn apply_env(&self, command: &mut tokio::process::Command) {
+        command.envs(self.env.iter().map(|(k, v)| (k, v)));
+    }
+
+    /// This context with the session's spill sink (agent construction).
+    pub fn with_spill(mut self, sink: spill::SpillSink) -> Self {
+        self.spill = Some(Arc::new(sink));
+        self
+    }
+
+    /// [`truncate_output`] into this session's spill sink.
+    pub(crate) fn truncate(&self, text: String, max_bytes: usize) -> String {
+        truncate_output(text, max_bytes, self.spill.as_deref())
+    }
+
     /// This context with the draft store attached (agent construction).
     pub fn with_drafts(mut self, store: Arc<crate::agent::drafts::DraftStore>) -> Self {
         self.drafts = Some(store);
@@ -290,14 +308,17 @@ impl ToolContext {
     }
 
     /// This context with the checkpoint store attached (agent construction).
-    pub fn with_checkpoints(mut self, store: Arc<crate::checkpoint::CheckpointStore>) -> Self {
+    pub fn with_checkpoints(
+        mut self,
+        store: Arc<crate::agent::checkpoint::CheckpointStore>,
+    ) -> Self {
         self.checkpoints = Some(store);
         self
     }
 
     /// This context with the session's image store attached (agent
     /// construction).
-    pub fn with_images(mut self, store: Arc<crate::images::ImageStore>) -> Self {
+    pub fn with_images(mut self, store: Arc<crate::agent::images::ImageStore>) -> Self {
         self.images = Some(store);
         self
     }
@@ -311,7 +332,7 @@ impl ToolContext {
 
     /// This context with the agent's token counters attached (agent
     /// construction), so a tool that delegates to a model bills the parent.
-    pub fn with_usage(mut self, usage: Arc<crate::usage::UsageTracker>) -> Self {
+    pub fn with_usage(mut self, usage: Arc<crate::llm::usage::UsageTracker>) -> Self {
         self.usage = Some(usage);
         self
     }
@@ -331,18 +352,6 @@ impl ToolContext {
         self.cancel = Some(cancel);
         self
     }
-
-    /// Declare whether a human can answer a command that prompts (see
-    /// [`ConsoleAccess`]).
-    ///
-    /// Not "set by the surface's agent builder", which is what this said: the
-    /// surfaces call [`crate::agent::Agent::set_console_access`] instead, and
-    /// nothing calls this. Same standing as
-    /// [`Self::with_command_dispatch`] above.
-    pub fn with_console(mut self, console: ConsoleAccess) -> Self {
-        self.console = console;
-        self
-    }
 }
 
 /// Whether a human is attached to this run and could answer a shell command
@@ -352,9 +361,9 @@ impl ToolContext {
 /// for the same reason: only the surface knows whether there is a person in
 /// front of it, and a tool that guessed would guess wrong in the two directions
 /// that matter. Guessing *yes* in a headless run leaves a child blocked on a
-/// pipe nobody will ever write to, until the timeout kills it — which is worse
-/// than today's behaviour, not better. Guessing *no* in the TUI is the bug this
-/// exists to fix.
+/// pipe nobody will ever write to, until the timeout kills it, which is worse
+/// than reading EOF. Guessing *no* in the TUI would starve a command that has
+/// a person ready to answer it.
 ///
 /// It is deliberately **not** derived from `ctx.events.is_some()`. A headless
 /// run has an event channel too; what it does not have is somebody reading it.
@@ -393,9 +402,9 @@ pub struct ToolOutput {
     /// The agent loop takes them from here: it writes them to the session's
     /// image directory, announces them to the surfaces
     /// ([`AgentEvent::Images`](crate::agent::AgentEvent::Images)), and feeds
-    /// them back to the model on a following user message — a `tool`-role
+    /// them back to the model on a following user message, a `tool`-role
     /// message cannot carry image blocks on OpenAI, but a user message can
-    /// everywhere (see [`ChatMessage::user_with_images`]).
+    /// everywhere (see `ChatMessage::user_with_images`).
     pub images: Vec<Image>,
 }
 
@@ -524,6 +533,13 @@ const TRUNCATION_MARKER_RESERVE: usize = 192;
 /// the path; this only has to mark where the cut is.
 const SPILL_ELISION: &str = "\n... [output truncated] ...\n";
 
+/// Most of a spilled result the model gets inline: the head and the tail
+/// around the pointer to the file. Everything past it is one `read_file` or
+/// `search_files` away, while every inline byte is re-sent on each step for
+/// the rest of the session. A 30 KB grep left whole was about 7.5k tokens on
+/// every request after it.
+const SPILL_PREVIEW_BYTES: usize = 4_000;
+
 /// Name suggested for a spill file. Generic because `truncate_output` does not
 /// know which tool it is truncating for: the forty call sites pass a budget and
 /// nothing else, and changing that to thread a label through every tool in the
@@ -534,15 +550,21 @@ const SPILL_FILE_NAME: &str = "tool-output.txt";
 /// keeping the head and a larger tail (build and test failures land at the end
 /// of output) around a marker that says how much was omitted.
 ///
-/// When a session has installed a spill sink ([`spill`]), the omitted bytes are
-/// not lost: the full text goes to a private file and the marker becomes a path
-/// the model can `read_file` or `search_files`. Without a sink, and whenever
+/// When the session has a spill sink ([`spill`], `sink`), the omitted bytes are
+/// not lost: the full text goes to a private file, the marker becomes a path
+/// the model can `read_file` or `search_files`, and the preview that stays
+/// inline is `max_bytes`, or [`SPILL_PREVIEW_BYTES`] for text past
+/// [`MAX_OUTPUT_BYTES`]. Without a sink, and whenever
 /// spilling fails, this is the lossy truncation it has always been.
-pub(crate) fn truncate_output(text: String, max_bytes: usize) -> String {
+pub(crate) fn truncate_output(
+    text: String,
+    max_bytes: usize,
+    sink: Option<&spill::SpillSink>,
+) -> String {
     if text.len() <= max_bytes {
         return text;
     }
-    if let Some(framed) = spill_and_frame(&text, max_bytes) {
+    if let Some(framed) = sink.and_then(|sink| spill_and_frame(&text, max_bytes, sink)) {
         return framed;
     }
     truncate_output_without_spill(text, max_bytes)
@@ -589,13 +611,21 @@ pub(crate) fn truncate_output_without_spill(mut text: String, max_bytes: usize) 
 /// Every `None` here is a fall-through to plain truncation, never an error: a
 /// tool call that already produced too much output must not also fail because
 /// the scratch directory was read-only.
-fn spill_and_frame(text: &str, max_bytes: usize) -> Option<String> {
+fn spill_and_frame(text: &str, max_bytes: usize, sink: &spill::SpillSink) -> Option<String> {
+    // Only a flood shrinks to the short preview. A result that would have fit
+    // under the shared ceiling keeps everything up to its tool's own cap: cut
+    // to 4 KB, a 20 KB grep or `sed -n` was run again or read back from the
+    // spill, which cost more than the bytes it saved.
+    let max_bytes = if text.len() <= MAX_OUTPUT_BYTES {
+        max_bytes
+    } else {
+        max_bytes.min(SPILL_PREVIEW_BYTES)
+    };
     // A budget this small has no head+tail framing to hang a path off, and the
     // notice alone would not fit. Leave it on the plain head cut.
     if max_bytes <= TRUNCATION_MARKER_RESERVE {
         return None;
     }
-    let sink = spill::installed()?;
     let path = match sink.spill(text, SPILL_FILE_NAME) {
         Ok(path) => path,
         Err(err) => {
@@ -635,22 +665,22 @@ fn spill_and_frame(text: &str, max_bytes: usize) -> Option<String> {
 /// What the model reads in place of the bytes that were cut: how many, where
 /// they are, and which tools get them back.
 ///
-/// Naming the tools matters more than it looks. The old marker said "rerun a
-/// narrower command", and a model that follows that instruction redoes the work
-/// that produced the output. This says the work is already on disk and the
-/// recovery is a read, so the cheaper move is also the obvious one.
+/// Naming the tools matters more than it looks. A marker saying "rerun a
+/// narrower command" makes a model redo the work that produced the output.
+/// This says the work is already on disk and the recovery is a read, so the
+/// cheaper move is also the obvious one.
 ///
 /// It says *result* rather than *output* on purpose, and the difference is not
 /// pedantry. The file holds everything the tool handed back, which is not
 /// always everything the underlying command produced: `execute` bounds its own
-/// capture at [`shell::CAPTURE_HEAD_BYTES`] + [`shell::CAPTURE_TAIL_BYTES`]
+/// capture at `shell::CAPTURE_HEAD_BYTES` + `shell::CAPTURE_TAIL_BYTES`
 /// while the child is still running, so a command that outruns 2 MiB reaches
 /// this function already missing its middle. Saying "full output" there sends
-/// the model looking for lines that were never captured — observed costing a
+/// the model looking for lines that were never captured, observed costing a
 /// run half a minute of reconciling a line count against the script that
 /// printed it. The bytes the capture dropped are marked in the middle of the
-/// file by [`shell::CappedBuffer::into_string`], so the text stays honest to
-/// anyone who reads it; this notice just no longer promises otherwise.
+/// file by `shell::CappedBuffer::into_string`, so the text stays honest to
+/// anyone who reads it; this notice does not promise otherwise.
 fn spill_notice(omitted: usize, location: &str) -> String {
     format!(
         "(Omitted {omitted} bytes here. The tool's full result is at {location}. Use read_file on \
@@ -682,7 +712,7 @@ fn frame(text: &str, budget: usize) -> (usize, usize) {
 /// - `name` is unique within the registry (MCP tools are namespaced
 ///   `server__tool` on collision).
 /// - `parameters` returns a JSON Schema object; `execute` receives arguments
-///   already validated against nothing — implementations must deserialize
+///   already validated against nothing, implementations must deserialize
 ///   defensively and return [`ToolError::InvalidArgs`] on shape mismatch.
 /// - `access` classifies side effects conservatively: anything not provably
 ///   read-only or a path-addressed edit stays [`ToolAccess::Execute`].
@@ -698,7 +728,7 @@ pub trait Tool: Send + Sync {
     fn parameters(&self) -> serde_json::Value;
 
     /// How this tool touches the world. Drives the plan-mode read-only gate
-    /// and checkpoint snapshots — never prompting.
+    /// and checkpoint snapshots, never prompting.
     fn access(&self) -> ToolAccess {
         ToolAccess::Execute
     }
@@ -721,6 +751,17 @@ pub trait Tool: Send + Sync {
         ToolSpec::function(self.name(), self.description(), self.parameters())
     }
 
+    /// What [`Self::execute`] would answer, when the tool can tell without
+    /// changing anything that the call cannot work. The call is then answered
+    /// with this and never run, so nobody is asked to approve it.
+    async fn would_fail(
+        &self,
+        _args: &serde_json::Value,
+        _ctx: &ToolContext,
+    ) -> Option<Result<ToolOutput, ToolError>> {
+        None
+    }
+
     /// Run the tool with `args` (a JSON object) in `ctx`.
     async fn execute(
         &self,
@@ -733,19 +774,14 @@ pub trait Tool: Send + Sync {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::spill::{SpillSink, hold_sink};
+    use super::spill::SpillSink;
     use super::*;
 
     /// The spill file a result *names*, taken out of the notice rather than by
     /// listing the directory.
     ///
-    /// Listing was the obvious way and it is wrong here. `hold_sink` serialises
-    /// the tests that install a sink, but eleven other files call
-    /// [`truncate_output`] in tests without taking that lock, and a spill from
-    /// any of them lands in whichever sink is installed at that moment -- this
-    /// test's directory. So "exactly one file is in the directory" is an
-    /// assertion about what else the suite happens to be running, which passed
-    /// alone and failed in the full run.
+    /// Listing the directory would do too, but a path named in the notice is
+    /// the contract: the model is told where its bytes went.
     ///
     /// Reading the path back out of the notice is also the stronger check: the
     /// contract is that the model is told where its bytes went, and a
@@ -769,14 +805,12 @@ mod tests {
         path
     }
 
-    /// One cap for every tool meant one result could inject 30 KB — about
-    /// 7.5k tokens — and then ride along on every step after it. A budget is
+    /// One cap for every tool meant one result could inject 30 KB, about
+    /// 7.5k tokens, and then ride along on every step after it. A budget is
     /// per tool because the tools differ in what their output *is*: a
     /// command's stdout is the answer, a directory listing is a signpost.
     #[test]
     fn a_signpost_tool_gets_less_of_the_window_than_the_answer_tools() {
-        // The marker text below is the no-sink one, so hold the slot empty.
-        let _hold = hold_sink(None);
         for budget in [MAX_DIFF_BYTES, MAX_SEARCH_BYTES, MAX_LISTING_BYTES] {
             assert!(
                 budget < MAX_OUTPUT_BYTES,
@@ -796,22 +830,31 @@ mod tests {
             MAX_LISTING_BYTES,
             MAX_ERROR_BYTES,
         ] {
-            let out = truncate_output("x".repeat(MAX_OUTPUT_BYTES * 2), budget);
+            let out = truncate_output("x".repeat(MAX_OUTPUT_BYTES * 2), budget, None);
             assert!(out.len() <= budget, "{budget}: {} bytes", out.len());
             assert!(out.contains("bytes omitted"), "{budget}: {out}");
         }
     }
 
+    /// With no known window the byte ceiling is what makes a run compact. One
+    /// result at the largest inline size must stay under it, so a run never
+    /// compacts because of one big output alone.
+    #[test]
+    fn one_clipped_result_fits_under_the_compaction_ceiling() {
+        let ceiling = crate::config::Config::default().compact_threshold_bytes;
+        let clipped = truncate_output("seq\n".repeat(MAX_OUTPUT_BYTES), MAX_OUTPUT_BYTES, None);
+        assert!(clipped.len() < ceiling, "{} of {ceiling}", clipped.len());
+    }
+
     #[test]
     fn truncate_leaves_short_text_alone() {
-        assert_eq!(truncate_output("short".to_string(), 1_000), "short");
+        assert_eq!(truncate_output("short".to_string(), 1_000, None), "short");
     }
 
     #[test]
     fn truncate_keeps_head_and_tail_and_counts_omitted_bytes() {
-        let _hold = hold_sink(None);
         let text = format!("HEAD{}TAIL", "x".repeat(10_000));
-        let out = truncate_output(text, 1_000);
+        let out = truncate_output(text, 1_000, None);
         assert!(
             out.len() <= 1_000,
             "stays within budget: {} bytes",
@@ -825,10 +868,8 @@ mod tests {
 
     #[test]
     fn truncate_tail_is_larger_than_head() {
-        // Counts letters, and a spill notice carries its own; keep it out.
-        let _hold = hold_sink(None);
         let text = "h".repeat(500) + &"t".repeat(10_000);
-        let out = truncate_output(text, 1_000);
+        let out = truncate_output(text, 1_000, None);
         let heads = out.chars().filter(|&c| c == 'h').count();
         let tails = out.chars().filter(|&c| c == 't').count();
         assert!(tails > heads, "tail-weighted: {heads} head vs {tails} tail");
@@ -837,7 +878,7 @@ mod tests {
     #[test]
     fn truncate_cuts_on_char_boundaries() {
         let text = "é".repeat(20_000);
-        let out = truncate_output(text, 1_001);
+        let out = truncate_output(text, 1_001, None);
         assert!(out.len() <= 1_001);
         assert!(out.contains("[output truncated]"));
     }
@@ -845,7 +886,7 @@ mod tests {
     #[test]
     fn truncate_tiny_budget_falls_back_to_head_cut() {
         let text = "x".repeat(500);
-        let out = truncate_output(text, 100);
+        let out = truncate_output(text, 100, None);
         assert!(out.starts_with("xxx"));
         assert!(out.ends_with("[output truncated]"));
     }
@@ -857,10 +898,9 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let sink = SpillSink::in_dir(tmp.path().join("session"));
         let dir = sink.dir().to_path_buf();
-        let _hold = hold_sink(Some(sink));
 
         let text = format!("HEAD{}TAIL", "x".repeat(60_000));
-        let out = truncate_output(text.clone(), MAX_OUTPUT_BYTES);
+        let out = truncate_output(text.clone(), MAX_OUTPUT_BYTES, Some(&sink));
 
         assert!(out.starts_with("HEAD"), "head kept: {}", &out[..16]);
         assert!(out.contains("TAIL"), "tail kept");
@@ -878,6 +918,48 @@ mod tests {
             !out.contains("rerun a narrower"),
             "the model is sent to the file, not back to the work: {out:.400}"
         );
+        assert!(
+            out.len() <= SPILL_PREVIEW_BYTES,
+            "the rest is in the file, so only a preview rides along: {} bytes",
+            out.len()
+        );
+    }
+
+    /// Two sessions in one process spill into their own directories, whichever
+    /// was built last.
+    #[test]
+    fn each_session_spills_into_its_own_sink() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let first = SpillSink::in_dir(tmp.path().join("first"));
+        let second = SpillSink::in_dir(tmp.path().join("second"));
+        let (first_dir, second_dir) = (first.dir().to_path_buf(), second.dir().to_path_buf());
+        let a = ToolContext::new(tmp.path()).with_spill(first);
+        let b = ToolContext::new(tmp.path()).with_spill(second);
+
+        let out = a.truncate("a".repeat(MAX_OUTPUT_BYTES * 2), MAX_OUTPUT_BYTES);
+        named_spill_file(&out, &first_dir);
+        let out = b.truncate("b".repeat(MAX_OUTPUT_BYTES * 2), MAX_OUTPUT_BYTES);
+        named_spill_file(&out, &second_dir);
+        let out = a.truncate("a".repeat(MAX_OUTPUT_BYTES * 2), MAX_OUTPUT_BYTES);
+        named_spill_file(&out, &first_dir);
+    }
+
+    /// A result a little over its cap keeps all the cap allows; only one past
+    /// the shared ceiling drops to the short preview.
+    #[test]
+    fn a_result_near_its_cap_keeps_the_cap_inline() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let sink = SpillSink::in_dir(tmp.path().join("session"));
+
+        let out = truncate_output("z".repeat(20_000), 16_000, Some(&sink));
+        assert!(out.contains("full result is at "), "spilled: {out:.200}");
+        assert!(
+            (SPILL_PREVIEW_BYTES..=16_000).contains(&out.len()) && out.len() > 15_000,
+            "{} bytes inline",
+            out.len()
+        );
+        let flood = truncate_output("z".repeat(MAX_OUTPUT_BYTES + 1), 16_000, Some(&sink));
+        assert!(flood.len() <= SPILL_PREVIEW_BYTES, "{} bytes", flood.len());
     }
 
     /// A result over its cap is the bug the cap exists to prevent, and the
@@ -895,9 +977,8 @@ mod tests {
         ] {
             let tmp = tempfile::tempdir().expect("tempdir");
             let sink = SpillSink::in_dir(tmp.path().join("session"));
-            let _hold = hold_sink(Some(sink));
 
-            let out = truncate_output("é".repeat(MAX_OUTPUT_BYTES), budget);
+            let out = truncate_output("é".repeat(MAX_OUTPUT_BYTES), budget, Some(&sink));
             assert!(
                 out.len() <= budget,
                 "{budget}: result is {} bytes",
@@ -914,11 +995,10 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let sink = SpillSink::in_dir(tmp.path().join("session"));
         let dir = sink.dir().to_path_buf();
-        let _hold = hold_sink(Some(sink));
 
         let text = "y".repeat(50_000);
-        let first = truncate_output(text.clone(), MAX_OUTPUT_BYTES);
-        let second = truncate_output(text.clone(), MAX_OUTPUT_BYTES);
+        let first = truncate_output(text.clone(), MAX_OUTPUT_BYTES, Some(&sink));
+        let second = truncate_output(text.clone(), MAX_OUTPUT_BYTES, Some(&sink));
 
         let files: Vec<PathBuf> = std::fs::read_dir(&dir)
             .expect("read the sink dir")
@@ -937,17 +1017,16 @@ mod tests {
     /// would be litter rather than a feature.
     #[test]
     fn without_a_sink_nothing_changes() {
-        let _hold = hold_sink(None);
         let text = format!("HEAD{}TAIL", "x".repeat(10_000));
 
         for budget in [MAX_OUTPUT_BYTES, MAX_ERROR_BYTES, 1_000, 100] {
             assert_eq!(
-                truncate_output(text.clone(), budget),
+                truncate_output(text.clone(), budget, None),
                 truncate_output_without_spill(text.clone(), budget),
                 "budget {budget} must be untouched by the spill path"
             );
         }
-        assert!(truncate_output(text, 1_000).contains("rerun a narrower"));
+        assert!(truncate_output(text, 1_000, None).contains("rerun a narrower"));
     }
 
     /// A path long enough that the notice cannot fit leaves the result as it
@@ -958,10 +1037,9 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let deep = tmp.path().join("d".repeat(120)).join("e".repeat(120));
         let sink = SpillSink::in_dir(&deep);
-        let _hold = hold_sink(Some(sink));
 
         let budget = TRUNCATION_MARKER_RESERVE + 8;
-        let out = truncate_output("z".repeat(20_000), budget);
+        let out = truncate_output("z".repeat(20_000), budget, Some(&sink));
 
         assert!(out.len() <= budget, "still capped: {} bytes", out.len());
         assert!(
@@ -985,11 +1063,10 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let sink = SpillSink::in_dir(tmp.path().join("session"));
         let dir = sink.dir().to_path_buf();
-        let _hold = hold_sink(Some(sink));
 
         let big = tmp.path().join("big.txt");
         std::fs::write(&big, "line of text\n".repeat(4_000)).expect("write the big file");
-        let ctx = ToolContext::new(tmp.path());
+        let ctx = ToolContext::new(tmp.path()).with_spill(sink);
         let out = file::ReadFileTool
             .execute(serde_json::json!({ "path": "big.txt" }), &ctx)
             .await
@@ -1005,15 +1082,7 @@ mod tests {
             !out.content.contains("full result is at"),
             "no spill pointer in a read result"
         );
-        // And nothing of *this* call's was written to the sink.
-        //
-        // The claim is about these bytes rather than about the directory being
-        // untouched, and that is not fussiness. [`hold_sink`] serialises sink
-        // *installers*; the sink itself is process-wide, so any other test
-        // running concurrently that produces an oversized tool answer spills
-        // into whichever sink is installed — this one. Asserting the directory
-        // is empty made this test fail on what some unrelated test did, at a
-        // rate that depended on how many tests the suite happened to have.
+        // And nothing was written to the session's sink.
         let spilled: Vec<String> = std::fs::read_dir(&dir)
             .into_iter()
             .flatten()

@@ -1,16 +1,24 @@
 //! Backend-neutral model of an agent session.
 //!
-//! A frontend (`openw`, `openc`) talks to a [`Backend`] only through
+//! A frontend (the looks) talks to a [`Backend`] only through
 //! [`Request`] going in and [`Event`] coming out. `backend-wizard` maps
-//! `wizard acp` onto this; `backend-claude` maps `claude -p` stream-json onto it.
-//! Frontends never see protocol JSON.
+//! `wizard acp` onto this. Frontends never see protocol JSON.
 
+pub mod ask;
 pub mod commands;
 pub mod export;
+pub mod flags;
 pub mod mock;
+pub mod permit;
 pub mod procs;
+pub mod provider_flow;
+pub mod providers;
+pub mod quiet;
+pub mod reply;
 pub mod status;
+pub mod subagents;
 pub mod transcript;
+pub mod turn_keys;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -22,6 +30,21 @@ pub struct SlashCommand {
     pub description: String,
     /// Hint for the argument, e.g. `<provider>/<model>`. Empty when it takes none.
     pub input_hint: String,
+    /// What typing it while a turn runs does; wizard says, from the one table every surface reads.
+    #[serde(default)]
+    pub during_turn: DuringTurn,
+}
+
+/// What a command typed while a turn runs does. It is [`commands::during_turn`] that a look asks.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DuringTurn {
+    /// Touches neither the conversation nor the running model call: sent at once.
+    Now,
+    /// Changes what the agent is built from: sent at once, and wizard runs it when the turn ends.
+    AtEnd,
+    /// A message or a change to the conversation: it waits in the look's queue like a message.
+    #[default]
+    Wait,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -79,6 +102,35 @@ pub struct FileDiff {
     pub new: String,
 }
 
+/// An edit's diff with the whole file around it. Wizard sends only the replaced snippet, so
+/// it is found in the file: the new text once the edit is made, the old text before. With the
+/// file on both sides the diff shows real line numbers and the lines around the change.
+pub fn place_diff(cwd: &std::path::Path, d: FileDiff) -> FileDiff {
+    let Some(old) = d.old.clone().filter(|o| !o.is_empty() && !d.new.is_empty()) else {
+        return d;
+    };
+    // An absolute path replaces `cwd` in the join.
+    let Ok(file) = std::fs::read_to_string(cwd.join(&d.path)) else {
+        return d;
+    };
+    if file == d.new || file == old {
+        return d;
+    }
+    let (before, after) = if file.contains(&d.new) && !file.contains(&old) {
+        (file.replacen(&d.new, &old, 1), file)
+    } else if file.contains(&old) {
+        let after = file.replacen(&old, &d.new, 1);
+        (file, after)
+    } else {
+        return d;
+    };
+    FileDiff {
+        path: d.path,
+        old: Some(before),
+        new: after,
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ToolCall {
     pub id: String,
@@ -115,6 +167,21 @@ pub struct Todo {
     pub active: Option<String>,
 }
 
+/// One subagent run, as the backend reports it. [`subagents::rows`] words it for the screen.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Subagent {
+    pub name: String,
+    /// What it is doing now: the tool it runs, or `thinking`.
+    pub activity: String,
+    /// It was started detached and outlives the turn that started it.
+    pub background: bool,
+    /// Unix seconds.
+    pub started: u64,
+    pub ended: Option<u64>,
+    /// Why it did not finish its task, when it did not.
+    pub failed: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Usage {
     pub input_tokens: u64,
@@ -126,6 +193,9 @@ pub struct Usage {
     pub context_window: u64,
     /// Running cost in USD, `None` if unknown.
     pub cost_usd: Option<f64>,
+    /// Background shell commands still running, when the backend says.
+    #[serde(default)]
+    pub background_tasks: usize,
 }
 
 /// A tool call waiting for a person's decision. Answer it with [`Request::Decide`] using the
@@ -181,10 +251,13 @@ pub struct RewindPreview {
     pub can_rewind_conversation: bool,
     /// Why one of the two is not possible, empty when both are.
     pub note: String,
-    /// The backend can only put the code and the conversation back together (wizard's
-    /// `/rewind` does both), so a frontend offers the one choice.
+    /// The backend can only put the code and the conversation back together, so a
+    /// frontend offers the one choice.
     #[serde(default)]
     pub together: bool,
+    /// The backend can replace the conversation from that message on with a summary.
+    #[serde(default)]
+    pub can_summarize: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -302,7 +375,21 @@ pub enum Event {
     /// New call, or a full replacement of one already announced (same id).
     Tool(ToolCall),
     Todos(Vec<Todo>),
+    /// Every subagent run the backend knows of, running or just finished. Replaces the list.
+    /// Sent again every second while [`subagents::live`], so a look that redraws on events
+    /// keeps the clocks moving.
+    Subagents(Vec<Subagent>),
+    /// What became of a [`Request::Steer`]: accepted and waiting (`read` false), then read by
+    /// the agent, at this point in the turn. A steer the turn ended too soon to read is sent
+    /// as the next prompt, and is `read` when that turn starts.
+    Steered {
+        text: String,
+        read: bool,
+    },
     Usage(Usage),
+    /// A message for the agent that did not come from the composer: a pi extension's
+    /// `sendUserMessage`. A look sends it as it would a typed one, behind a running turn.
+    UserMessage(String),
     TurnEnd(StopReason),
     /// Out-of-band text: slash-command output, retries, warnings.
     Notice {
@@ -349,9 +436,18 @@ pub enum Request {
         #[serde(default)]
         note: String,
     },
-    /// Stop what is running and send this text next. Backends without a better mechanism
-    /// treat it as `Cancel` followed by `Prompt`.
+    /// Have the running turn read this text as soon as it can, without stopping it: wizard
+    /// reads it at the top of its next step. Answered with [`Event::Steered`]. With no turn
+    /// running it is a `Prompt`. Backends without such a mechanism treat it as `Cancel`
+    /// followed by `Prompt`.
     Steer(String),
+    /// Move the foreground commands the running turn waits on to background tasks (Ctrl+B), and
+    /// let the turn go on. Backends without background tasks ignore it.
+    Background,
+    /// `!cmd`: run this command as the user's own, through the backend's permission rules,
+    /// and keep it and its output in the conversation for the model's next turn. Shown like a
+    /// tool call, and queued like a prompt while a turn runs.
+    Shell(String),
     /// A prompt with images attached. Backends that cannot take images treat it as `Prompt(text)`.
     PromptWith {
         text: String,
@@ -375,6 +471,11 @@ pub enum Request {
         turn: usize,
         conversation: bool,
         files: bool,
+        /// Instead of cutting the conversation, replace it from that message on with a
+        /// summary (`conversation` and `files` are then false). The history comes back like a
+        /// cut one does.
+        #[serde(default)]
+        summarize: bool,
     },
 }
 
@@ -391,6 +492,26 @@ pub struct ImageData {
 pub struct BackendHandle {
     pub tx: UnboundedSender<Request>,
     pub rx: UnboundedReceiver<Event>,
+}
+
+impl BackendHandle {
+    /// Forward the backend's events into a frontend's own message queue as `wrap(event)`.
+    /// Returns the request sender and the forwarding task, which ends when the backend does.
+    pub fn forward<M: Send + 'static>(
+        self,
+        msg_tx: UnboundedSender<M>,
+        wrap: fn(Event) -> M,
+    ) -> (UnboundedSender<Request>, tokio::task::JoinHandle<()>) {
+        let BackendHandle { tx, mut rx } = self;
+        let fwd = tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                if msg_tx.send(wrap(ev)).is_err() {
+                    break;
+                }
+            }
+        });
+        (tx, fwd)
+    }
 }
 
 /// Implemented once per backend crate: `spawn(cwd, resume)` starts the process

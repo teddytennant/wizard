@@ -1,5 +1,5 @@
 //! Decision-routed prompt loading. Before the first model call of a session,
-//! one [`crate::decisions`] call scores the user's prompt against the
+//! one [`crate::agent::decisions`] call scores the user's prompt against the
 //! conditional sections of the sovereign prompt and against every installed
 //! skill. Sections that clear `section_min` stay in the system prompt and the
 //! rest are left out; skills that clear `skill_min` have their bodies loaded
@@ -22,10 +22,10 @@ use tokio::sync::mpsc;
 
 use super::prompts::{self, PromptSection, SOVEREIGN_SYSTEM_PROMPT};
 use super::{Agent, AgentEvent, emit};
+use crate::agent::decisions::{Question, Scores};
+use crate::agent::skills::Skill;
 use crate::config::{DecisionsConfig, Mode};
-use crate::decisions::{Question, Scores};
 use crate::llm::ChatMessage;
-use crate::skills::Skill;
 
 /// A part of the sovereign prompt that only some tasks need.
 pub struct Section {
@@ -43,33 +43,32 @@ pub const SECTIONS: &[Section] = &[
     Section {
         id: "codebase",
         question: "The request is to change code in an existing project: fix a bug, add or change a feature, refactor, or write tests.",
-        parts: &["## Changing an existing codebase"],
+        parts: &["## Editing"],
     },
     Section {
         id: "deliverables",
         question: "The request asks for a result to be written to a named output file, or in a stated format, schema or list of allowed IDs or labels.",
         parts: &[
-            "## Required deliverables first",
-            "- When the instruction lists allowed IDs",
-            "- Match demonstration schemas",
-            "- If multiple winning answers",
-            "- For JSON/JSONL/fixed-format files",
+            "## Deliverables",
+            "- When it lists allowed IDs",
+            "- Copy a shown example's schema",
+            "- When several answers are asked for",
         ],
     },
     Section {
         id: "services",
         question: "The request needs a server, daemon, virtual machine or other long-running process to be started and left running after the work is done.",
-        parts: &["## Durable services"],
+        parts: &["## Services and long jobs"],
     },
     Section {
         id: "native-install",
         question: "The request involves building or installing a package from its source, or compiling a native extension (C, C++, Cython, Fortran or Rust) so that it can be imported.",
-        parts: &["## Install-from-source / native extensions"],
+        parts: &["## Installing from source"],
     },
     Section {
         id: "images",
-        question: "The request involves looking at an image, screenshot, photo, diagram, chart or game board to answer or act on it.",
-        parts: &["- Images/boards/screenshots"],
+        question: "The request involves looking at an image, screenshot, photo, diagram or chart to answer or act on it.",
+        parts: &["## Images"],
     },
 ];
 
@@ -135,7 +134,9 @@ fn section_text(ids: &[&str]) -> String {
 /// A skill routing may load: listed in the prompt, with a body that is not
 /// already resident.
 fn loadable(skill: &Skill) -> bool {
-    crate::skills::skill_visible(skill) && !skill.meta.always && !skill.body.trim().is_empty()
+    crate::agent::skills::skill_visible(skill)
+        && !skill.meta.always
+        && !skill.body.trim().is_empty()
 }
 
 fn section_question(section: &Section) -> Question {
@@ -361,7 +362,7 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skills::SkillMeta;
+    use crate::agent::skills::SkillMeta;
 
     fn skill(name: &str, body: &str) -> Skill {
         Skill {
@@ -413,31 +414,27 @@ mod tests {
     fn a_dropped_section_goes_whole_and_takes_nothing_else_with_it() {
         let core = sovereign_with(&[]);
         for gone in [
-            "## Durable services",
+            "## Services and long jobs",
             "nohup",
-            "## Install-from-source",
+            "## Installing from source",
             "site-packages",
-            "## Changing an existing codebase",
-            "## Required deliverables first",
-            "cwe-93",
-            "demonstration schemas",
-            "multiple winning answers",
-            "json.loads",
-            "Images/boards",
-            "FEN",
+            "## Editing",
+            "## Deliverables",
+            "allowed IDs",
+            "schema literally",
+            "several answers",
+            "## Images",
+            "counting",
         ] {
             assert!(!core.contains(gone), "{gone:?} survived");
         }
         for kept in [
             "You are Wizard in sovereign mode",
-            "## Contract fidelity",
-            "- If a file is forbidden to modify",
-            "## Verify before finishing",
-            "- Do not claim success without evidence",
-            "## Efficiency",
-            "- Install needed tools early",
-            "## Editing discipline",
-            "- `old_string` must match exactly and uniquely.",
+            "## The request is the spec",
+            "- Never edit, rename or delete a file",
+            "## Done means checked",
+            "- Verify by running things",
+            "install and use it",
         ] {
             assert!(core.contains(kept), "{kept:?} was lost");
         }
@@ -445,13 +442,15 @@ mod tests {
         assert!(core.len() * 10 < SOVEREIGN_SYSTEM_PROMPT.len() * 7);
 
         let one = sovereign_with(&["services"]);
-        assert!(one.contains("## Durable services") && one.contains("nohup"));
-        assert!(!one.contains("## Install-from-source"));
+        assert!(one.contains("## Services and long jobs") && one.contains("nohup"));
+        assert!(!one.contains("## Installing from source"));
         assert_eq!(
-            section_text(&["images"]).lines().next(),
-            Some("- Images/boards/screenshots: `read_file` returns the image. Look at it; don't")
+            section_text(&["images"]).lines().nth(1),
+            Some(
+                "- `read_file` on an image returns the image. Look at it; don't infer its content"
+            )
         );
-        assert!(section_text(&["services"]).ends_with("cleaned up when the agent ends."));
+        assert!(section_text(&["services"]).ends_with("for jobs you will wait on or stop."));
     }
 
     #[test]
@@ -514,7 +513,7 @@ mod tests {
             name: "personality",
             text: SOVEREIGN_SYSTEM_PROMPT.to_string(),
         }];
-        let index = crate::skills::render_for_prompt(skills);
+        let index = crate::agent::skills::render_for_prompt(skills);
         if !index.is_empty() {
             sections.push(PromptSection {
                 name: "skills",

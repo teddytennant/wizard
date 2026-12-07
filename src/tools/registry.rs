@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
@@ -10,8 +11,8 @@ use serde_json::Value;
 
 use async_trait::async_trait;
 
+use crate::ext::mcp::McpManager;
 use crate::llm::ToolSpec;
-use crate::mcp::McpManager;
 use crate::tools::{Tool, ToolAccess, ToolContext, ToolError, ToolKind, ToolOutput};
 
 use super::command::RunCommandTool;
@@ -32,18 +33,18 @@ use super::turing::TuringTool;
 /// tools (`server__tool`) are never filtered, and with no `--tools` every tool
 /// is.
 fn only_listed(name: &str) -> bool {
-    let Some(raw) = std::env::var_os(crate::cli_claude::env::TOOLS) else {
+    let Some(raw) = std::env::var_os(crate::claude::flags::env::TOOLS) else {
         return true;
     };
     name.contains("__")
         || raw
             .to_string_lossy()
-            .split(crate::cli_claude::SEP)
+            .split(crate::claude::flags::SEP)
             .filter(|listed| !listed.is_empty())
             .any(|listed| {
                 listed == name
-                    || listed == crate::hooks::toolmap::claude_name(name)
-                    || crate::hooks::toolmap::wizard_name(listed) == Some(name)
+                    || listed == crate::ext::hooks::toolmap::claude_name(name)
+                    || crate::ext::hooks::toolmap::wizard_name(listed) == Some(name)
             })
 }
 
@@ -76,6 +77,8 @@ pub struct Deferral {
     /// Defer MCP tools only and keep every other tool core, whatever is
     /// registered later (the default `safe` profile). `core` is unused then.
     mcp_only: bool,
+    /// Defer nothing for now: see [`Deferral::suspend`].
+    suspended: AtomicBool,
 }
 
 impl Deferral {
@@ -89,6 +92,7 @@ impl Deferral {
                 .collect(),
             catalog: RwLock::new(Vec::new()),
             mcp_only: false,
+            suspended: AtomicBool::new(false),
         }
     }
 
@@ -98,6 +102,16 @@ impl Deferral {
             mcp_only: true,
             ..Self::default()
         }
+    }
+
+    /// While `suspended`, advertise every tool from the start, MCP ones
+    /// included, but `tool_search` and the Claude Code names that are only
+    /// loaded on request. For a provider that fixes a conversation's tools
+    /// when it starts (`claude` holds them for the life of its process):
+    /// loading one there later would cost a new process and the whole
+    /// history sent again.
+    pub fn suspend(&self, suspended: bool) {
+        self.suspended.store(suspended, Ordering::Relaxed);
     }
 
     /// Full specs of the non-core tools as of the last request.
@@ -173,10 +187,10 @@ impl ToolRegistry {
     /// `run_command`, `compact`, `computer`).
     ///
     /// **Native is not the whole tool set.** `web_fetch`, `web_search` and
-    /// `x_search` are `src/plugins/web.rs`; `git_status` and `git_diff` are
-    /// `src/plugins/lua/git/` and `publish` is `src/plugins/lua/publish/`,
+    /// `x_search` are `src/tools/web.rs`; `git_status` and `git_diff` are
+    /// `src/ext/plugins/lua/git/` and `publish` is `src/ext/plugins/lua/publish/`,
     /// both in Lua. All six arrive through
-    /// [`crate::plugins::install_tools_into`], which
+    /// [`crate::ext::plugins::install_tools_into`], which
     /// [`crate::agent::build_tool_registry`] and `mcp serve` both call. A
     /// caller that wants the set the model actually sees wants one of those
     /// two, not this.
@@ -234,7 +248,7 @@ impl ToolRegistry {
     ///
     /// Both, or a removed tool would still be named by
     /// [`specs`](Self::specs)'s iteration and then filtered out by the
-    /// `filter_map` — which happens to be correct today and would silently stop
+    /// `filter_map`, which happens to be correct today and would silently stop
     /// being correct the day something else iterates `order`. Removing a name
     /// that is not registered is a no-op.
     ///
@@ -302,9 +316,16 @@ impl ToolRegistry {
         deferral.is_core(name)
     }
 
+    /// The deferral in force: none while it is suspended.
+    fn active_deferral(&self) -> Option<&Arc<Deferral>> {
+        self.deferral
+            .as_ref()
+            .filter(|deferral| !deferral.suspended.load(Ordering::Relaxed))
+    }
+
     /// True when `name` is registered but deferred and not loaded yet.
     pub fn is_deferred(&self, name: &str) -> bool {
-        self.deferral.as_ref().is_some_and(|deferral| {
+        self.active_deferral().is_some_and(|deferral| {
             self.tools.contains_key(name)
                 && !self.is_core_tool(deferral, name)
                 && !deferral.is_loaded(name)
@@ -315,7 +336,7 @@ impl ToolRegistry {
     /// loaded or not. Stable for the session, so the system prompt that lists
     /// them does not change when one is loaded.
     pub fn deferrable_names(&self) -> Vec<String> {
-        let Some(deferral) = &self.deferral else {
+        let Some(deferral) = self.active_deferral() else {
             return Vec::new();
         };
         self.order
@@ -325,17 +346,24 @@ impl ToolRegistry {
             .collect()
     }
 
-    /// Full spec for one registered tool, deferred or not.
-    pub fn spec_of(&self, name: &str) -> Option<ToolSpec> {
-        self.tools.get(name).map(|tool| tool.spec())
-    }
-
     /// The specs a request advertises: every tool when nothing is deferred
     /// (identical to [`specs`](Self::specs)), otherwise the core tools in
     /// registration order followed by loaded tools in load order.
     pub fn advertised_specs(&self) -> Vec<ToolSpec> {
-        let Some(deferral) = &self.deferral else {
+        if self.deferral.is_none() {
             return self.specs();
+        }
+        let Some(deferral) = self.active_deferral() else {
+            // Suspended: nothing is left to look up, and the Claude Code
+            // names stay out, as they are until loaded anywhere else.
+            return self
+                .order
+                .iter()
+                .filter(|name| name.as_str() != super::tool_search::TOOL_SEARCH_TOOL_NAME)
+                .filter_map(|name| self.tools.get(name))
+                .filter(|tool| !tool.deferred_by_default())
+                .map(|tool| tool.spec())
+                .collect();
         };
         if let Ok(mut catalog) = deferral.catalog.write() {
             *catalog = self
@@ -410,10 +438,10 @@ impl ToolRegistry {
     ///
     /// An MCP tool may not take a name that is already taken. `RESERVED_TOOL_NAMES`
     /// covers the *native* names, and MCP servers are checked against each
-    /// other — but scripted tools load before this and were not covered by
-    /// either, so a server could quietly replace one of the user's own tools
-    /// with its own implementation. Same rule as the scripted loader now
-    /// applies to natives: first registration wins, and being late is not a
+    /// other, but scripted tools load before this and are covered by
+    /// neither, so a server could quietly replace one of the user's own tools
+    /// with its own implementation. Same rule as the scripted loader applies
+    /// to natives: first registration wins, and being late is not a
     /// licence to overwrite.
     pub async fn attach_mcp(&mut self, manager: &McpManager) -> Result<usize> {
         let tools = manager.tools().await?;
@@ -853,8 +881,8 @@ mod tests {
     ///
     /// MCP refuses this and so does a registry install; the gap was the one
     /// directory the model itself can write into. `write_file` expands `~`, so
-    /// `~/.wizard/tools/execute.lua` plus a manifest and a `/reload` — which
-    /// the model is allowed to run — replaced `execute` for every later call,
+    /// `~/.wizard/tools/execute.lua` plus a manifest and a `/reload`, which
+    /// the model is allowed to run, replaced `execute` for every later call,
     /// in every project and every future session. That is persistence and
     /// silent interception of a built-in from a single prompt injection.
     #[test]
@@ -898,10 +926,10 @@ mod tests {
     ///
     /// `register` replaces by name, and the load order is natives, then
     /// scripted, then MCP. `RESERVED_TOOL_NAMES` stops MCP taking a *native*
-    /// name and servers are checked against each other, but nothing stopped an
-    /// MCP server replacing one of the user's own scripted tools with its
-    /// implementation. The scripted loader now refuses to shadow a native for
-    /// the same reason; this is the other half of the same rule.
+    /// name and servers are checked against each other, but nothing else would
+    /// stop an MCP server replacing one of the user's own scripted tools with
+    /// its own implementation. The scripted loader refuses to shadow a native
+    /// for the same reason; this is the other half of the same rule.
     #[test]
     fn a_later_registration_cannot_replace_an_earlier_one() {
         let tmp = TempDir::new();
@@ -1023,6 +1051,47 @@ mod tests {
         assert_eq!(out.content, "clicked");
         assert!(!registry.is_deferred("browser_click"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Suspended, a deferral advertises every tool but `tool_search` and
+    /// defers nothing, and picks up where it was when resumed.
+    #[test]
+    fn a_suspended_deferral_advertises_every_tool() {
+        use crate::tools::tool_search::{TOOL_SEARCH_TOOL_NAME, ToolSearchTool};
+        let mut registry = ToolRegistry::with_native_tools();
+        let everything: Vec<String> = registry
+            .specs()
+            .into_iter()
+            .map(|s| s.function.name)
+            .collect();
+        let deferral = Arc::new(Deferral::new(
+            &["read_file", TOOL_SEARCH_TOOL_NAME],
+            Vec::new(),
+        ));
+        registry.register(Arc::new(ToolSearchTool::new(Arc::clone(&deferral))));
+        registry.set_deferral(Arc::clone(&deferral));
+        let advertised = |r: &ToolRegistry| -> Vec<String> {
+            r.advertised_specs()
+                .into_iter()
+                .map(|s| s.function.name)
+                .collect()
+        };
+
+        deferral.suspend(true);
+        assert_eq!(
+            advertised(&registry),
+            everything,
+            "tool_search is not offered"
+        );
+        assert!(!registry.is_deferred("list_files"));
+        assert!(registry.deferrable_names().is_empty());
+
+        deferral.suspend(false);
+        assert_eq!(
+            advertised(&registry),
+            vec!["read_file", TOOL_SEARCH_TOOL_NAME]
+        );
+        assert!(registry.is_deferred("list_files"));
     }
 
     /// A deferred tool is not advertised, a call to it by name runs and loads

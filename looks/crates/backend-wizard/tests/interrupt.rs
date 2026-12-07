@@ -1,6 +1,6 @@
 //! An interrupt must stop the running tool, and a turn that will not end must not leave the
 //! frontend busy forever. Uses a fake `wizard` that ignores `session/cancel`, like a wizard whose
-//! tool or provider stream does not return. Its own test binary: it sets `OPENW_WIZARD_BIN`.
+//! tool or provider stream does not return. Its own test binary: it sets `WIZARD_BIN`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
@@ -49,8 +49,8 @@ async fn cancel_kills_the_tool_and_a_stuck_turn_restarts_wizard() {
     let bin = dir.join("wizard");
     std::fs::write(&bin, FAKE).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::env::set_var("OPENW_WIZARD_BIN", &bin);
-    std::env::set_var("OPENW_CANCEL_GRACE_MS", "2500");
+    std::env::set_var("WIZARD_BIN", &bin);
+    std::env::set_var("WIZARD_CANCEL_GRACE_MS", "2500");
 
     let mut h = WizardBackend::spawn(dir.clone(), None).unwrap();
     assert!(matches!(next(&mut h).await, Event::Ready { .. }));

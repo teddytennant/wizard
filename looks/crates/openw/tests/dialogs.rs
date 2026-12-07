@@ -190,11 +190,6 @@ fn small_dialogs() {
             .collect();
         assert_snapshot(&key, &masked.join("\n"));
     }
-    each("connect", |h| act(h, Action::Connect));
-    each("connect-instructions", |h| {
-        act(h, Action::Connect);
-        press(h, KeyCode::Enter);
-    });
     each("rename", |h| {
         h.turn("Fix the parser", "Done.");
         ctrl(h, 'r');
@@ -363,7 +358,6 @@ fn reference_sizes() {
         no_models(h);
         slash(h, "/model");
     });
-    dump("connect", 120, 36, &|h| act(h, Action::Connect));
     dump("palette-filtered", 120, 36, &|h| {
         h.type_str("hello");
         ctrl(h, 'p');
@@ -862,16 +856,103 @@ fn skills_insert_a_slash_command() {
     assert_eq!(h.app.prompt.text(), "/wrangler ");
 }
 
+const PROVIDER_LIST: &str = "configured providers:\n- xai (xaioauth) grok-4.7 @ https://api.x.ai/v1 \u{b7} signed out: wizard --login xai\n- claude (anthropic) sonnet @ https://api.anthropic.com \u{b7} ready (current)\n";
+const PROVIDER_MENU: &str = "providers to add:\n- openai \u{b7} OpenAI \u{b7} key\n- url \u{b7} OpenAI-compatible server \u{b7} url\n";
+
+/// What wizard does with a command: one notice, then the turn ends.
+fn answer(h: &mut Harness, text: &str) {
+    h.event(Event::TurnStart);
+    h.event(Event::Notice {
+        level: agent_core::NoticeLevel::Info,
+        text: text.into(),
+    });
+    h.event(Event::TurnEnd(agent_core::StopReason::EndTurn));
+}
+
 #[test]
-fn connect_explains_the_login_and_never_asks_for_a_key() {
+fn provider_picker_adds_switches_and_removes_by_keyboard() {
     let mut h = Harness::new(120, 36);
-    act(&mut h, Action::Connect);
-    press(&mut h, KeyCode::Enter);
+    h.sent();
+    h.type_str("/provider");
+    // the menu has no /provider row in the mock's list, so submit rather than pick
+    h.app.submit();
+    assert_eq!(
+        h.sent(),
+        vec![agent_core::Request::Prompt("/provider".into())]
+    );
+    answer(&mut h, PROVIDER_LIST);
     let t = h.text();
-    assert!(t.contains("wizard --login xai"), "{t}");
-    assert!(!t.to_lowercase().contains("api key:"));
+    assert!(
+        t.contains("claude") && t.contains("+ add a provider"),
+        "{t}"
+    );
+    assert!(!t.contains("/provider"), "the command is not echoed: {t}");
+
+    // switch: up to xai, enter
+    press(&mut h, KeyCode::Up);
     press(&mut h, KeyCode::Enter);
-    assert!(!h.app.dialogs.is_open());
+    assert_eq!(
+        h.sent(),
+        vec![agent_core::Request::Prompt("/provider use xai".into())]
+    );
+    answer(&mut h, "switched to xai");
+    assert!(!h.app.providers.showing());
+
+    // add: the last row, the menu, a key
+    act(&mut h, Action::Connect);
+    h.sent();
+    answer(&mut h, PROVIDER_LIST);
+    press(&mut h, KeyCode::Down);
+    press(&mut h, KeyCode::Enter);
+    assert_eq!(
+        h.sent(),
+        vec![agent_core::Request::Prompt("/provider add".into())]
+    );
+    answer(&mut h, PROVIDER_MENU);
+    press(&mut h, KeyCode::Enter);
+    h.type_str("sk-test");
+    assert!(!h.text().contains("sk-test"), "a key shows as dots");
+    press(&mut h, KeyCode::Enter);
+    assert_eq!(
+        h.sent(),
+        vec![agent_core::Request::Prompt(
+            "/provider add openai sk-test".into()
+        )]
+    );
+    answer(&mut h, "added openai");
+    // no model list yet: enter keeps the default
+    press(&mut h, KeyCode::Enter);
+    assert_eq!(
+        h.sent(),
+        vec![agent_core::Request::Prompt("/provider".into())]
+    );
+    answer(&mut h, PROVIDER_LIST);
+
+    // remove: del asks, del again removes
+    press(&mut h, KeyCode::Up);
+    press(&mut h, KeyCode::Delete);
+    assert!(h.sent().is_empty());
+    press(&mut h, KeyCode::Delete);
+    assert_eq!(
+        h.sent(),
+        vec![agent_core::Request::Prompt("/provider remove xai".into())]
+    );
+    answer(&mut h, "removed xai");
+    press(&mut h, KeyCode::Esc);
+    assert!(!h.app.providers.showing());
+}
+
+#[test]
+fn provider_commands_with_arguments_still_go_to_wizard() {
+    let mut h = Harness::new(120, 36);
+    h.sent();
+    h.type_str("/provider use xai");
+    press(&mut h, KeyCode::Enter);
+    assert!(!h.app.providers.showing());
+    assert_eq!(
+        h.sent(),
+        vec![agent_core::Request::Prompt("/provider use xai".into())]
+    );
 }
 
 #[test]
@@ -888,6 +969,33 @@ fn export_writes_the_chosen_file_and_honors_the_options() {
     press(&mut h, KeyCode::Enter);
     let md = std::fs::read_to_string(&path).unwrap();
     assert!(md.contains("## User") && md.contains("Hello there."));
+}
+
+/// A prompt can open under the user's hands. What they were typing or pasting must not answer
+/// it: its keys count only once it has been on screen for a quiet moment. Esc refuses at once.
+#[test]
+fn keys_typed_as_a_permission_prompt_opens_do_not_answer_it() {
+    let mut h = Harness::new(120, 36);
+    session(&mut h);
+    h.app.quiet = agent_core::quiet::Quiet::new(std::time::Duration::from_secs(60));
+    h.event(Event::Permission(bash_perm()));
+    h.sent();
+    h.type_str("yes");
+    press(&mut h, KeyCode::Enter);
+    h.paste("\n");
+    assert!(
+        h.sent().is_empty(),
+        "nothing typed in that moment is an answer"
+    );
+    assert!(h.text().contains("Permission required"));
+
+    press(&mut h, KeyCode::Esc);
+    assert!(
+        h.sent()
+            .iter()
+            .any(|r| matches!(r, agent_core::Request::Decide { allow: false, .. })),
+        "Esc refuses without waiting"
+    );
 }
 
 #[test]
@@ -1162,4 +1270,19 @@ fn the_ok_and_confirm_buttons_take_clicks() {
     up(&mut h, x + 1, y);
     assert_eq!(h.app.toasts.current().unwrap().message, "done");
     assert!(!h.app.dialogs.is_open());
+}
+
+/// Each subagent run has a live row above the composer: its name, what it is doing and for
+/// how long, then how it ended. The rows go when the runs do.
+#[test]
+fn subagents_have_live_rows_above_the_composer() {
+    let mut h = Harness::new(120, 36);
+    session(&mut h);
+    h.event(Event::Subagents(agent_core::subagents::sample()));
+    let text = h.text();
+    for row in agent_core::subagents::SAMPLE_ROWS {
+        assert!(text.contains(row), "{row} is missing from:\n{text}");
+    }
+    h.event(Event::Subagents(Vec::new()));
+    assert!(!h.text().contains("worker ·"));
 }

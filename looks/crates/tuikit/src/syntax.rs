@@ -6,8 +6,8 @@
 //! stays plain. Otherwise, and for languages without a shipped grammar, syntect's grammars are
 //! used: each scope on the stack is classified once into a small set of roles (keyword, string,
 //! function, ...) and the role picks a token from [`Theme`], with the italic/bold choices
-//! opencode makes in `getSyntaxRules`. openc stays on syntect because its streaming code fences
-//! highlight one line at a time ([`LineHighlighter`]), which tree-sitter cannot do.
+//! opencode makes in `getSyntaxRules`. Streaming code fences highlight one line at a time
+//! ([`LineHighlighter`]), which tree-sitter cannot do, so they stay on syntect.
 
 use crate::theme::Theme;
 use crate::ts;

@@ -352,3 +352,33 @@ fn bang_runs_a_shell_command_without_blocking_and_prints_its_output() {
     assert!(t.contains("Run (user) echo hi"), "{t}");
     assert!(t.contains("$ echo hi") && t.contains("\n  ┃  hi"), "{t}");
 }
+
+#[test]
+fn send_now_steers_the_turn_and_a_command_beside_it_is_not_queued() {
+    let mut h = Harness::new(120, 36);
+    for (name, during) in [
+        ("usage", agent_core::DuringTurn::Now),
+        ("compact", agent_core::DuringTurn::Wait),
+    ] {
+        h.app.commands.push(agent_core::SlashCommand {
+            name: name.into(),
+            during_turn: during,
+            ..Default::default()
+        });
+    }
+    h.app.send_prompt("go".into());
+    h.sent();
+    h.type_str("/usage");
+    h.press(KeyCode::Enter);
+    assert!(matches!(h.sent().as_slice(), [Request::Prompt(p)] if p == "/usage"));
+    assert!(h.app.queue.is_empty());
+    h.type_str("/compact");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.queue, ["/compact"]);
+    h.type_str("also this");
+    h.key(KeyCode::Enter, KeyModifiers::CONTROL);
+    assert_eq!(
+        h.sent(),
+        [Request::Steer("also this".into()), Request::Background]
+    );
+}

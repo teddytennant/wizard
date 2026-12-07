@@ -1,0 +1,15 @@
+active_provider = "claude-code"
+mode = "genie"
+
+[[providers]]
+name = "claude-code"
+kind = "claudecode"
+base_url = ""
+model = "claude-opus-5-5"
+usd_per_mtok_in = 0.0
+usd_per_mtok_out = 0.0
+model_pinned = true
+
+[update]
+notify = false
+auto = false

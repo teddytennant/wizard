@@ -13,8 +13,7 @@ use tokio::process::Command;
 use super::shell::{render_command_result, run_command};
 use super::{
     MAX_ERROR_BYTES, MAX_LISTING_BYTES, MAX_OUTPUT_BYTES, MAX_SEARCH_BYTES, Tool, ToolAccess,
-    ToolContext, ToolError, ToolOutput, parse_args, resolve_path, truncate_output,
-    truncate_output_without_spill,
+    ToolContext, ToolError, ToolOutput, parse_args, resolve_path, truncate_output_without_spill,
 };
 
 /// Maximum number of lines a single `read_file` call returns.
@@ -22,6 +21,32 @@ const MAX_READ_LINES: usize = 2_000;
 
 /// Maximum number of entries `list_files` returns.
 const MAX_LIST_ENTRIES: usize = 500;
+
+/// Write `bytes` to `path` without ever leaving the file half-written.
+///
+/// A plain `fs::write` truncates first, so a kill or a full disk mid-write
+/// loses what the user had. An existing regular file is instead replaced by a
+/// scratch file in the same directory and a rename, keeping its mode and
+/// following a symlink to the file it points at. Read-only files, new files
+/// and directories that will not take a scratch file go through plain
+/// `fs::write`, so their behavior is unchanged.
+pub(crate) async fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Ok(target) = tokio::fs::canonicalize(path).await
+        && let Ok(meta) = tokio::fs::metadata(&target).await
+        && meta.is_file()
+        && !meta.permissions().readonly()
+    {
+        let data = bytes.to_vec();
+        let replaced = tokio::task::spawn_blocking(move || {
+            crate::platform::secrets::write_atomic_as(&target, &data, meta.permissions())
+        })
+        .await;
+        if matches!(replaced, Ok(Ok(()))) {
+            return Ok(());
+        }
+    }
+    tokio::fs::write(path, bytes).await
+}
 
 /// Cap on directory entries visited during a manual `list_files` walk, so a
 /// glob over a huge tree cannot spin forever.
@@ -52,9 +77,9 @@ const MAX_DOWNSCALE_STEPS: u32 = 4;
 
 /// Timeout for the external search process (`rg`/`grep`).
 ///
-/// Twenty seconds, not the minute it used to be. `rg` walks a large
+/// Twenty seconds. `rg` walks a large
 /// repository in well under a second and the fallback `grep` in a few, so a
-/// search still going after twenty is not a slow search — it is a pattern
+/// search still going after twenty is not a slow search, it is a pattern
 /// with catastrophic backtracking, or a path that wandered into a network
 /// mount or `/proc`. None of those get better with another forty seconds, and
 /// the matches found so far come back either way (the `timed_out` branch in
@@ -75,7 +100,7 @@ pub struct ReadFileArgs {
     pub end_line: Option<usize>,
 }
 
-/// `read_file` — read file contents with optional line range.
+/// `read_file`, read file contents with optional line range.
 pub struct ReadFileTool;
 
 #[async_trait]
@@ -404,7 +429,7 @@ pub struct WriteFileArgs {
     pub content: String,
 }
 
-/// `write_file` — create or overwrite a file.
+/// `write_file`, create or overwrite a file.
 pub struct WriteFileTool;
 
 #[async_trait]
@@ -414,14 +439,7 @@ impl Tool for WriteFileTool {
     }
 
     fn description(&self) -> &str {
-        r#"Create or overwrite a file with the given content, creating parent directories as needed.
-
-Tips:
-- Use for new files or full rewrites; prefer `edit_file` for surgical changes.
-- Write required deliverables as soon as you know the path and a schema-valid payload — do not defer the only required output to a narration-only final turn.
-- When a verification script already found the answer, write the file in that same step.
-- For JSONL/CWE reports, copy the demonstration schema exactly (key names, types; `cwe_id` is a **list** of lowercase `cwe-N` strings). Only use IDs from the task's candidate list.
-- When multiple answers/IDs/moves are required, write them all."#
+        r#"Create or overwrite a file with the given content, creating parent directories as needed. Use it for new files and full rewrites; `edit_file` or `apply_patch` for changes to part of a file."#
     }
 
     fn parameters(&self) -> Value {
@@ -454,7 +472,7 @@ Tips:
         }
 
         let existed = path.exists();
-        if let Err(err) = tokio::fs::write(&path, &args.content).await {
+        if let Err(err) = write_file_atomic(&path, args.content.as_bytes()).await {
             return Ok(ToolOutput::error(format!(
                 "failed to write {}: {err}",
                 path.display()
@@ -483,7 +501,7 @@ pub struct EditFileArgs {
     pub replace_all: bool,
 }
 
-/// `edit_file` — exact search-and-replace edit.
+/// `edit_file`, exact search-and-replace edit.
 pub struct EditFileTool;
 
 #[async_trait]
@@ -513,68 +531,117 @@ impl Tool for EditFileTool {
         ToolAccess::Edit
     }
 
+    async fn would_fail(
+        &self,
+        args: &Value,
+        ctx: &ToolContext,
+    ) -> Option<Result<ToolOutput, ToolError>> {
+        self.plan(args.clone(), ctx).await.err()
+    }
+
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
-        let args: EditFileArgs = parse_args(self.name(), args)?;
-        if args.old_string.is_empty() {
-            return Err(ToolError::InvalidArgs {
+        let edit = match self.plan(args, ctx).await {
+            Ok(edit) => edit,
+            Err(answer) => return answer,
+        };
+        if let Err(err) = write_file_atomic(&edit.path, edit.updated.as_bytes()).await {
+            return Ok(ToolOutput::error(format!(
+                "failed to write {}: {err}",
+                edit.path.display()
+            )));
+        }
+        Ok(ToolOutput::ok(edit.message))
+    }
+}
+
+/// `old` and `new` with the line endings of `content`, judged by its first
+/// line break. `read_file` shows every file with LF, so a model sends LF to a
+/// CRLF file; the text as sent is the fallback for files that mix both.
+fn in_line_endings_of(content: &str, old: &str, new: &str) -> (String, String) {
+    let crlf = content
+        .find('\n')
+        .is_some_and(|i| content[..i].ends_with('\r'));
+    let convert = |s: &str| {
+        let lf = s.replace("\r\n", "\n");
+        if crlf { lf.replace('\n', "\r\n") } else { lf }
+    };
+    if content.contains(&convert(old)) {
+        (convert(old), convert(new))
+    } else {
+        (old.to_string(), new.to_string())
+    }
+}
+
+/// An edit worked out against the file and not yet written.
+struct PlannedEdit {
+    path: PathBuf,
+    updated: String,
+    message: String,
+}
+
+impl EditFileTool {
+    /// Everything short of the write. `Err` is the answer for an edit that
+    /// cannot apply.
+    async fn plan(
+        &self,
+        args: Value,
+        ctx: &ToolContext,
+    ) -> Result<PlannedEdit, Result<ToolOutput, ToolError>> {
+        let invalid = |message: &str| {
+            Err(Err(ToolError::InvalidArgs {
                 tool: self.name().to_string(),
-                message: "old_string must not be empty".to_string(),
-            });
+                message: message.to_string(),
+            }))
+        };
+        let args: EditFileArgs = parse_args(self.name(), args).map_err(Err)?;
+        if args.old_string.is_empty() {
+            return invalid("old_string must not be empty");
         }
         if args.old_string == args.new_string {
-            return Err(ToolError::InvalidArgs {
-                tool: self.name().to_string(),
-                message: "old_string and new_string are identical".to_string(),
-            });
+            return invalid("old_string and new_string are identical");
         }
 
         let path = resolve_path(ctx, &args.path);
         let content = match tokio::fs::read_to_string(&path).await {
             Ok(content) => content,
             Err(err) => {
-                return Ok(ToolOutput::error(format!(
+                return Err(Ok(ToolOutput::error(format!(
                     "failed to read {}: {err}",
                     path.display()
-                )));
+                ))));
             }
         };
 
-        let count = content.matches(&args.old_string).count();
+        let (old_string, new_string) =
+            in_line_endings_of(&content, &args.old_string, &args.new_string);
+        let count = content.matches(&old_string).count();
         if count == 0 {
             let lines: Vec<&str> = content.lines().collect();
             let old: Vec<&str> = args.old_string.lines().collect();
-            return Ok(ToolOutput::error(format!(
+            return Err(Ok(ToolOutput::error(format!(
                 "old_string not found in {}. {}",
                 path.display(),
                 super::patch::closest(&lines, &old, 0)
-            )));
+            ))));
         }
         if count > 1 && !args.replace_all {
-            return Ok(ToolOutput::error(format!(
+            return Err(Ok(ToolOutput::error(format!(
                 "old_string matches {count} times in {}; provide more surrounding context to make it unique, or set replace_all",
                 path.display()
-            )));
+            ))));
         }
 
         // Line of the first match, for the confirmation message.
         let first_line = content
-            .find(&args.old_string)
+            .find(&old_string)
             .map(|idx| content[..idx].matches('\n').count() + 1)
             .unwrap_or(1);
 
         let updated = if args.replace_all {
-            content.replace(&args.old_string, &args.new_string)
+            content.replace(&old_string, &new_string)
         } else {
-            content.replacen(&args.old_string, &args.new_string, 1)
+            content.replacen(&old_string, &new_string, 1)
         };
-
-        if let Err(err) = tokio::fs::write(&path, &updated).await {
-            return Ok(ToolOutput::error(format!(
-                "failed to write {}: {err}",
-                path.display()
-            )));
-        }
-
         let message = if count == 1 {
             format!(
                 "Edited {}: replaced 1 occurrence (line {first_line})",
@@ -586,7 +653,11 @@ impl Tool for EditFileTool {
                 path.display()
             )
         };
-        Ok(ToolOutput::ok(message))
+        Ok(PlannedEdit {
+            path,
+            updated,
+            message,
+        })
     }
 }
 
@@ -601,7 +672,7 @@ pub struct ListFilesArgs {
     pub glob: Option<String>,
 }
 
-/// `list_files` — directory listing with optional glob filter.
+/// `list_files`, directory listing with optional glob filter.
 pub struct ListFilesTool;
 
 #[async_trait]
@@ -639,7 +710,7 @@ impl Tool for ListFilesTool {
         }
 
         match args.glob {
-            None => list_single_level(self.name(), &dir),
+            None => list_single_level(self.name(), &dir, ctx),
             Some(glob) => {
                 let matcher = Glob::new(&glob)
                     .map_err(|err| ToolError::InvalidArgs {
@@ -647,7 +718,7 @@ impl Tool for ListFilesTool {
                         message: format!("invalid glob '{glob}': {err}"),
                     })?
                     .compile_matcher();
-                list_recursive(self.name(), &dir, &glob, &matcher).await
+                list_recursive(self.name(), &dir, &glob, &matcher, ctx).await
             }
         }
     }
@@ -655,7 +726,7 @@ impl Tool for ListFilesTool {
 
 /// Plain single-level listing (no glob): directories first with a trailing
 /// `/`, then files, both alphabetical.
-fn list_single_level(tool: &str, dir: &Path) -> Result<ToolOutput, ToolError> {
+fn list_single_level(tool: &str, dir: &Path, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
     let entries = std::fs::read_dir(dir).map_err(|err| ToolError::Execution {
         tool: tool.to_string(),
         source: anyhow::Error::new(err).context(format!("reading {}", dir.display())),
@@ -689,7 +760,7 @@ fn list_single_level(tool: &str, dir: &Path) -> Result<ToolOutput, ToolError> {
             "\n... [listing truncated at {MAX_LIST_ENTRIES} entries]"
         ));
     }
-    Ok(ToolOutput::ok(truncate_output(content, MAX_LISTING_BYTES)))
+    Ok(ToolOutput::ok(ctx.truncate(content, MAX_LISTING_BYTES)))
 }
 
 /// Recursive glob listing. Prefers `git ls-files` (which respects
@@ -700,6 +771,7 @@ async fn list_recursive(
     dir: &Path,
     glob: &str,
     matcher: &GlobMatcher,
+    ctx: &ToolContext,
 ) -> Result<ToolOutput, ToolError> {
     let mut matches = match git_tracked_files(tool, dir).await {
         Some(files) => files
@@ -725,7 +797,7 @@ async fn list_recursive(
             "\n... [listing truncated at {MAX_LIST_ENTRIES} entries]"
         ));
     }
-    Ok(ToolOutput::ok(truncate_output(content, MAX_LISTING_BYTES)))
+    Ok(ToolOutput::ok(ctx.truncate(content, MAX_LISTING_BYTES)))
 }
 
 /// `git ls-files --cached --others --exclude-standard` relative to `dir`.
@@ -802,7 +874,7 @@ pub struct SearchFilesArgs {
     pub glob: Option<String>,
 }
 
-/// `search_files` — content search via ripgrep, falling back to grep.
+/// `search_files`, content search via ripgrep, falling back to grep.
 pub struct SearchFilesTool;
 
 #[async_trait]
@@ -883,15 +955,14 @@ impl Tool for SearchFilesTool {
 
         // A timed-out search still reports the matches found so far.
         if result.timed_out.is_some() {
-            return Ok(render_command_result(&result));
+            return Ok(render_command_result(&result, ctx));
         }
 
         // Both rg and grep: 0 = matches, 1 = no matches, >1 = error.
         match result.code {
-            Some(0) => Ok(ToolOutput::ok(truncate_output(
-                result.stdout.trim_end().to_string(),
-                MAX_SEARCH_BYTES,
-            ))),
+            Some(0) => Ok(ToolOutput::ok(
+                ctx.truncate(result.stdout.trim_end().to_string(), MAX_SEARCH_BYTES),
+            )),
             Some(1) => Ok(ToolOutput::ok(format!(
                 "No matches for pattern '{}'.",
                 args.pattern
@@ -903,10 +974,9 @@ impl Tool for SearchFilesTool {
                 } else {
                     stderr
                 };
-                Ok(ToolOutput::error(truncate_output(
-                    detail.to_string(),
-                    MAX_ERROR_BYTES,
-                )))
+                Ok(ToolOutput::error(
+                    ctx.truncate(detail.to_string(), MAX_ERROR_BYTES),
+                ))
             }
         }
     }
@@ -993,6 +1063,66 @@ mod tests {
         );
     }
 
+    /// Overwriting goes through a scratch file and a rename, so a reader never
+    /// sees a truncated file; the mode survives, a symlink stays a symlink,
+    /// and no scratch file is left behind.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn overwriting_replaces_the_file_whole_and_keeps_its_mode_and_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new();
+        let real = tmp.0.join("real.sh");
+        std::fs::write(&real, "old").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&real, tmp.0.join("link.sh")).unwrap();
+
+        let out = WriteFileTool
+            .execute(json!({ "path": "link.sh", "content": "new" }), &tmp.ctx())
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
+        assert!(tmp.0.join("link.sh").is_symlink());
+        assert_eq!(
+            std::fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        let mut names: Vec<_> = std::fs::read_dir(&tmp.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["link.sh", "real.sh"]);
+    }
+
+    /// The answer for an edit that cannot apply is known without running it,
+    /// which is what lets the call skip the approval prompt.
+    #[tokio::test]
+    async fn an_edit_that_cannot_apply_says_so_before_it_runs() {
+        let tmp = TempDir::new();
+        std::fs::write(tmp.0.join("f.txt"), "foo bar").unwrap();
+        let ctx = tmp.ctx();
+        let would = |old: &'static str| {
+            let args = json!({ "path": "f.txt", "old_string": old, "new_string": "x" });
+            let ctx = ctx.clone();
+            async move { EditFileTool.would_fail(&args, &ctx).await }
+        };
+        let missing = would("absent").await.expect("a failure").unwrap();
+        assert!(missing.is_error);
+        assert!(missing.content.contains("old_string not found"));
+        assert!(matches!(
+            would("").await,
+            Some(Err(ToolError::InvalidArgs { .. }))
+        ));
+        assert!(would("foo").await.is_none(), "this one applies");
+        assert_eq!(
+            std::fs::read_to_string(tmp.0.join("f.txt")).unwrap(),
+            "foo bar",
+            "asking changed the file"
+        );
+    }
+
     #[tokio::test]
     async fn edit_file_requires_unique_match() {
         let tmp = TempDir::new();
@@ -1038,6 +1168,43 @@ mod tests {
             .unwrap();
         assert!(out.is_error);
         assert!(out.content.contains("not found"));
+    }
+
+    /// Edit `f.txt` in `tmp` and return its bytes.
+    async fn edit_bytes(tmp: &TempDir, old: &str, new: &str) -> Vec<u8> {
+        let out = EditFileTool
+            .execute(
+                json!({ "path": "f.txt", "old_string": old, "new_string": new }),
+                &tmp.ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        std::fs::read(tmp.0.join("f.txt")).unwrap()
+    }
+
+    /// `read_file` shows a CRLF file with LF endings, so the model sends LF.
+    /// The edit still matches, and what it writes keeps the file's endings.
+    #[tokio::test]
+    async fn edit_file_keeps_crlf() {
+        let tmp = TempDir::new();
+        std::fs::write(tmp.0.join("f.txt"), "a\r\nb\r\nc\r\n").unwrap();
+        // Two lines sent with LF.
+        assert_eq!(edit_bytes(&tmp, "a\nb", "x\ny").await, b"x\r\ny\r\nc\r\n");
+        // Two lines sent with CRLF.
+        assert_eq!(
+            edit_bytes(&tmp, "x\r\ny", "a\r\nb").await,
+            b"a\r\nb\r\nc\r\n"
+        );
+        // One line in, two lines out.
+        assert_eq!(
+            edit_bytes(&tmp, "c", "c1\nc2").await,
+            b"a\r\nb\r\nc1\r\nc2\r\n"
+        );
+
+        // An LF file stays LF even when the model sends CRLF.
+        std::fs::write(tmp.0.join("f.txt"), "a\nb\nc\n").unwrap();
+        assert_eq!(edit_bytes(&tmp, "a\r\nb", "x\r\ny").await, b"x\ny\nc\n");
     }
 
     /// A miss answers with the text that is there, so the retry needs no read.

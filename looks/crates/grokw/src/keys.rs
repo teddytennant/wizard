@@ -35,6 +35,19 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
         return;
     }
     app.dirty = true;
+    if key.code == KeyCode::Esc && app.reply.esc() {
+        return;
+    }
+    app.reply.close();
+    if app.providers.key(key) {
+        return app.pump_providers();
+    }
+    if app.asks.open() {
+        if let Some(answer) = tuikit::ask::key(&mut app.asks, &key) {
+            app.send(answer);
+        }
+        return;
+    }
     // 0. a pending confirmation: the same chord fires it, anything else drops it
     if let Some(p) = app.pending.clone() {
         app.pending = None;
@@ -267,7 +280,10 @@ fn session_key(app: &mut App, key: KeyEvent) {
         return;
     }
     if ctrl(&key, 'b') {
-        app.toast("Backgrounding a running command is not supported by wizard");
+        if app.busy() {
+            app.send(Request::Background);
+            app.toast("Moving the running command to the background");
+        }
         return;
     }
     // a dropdown or the history panel owns the page keys
@@ -597,18 +613,16 @@ fn auto_restore_stash(app: &mut App) {
     }
 }
 
-/// Ctrl+Enter: cancel the turn and send the draft as the next one; with an empty draft, send the
-/// top queued row. Nothing to do when idle.
+/// Ctrl+Enter: send the draft to the running turn now; with an empty draft, the queued messages.
+/// Nothing to do when idle.
 fn send_now_chord(app: &mut App) {
     if !app.busy() {
         return;
     }
     let text = app.ed.text().trim().to_string();
     if text.is_empty() {
-        if !app.queue.is_empty() {
-            let q = app.queue.remove(0);
-            send_now(app, q);
-        }
+        steer_queue(app);
+        app.send(Request::Background);
         return;
     }
     let full = input::expand_all(app, &text);
@@ -723,9 +737,8 @@ fn enter(app: &mut App, newline: bool) {
     }
     if text.trim().is_empty() {
         // an empty composer with a queued row and a running turn sends the top row now
-        if app.busy() && !app.queue.is_empty() {
-            let q = app.queue.remove(0);
-            send_now(app, q);
+        if app.busy() {
+            steer_queue(app);
         }
         return;
     }
@@ -749,16 +762,19 @@ fn enter(app: &mut App, newline: bool) {
     auto_restore_stash(app);
 }
 
-fn send_now(app: &mut App, text: String) {
-    // wizard takes nothing mid-turn: cancel, then send when the turn has ended
-    app.queue.insert(0, text);
-    cancel_turn_keep_queue(app);
+/// The queued messages reach the running turn at its next step; queued commands stay.
+fn steer_queue(app: &mut App) {
+    let messages = agent_core::commands::take_messages(&app.commands, &mut app.queue, |q| q);
+    if !messages.is_empty() {
+        app.steer(messages.join("\n\n"));
+    }
 }
 
-fn cancel_turn_keep_queue(app: &mut App) {
-    let q = app.queue.clone();
-    cancel_turn(app);
-    app.queue = q;
+/// Ctrl+Enter: the message reaches the running turn at its next step, and the command the turn
+/// waits on moves to the background so that step comes at once.
+fn send_now(app: &mut App, text: String) {
+    app.steer(text);
+    app.send(Request::Background);
 }
 
 /// `!cmd`: run in the session directory off the UI thread. The transcript shows a `Run (user)`
@@ -1033,6 +1049,13 @@ fn vim_key(app: &mut App, key: KeyEvent) -> bool {
 
 pub fn on_paste(app: &mut App, text: &str) {
     app.dirty = true;
+    if app.providers.paste(text) {
+        return;
+    }
+    if app.asks.open() {
+        app.asks.paste();
+        return;
+    }
     if app.view.nav.find.as_ref().is_some_and(|f| f.composing) {
         let one: String = text.lines().next().unwrap_or("").to_string();
         app.view.find_edit(|q| q.push_str(&one));

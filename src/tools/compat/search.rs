@@ -19,9 +19,7 @@ use tokio::process::Command;
 
 use super::{invalid, str_arg};
 use crate::tools::shell::run_command;
-use crate::tools::{
-    Tool, ToolAccess, ToolContext, ToolError, ToolOutput, resolve_path, truncate_output,
-};
+use crate::tools::{Tool, ToolAccess, ToolContext, ToolError, ToolOutput, resolve_path};
 
 /// Claude Code's default cap on `Grep` results.
 const DEFAULT_HEAD_LIMIT: usize = 250;
@@ -474,7 +472,7 @@ impl Tool for GrepTool {
             lines.retain(|l| !l.ends_with(":0"));
         }
         let text = format_results(args.mode, lines, &args, &ctx.cwd);
-        Ok(ToolOutput::ok(truncate_output(text, MAX_BYTES)))
+        Ok(ToolOutput::ok(ctx.truncate(text, MAX_BYTES)))
     }
 }
 
@@ -655,7 +653,7 @@ impl Tool for GlobTool {
                 "(Results are truncated. Consider using a more specific path or pattern.)".into(),
             );
         }
-        Ok(ToolOutput::ok(truncate_output(lines.join("\n"), MAX_BYTES)))
+        Ok(ToolOutput::ok(ctx.truncate(lines.join("\n"), MAX_BYTES)))
     }
 }
 

@@ -296,7 +296,10 @@ impl PromptState {
 
     /// Remember the prompt as submitted (call before clearing the box).
     pub fn remember(&mut self) {
-        let e = self.current_entry();
+        let mut e = self.current_entry();
+        // a key typed after `/provider add <name>` is not kept
+        let kept = agent_core::commands::for_history(&e.input).len();
+        e.input.truncate(kept);
         self.append_history(e);
     }
 

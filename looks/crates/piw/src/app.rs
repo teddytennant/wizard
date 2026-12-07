@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use agent_core::commands::split;
 use agent_core::transcript::{Part, Role, Transcript};
 use agent_core::{
-    Backend, BackendHandle, Config, Event, NoticeLevel, Request, SessionInfo, SlashCommand,
+    Backend, Config, DuringTurn, Event, NoticeLevel, Request, SessionInfo, SlashCommand,
     StopReason, ToolCall, ToolStatus,
 };
 use anyhow::Result;
@@ -317,6 +317,8 @@ impl Chunks {
 
 pub struct App {
     pub opts: AppOpts,
+    /// The links on screen, written as OSC 8 after each frame.
+    pub link_pass: tuikit::link::Links,
     pub theme: PiTheme,
     /// What the terminal has said about its colours, which the `system` theme is generated from.
     pub term: TermColors,
@@ -327,6 +329,9 @@ pub struct App {
     pub default_effort: Option<String>,
     /// The transcript search box (`ctrl+shift+f`); it owns the keyboard while it is open.
     pub search: Option<Search>,
+    /// Wizard's permission requests, one line above the editor. Pi asks nothing, so there is
+    /// no dialog of its to copy; it owns the keyboard while one is up.
+    pub asks: agent_core::ask::Asks,
     /// Messages flashed at the top right of the screen, with the time they go away.
     pub flashes: Vec<(String, Duration)>,
     /// Blocks a click expanded or collapsed (tool id), hid or showed (message, thinking run), or
@@ -338,6 +343,8 @@ pub struct App {
     pub click_map: Vec<(std::ops::Range<usize>, Click)>,
     /// Where the left button went down, so a release on the same cell is a click.
     press: Option<(u16, u16)>,
+    /// Transcript text selected with the mouse.
+    pub sel: tuikit::selection::Selection,
     /// Bumped when a click changes what the cached rows hold.
     block_gen: u64,
     pub settings: Settings,
@@ -359,6 +366,8 @@ pub struct App {
     pub editor: EditorState,
     pub autocomplete: Autocomplete,
     pub dock: Dock,
+    /// The provider picker, `/provider`.
+    pub providers: tuikit::provider_picker::Picker,
     pub queue: Vec<Queued>,
     pub scroll: Scroll,
     /// `toolOutputExpanded`.
@@ -392,6 +401,8 @@ pub struct App {
     compacting: bool,
     /// Esc was pressed and the turn has not ended yet.
     aborting: bool,
+    /// A command's reply that came during a turn, shown over the editor.
+    pub reply: agent_core::reply::ReplyPanel,
     retrying: bool,
     warned_steer: bool,
     saw_error_notice: bool,
@@ -430,18 +441,21 @@ impl App {
         let mut autocomplete = Autocomplete::new();
         autocomplete.max_visible = settings.autocomplete_max_visible;
         let mut app = App {
+            link_pass: tuikit::link::Links::default(),
             theme,
             term,
             color_query: ColorQuery::new(),
             default_model: None,
             default_effort: None,
             search: None,
+            asks: Default::default(),
             flashes: Vec::new(),
             tool_exp: HashMap::new(),
             think_hidden: HashMap::new(),
             compaction_exp: HashMap::new(),
             click_map: Vec::new(),
             press: None,
+            sel: Default::default(),
             block_gen: 0,
             hide_thinking: settings.hide_thinking_block,
             settings,
@@ -462,6 +476,7 @@ impl App {
             editor,
             autocomplete,
             dock: Dock::Editor,
+            providers: Default::default(),
             queue: Vec::new(),
             scroll: Scroll::default(),
             expanded: false,
@@ -485,6 +500,7 @@ impl App {
             bash_ctx: Vec::new(),
             compacting: false,
             aborting: false,
+            reply: Default::default(),
             retrying: false,
             warned_steer: false,
             saw_error_notice: false,
@@ -525,11 +541,32 @@ impl App {
             width,
             expanded: self.expanded,
             hide_thinking: self.hide_thinking,
+            think_preview: self.settings.thinking_preview_lines,
             out_pad: self.settings.output_padding,
             cwd: self.cwd.clone(),
             home: self.home.clone(),
             clock: self.clock(),
             version: self.config.version().to_string(),
+        }
+    }
+
+    /// Open the provider picker, unless a turn is running: its command would queue behind it.
+    pub fn open_providers(&mut self) {
+        if self.busy() {
+            return self.error("Providers open when the turn ends.".into());
+        }
+        self.providers.open();
+        self.pump_providers();
+    }
+
+    /// Send what the picker asks wizard, and show what wizard said when it closed.
+    fn pump_providers(&mut self) {
+        let out = self.providers.drain();
+        for line in out.prompts {
+            self.send(Request::Prompt(line));
+        }
+        if let Some(said) = out.said {
+            self.on_event(tuikit::provider_picker::Picker::notice(said));
         }
     }
 
@@ -643,7 +680,7 @@ impl App {
 
     /// The branch shown in the footer; the agent or a `!` command may have switched it.
     pub fn refresh_branch(&mut self) {
-        if let Some(b) = git_branch(&self.opts.cwd) {
+        if let Some(b) = tuikit::git::head(&self.opts.cwd).map(|h| h.name().to_string()) {
             self.branch = Some(b);
         }
     }
@@ -888,6 +925,9 @@ impl App {
 
     pub fn on_event(&mut self, ev: Event) {
         self.dirty = true;
+        if self.providers.event(&ev) {
+            return self.pump_providers();
+        }
         match &ev {
             Event::Ready { config, session_id } => {
                 if self.default_model.is_none() && !config.model.is_empty() {
@@ -996,13 +1036,23 @@ impl App {
                 self.transcript.apply(&ev);
                 self.sync_items();
             }
-            Event::Todos(_) | Event::Permission(_) | Event::RewindPreview(_) => {}
+            Event::Permission(request) => self.asks.push(request.clone()),
+            Event::Todos(_) | Event::RewindPreview(_) => {}
+            // subagent rows are drawn in the dock; a steer is said in the transcript
+            Event::Subagents(_) | Event::Steered { .. } => {
+                self.transcript.apply(&ev);
+                self.sync_items();
+            }
+            // only the Wizard TUI sends a pi extension's message on
+            Event::UserMessage(_) => {}
             Event::Usage(_) => {
                 self.transcript.apply(&ev);
                 self.context_unknown = false;
             }
             Event::TurnEnd(reason) => {
                 let reason = *reason;
+                self.reply.end();
+                self.asks.clear();
                 self.aborting = false;
                 self.transcript.apply(&ev);
                 self.sync_items();
@@ -1028,6 +1078,8 @@ impl App {
             }
             Event::Notice { level, text } => self.on_notice(*level, text),
             Event::Fatal(text) => {
+                self.reply.end();
+                self.asks.clear();
                 self.transcript.busy = false;
                 self.compacting = false;
                 self.aborting = false;
@@ -1095,6 +1147,7 @@ impl App {
         if self.compacting && level == NoticeLevel::Info && !text.starts_with("nothing to compact")
         {
             let tokens = first_number_before(text, "token");
+            self.transcript.break_open();
             self.items.push(Item::Compaction {
                 tokens,
                 summary: text.to_string(),
@@ -1102,6 +1155,12 @@ impl App {
             self.context_unknown = true;
             return;
         }
+        if self.reply.reply(level, text) {
+            return;
+        }
+        // The item goes in below the reply so far; what streams next opens a message after it
+        // (the open one is a single item that would otherwise keep growing above the notice).
+        self.transcript.break_open();
         match level {
             NoticeLevel::Info => {
                 if text.contains('\n') {
@@ -1140,7 +1199,9 @@ impl App {
             self.status("Startup is still in progress".into());
             return;
         }
-        self.editor.ed.history_push(&text);
+        self.editor
+            .ed
+            .history_push(agent_core::commands::for_history(&text));
         save_history(self.opts.state_dir.as_deref(), &self.editor);
         self.editor.clear();
         self.autocomplete.reset();
@@ -1163,10 +1224,11 @@ impl App {
             self.follow_end();
             return;
         }
-        // compacting and reloading mid-turn would show what has not started: they wait their turn
-        if self.is_wizard_command(&text)
-            && !(self.busy() && matches!(split(&text), Some(("compact" | "reload", _))))
-        {
+        // wizard's table says which commands run beside a turn; the others wait their turn, so
+        // compacting, say, does not show what has not started
+        let waits = self.busy()
+            && agent_core::commands::during_turn(&self.backend_cmds, &text) == DuringTurn::Wait;
+        if self.is_wizard_command(&text) && !waits {
             self.send_command(text);
             self.follow_end();
             return;
@@ -1210,6 +1272,30 @@ impl App {
         self.send(Request::Prompt(sent));
     }
 
+    /// ctrl+enter: the draft and everything queued reach the running turn now, and a command it
+    /// waits on moves to the background so that the next step comes at once.
+    fn send_now(&mut self) {
+        self.submit();
+        if !self.busy() {
+            return;
+        }
+        let messages =
+            agent_core::commands::take_messages(&self.backend_cmds, &mut self.queue, |q| &q.text);
+        if messages.is_empty() {
+            return;
+        }
+        let text = messages
+            .into_iter()
+            .map(|q| q.text)
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        self.transcript.push_user(&text);
+        self.sync_items();
+        self.follow_end();
+        self.send(Request::Steer(text));
+        self.send(Request::Background);
+    }
+
     fn flush_queue(&mut self) {
         if self.queue.is_empty() || self.busy() {
             return;
@@ -1237,6 +1323,7 @@ impl App {
 
     /// One of wizard's commands, sent as typed. It answers with a notice, no user block.
     fn send_command(&mut self, text: String) {
+        self.reply.sent(&self.backend_cmds, &text, self.busy());
         match split(&text) {
             Some(("compact", _)) => self.compacting = true,
             Some(("reload", _)) => self.reload_look(),
@@ -1734,6 +1821,20 @@ impl App {
             return;
         }
         self.dirty = true;
+        self.sel.clear();
+        if key.code == KeyCode::Esc && self.reply.esc() {
+            return;
+        }
+        self.reply.close();
+        if self.providers.key(key) {
+            return self.pump_providers();
+        }
+        if self.asks.open() {
+            if let Some(answer) = tuikit::ask::key(&mut self.asks, &key) {
+                self.send(answer);
+            }
+            return;
+        }
         if Search::is_toggle(&key) {
             self.search = match self.search.take() {
                 Some(_) => None,
@@ -1928,9 +2029,9 @@ impl App {
                 self.status(format!(
                     "Thinking blocks: {}",
                     if self.hide_thinking {
-                        "hidden"
+                        "collapsed"
                     } else {
-                        "visible"
+                        "expanded"
                     }
                 ));
             }
@@ -1965,6 +2066,18 @@ impl App {
                     self.submit_as(true);
                 } else {
                     self.submit();
+                }
+            }
+            Action::SendNow => self.send_now(),
+            Action::SendQueued => {
+                if self.busy() {
+                    self.send_now();
+                }
+            }
+            Action::Background => {
+                if self.busy() {
+                    self.send(Request::Background);
+                    self.status("Moving the running command to the background".into());
                 }
             }
             Action::Dequeue => {
@@ -2061,6 +2174,13 @@ impl App {
 
     pub fn on_paste(&mut self, text: &str) {
         self.dirty = true;
+        if self.providers.paste(text) {
+            return;
+        }
+        if self.asks.open() {
+            self.asks.paste();
+            return;
+        }
         if let Some(s) = &mut self.search {
             s.paste(text, self.scroll.top());
             return;
@@ -2096,15 +2216,57 @@ impl App {
                 self.scroll.follow();
                 self.dirty = true;
             }
-            MouseEventKind::Down(MouseButton::Left) => self.press = Some((ev.column, ev.row)),
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.press = Some((ev.column, ev.row));
+                self.sel.clear();
+                if (ev.row as usize) < self.scroll_view_rows() {
+                    let top = self.scroll.top();
+                    self.sel.down((top + ev.row as usize, ev.column as usize));
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                // a drag held at the top or bottom edge takes the transcript along
+                let rows = self.scroll_view_rows();
+                match ev.row as usize {
+                    0 => self.scroll.up(1),
+                    r if r >= rows => self.scroll.down(1),
+                    _ => {}
+                }
+                let row = (ev.row as usize).min(rows.saturating_sub(1));
+                self.sel.drag((self.scroll.top() + row, ev.column as usize));
+                self.dirty = true;
+            }
             // a release on the cell the press was on is a click, anywhere else a drag
-            MouseEventKind::Up(MouseButton::Left)
-                if self.press.take() == Some((ev.column, ev.row)) =>
-            {
-                self.click(ev.row);
+            MouseEventKind::Up(MouseButton::Left) => {
+                if self.press.take() == Some((ev.column, ev.row)) {
+                    self.sel.clear();
+                    self.click(ev.row);
+                } else if self.sel.up() {
+                    let text = self.selected_text();
+                    if !text.trim().is_empty() {
+                        self.pending.push(Deferred::Copy(text));
+                        self.flash("Copied!");
+                    }
+                }
+                self.dirty = true;
             }
             _ => {}
         }
+    }
+
+    /// The text under the mouse selection.
+    fn selected_text(&mut self) -> String {
+        let (w, _) = self.size;
+        let cx = self.cx(w);
+        let limit = (w as usize).saturating_sub(cx.out_pad as usize);
+        let chunks = self.transcript_chunks(&cx);
+        let first = self.sel.first_row();
+        self.sel.text(
+            chunks
+                .window(first, usize::MAX)
+                .map(tuikit::selection::plain),
+            limit,
+        )
     }
 
     /// A left click on screen row `row`: the block under it flips, if it has a result to show or
@@ -2176,6 +2338,7 @@ impl App {
 
     pub fn on_resize(&mut self, w: u16, h: u16) {
         self.size = (w, h);
+        self.sel.clear();
         self.dirty = true;
     }
 
@@ -2446,41 +2609,12 @@ pub fn spawn_backend(
     mock: bool,
     msg_tx: UnboundedSender<Msg>,
 ) -> Result<(UnboundedSender<Request>, tokio::task::JoinHandle<()>)> {
-    let BackendHandle { tx, mut rx } = if mock {
+    let handle = if mock {
         PiMock::spawn(cwd, resume)?
     } else {
         backend_wizard::WizardBackend::spawn(cwd, resume)?
     };
-    let fwd = tokio::spawn(async move {
-        while let Some(ev) = rx.recv().await {
-            if msg_tx.send(Msg::Backend(ev)).is_err() {
-                break;
-            }
-        }
-    });
-    Ok((tx, fwd))
-}
-
-/// Current git branch, read from `.git/HEAD` walking up from `cwd`.
-pub fn git_branch(cwd: &std::path::Path) -> Option<String> {
-    for dir in cwd.ancestors() {
-        let git = dir.join(".git");
-        let head = if git.is_dir() {
-            git.join("HEAD")
-        } else if git.is_file() {
-            let s = std::fs::read_to_string(&git).ok()?;
-            PathBuf::from(s.trim().strip_prefix("gitdir:")?.trim()).join("HEAD")
-        } else {
-            continue;
-        };
-        let s = std::fs::read_to_string(head).ok()?;
-        let s = s.trim();
-        return Some(match s.strip_prefix("ref: refs/heads/") {
-            Some(b) => b.to_string(),
-            None => "detached".to_string(),
-        });
-    }
-    None
+    Ok(handle.forward(msg_tx, Msg::Backend))
 }
 
 /// Most files the `@` popup indexes.
@@ -2492,32 +2626,6 @@ pub fn list_files(cwd: &std::path::Path) -> Vec<String> {
     tuikit::git::project_files(cwd, MAX_FILES)
 }
 
-fn osc52_copy(text: &str) {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let b = text.as_bytes();
-    let mut out = String::new();
-    for c in b.chunks(3) {
-        let n = (c[0] as u32) << 16
-            | (*c.get(1).unwrap_or(&0) as u32) << 8
-            | *c.get(2).unwrap_or(&0) as u32;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 {
-            T[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if c.len() > 2 {
-            T[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    let mut o = std::io::stdout();
-    let _ = write!(o, "\x1b]52;c;{out}\x07");
-    let _ = o.flush();
-}
-
 fn draw_frame(terminal: &mut Terminal, app: &mut App) -> std::io::Result<()> {
     use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
     let mut out = std::io::stdout();
@@ -2526,7 +2634,9 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App) -> std::io::Result<()> {
     terminal.draw(|f| {
         ui::draw(f.buffer_mut(), app);
         tuikit::depth::reduce(f.buffer_mut(), depth);
+        app.link_pass.scan(f.buffer_mut());
     })?;
+    app.link_pass.write(&mut out)?;
     crossterm::execute!(out, EndSynchronizedUpdate)?;
     if app.title_dirty {
         app.title_dirty = false;
@@ -2624,7 +2734,7 @@ pub async fn run(
                     *terminal = guard.terminal()?;
                 }
                 Deferred::QueryColors => query_colors(),
-                Deferred::Copy(t) => osc52_copy(&t),
+                Deferred::Copy(t) => tuikit::selection::copy(&t),
             }
             app.dirty = true;
         }
@@ -2701,7 +2811,7 @@ fn handle(app: &mut App, ev: TermEvent<Msg>) {
         TermEvent::Paste(s) => app.on_paste(&s),
         TermEvent::Resize(w, h) => app.on_resize(w, h),
         TermEvent::FocusGained => {
-            app.branch = git_branch(&app.opts.cwd);
+            app.branch = tuikit::git::head(&app.opts.cwd).map(|h| h.name().to_string());
             app.dirty = true;
         }
         TermEvent::FocusLost => {}

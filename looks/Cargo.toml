@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "2026.12.3"
 edition = "2021"
 license = "MIT"
 
@@ -19,7 +19,6 @@ unicode-segmentation = "1"
 agent-core = { path = "crates/agent-core" }
 tuikit = { path = "crates/tuikit" }
 backend-wizard = { path = "crates/backend-wizard" }
-backend-claude = { path = "crates/backend-claude" }
 
 [profile.release]
 opt-level = 3

@@ -14,7 +14,7 @@ use agent_core::commands::{resolve, Command as Cmd, Shared};
 use agent_core::mock::MockBackend;
 use agent_core::transcript::{Part, Role, Transcript};
 use agent_core::{
-    Backend, BackendHandle, Config, Event, NoticeLevel, Request, SessionInfo, SlashCommand,
+    Backend, Config, DuringTurn, Event, NoticeLevel, Request, SessionInfo, SlashCommand,
     StopReason, ToolCall, ToolKind, ToolStatus,
 };
 use anyhow::Result;
@@ -415,6 +415,8 @@ pub struct AppOpts {
 
 pub struct App {
     pub opts: AppOpts,
+    /// The links on screen, written as OSC 8 after each frame.
+    pub link_pass: tuikit::link::Links,
     pub theme: Theme,
     pub keymap: Keymap,
     pub route: Route,
@@ -436,6 +438,10 @@ pub struct App {
     pub dialogs: DialogStack,
     /// Permissions and questions waiting for an answer; the first one is shown.
     pub asks: std::collections::VecDeque<dialogs::ask::Ask>,
+    /// A command's reply that came during a turn, shown over the prompt.
+    pub reply: agent_core::reply::ReplyPanel,
+    /// Keeps what was being typed from answering a prompt that opens under it.
+    pub quiet: agent_core::quiet::Quiet,
     /// Questions answered or dismissed, for whoever sent them (`agent-core` has no event or
     /// request for questions, so nothing here is sent to the backend).
     pub question_results: Vec<dialogs::ask::AskOutcome>,
@@ -470,6 +476,8 @@ pub struct App {
     /// A retry or warning wizard reported mid-turn; the busy hint row shows it in `error`.
     pub busy_note: Option<String>,
     leader_at: Option<Instant>,
+    /// Ctrl+B and Ctrl+Enter while a turn runs, and the Ctrl+X chords for terminals without them.
+    turn_keys: agent_core::turn_keys::TurnKeys,
     esc_at: Option<Instant>,
     started: Instant,
     pub frozen: Option<Duration>,
@@ -478,6 +486,8 @@ pub struct App {
     initial_prompt: Option<String>,
     silent_notices: u32,
     undo: Option<Undo>,
+    /// The provider picker, `/provider` and the connect row.
+    pub providers: tuikit::provider_picker::Picker,
     shell_seq: u32,
     /// The `!cmd` that is running, if any.
     shell: Option<ShellJob>,
@@ -540,6 +550,7 @@ impl App {
         let seed = opts.seed as usize;
         let prompt = PromptState::new(seed, opts.state_dir.clone());
         App {
+            link_pass: tuikit::link::Links::default(),
             continue_pending: opts.continue_latest,
             initial_prompt: opts.prompt.clone(),
             theme,
@@ -559,6 +570,8 @@ impl App {
             prompt,
             dialogs: DialogStack::default(),
             asks: std::collections::VecDeque::new(),
+            reply: Default::default(),
+            quiet: Default::default(),
             question_results: Vec::new(),
             toasts: ToastState::default(),
             scroll: ScrollState::new(),
@@ -584,12 +597,14 @@ impl App {
             backend_dead: false,
             busy_note: None,
             leader_at: None,
+            turn_keys: Default::default(),
             esc_at: None,
             started: Instant::now(),
             frozen: None,
             last_anim: Instant::now(),
             silent_notices: 0,
             undo: None,
+            providers: Default::default(),
             shell_seq: 0,
             shell: None,
             files_cut_told: false,
@@ -900,6 +915,9 @@ impl App {
     }
 
     pub fn on_event(&mut self, ev: Event) {
+        if self.providers.event(&ev) {
+            return self.pump_providers();
+        }
         if self.undo_intercepts(&ev) {
             return;
         }
@@ -938,6 +956,9 @@ impl App {
                 self.menu = agent_core::commands::menu(c, &self.extras);
             }
             Event::Permission(req) => {
+                if self.asks.is_empty() {
+                    self.quiet.opened();
+                }
                 let p = dialogs::ask::PermissionPrompt::new(req.clone());
                 self.asks
                     .push_back(dialogs::ask::Ask::Permission(Box::new(p)));
@@ -993,6 +1014,7 @@ impl App {
                 self.quit = true;
                 self.switched = true;
             }
+            Event::Notice { level, text } if self.reply.reply(*level, text) => {}
             Event::Notice { level, text } => match level {
                 NoticeLevel::Info => {
                     if text.to_lowercase().contains("nothing to compact") {
@@ -1039,6 +1061,7 @@ impl App {
                 }
             },
             Event::Fatal(text) => {
+                self.reply.end();
                 self.transcript.apply(&ev);
                 self.settle_tools();
                 self.interrupt_at = None;
@@ -1054,6 +1077,7 @@ impl App {
                 self.transcript.apply(&ev);
             }
             Event::TurnEnd(reason) => {
+                self.reply.end();
                 self.transcript.apply(&ev);
                 self.esc_at = None;
                 self.interrupt_at = None;
@@ -1222,7 +1246,7 @@ impl App {
         let cwd = self.opts.cwd.clone();
         let tx = self.msg_tx.clone();
         rt.spawn_blocking(move || {
-            let _ = tx.send(Msg::Branch(git_branch(&cwd)));
+            let _ = tx.send(Msg::Branch(tuikit::git::head(&cwd).map(|h| h.short())));
             let _ = tx.send(Msg::Files(list_files(&cwd)));
         });
     }
@@ -1274,11 +1298,15 @@ impl App {
             AskOutcome::Stay => {}
             AskOutcome::Send(r) => {
                 self.asks.pop_front();
+                // the next prompt in line has only now come on screen
+                self.quiet.opened();
                 self.send(r);
                 self.scroll.to_bottom();
             }
             o => {
                 self.asks.pop_front();
+                // the next prompt in line has only now come on screen
+                self.quiet.opened();
                 self.question_results.push(o);
                 // only the newest answers are ever read; do not keep every one
                 if self.question_results.len() > 16 {
@@ -1298,7 +1326,22 @@ impl App {
 
     pub fn on_key(&mut self, key: KeyEvent) {
         self.dirty = true;
+        if key.code == KeyCode::Esc && self.reply.esc() {
+            return;
+        }
+        self.reply.close();
+        if self.providers.key(key) {
+            return self.pump_providers();
+        }
         let now = Instant::now();
+        if self.transcript.busy
+            && !self.dialogs.is_open()
+            && self.asks.is_empty()
+            && self.turn_key(key)
+        {
+            self.leader_at = None;
+            return;
+        }
         if !self.dialogs.is_open() {
             if let Some(_t) = self.leader_at.take() {
                 if key.code == KeyCode::Esc {
@@ -1331,7 +1374,12 @@ impl App {
             // The palette stays reachable; everything else is for the prompt that is waiting.
             let palette = self.keymap.resolve(false, &key) == Resolve::Action(Action::Palette);
             if !palette {
-                self.ask_key(key);
+                // Esc and Ctrl+C refuse at once; any other key waits for a quiet moment.
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                let refuses = key.code == KeyCode::Esc || (ctrl && key.code == KeyCode::Char('c'));
+                if refuses || self.quiet.allows() {
+                    self.ask_key(key);
+                }
                 return;
             }
         }
@@ -1372,6 +1420,46 @@ impl App {
                 self.after_prompt(ev);
             }
         }
+    }
+
+    /// Ctrl+B moves the command the turn waits on to the background; Ctrl+Enter, or Ctrl+X
+    /// Ctrl+S where the terminal cannot send it, sends the draft to the turn now. The first
+    /// Ctrl+X is also the leader, so it is seen here and still passes. True when the key was
+    /// one of the other two.
+    fn turn_key(&mut self, key: KeyEvent) -> bool {
+        use agent_core::turn_keys::{Chord, Feed};
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let chord = match key.code {
+            KeyCode::Enter if ctrl => Chord::CtrlEnter,
+            KeyCode::Char('b') if ctrl => Chord::CtrlB,
+            KeyCode::Char('s') if ctrl => Chord::CtrlS,
+            KeyCode::Char('x') if ctrl => Chord::CtrlX,
+            _ => Chord::Other,
+        };
+        match self.turn_keys.feed(chord) {
+            Feed::Pass | Feed::Eat => return false,
+            Feed::SendNow => self.send_now(),
+            Feed::Background => self.send(Request::Background),
+        }
+        true
+    }
+
+    /// The draft reaches the running turn at its next step, and the command the turn waits on
+    /// moves to the background so that step comes at once. Messages already queued behind the
+    /// turn stay with wizard, which holds them.
+    fn send_now(&mut self) {
+        let text = self.prompt.expanded().trim().to_string();
+        if !text.is_empty() && !self.prompt.shell {
+            if agent_core::commands::split(&text).is_some() {
+                self.submit();
+            } else {
+                self.prompt.remember();
+                self.prompt.clear();
+                self.send(Request::Steer(text));
+                self.scroll.to_bottom();
+            }
+        }
+        self.send(Request::Background);
     }
 
     /// Whether a bound key means the action right now, or belongs to the prompt instead.
@@ -1545,8 +1633,13 @@ impl App {
 
     pub fn on_paste(&mut self, text: &str) {
         self.dirty = true;
+        if self.providers.paste(text) {
+            return;
+        }
         if let (Some(a), false) = (self.asks.front_mut(), self.dialogs.is_open()) {
-            a.handle_paste(text);
+            if self.quiet.allows() {
+                a.handle_paste(text);
+            }
         } else if self.dialogs.is_open() {
             let out = match self.dialogs.top_mut() {
                 Some(d) => d.handle_paste(text),
@@ -1780,6 +1873,15 @@ impl App {
             self.toast(Variant::Error, "wizard is not running; restart openw");
             return;
         }
+        // a command wizard runs beside the turn is answered on its own, as a notice: it has no
+        // block of its own waiting behind the turn
+        if self.transcript.busy
+            && agent_core::commands::during_turn(&self.menu, &sent) != DuringTurn::Wait
+        {
+            self.reply.sent(&self.menu, &sent, true);
+            self.send(Request::Prompt(sent));
+            return;
+        }
         self.transcript.push_user(&shown);
         let idx = self.transcript.messages.len() - 1;
         self.msg_agents.insert(idx, self.agent);
@@ -1814,6 +1916,9 @@ impl App {
         match resolve(name, &self.extras) {
             Cmd::Wizard => match name {
                 "compact" => true,
+                "provider" | "providers" => {
+                    agent_core::provider_flow::opens(&format!("/{name} {args}"))
+                }
                 "effort" => args.is_empty() && !self.config.efforts.is_empty(),
                 "mode" => args.is_empty(),
                 _ => false,
@@ -1865,10 +1970,31 @@ impl App {
             (Cmd::Extra("copy"), _) => self.run_action(Action::CopyLast),
             (_, _) => match name {
                 "compact" => self.compact(args),
+                "provider" | "providers" => self.run_action(Action::Connect),
                 "effort" => self.run_action(Action::Variants),
                 "mode" => self.run_action(Action::Agents),
                 _ => {}
             },
+        }
+    }
+
+    /// Open the provider picker, unless a turn is running: its command would queue behind it.
+    fn open_providers(&mut self) {
+        if self.transcript.busy {
+            return self.toast(Variant::Error, "Providers open when the turn ends");
+        }
+        self.providers.open();
+        self.pump_providers();
+    }
+
+    /// Send what the picker asks wizard, and show what wizard said when it closed.
+    fn pump_providers(&mut self) {
+        let out = self.providers.drain();
+        for line in out.prompts {
+            self.send(Request::Prompt(line));
+        }
+        if let Some(said) = out.said {
+            self.on_event(tuikit::provider_picker::Picker::notice(said));
         }
     }
 
@@ -2237,12 +2363,12 @@ impl App {
                 let ctx = self.dialog_ctx();
                 self.dialogs.push(dialogs::mcp::open(&ctx));
             }
-            Action::Connect => self.dialogs.push(dialogs::connect::open()),
+            Action::Connect => self.open_providers(),
             Action::Diff => {
                 // there is no viewer; say what happens instead of leaving a bare `/diff` bubble
                 self.toast(
                     Variant::Info,
-                    "openw has no diff viewer; this runs wizard's /diff",
+                    "this look has no diff viewer; this runs wizard's /diff",
                 );
                 self.send_prompt("/diff".into())
             }
@@ -2280,9 +2406,10 @@ impl App {
                 self.dialogs.push(dialogs::plugins::open(&ctx));
             }
             Action::InstallPlugin => self.dialogs.push(dialogs::plugins::install()),
-            Action::LockThemeMode => {
-                self.toast(Variant::Info, "openw has no automatic theme mode to lock")
-            }
+            Action::LockThemeMode => self.toast(
+                Variant::Info,
+                "this look has no automatic theme mode to lock",
+            ),
             Action::OpenDocs => self.toast(
                 Variant::Info,
                 "Docs: github.com/teddytennant/wizard/tree/main/docs",
@@ -2582,7 +2709,7 @@ pub fn spawn_backend(
     mock: bool,
     msg_tx: UnboundedSender<Msg>,
 ) -> Result<(UnboundedSender<Request>, tokio::task::JoinHandle<()>)> {
-    let BackendHandle { tx, mut rx } = if mock {
+    let handle = if mock {
         MockBackend::spawn_with(
             cwd,
             resume,
@@ -2594,14 +2721,7 @@ pub fn spawn_backend(
     } else {
         WizardBackend::spawn(cwd, resume)?
     };
-    let fwd = tokio::spawn(async move {
-        while let Some(ev) = rx.recv().await {
-            if msg_tx.send(Msg::Backend(ev)).is_err() {
-                break;
-            }
-        }
-    });
-    Ok((tx, fwd))
+    Ok(handle.forward(msg_tx, Msg::Backend))
 }
 
 /// `s` as one line of plain text, safe to write to the real terminal outside ratatui.
@@ -2622,31 +2742,6 @@ fn shell_word(s: &str) -> String {
     } else {
         format!("'{}'", id.replace('\'', "'\\''"))
     }
-}
-
-/// Current git branch, read from `.git/HEAD` walking up from `cwd`.
-pub fn git_branch(cwd: &std::path::Path) -> Option<String> {
-    for dir in cwd.ancestors() {
-        let git = dir.join(".git");
-        let head = if git.is_dir() {
-            git.join("HEAD")
-        } else if git.is_file() {
-            // worktree: `gitdir: <path>`
-            let s = std::fs::read_to_string(&git).ok()?;
-            // a submodule's pointer is relative to the directory that holds the `.git` file
-            dir.join(s.trim().strip_prefix("gitdir:")?.trim())
-                .join("HEAD")
-        } else {
-            continue;
-        };
-        let s = std::fs::read_to_string(head).ok()?;
-        let s = s.trim();
-        return Some(match s.strip_prefix("ref: refs/heads/") {
-            Some(b) => b.to_string(),
-            None => s.chars().take(7).collect(),
-        });
-    }
-    None
 }
 
 /// Most files the `@` popup indexes.
@@ -2745,7 +2840,9 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App) -> std::io::Result<()> {
         if let Some(p) = cur {
             f.set_cursor_position(p);
         }
+        app.link_pass.scan(f.buffer_mut());
     })?;
+    app.link_pass.write(&mut out)?;
     crossterm::execute!(out, EndSynchronizedUpdate)?;
     if app.title_dirty {
         app.title_dirty = false;

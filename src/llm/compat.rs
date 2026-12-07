@@ -1,7 +1,7 @@
 //! Presets for cloud providers that speak the OpenAI-compatible Chat
-//! Completions dialect. One table drives every surface that offers them —
+//! Completions dialect. One table drives every surface that offers them,
 //! onboarding's "More cloud providers" list, the `/provider` add picker, and
-//! the GUI settings page — so adding a provider is a single row here.
+//! the GUI settings page, so adding a provider is a single row here.
 
 /// A cloud provider reachable through [`crate::llm::wire::OpenAiProvider`]
 /// with nothing but a base URL and an API key.

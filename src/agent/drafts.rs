@@ -192,6 +192,7 @@ pub fn unwritten(drafts: Vec<Draft>, calls: &[ToolCall]) -> Vec<Draft> {
 
 /// [`blocks`] then [`unwritten`], which is what a caller with both in hand
 /// wants.
+#[cfg(test)]
 pub fn extract<'a>(texts: impl IntoIterator<Item = &'a str>, calls: &[ToolCall]) -> Vec<Draft> {
     unwritten(blocks(texts), calls)
 }

@@ -516,7 +516,7 @@ impl ApplyPatchTool {
                     .await
                     .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
             }
-            tokio::fs::write(&target, text)
+            crate::tools::file::write_file_atomic(&target, text.as_bytes())
                 .await
                 .map_err(|err| format!("failed to write {}: {err}", target.display()))
         };

@@ -6,7 +6,7 @@ system prompt at the start of every session, so a fact learned today is in front
 model tomorrow without anyone re-explaining it.
 
 Memory is per project, keyed on the project root, and lives entirely under
-`~/.wizard/memory/` — nothing is written into your repo.
+`~/.wizard/memory/`; nothing is written into your repo.
 
 ## On disk
 
@@ -33,7 +33,7 @@ Releases go out from a tag on `main`. Cutting the tag is the whole release: CI
 builds and publishes. See [[ci-gates]] for what has to be green first.
 ```
 
-`MEMORY.md` is derived, never appended to — every save and delete regenerates it from
+`MEMORY.md` is derived, never appended to: every save and delete regenerates it from
 the files, so it cannot drift from what is actually stored:
 
 ```
@@ -43,7 +43,7 @@ the files, so it cannot drift from what is actually stored:
 
 ## Types
 
-Every memory is classified, and the type is what makes recall selective — the model
+Every memory is classified, and the type is what makes recall selective: the model
 reads the index, sees the types, and knows which entries bear on the turn.
 
 | Type | What belongs in it |
@@ -57,7 +57,7 @@ reads the index, sees the types, and knows which entries bear on the turn.
 
 A memory's body can point at related memories by name, `[[wiki-style]]`. A `read`
 resolves them and reports which are saved, so a recall can follow the trail. A link to a
-memory that does not exist yet is not an error — it marks something worth writing later.
+memory that does not exist yet is not an error; it marks something worth writing later.
 There is no link database; resolution is a file lookup in the memory directory.
 
 ## What not to save
@@ -88,7 +88,7 @@ where it is already about to save or delete:
 
 The agent may run all three itself through `run_command`. Two of them it could do
 anyway: the `memory` tool's actions are `save`, `read`, and `delete`. It has no `list`,
-so bare `/memory` is the one thing here the tool does not already grant — the model
+so bare `/memory` is the one thing here the tool does not already grant: the model
 otherwise sees the store only through the injected index.
 
 ## Compatibility

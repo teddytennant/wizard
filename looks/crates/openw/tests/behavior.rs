@@ -5,7 +5,7 @@ mod common;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use agent_core::{Event, NoticeLevel, Request, SessionInfo, StopReason};
+use agent_core::{DuringTurn, Event, NoticeLevel, Request, SessionInfo, SlashCommand, StopReason};
 use common::*;
 use crossterm::event::{KeyCode, KeyModifiers, MouseEvent, MouseEventKind};
 use openw::app::{AppOpts, Route};
@@ -712,4 +712,162 @@ fn page_keys_scroll_half_a_screen_and_ctrl_alt_keys_a_quarter() {
     h.key(KeyCode::End, NONE);
     h.text();
     assert_eq!(h.app.scroll.offset(), bottom);
+}
+
+/// A turn running, nothing sent but its prompt.
+fn running(h: &mut Harness) {
+    h.app.send_prompt("go".into());
+    h.event(Event::TurnStart);
+    h.sent();
+}
+
+#[test]
+fn ctrl_b_moves_the_running_command_to_the_background_only_during_a_turn() {
+    let mut h = Harness::new(120, 36);
+    h.sent();
+    h.key(KeyCode::Char('b'), CTRL);
+    assert!(h.sent().is_empty(), "idle: ctrl+b is the prompt's");
+    running(&mut h);
+    h.key(KeyCode::Char('b'), CTRL);
+    assert_eq!(h.sent(), vec![Request::Background]);
+}
+
+#[test]
+fn ctrl_enter_steers_the_draft_and_backgrounds_the_command() {
+    let mut h = Harness::new(120, 36);
+    running(&mut h);
+    h.type_str("use the other flag");
+    h.key(KeyCode::Enter, CTRL);
+    assert_eq!(
+        h.sent(),
+        vec![
+            Request::Steer("use the other flag".into()),
+            Request::Background
+        ]
+    );
+    assert!(h.app.prompt.is_empty());
+    // an empty draft only moves the command
+    h.key(KeyCode::Enter, CTRL);
+    assert_eq!(h.sent(), vec![Request::Background]);
+}
+
+#[test]
+fn the_ctrl_x_chords_work_beside_the_leader() {
+    let mut h = Harness::new(120, 36);
+    running(&mut h);
+    h.type_str("now");
+    h.key(KeyCode::Char('x'), CTRL);
+    h.key(KeyCode::Char('s'), CTRL);
+    assert_eq!(
+        h.sent(),
+        vec![Request::Steer("now".into()), Request::Background]
+    );
+    assert!(
+        !h.app.leader_pending(),
+        "the chord is not a leader sequence"
+    );
+    h.key(KeyCode::Char('x'), CTRL);
+    h.key(KeyCode::Char('b'), CTRL);
+    assert_eq!(h.sent(), vec![Request::Background]);
+    // the leader still works during a turn
+    h.key(KeyCode::Char('x'), CTRL);
+    assert!(h.app.leader_pending());
+}
+
+#[test]
+fn a_command_wizard_runs_beside_the_turn_is_sent_at_once_and_a_message_waits() {
+    let mut h = Harness::new(120, 36);
+    let mut usage = SlashCommand {
+        name: "usage".into(),
+        description: "show usage".into(),
+        ..Default::default()
+    };
+    usage.during_turn = DuringTurn::Now;
+    h.event(Event::Commands(vec![usage]));
+    running(&mut h);
+    typed(&mut h, "/usage");
+    assert_eq!(h.sent(), vec![Request::Prompt("/usage".into())]);
+    assert!(!h.text().contains("QUEUED"), "{}", h.text());
+    typed(&mut h, "and then this");
+    assert_eq!(h.sent(), vec![Request::Prompt("and then this".into())]);
+    assert!(h.text().contains("QUEUED"), "{}", h.text());
+}
+
+const USAGE: &str = "plan limits\n5h window 12%\nweek 40%";
+
+fn with_usage(h: &mut Harness) {
+    h.event(Event::Commands(vec![SlashCommand {
+        name: "usage".into(),
+        during_turn: DuringTurn::Now,
+        ..Default::default()
+    }]));
+}
+
+fn usage_beside_a_turn(h: &mut Harness) {
+    with_usage(h);
+    running(h);
+    h.sent();
+    typed(h, "/usage");
+    assert_eq!(h.sent(), vec![Request::Prompt("/usage".into())]);
+    h.event(Event::Notice {
+        level: NoticeLevel::Info,
+        text: USAGE.into(),
+    });
+}
+
+#[test]
+fn a_reply_that_comes_during_a_turn_opens_a_panel() {
+    let mut h = Harness::new(120, 36);
+    usage_beside_a_turn(&mut h);
+    h.event(Event::TextDelta(" and more".into()));
+    let t = h.text();
+    assert!(
+        t.contains("5h window 12%") && t.contains("esc to close"),
+        "{t}"
+    );
+}
+
+#[test]
+fn escape_closes_the_panel_without_arming_the_interrupt() {
+    let mut h = Harness::new(120, 36);
+    usage_beside_a_turn(&mut h);
+    h.key(KeyCode::Esc, NONE);
+    let t = h.text();
+    assert!(
+        !t.contains("5h window") && !t.contains("esc again to interrupt"),
+        "{t}"
+    );
+    assert!(h.sent().is_empty());
+    h.key(KeyCode::Esc, NONE);
+    assert!(h.text().contains("esc again to interrupt"));
+    h.key(KeyCode::Esc, NONE);
+    assert!(h.sent().contains(&Request::Cancel));
+}
+
+#[test]
+fn typing_or_the_turn_ending_closes_the_panel() {
+    let mut h = Harness::new(120, 36);
+    usage_beside_a_turn(&mut h);
+    h.type_str("x");
+    assert!(!h.text().contains("5h window"));
+    let mut h = Harness::new(120, 36);
+    usage_beside_a_turn(&mut h);
+    h.event(Event::TurnEnd(StopReason::EndTurn));
+    assert!(!h.text().contains("5h window"));
+}
+
+#[test]
+fn outside_a_turn_the_reply_goes_in_the_transcript() {
+    let mut h = Harness::new(120, 36);
+    with_usage(&mut h);
+    typed(&mut h, "/usage");
+    h.event(Event::Notice {
+        level: NoticeLevel::Info,
+        text: USAGE.into(),
+    });
+    let t = h.text();
+    assert!(
+        t.contains("5h window 12%") && !t.contains("esc to close"),
+        "{t}"
+    );
 }

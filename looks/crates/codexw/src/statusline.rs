@@ -458,7 +458,7 @@ fn line_with(
 fn title_value(id: &str, spinner: Option<&str>, v: &Values) -> Option<String> {
     match canonical(id) {
         "activity" => spinner.map(str::to_string),
-        "app-name" => Some("codexw".to_string()),
+        "app-name" => Some("wizard".to_string()),
         "project-name" => v.project.clone().or_else(|| dir_name(&v.cwd)),
         other => v.text(other),
     }
@@ -750,7 +750,7 @@ mod tests {
             t(&["project-name", "activity", "run-state"], Some("⠋")),
             "proj ⠋ Ready"
         );
-        assert_eq!(t(&["app-name", "run-state"], None), "codexw | Ready");
+        assert_eq!(t(&["app-name", "run-state"], None), "wizard | Ready");
         assert_eq!(t(&["activity", "project-name"], None), "proj");
         let mut y = x.clone();
         y.project = None;

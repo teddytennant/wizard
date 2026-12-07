@@ -10,18 +10,11 @@ use std::time::Duration;
 pub const BRAILLE_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 pub const BRAILLE_INTERVAL: Duration = Duration::from_millis(80);
 pub const SCANNER_INTERVAL: Duration = Duration::from_millis(40);
-/// Shown instead of an animation when animations are off.
-pub const STATIC_FRAME: &str = "⋯";
 
 /// Braille frame for the time since the spinner started.
 pub fn braille_frame(elapsed: Duration) -> &'static str {
     let i = (elapsed.as_millis() / BRAILLE_INTERVAL.as_millis()) as usize % BRAILLE_FRAMES.len();
     BRAILLE_FRAMES[i]
-}
-
-/// A braille spinner as a span in `color`.
-pub fn braille_span(elapsed: Duration, color: Color) -> Span<'static> {
-    Span::styled(braille_frame(elapsed), Style::new().fg(color))
 }
 
 #[derive(Clone, Copy)]

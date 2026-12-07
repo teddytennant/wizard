@@ -3,7 +3,7 @@
 //! The input schema is Claude Code's (every property of its `Artifact` tool,
 //! so a call written for it validates), but the page is written under
 //! `~/.wizard/artifacts/<slug>/` and the link is `file://`. See
-//! [`crate::artifact`] for what is honoured and what is named as unavailable.
+//! [`crate::claude::artifact`] for what is honoured and what is named as unavailable.
 
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::{Tool, ToolAccess, ToolContext, ToolError, ToolOutput};
-use crate::artifact::Artifacts;
+use crate::claude::artifact::Artifacts;
 
 pub fn tools() -> Vec<Arc<dyn Tool>> {
     vec![Arc::new(ArtifactTool(None))]

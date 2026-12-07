@@ -7,9 +7,10 @@ use std::process::Command;
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use super::{Backend, MouseButton, Screenshot, ScrollDirection, png_dimensions, which};
+use super::{Backend, MouseButton, Screenshot, ScrollDirection, png_dimensions};
+use crate::platform::host::find_on_path as which;
 
-/// Linux backend. Stateless — every method shells out fresh.
+/// Linux backend. Stateless, every method shells out fresh.
 pub(crate) struct LinuxBackend;
 
 impl LinuxBackend {
@@ -110,7 +111,7 @@ impl Backend for LinuxBackend {
     }
 
     fn scroll(&self, direction: ScrollDirection, amount: u32) -> Result<()> {
-        // ydotool 1.0 has no wheel command, so approximate with arrow keys —
+        // ydotool 1.0 has no wheel command, so approximate with arrow keys,
         // the common effect for scrollable views. Reported as a scroll by the
         // caller; documented as an approximation.
         let key = match direction {

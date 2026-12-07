@@ -204,11 +204,18 @@ fn clear_wipes_the_screen_and_leaves_header_tip_and_summary() {
 fn a_wizard_command_typed_during_a_turn_goes_to_wizard() {
     let mut h = harness(120, 36, 7);
     ready(&mut h, catalog_config());
+    // wizard says `/usage` runs beside a turn; `/compact` is not advertised, so it would wait
+    h.app
+        .on_backend(Event::Commands(vec![agent_core::SlashCommand {
+            name: "usage".into(),
+            during_turn: agent_core::DuringTurn::Now,
+            ..Default::default()
+        }]));
     h.app.on_backend(Event::TurnStart);
-    h.type_str("/compact");
+    h.type_str("/usage");
     h.key(KeyCode::Enter);
     h.draw();
-    assert_eq!(h.sent(), vec![Request::Prompt("/compact".into())]);
+    assert_eq!(h.sent(), vec![Request::Prompt("/usage".into())]);
     assert!(!h.screen.full_text().contains("disabled while a task"));
 }
 
@@ -437,6 +444,7 @@ fn removed_codex_names_go_to_wizard_as_typed() {
         name: name.into(),
         description: String::new(),
         input_hint: String::new(),
+        ..Default::default()
     };
     h.app
         .on_backend(Event::Commands(vec![wizards("status"), wizards("diff")]));
@@ -467,6 +475,7 @@ fn help_lists_wizards_commands_the_shared_ones_and_codexws() {
             name: "compact".into(),
             description: "compact the conversation".into(),
             input_hint: String::new(),
+            ..Default::default()
         }]));
     h.type_str("/help");
     h.key(KeyCode::Enter);

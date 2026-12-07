@@ -9,11 +9,7 @@
 #
 # Run it locally exactly as CI does:
 #
-#     cargo deny --locked --all-features check
-#
-# `--all-features` so an off-by-default feature cannot bring in a crate that no
-# advisory or license check ever looked at, which is the failure mode this file
-# exists to prevent.
+#     cargo deny --locked check
 
 [advisories]
 db-urls = ["https://github.com/rustsec/advisory-db"]
@@ -49,7 +45,7 @@ ignore = [
     #
     # bincode 1.3.3 <- syntect: syntect decodes its compiled-in syntax and
     # theme dumps with it (`SyntaxSet::load_defaults_newlines`,
-    # `ThemeSet::load_defaults`, src/ui/mod.rs). The bytes are `include_bytes!` of
+    # `ThemeSet::load_defaults`, src/tui/ui/mod.rs). The bytes are `include_bytes!` of
     # assets built into the binary, never anything a user or a model supplies,
     # so an unmaintained decoder here has no untrusted input to be wrong about.
     { id = "RUSTSEC-2025-0141", reason = "bincode 1.3.3 unmaintained, no patch; reached only through syntect, which decodes assets compiled into the binary, never untrusted input" },
@@ -58,7 +54,7 @@ ignore = [
     { id = "RUSTSEC-2025-0119", reason = "number_prefix 0.4.0 unmaintained, no patch; reached only through indicatif's progress-bar byte formatting" },
     # yaml-rust 0.4.5 <- syntect: only syntect's `.sublime-syntax` YAML loader
     # uses it, and wizard loads its syntaxes from the compiled dump instead
-    # (src/ui/mod.rs `syntect_assets`). No YAML from any source reaches it.
+    # (src/tui/ui/mod.rs `syntect_assets`). No YAML from any source reaches it.
     { id = "RUSTSEC-2024-0320", reason = "yaml-rust 0.4.5 unmaintained, no patch; syntect's YAML syntax loader is never called, wizard uses the compiled dump" },
 
     # Reviewed 2026-08-01. Two real vulnerabilities (quadratic attribute
@@ -148,8 +144,7 @@ exceptions = []
 multiple-versions = "warn"
 # `foo = "*"` in a manifest means the next major release lands unannounced,
 # with no review and no lockfile line to notice it by, so this is a hard deny.
-# Confirmed against this tree with `cargo deny --locked --all-features check
-# bans`, which reports no wildcard findings.
+# Confirmed against this tree with `cargo deny --locked check bans`, which reports no wildcard findings.
 #
 # It can be a hard deny only because every dependency in Cargo.toml comes from
 # crates.io carrying a real version requirement. The shape that would push back

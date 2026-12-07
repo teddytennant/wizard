@@ -456,3 +456,80 @@ for line in sys.stdin:
     assert!(target.exists(), "{}", String::from_utf8_lossy(&with.stderr));
     let _ = std::fs::remove_file(target);
 }
+
+/// The variables the flags publish configure this run, not the commands it
+/// runs. A `cargo test` or a nested `wizard` from a `--safe-mode` session
+/// inherited `WIZARD_BARE` and the session's own system prompt file.
+#[test]
+fn commands_do_not_inherit_what_the_flags_published() {
+    let probe = r#"{"command":"echo bare=${WIZARD_BARE-unset} safe=${WIZARD_SAFE_MODE-unset} prompt=${WIZARD_SYSTEM_PROMPT-unset}"}"#;
+    let mock = Mock::start(Some(("execute", probe)));
+    let home = Home::new(&mock, "openai");
+    let out = run_stream(
+        &home,
+        "run it",
+        &["--safe-mode", "--system-prompt", "Be brief."],
+    );
+    let (is_error, text) = tool_result(&out);
+    assert!(!is_error, "{text}");
+    assert!(
+        text.contains("bare=unset safe=unset prompt=unset"),
+        "{text}"
+    );
+
+    // A variable the user exported is theirs, and still reaches the command.
+    let mock = Mock::start(Some(("execute", probe)));
+    let home = Home::new(&mock, "openai");
+    let prompt = home.0.join("prompt.md");
+    std::fs::write(&prompt, "Be brief.").expect("prompt");
+    let mut args: Vec<&str> = STREAM.to_vec();
+    args.push("run it");
+    let out = home.run_env(
+        &args,
+        &[("WIZARD_SYSTEM_PROMPT", &prompt.display().to_string())],
+    );
+    let (_, text) = tool_result(&out);
+    assert!(
+        text.contains(&format!("prompt={}", prompt.display())),
+        "{text}"
+    );
+}
+
+/// The key an `apiKeyHelper` prints is for the provider, not for the commands
+/// the model runs: `env` in a command printed it. Claude Code keeps helper
+/// output out of its commands and drops its own OAuth token from them too.
+#[test]
+fn commands_do_not_see_the_helper_key_or_the_oauth_token() {
+    let probe = r#"{"command":"echo key=${FAKE_HELPER_KEY-unset} oauth=${CLAUDE_CODE_OAUTH_TOKEN-unset} mine=${OPENAI_API_KEY-unset}"}"#;
+    let mock = Mock::start(Some(("execute", probe)));
+    let home = Home::new(&mock, "openai");
+    let config = home.0.join(".wizard").join("config.toml");
+    let text = std::fs::read_to_string(&config).expect("config");
+    std::fs::write(
+        &config,
+        text.replace("api_key = \"k\"", "api_key_env = \"FAKE_HELPER_KEY\""),
+    )
+    .expect("config");
+    home.settings(r#"{"apiKeyHelper": "echo sk-from-helper"}"#);
+    let mut args: Vec<&str> = STREAM.to_vec();
+    args.push("run it");
+    let out = home.run_env(
+        &args,
+        &[
+            ("CLAUDE_CODE_OAUTH_TOKEN", "oauth-secret"),
+            ("OPENAI_API_KEY", "user-exported"),
+        ],
+    );
+    let (is_error, text) = tool_result(&out);
+    assert!(!is_error, "{text}");
+    assert!(
+        text.contains("key=unset oauth=unset mine=user-exported"),
+        "{text}"
+    );
+    let seen = mock.seen.lock().unwrap();
+    assert!(
+        seen.iter()
+            .any(|request| request.contains("Bearer sk-from-helper")),
+        "the provider still gets the helper's key"
+    );
+}

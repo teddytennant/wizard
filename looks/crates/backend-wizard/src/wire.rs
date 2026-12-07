@@ -1,8 +1,8 @@
 //! Pure helpers that turn ACP JSON into `agent-core` values. No I/O, no state.
 
 use agent_core::{
-    Config, FileDiff, ModelOption, NoticeLevel, SessionInfo, SlashCommand, StopReason, Todo,
-    TodoStatus, ToolCall, ToolKind, ToolStatus, Usage,
+    Config, DuringTurn, FileDiff, ModelOption, NoticeLevel, SessionInfo, SlashCommand, StopReason,
+    Todo, TodoStatus, ToolCall, ToolKind, ToolStatus, Usage,
 };
 use serde_json::Value;
 
@@ -90,6 +90,11 @@ pub fn parse_commands(update: &Value) -> Vec<SlashCommand> {
                         .get("input")
                         .map(|i| str_of(i, "hint").to_string())
                         .unwrap_or_default(),
+                    during_turn: match c.pointer("/_meta/duringTurn").and_then(Value::as_str) {
+                        Some("now") => DuringTurn::Now,
+                        Some("at_end") => DuringTurn::AtEnd,
+                        _ => DuringTurn::Wait,
+                    },
                 })
                 .filter(|c| !c.name.is_empty())
                 .collect()
@@ -675,6 +680,12 @@ pub fn parse_usage(text: &str) -> Option<Usage> {
                 }
             }
         }
+        if toks.starts_with(&["background", "tasks:"]) {
+            if let Some(Ok(n)) = toks.get(2).map(|t| t.parse::<usize>()) {
+                u.background_tasks = n;
+                found = true;
+            }
+        }
         if toks.first() == Some(&"context:") {
             if let Some(Ok(n)) = toks.get(1).map(|t| t.parse::<u64>()) {
                 u.context_tokens = n;
@@ -687,17 +698,39 @@ pub fn parse_usage(text: &str) -> Option<Usage> {
 
 /// Wizard routes its own errors and notices into the message stream as
 /// `[wizard] text`; returns the text and a level when a chunk is one of those.
-pub fn wizard_notice(chunk: &str) -> Option<(NoticeLevel, String)> {
+/// `level` is the chunk's `_meta.wizard.level` (`info` for a notice, `error`
+/// for an error), absent from an older wizard.
+pub fn wizard_notice(chunk: &str, level: Option<&str>) -> Option<(NoticeLevel, String)> {
     let rest = chunk
         .trim_start_matches('\n')
         .strip_prefix("[wizard] ")?
         .trim();
-    // `plan mode off` after an approved plan is news like `/plan`'s answer, not a warning
-    let level = match rest {
-        "plan mode off" => NoticeLevel::Info,
+    // An older wizard sends no level; `plan mode off` after an approved plan is news like
+    // `/plan`'s answer, not a warning
+    let level = match (level, rest) {
+        (Some("info"), _) | (None, "plan mode off") => NoticeLevel::Info,
         _ => NoticeLevel::Warn,
     };
     Some((level, rest.to_string()))
+}
+
+/// The rows of a `_wizard/subagents` notification.
+pub fn subagents(params: &Value) -> Vec<agent_core::Subagent> {
+    let rows = params.get("subagents").and_then(Value::as_array);
+    rows.into_iter()
+        .flatten()
+        .map(|row| agent_core::Subagent {
+            name: str_of(row, "name").to_string(),
+            activity: str_of(row, "activity").to_string(),
+            background: row.get("background").and_then(Value::as_bool) == Some(true),
+            started: row.get("started").and_then(Value::as_u64).unwrap_or(0),
+            ended: row.get("ended").and_then(Value::as_u64),
+            failed: row
+                .get("failed")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })
+        .collect()
 }
 
 #[cfg(test)]

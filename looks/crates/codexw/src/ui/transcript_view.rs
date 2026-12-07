@@ -8,7 +8,8 @@
 //! `transcript_view/input.rs` (`JumpTarget`, `handle_scroll_key`, wheel accumulation) and
 //! `transcript_view/follow_control.rs` (labels, hover, click), Apache-2.0. Modified: cells are
 //! codexw's `HistoryCell`s laid out through the same wrapping the inline renderer uses; upstream's
-//! selection, search, copy mode, disclosure, turn details and history paging are not here.
+//! search, copy mode, disclosure, turn details and history paging are not here. A drag selects
+//! text ([`tuikit::selection`]) and the release hands it to [`TranscriptView::take_copy`].
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -101,6 +102,12 @@ pub struct TranscriptView {
     live_rows: usize,
     tail_visible: bool,
     follow: FollowControl,
+    // mouse selection
+    sel: tuikit::selection::Selection,
+    selecting: bool,
+    /// The in-flight cell's rows in the last render, which a selection can reach too.
+    tail: Vec<Line<'static>>,
+    copied: Option<String>,
 }
 
 impl TranscriptView {
@@ -118,6 +125,25 @@ impl TranscriptView {
         self.laid_out = self.from;
         self.emitted = false;
         self.width = 0;
+    }
+
+    /// Drop the selection, as a key or a resize does.
+    pub fn clear_selection(&mut self) {
+        self.sel.clear();
+        self.selecting = false;
+    }
+
+    /// The text a finished drag selected, once.
+    pub fn take_copy(&mut self) -> Option<String> {
+        self.copied.take()
+    }
+
+    fn selected_text(&self) -> String {
+        let rows = self.rows.iter().chain(&self.tail);
+        let text = rows
+            .skip(self.sel.first_row())
+            .map(tuikit::selection::plain);
+        self.sel.text(text, self.area.width as usize)
     }
 
     /// Codex `is_following`.
@@ -291,10 +317,19 @@ impl TranscriptView {
             return true;
         }
         let point = Position::new(event.column, event.row);
+        if self.selecting {
+            return self.select_mouse(event);
+        }
         if !self.area.contains(point) {
             return false;
         }
         match event.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.sel.clear();
+                self.selecting = true;
+                self.sel.down(self.cell_at(point));
+                true
+            }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 // Codex `handle_mouse_with_mode`: fractional speeds accumulate, and a change of
                 // direction drops the remainder.
@@ -322,6 +357,43 @@ impl TranscriptView {
         }
     }
 
+    /// The transcript row and column under `point`.
+    fn cell_at(&self, point: Position) -> tuikit::selection::Pos {
+        let row = point.y.saturating_sub(self.area.y) as usize;
+        (
+            self.current_top() + row,
+            point.x.saturating_sub(self.area.x) as usize,
+        )
+    }
+
+    /// A drag that began in the transcript keeps its events, wherever the pointer goes; held at
+    /// the top or bottom edge it takes the transcript along.
+    fn select_mouse(&mut self, event: MouseEvent) -> bool {
+        let y = event
+            .row
+            .clamp(self.area.y, self.area.bottom().saturating_sub(1));
+        let point = Position::new(event.column.min(self.area.right().saturating_sub(1)), y);
+        match event.kind {
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if event.row <= self.area.y {
+                    self.scroll(-1);
+                } else if event.row >= self.area.bottom() {
+                    self.scroll(1);
+                }
+                self.sel.drag(self.cell_at(point));
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.selecting = false;
+                if self.sel.up() {
+                    let text = self.selected_text();
+                    self.copied = (!text.trim().is_empty()).then_some(text);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Paint the transcript into `area`: from the top while it fits, its last rows while
     /// following, the anchored rows while reading. `live` is the in-flight cell.
     pub fn render(&mut self, live: &[Line<'static>], area: Rect, buf: &mut Buffer) {
@@ -342,6 +414,7 @@ impl TranscriptView {
         self.area = area;
         self.total = total;
         self.live_rows = tail.len();
+        self.tail = tail;
         let top = self.current_top();
         if self.anchor.is_some() && top >= self.max_top() {
             // The reading position caught up with the bottom: follow again.
@@ -354,7 +427,7 @@ impl TranscriptView {
             let line = if row < self.rows.len() {
                 &self.rows[row]
             } else {
-                &tail[row - self.rows.len()]
+                &self.tail[row - self.rows.len()]
             };
             let y = area.y + i as u16;
             if line.style.bg.is_some() {
@@ -362,6 +435,8 @@ impl TranscriptView {
             }
             tuikit::paint::put_line(buf, area.x, y, line, area);
         }
+        self.sel
+            .paint(buf, top, h.min(total.saturating_sub(top)), area.width);
     }
 
     /// Codex `follow_control.rs` `follow_control_label`.
@@ -592,5 +667,54 @@ mod tests {
         let rows = hard_wrap(Line::from("https://example.com/a/very/long/path"), 10);
         assert_eq!(rows.len(), 4);
         assert!(rows.iter().all(|r| line_width(r) <= 10));
+    }
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn a_drag_selects_text_for_the_clipboard() {
+        let c: Vec<BoxedCell> = vec![Box::new(Text(vec!["alpha beta", "gamma delta"]))];
+        let (mut v, mut buf) = view(&c, 5);
+        assert!(v.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 6, 0)));
+        v.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 4, 1));
+        v.render(&[], Rect::new(0, 0, 20, 5), &mut buf);
+        assert!(
+            buf[(6, 0)]
+                .modifier
+                .contains(ratatui::style::Modifier::REVERSED)
+        );
+        assert!(
+            !buf[(5, 0)]
+                .modifier
+                .contains(ratatui::style::Modifier::REVERSED)
+        );
+        assert!(v.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 4, 1)));
+        assert_eq!(v.take_copy().as_deref(), Some("beta\ngamma"));
+        assert_eq!(v.take_copy(), None);
+    }
+
+    #[test]
+    fn a_click_selects_nothing_and_a_key_drops_the_selection() {
+        let c: Vec<BoxedCell> = vec![Box::new(Text(vec!["alpha beta"]))];
+        let (mut v, mut buf) = view(&c, 5);
+        v.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 2, 0));
+        v.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 2, 0));
+        assert_eq!(v.take_copy(), None);
+        v.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 0, 0));
+        v.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 3, 0));
+        v.clear_selection();
+        v.render(&[], Rect::new(0, 0, 20, 5), &mut buf);
+        assert!(
+            !buf[(1, 0)]
+                .modifier
+                .contains(ratatui::style::Modifier::REVERSED)
+        );
     }
 }

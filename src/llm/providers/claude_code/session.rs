@@ -1,0 +1,750 @@
+//! A `claude` child kept alive across the calls of one conversation.
+//!
+//! Starting `claude -p` costs about a second, and a child that is handed the
+//! whole history again on every call cannot give the model real turns or keep
+//! its prompt cache. So a call with tools opens a session: the child gets
+//! Wizard's tools through the [`Bridge`] and stays up. The next call for the
+//! same conversation only adds to it, either the results of the tool calls
+//! the child is waiting on or the user's next message.
+//!
+//! A call that does not continue a live session (the first one, or the one
+//! after a compaction rewrote the history) starts a new child from the
+//! transcript, exactly as a call without tools does.
+
+use std::hash::{Hash, Hasher};
+use std::process::Stdio;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use futures_util::stream;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::task::JoinHandle;
+
+use super::bridge::{Bridge, SERVER, TOOL_PREFIX};
+use super::{Cli, delta_chunk, encode, final_chunk, push_text, split_system, user_line};
+use crate::llm::{
+    ChatChunk, ChatMessage, ChatRequest, ChatStream, ContentBlock, FunctionCall, Role, ToolCall,
+};
+
+/// Idle children kept for the conversations most likely to come back: the
+/// main loop and a few subagents.
+const KEPT: usize = 4;
+const IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
+
+// Each turn builds a fresh provider, so the pool of idle children cannot live on it.
+static IDLE: Mutex<Vec<Session>> = Mutex::new(Vec::new());
+
+pub struct Session {
+    /// The child's fixed half: binary, model, effort, system prompt, tools.
+    key: u64,
+    bridge: Bridge,
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+    child: Child,
+    stderr: JoinHandle<String>,
+    _files: [tempfile::NamedTempFile; 2],
+    /// How many messages the request that produced the last reply held, and
+    /// where its closing run of user messages began.
+    seen: usize,
+    from: usize,
+    /// Fingerprint of the messages before `from`, what the child has read and kept.
+    head: u64,
+    /// Tool calls the child is waiting on. Empty once its turn has ended.
+    pending: Vec<String>,
+    calls: Vec<ToolCall>,
+    /// The text of the reply in progress, then of the last one given.
+    said: String,
+    usage: Value,
+    used: Instant,
+}
+
+/// What a request adds to a live session.
+enum Next {
+    Results(Vec<(String, Vec<Value>)>),
+    User(Value),
+}
+
+pub async fn chat(cli: &Cli, request: ChatRequest, keyless: bool) -> Result<ChatStream> {
+    let (system, _) = split_system(&request.messages);
+    let key = key(cli, &request, &system, keyless);
+
+    let mut session = match take(key, &request.messages) {
+        Some((mut session, next)) => {
+            match next {
+                Next::Results(results) => {
+                    for (id, content) in results {
+                        session.bridge.answer(&id, content);
+                    }
+                }
+                Next::User(line) => session.send(&line).await?,
+            }
+            session
+        }
+        None => {
+            tracing::debug!(messages = request.messages.len(), "starting a claude child");
+            let mut session = Session::open(cli, &request, &system, key, keyless).await?;
+            session.send(&encode(&request.messages).1).await?;
+            session
+        }
+    };
+    let messages = &request.messages;
+    let closing = messages
+        .iter()
+        .rev()
+        .take_while(|m| m.role == Role::User)
+        .count();
+    session.seen = messages.len();
+    session.from = messages.len() - closing;
+    session.head = fingerprint(&messages[..session.from]);
+    session.pending.clear();
+    session.said.clear();
+
+    Ok(Box::pin(stream::try_unfold(
+        Some(session),
+        |session| async move {
+            let Some(mut session) = session else {
+                return Ok(None);
+            };
+            let chunk = session.next().await?;
+            if chunk.done {
+                keep(session);
+                return Ok(Some((chunk, None)));
+            }
+            Ok(Some((chunk, Some(session))))
+        },
+    )))
+}
+
+fn key(cli: &Cli, request: &ChatRequest, system: &str, keyless: bool) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    cli.program.hash(&mut hasher);
+    request.model.hash(&mut hasher);
+    effort(request).hash(&mut hasher);
+    system.hash(&mut hasher);
+    keyless.hash(&mut hasher);
+    serde_json::to_string(&request.tools)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What the messages say, as one number. The child keeps what it was sent, so
+/// a history edited behind it (an old tool result elided, a result cut down)
+/// is not the conversation it holds, and its next prompt count would still be
+/// the old, larger one.
+fn fingerprint(messages: &[ChatMessage]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(messages)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
+fn effort(request: &ChatRequest) -> Option<&str> {
+    request.options.as_ref()?.reasoning_effort.as_deref()
+}
+
+fn take(key: u64, messages: &[ChatMessage]) -> Option<(Session, Next)> {
+    let mut idle = IDLE.lock().expect("session lock");
+    // A child waiting on tool results stays however long the tools take: a
+    // subagent or a build can run past the limit, and the child is still
+    // waiting on it with a warm cache.
+    idle.retain(|session| !session.pending.is_empty() || session.used.elapsed() < IDLE_LIMIT);
+    let (index, next) = idle.iter().enumerate().find_map(|(index, session)| {
+        (session.key == key)
+            .then(|| session.continues(messages))
+            .flatten()
+            .map(|next| (index, next))
+    })?;
+    Some((idle.remove(index), next))
+}
+
+/// Kill every idle child, for when the conversations they kept are over. A
+/// child mid-reply is not here: its stream owns it, and dropping the stream
+/// kills it.
+pub fn close_idle() {
+    let idle = std::mem::take(&mut *IDLE.lock().unwrap_or_else(|e| e.into_inner()));
+    drop(idle);
+}
+
+/// Park `session` for its conversation's next call. Past [`KEPT`], the oldest
+/// child whose turn has ended goes first: one waiting on tool results is
+/// mid-turn and certain to be asked again, while a finished subagent's may
+/// never be. Evicting by age alone dropped the main loop's child whenever
+/// four subagents finished during one of its steps, and its next step then
+/// replayed the whole conversation into a new child uncached.
+fn keep(mut session: Session) {
+    session.used = Instant::now();
+    let mut idle = IDLE.lock().expect("session lock");
+    idle.push(session);
+    while idle.len() > KEPT {
+        let ended = idle.iter().position(|session| session.pending.is_empty());
+        idle.remove(ended.unwrap_or(0));
+    }
+}
+
+impl Session {
+    async fn open(
+        cli: &Cli,
+        request: &ChatRequest,
+        system: &str,
+        key: u64,
+        keyless: bool,
+    ) -> Result<Self> {
+        let bridge = Bridge::start(&request.tools).await?;
+        let write = |text: &str| -> Result<tempfile::NamedTempFile> {
+            let mut file = tempfile::NamedTempFile::new()?;
+            std::io::Write::write_all(&mut file, text.as_bytes())?;
+            Ok(file)
+        };
+        let system_file = write(system).context("writing the system prompt for Claude Code")?;
+        let config_file = write(&bridge.config().to_string())
+            .context("writing the tool bridge config for Claude Code")?;
+
+        let mut command = tokio::process::Command::new(&cli.program);
+        command
+            .args(["-p", "--input-format", "stream-json"])
+            .args(["--output-format", "stream-json", "--verbose"])
+            .arg("--include-partial-messages")
+            .args(["--tools", "", "--strict-mcp-config", "--mcp-config"])
+            .arg(config_file.path())
+            .args(["--allowedTools", &format!("mcp__{SERVER}")])
+            .args(["--setting-sources", "", "--disable-slash-commands"])
+            .arg("--no-session-persistence")
+            .args(["--model", &request.model])
+            .arg("--system-prompt-file")
+            .arg(system_file.path());
+        if let Some(effort) = effort(request) {
+            command.args(["--effort", effort]);
+        }
+        // Wizard already bounds how long a tool runs and how much it returns.
+        let mut child = super::child_env(&mut command, keyless)
+            .env("MCP_TOOL_TIMEOUT", "86400000")
+            .env("MAX_MCP_OUTPUT_TOKENS", "1000000")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .with_context(|| format!("starting {}", cli.program.display()))?;
+
+        let stdin = child.stdin.take().context("claude has no stdin")?;
+        let stdout = child.stdout.take().context("claude has no stdout")?;
+        let mut stderr = child.stderr.take().context("claude has no stderr")?;
+        let stderr = tokio::spawn(async move {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text).await;
+            text
+        });
+        Ok(Self {
+            key,
+            bridge,
+            stdin,
+            lines: BufReader::new(stdout).lines(),
+            child,
+            stderr,
+            _files: [system_file, config_file],
+            seen: 0,
+            from: 0,
+            head: 0,
+            pending: Vec::new(),
+            calls: Vec::new(),
+            said: String::new(),
+            usage: Value::Null,
+            used: Instant::now(),
+        })
+    }
+
+    async fn send(&mut self, line: &Value) -> Result<()> {
+        self.stdin
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .context("writing to claude")?;
+        self.stdin.flush().await.context("writing to claude")
+    }
+
+    /// What `messages` adds, if it is this session's conversation one step on:
+    /// the reply this session gave, then either the results of every call it
+    /// is waiting on or what the user said next.
+    ///
+    /// The user messages that closed the last request need not come back:
+    /// the loop sends its per-step notes (how full the context is, the clock)
+    /// last and drops them again, and the child has already read them.
+    fn continues(&self, messages: &[ChatMessage]) -> Option<Next> {
+        if fingerprint(messages.get(..self.from)?) != self.head {
+            return None;
+        }
+        let kept = messages
+            .get(self.from..)?
+            .iter()
+            .take(self.seen - self.from)
+            .take_while(|message| message.role == Role::User)
+            .count();
+        let (reply, added) = messages.get(self.from + kept..)?.split_first()?;
+        let said: String = reply
+            .content
+            .iter()
+            .filter_map(ContentBlock::as_text)
+            .collect();
+        if reply.role != Role::Assistant
+            || said.trim() != self.said.trim()
+            || added.is_empty()
+            || added.iter().any(|message| message.role == Role::Assistant)
+        {
+            return None;
+        }
+        if self.pending.is_empty() {
+            if added.iter().any(|message| message.role == Role::Tool) {
+                return None;
+            }
+            return Some(Next::User(user_line(added, false)));
+        }
+
+        let mut results: Vec<(String, Vec<Value>)> = Vec::new();
+        let mut loose = Vec::new();
+        for block in added.iter().flat_map(|message| &message.content) {
+            match block {
+                ContentBlock::ToolResult(result) if self.pending.contains(&result.tool_use_id) => {
+                    let mut content = Vec::new();
+                    push_text(&mut content, result.content.clone());
+                    results.push((result.tool_use_id.clone(), content));
+                }
+                ContentBlock::Text(text) => push_text(&mut loose, text.text.clone()),
+                ContentBlock::Image(image) => loose.push(json!({
+                    "type": "image", "data": image.b64, "mimeType": image.mime,
+                })),
+                _ => {}
+            }
+        }
+        let answered = |id: &String| results.iter().any(|(answered, _)| answered == id);
+        if !self.pending.iter().all(answered) {
+            return None;
+        }
+        // Anything else the loop added rides along with the last result,
+        // which is where the model reads it from.
+        results.last_mut()?.1.extend(loose);
+        Some(Next::Results(results))
+    }
+
+    async fn next(&mut self) -> Result<ChatChunk> {
+        while let Some(line) = self.lines.next_line().await? {
+            let Ok(event) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            match event["type"].as_str() {
+                Some("stream_event") => {
+                    let inner = &event["event"];
+                    if let Some(chunk) = delta_chunk(inner) {
+                        if let (false, Some(message)) = (chunk.thinking, &chunk.message) {
+                            self.said.push_str(&message.text());
+                        }
+                        return Ok(chunk);
+                    }
+                    if inner["type"] == "message_delta" {
+                        self.usage = inner["usage"].clone();
+                        if inner["delta"]["stop_reason"] == "tool_use" && !self.calls.is_empty() {
+                            let calls = std::mem::take(&mut self.calls);
+                            self.pending = calls.iter().map(|call| call.id.clone()).collect();
+                            let message = ChatMessage::assistant_turn("", Vec::new(), calls);
+                            return Ok(final_chunk(&self.usage, Some("tool_use"), Some(message)));
+                        }
+                    }
+                }
+                Some("assistant") => {
+                    let blocks = event["message"]["content"].as_array();
+                    for block in blocks.into_iter().flatten() {
+                        self.note_call(block);
+                    }
+                }
+                Some("result") => {
+                    if event["is_error"].as_bool().unwrap_or(false) {
+                        return Err(super::turn_error(&event));
+                    }
+                    let usage = if self.usage.is_null() {
+                        &event["usage"]
+                    } else {
+                        &self.usage
+                    };
+                    return Ok(final_chunk(usage, event["stop_reason"].as_str(), None));
+                }
+                _ => {}
+            }
+        }
+        let status = self.child.wait().await?;
+        let stderr = (&mut self.stderr).await.unwrap_or_default();
+        bail!(
+            "claude exited before finishing the reply ({status}): {}",
+            stderr.trim()
+        );
+    }
+
+    fn note_call(&mut self, block: &Value) {
+        let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) else {
+            return;
+        };
+        let Some(name) = name.strip_prefix(TOOL_PREFIX) else {
+            return;
+        };
+        if block["type"] != "tool_use" || self.calls.iter().any(|call| call.id == id) {
+            return;
+        }
+        self.calls.push(ToolCall {
+            id: id.to_string(),
+            function: FunctionCall {
+                name: name.to_string(),
+                arguments: block["input"].clone(),
+            },
+        });
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use futures_util::StreamExt;
+
+    use super::super::fake::FakeClaude;
+    use super::*;
+    use crate::llm::ToolSpec;
+
+    const CALL_EVENTS: &str = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Reading."}}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"mcp__wizard__read_file","input":{"path":"a"}}]}}
+{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"input_tokens":2,"cache_creation_input_tokens":100,"cache_read_input_tokens":0,"output_tokens":9}}}
+"#;
+    const CALL: &str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"a"},"_meta":{"claudecode/toolUseId":"toolu_1"}}}"#;
+    const EVENTS: &str = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Plinth."}}}
+{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":3,"cache_creation_input_tokens":20,"cache_read_input_tokens":100,"output_tokens":4}}}
+{"type":"result","is_error":false,"stop_reason":"end_turn","usage":{"input_tokens":5,"cache_creation_input_tokens":120,"cache_read_input_tokens":100,"output_tokens":13}}
+"#;
+
+    fn request(messages: Vec<ChatMessage>) -> ChatRequest {
+        ChatRequest {
+            model: "haiku".to_string(),
+            messages,
+            tools: vec![ToolSpec::function(
+                "read_file",
+                "Read a file.",
+                json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+            )],
+            stream: true,
+            options: None,
+        }
+    }
+
+    /// The idle children are one list for the whole process, so tests that
+    /// park children take turns.
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn reply(cli: &Cli, messages: &[ChatMessage]) -> (String, ChatChunk) {
+        let stream = chat(cli, request(messages.to_vec()), false)
+            .await
+            .expect("starts");
+        let chunks: Vec<ChatChunk> = stream.map(|chunk| chunk.expect("chunk")).collect().await;
+        let text = chunks
+            .iter()
+            .filter(|chunk| !chunk.done)
+            .filter_map(|chunk| Some(chunk.message.as_ref()?.text()))
+            .collect();
+        (text, chunks.into_iter().last().expect("a final chunk"))
+    }
+
+    #[tokio::test]
+    async fn one_child_serves_the_tool_call_its_result_and_the_next_turn() {
+        let _serial = SERIAL.lock().await;
+        if std::process::Command::new("curl")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: the fake claude needs curl to reach the bridge");
+            return;
+        }
+        let fake = FakeClaude::signed_in();
+        fake.write("call-events", CALL_EVENTS);
+        fake.write("call", CALL);
+        fake.write("events", EVENTS);
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+
+        let mut messages = vec![
+            ChatMessage::system("You are Wizard."),
+            ChatMessage::user("What is in a?"),
+        ];
+        let (text, last) = reply(&cli, &messages).await;
+        assert_eq!(text, "Reading.");
+        assert_eq!(last.done_reason.as_deref(), Some("tool_use"));
+        assert_eq!(last.prompt_eval_count, Some(102));
+        let mut turn = last.message.expect("the tool call");
+        let calls = turn.take_tool_calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "toolu_1");
+        assert_eq!(calls[0].function.name, "read_file");
+        assert_eq!(calls[0].function.arguments, json!({"path": "a"}));
+
+        messages.push(ChatMessage::assistant_turn("Reading.", Vec::new(), calls));
+        messages.push(ChatMessage::tool_result("toolu_1", "read_file", "plinth"));
+        let (text, last) = reply(&cli, &messages).await;
+        assert_eq!(text, "Plinth.");
+        assert_eq!(last.done_reason.as_deref(), Some("end_turn"));
+        assert_eq!(last.prompt_eval_count, Some(123));
+        let result: Value = serde_json::from_str(&fake.read("tool-result")).expect("JSON-RPC");
+        assert_eq!(result["id"], 7);
+        assert_eq!(
+            result["result"]["content"],
+            json!([{"type": "text", "text": "plinth"}])
+        );
+
+        messages.push(ChatMessage::assistant("Plinth."));
+        messages.push(ChatMessage::user("Again?"));
+        let (text, _) = reply(&cli, &messages).await;
+        assert_eq!(text, "Plinth.");
+
+        assert_eq!(fake.read("starts").lines().count(), 1);
+        let sent = fake.read("stdin");
+        let sent: Vec<Value> = sent
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a JSON line"))
+            .collect();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(
+            sent[1]["message"]["content"],
+            json!([{"type": "text", "text": "Again?"}])
+        );
+        let args = fake.read("args");
+        assert!(args.lines().any(|arg| arg == "--mcp-config"), "{args}");
+        assert!(args.lines().any(|arg| arg == "mcp__wizard"), "{args}");
+    }
+
+    /// The loop ends every request with notes that change each step (how
+    /// full the context is, the clock) and drops them again before the next.
+    /// A note must not look like a rewritten history, or past the first note
+    /// every step would start a new child and replay the whole conversation
+    /// into it uncached.
+    #[tokio::test]
+    async fn twenty_steps_with_a_new_note_each_keep_one_child() {
+        let _serial = SERIAL.lock().await;
+        if std::process::Command::new("curl")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: the fake claude needs curl to reach the bridge");
+            return;
+        }
+        let fake = FakeClaude::signed_in();
+        fake.write("call-every", "");
+        fake.write("call-events", CALL_EVENTS);
+        fake.write("call", CALL);
+        fake.write("events", EVENTS);
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+        let note = |step: usize| ChatMessage::user(format!("[context pressure] {step}0k tok"));
+
+        let mut messages = vec![ChatMessage::system("You are Wizard.")];
+        for turn in 0..10 {
+            messages.push(ChatMessage::user(format!("turn {turn}")));
+            messages.push(note(2 * turn));
+            let (_, last) = reply(&cli, &messages).await;
+            messages.pop();
+            let calls = last.message.expect("the tool call").take_tool_calls();
+            messages.push(ChatMessage::assistant_turn("Reading.", Vec::new(), calls));
+            messages.push(ChatMessage::tool_result("toolu_1", "read_file", "plinth"));
+            messages.push(note(2 * turn + 1));
+            let (text, _) = reply(&cli, &messages).await;
+            assert_eq!(text, "Plinth.");
+            messages.pop();
+            messages.push(ChatMessage::assistant("Plinth."));
+        }
+
+        assert_eq!(fake.read("starts").lines().count(), 1);
+        let sent = fake.read("stdin");
+        assert_eq!(sent.lines().count(), 10);
+        let last: Value = serde_json::from_str(sent.lines().last().expect("a line")).expect("JSON");
+        assert_eq!(
+            last["message"]["content"],
+            json!([
+                {"type": "text", "text": "turn 9"},
+                {"type": "text", "text": "[context pressure] 180k tok"},
+            ])
+        );
+        let result: Value = serde_json::from_str(&fake.read("tool-result")).expect("JSON-RPC");
+        assert_eq!(
+            result["result"]["content"][1]["text"],
+            "[context pressure] 190k tok"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rewritten_history_starts_a_new_child_from_the_transcript() {
+        let _serial = SERIAL.lock().await;
+        let fake = FakeClaude::signed_in();
+        fake.write("call-events", "");
+        fake.write("call", "{}");
+        fake.write("events", EVENTS);
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+
+        let first = [
+            ChatMessage::system("You are Wizard."),
+            ChatMessage::user("one"),
+        ];
+        reply(&cli, &first).await;
+        let rewritten = [
+            ChatMessage::system("You are Wizard."),
+            ChatMessage::user("a summary of what came before"),
+            ChatMessage::assistant("noted"),
+            ChatMessage::user("two"),
+        ];
+        reply(&cli, &rewritten).await;
+
+        assert_eq!(fake.read("starts").lines().count(), 2);
+        let sent = fake.read("stdin");
+        assert!(sent.lines().last().expect("a line").contains("[assistant]"));
+    }
+
+    /// An elision keeps every message where it was and only shortens an old
+    /// message, so the length and the tail check out. The child still holds
+    /// the full result, and its prompt count reads as if nothing was cut: the
+    /// session that called `compact` 19 times at 15% was reading that count and
+    /// then summarized 20k tokens of history on its way to a 150k trigger.
+    #[tokio::test]
+    async fn an_elided_old_result_starts_a_new_child() {
+        let _serial = SERIAL.lock().await;
+        let fake = FakeClaude::signed_in();
+        fake.write("call-events", "");
+        fake.write("call", "{}");
+        fake.write("events", EVENTS);
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+
+        let mut messages = vec![
+            ChatMessage::system("You are Wizard."),
+            ChatMessage::user("a long file ".repeat(100)),
+            ChatMessage::assistant("noted"),
+            ChatMessage::user("two"),
+        ];
+        reply(&cli, &messages).await;
+        messages.push(ChatMessage::assistant("Plinth."));
+        messages.push(ChatMessage::user("three"));
+        reply(&cli, &messages).await;
+        assert_eq!(
+            fake.read("starts").lines().count(),
+            1,
+            "an untouched history continues"
+        );
+
+        messages[1] = ChatMessage::user("[elided]");
+        messages.push(ChatMessage::assistant("Plinth."));
+        messages.push(ChatMessage::user("four"));
+        reply(&cli, &messages).await;
+        assert_eq!(
+            fake.read("starts").lines().count(),
+            2,
+            "an edited one does not"
+        );
+        close_idle();
+    }
+
+    /// The main loop's child waits on a tool result while subagents run and
+    /// finish. Each finished subagent parks its child too, and the main
+    /// loop's, the oldest, must not be the one evicted.
+    #[tokio::test]
+    async fn finished_subagents_do_not_evict_a_child_waiting_on_a_result() {
+        if std::process::Command::new("curl")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: the fake claude needs curl to reach the bridge");
+            return;
+        }
+        let _serial = SERIAL.lock().await;
+        let main = FakeClaude::signed_in();
+        main.write("call-events", CALL_EVENTS);
+        main.write("call", CALL);
+        main.write("events", EVENTS);
+        let main_cli = Cli::find_in(Some(&main.path()), None).expect("the fake");
+        let sub = FakeClaude::signed_in();
+        sub.write("call-events", "");
+        sub.write("call", "{}");
+        sub.write("events", EVENTS);
+        let sub_cli = Cli::find_in(Some(&sub.path()), None).expect("the fake");
+
+        let mut messages = vec![
+            ChatMessage::system("You are Wizard."),
+            ChatMessage::user("Spawn four workers."),
+        ];
+        let (_, last) = reply(&main_cli, &messages).await;
+        let calls = last.message.expect("the tool call").take_tool_calls();
+        for worker in 0..=KEPT {
+            let task = [
+                ChatMessage::system("You are a worker."),
+                ChatMessage::user(format!("task {worker}")),
+            ];
+            reply(&sub_cli, &task).await;
+        }
+        messages.push(ChatMessage::assistant_turn("Reading.", Vec::new(), calls));
+        messages.push(ChatMessage::tool_result("toolu_1", "read_file", "done"));
+        let (text, _) = reply(&main_cli, &messages).await;
+
+        assert_eq!(text, "Plinth.");
+        assert_eq!(sub.read("starts").lines().count(), KEPT + 1);
+        assert_eq!(
+            main.read("starts").lines().count(),
+            1,
+            "the main child was replaced"
+        );
+        close_idle();
+    }
+
+    /// A tool that runs past the idle limit (a subagent, a long build) used
+    /// to cost the child waiting on its result, and the next step replayed
+    /// the whole conversation into a new one.
+    #[tokio::test]
+    async fn a_child_waiting_on_a_slow_tool_outlives_the_idle_limit() {
+        if std::process::Command::new("curl")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: the fake claude needs curl to reach the bridge");
+            return;
+        }
+        let _serial = SERIAL.lock().await;
+        let fake = FakeClaude::signed_in();
+        fake.write("call-events", CALL_EVENTS);
+        fake.write("call", CALL);
+        fake.write("events", EVENTS);
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+
+        let mut messages = vec![
+            ChatMessage::system("You are Wizard."),
+            ChatMessage::user("Run the suite."),
+        ];
+        let (_, last) = reply(&cli, &messages).await;
+        let calls = last.message.expect("the tool call").take_tool_calls();
+        // The monotonic clock starts at boot, so a young machine has no
+        // instant that long ago.
+        let Some(long_ago) = Instant::now().checked_sub(IDLE_LIMIT * 2) else {
+            eprintln!("skipped: booted less than half an hour ago");
+            close_idle();
+            return;
+        };
+        for session in IDLE.lock().expect("session lock").iter_mut() {
+            session.used = long_ago;
+        }
+        messages.push(ChatMessage::assistant_turn("Reading.", Vec::new(), calls));
+        messages.push(ChatMessage::tool_result(
+            "toolu_1",
+            "read_file",
+            "all passed",
+        ));
+        let (text, _) = reply(&cli, &messages).await;
+
+        assert_eq!(text, "Plinth.");
+        assert_eq!(
+            fake.read("starts").lines().count(),
+            1,
+            "the waiting child was dropped"
+        );
+        close_idle();
+    }
+}

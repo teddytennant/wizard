@@ -4,9 +4,9 @@
 
 use agent_core::commands::{help_text, menu, resolve, Command, Shared};
 use agent_core::transcript::{Part, Role};
-use agent_core::{Request, SlashCommand};
+use agent_core::{DuringTurn, Request, SlashCommand};
 
-use crate::app::{App, Screen};
+use crate::app::App;
 use crate::ui::composer::PopupItem;
 
 /// grokw's own commands, on top of wizard's and the shared ones.
@@ -356,10 +356,13 @@ fn say(app: &mut App, msg: &str) {
 /// Wizard's own command, sent without echoing it as a user message.
 fn forward(app: &mut App, text: String) {
     app.enter_session();
-    if app.busy() {
+    // wizard's table says which commands run beside a turn; the rest wait in the queue
+    let waits = agent_core::commands::during_turn(&app.commands, &text) == DuringTurn::Wait;
+    if app.busy() && waits {
         app.queue.push(text);
         return;
     }
+    app.reply.sent(&app.commands, &text, app.busy());
     app.send(Request::Prompt(text));
 }
 
@@ -393,6 +396,10 @@ pub fn run(app: &mut App, name: &str, args: &str) {
         Command::Wizard if name == "effort" && args.is_empty() => {
             app.ed.set_text("/effort ");
             app.enter_session();
+        }
+        Command::Wizard if agent_core::provider_flow::opens(&format!("/{name} {args}")) => {
+            app.enter_session();
+            app.open_providers();
         }
         Command::Wizard if args.is_empty() => forward(app, format!("/{name}")),
         Command::Wizard => forward(app, format!("/{name} {args}")),
@@ -533,11 +540,6 @@ fn cmd_copy(app: &mut App) {
         }
         None => say(app, "No assistant messages to copy"),
     }
-}
-
-/// Screen the command ran from, for the palette later.
-pub fn from_home(app: &App) -> bool {
-    app.screen == Screen::Home
 }
 
 #[cfg(test)]

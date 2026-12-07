@@ -17,8 +17,8 @@ use std::path::Path;
 use serde_json::json;
 
 use super::surface::CommandSurface;
-use crate::artifact::Artifacts;
-use crate::trigger::Triggers;
+use crate::claude::artifact::Artifacts;
+use crate::services::trigger::Triggers;
 
 pub const NAMES: &[&str] = &[
     "artifacts",
@@ -41,15 +41,17 @@ pub async fn run<S: CommandSurface + Send + ?Sized>(name: &str, args: &str, surf
     let args = args.trim();
     let outcome = match name {
         "artifacts" => artifacts(args),
-        "advisor" => crate::advisor::command(args),
+        "advisor" => crate::agent::advisor::command(args),
         "voice" => return voice(args, surface).await,
         "teleport" => return teleport(args, surface).await,
         "remote-control" => Triggers::standard().and_then(|s| remote_control(&s, args)),
         "remote-env" => Triggers::standard().and_then(|s| remote_env(&s)),
         "desktop" => desktop(args, &surface.project_root()),
         "mobile" => Ok(mobile()),
-        "setup-bedrock" => crate::usersettings::path().and_then(|p| setup_bedrock(&p, args)),
-        "setup-vertex" => crate::usersettings::path().and_then(|p| setup_vertex(&p, args)),
+        "setup-bedrock" => {
+            crate::config::usersettings::path().and_then(|p| setup_bedrock(&p, args))
+        }
+        "setup-vertex" => crate::config::usersettings::path().and_then(|p| setup_vertex(&p, args)),
         other => Err(format!("'/{other}' is not a cloud-equivalent command")),
     };
     match outcome {
@@ -78,7 +80,7 @@ fn artifacts(args: &str) -> Result<String, String> {
             "Run `wizard artifact serve` in another terminal to serve {} on http://127.0.0.1:{}/ (read-only, loopback). \
              The file:// links work without it.",
             store.root().display(),
-            crate::artifact::DEFAULT_PORT
+            crate::claude::artifact::DEFAULT_PORT
         )),
         _ => Err("usage: /artifacts [list | open <slug> | delete <slug> | pin <slug> | unpin <slug> | serve]. \
                   These are local pages the Artifact tool wrote, not claude.ai artifacts."
@@ -92,7 +94,7 @@ fn artifacts(args: &str) -> Result<String, String> {
 
 async fn voice<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S) {
     if args == "stop" {
-        return if crate::voice::stop() {
+        return if crate::tui::voice::stop() {
             surface.notice(
                 "stopping the recording; the text arrives in the composer in a moment".into(),
             );
@@ -100,9 +102,9 @@ async fn voice<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S) {
             surface.error("not recording".into());
         };
     }
-    let config = crate::voice::VoiceConfig::load();
+    let config = crate::tui::voice::VoiceConfig::load();
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let found = crate::voice::detect(&config, &path, dirs::home_dir().as_deref());
+    let found = crate::tui::voice::detect(&config, &path, dirs::home_dir().as_deref());
     if args == "status" || args == "setup" {
         let mut text = format!("voice dictation\n{}", found.report());
         text.push_str(&match found.missing() {
@@ -132,7 +134,7 @@ async fn voice<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S) {
             "dictation puts text in the terminal UI's composer, and this surface has none".into(),
         );
     };
-    if crate::voice::is_recording() {
+    if crate::tui::voice::is_recording() {
         return surface.error("already recording; /voice stop ends it".into());
     }
     surface.notice(format!(
@@ -141,8 +143,8 @@ async fn voice<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S) {
         plan.transcriber.name()
     ));
     tokio::spawn(async move {
-        use crate::event::Event;
-        match crate::voice::dictate(&plan, seconds).await {
+        use crate::tui::event::Event;
+        match crate::tui::voice::dictate(&plan, seconds).await {
             Ok(text) => {
                 let _ = composer.send(Event::Notice(format!("heard: {text}"))).await;
                 let _ = composer.send(Event::Paste(text)).await;
@@ -180,7 +182,7 @@ async fn teleport<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S
                  \n\
                  To set up: Wizard 3.12 or later on both machines with `wizard` on the PATH of a non-interactive \
                  ssh login, and key-based ssh from this machine to the other (ssh-copy-id). `wizard sync` moves \
-                 config only and the mesh is a read-only live view, so neither carries a session. The envelope is \
+                 config only, so it carries no session. The envelope is \
                  not signed: pull only from machines you trust. {count} sessions are stored here."
             ));
         }
@@ -198,7 +200,7 @@ async fn teleport<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S
                     ),
                 };
             let result = (|| -> anyhow::Result<std::path::PathBuf> {
-                let bytes = crate::teleport::pack(&sessions, &id)?;
+                let bytes = crate::services::teleport::pack(&sessions, &id)?;
                 let dir = crate::config::Config::wizard_dir()?.join("teleport");
                 std::fs::create_dir_all(&dir)?;
                 let out = dir.join(format!("{id}.gz"));
@@ -219,9 +221,12 @@ async fn teleport<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S
         Some(source) => {
             let cwd = surface.project_root();
             let pulled = async {
-                let bytes = crate::teleport::fetch(&crate::teleport::parse_source(source)).await?;
-                let envelope = crate::teleport::unpack(&bytes)?;
-                let id = crate::teleport::import(&envelope, &sessions, &cwd)?;
+                let bytes = crate::services::teleport::fetch(
+                    &crate::services::teleport::parse_source(source),
+                )
+                .await?;
+                let envelope = crate::services::teleport::unpack(&bytes)?;
+                let id = crate::services::teleport::import(&envelope, &sessions, &cwd)?;
                 anyhow::Ok((id, envelope))
             }
             .await;
@@ -314,13 +319,13 @@ fn remote_control(store: &Triggers, args: &str) -> Result<String, String> {
         Some(t) => {
             out.push_str(&format!(
                 "\nHTTP trigger (on, runs a headless sovereign session in {}):\n  \
-                 start it: wizard trigger serve   (listens on 127.0.0.1:{}; tunnel it with ssh -L, or --bind a private interface)\n  \
+                 start it: wizard schedule trigger serve   (listens on 127.0.0.1:{}; tunnel it with ssh -L, or --bind a private interface)\n  \
                  call it:  curl -X POST -H 'Authorization: Bearer {}' -d 'what to do' http://{host}:{}{}\n\
                  Anyone with that token can make this machine run the agent in that directory. /remote-control off revokes it.",
                 t.cwd.display(),
-                crate::trigger::serve::DEFAULT_PORT,
+                crate::services::trigger::serve::DEFAULT_PORT,
                 t.webhook_token.unwrap_or_default(),
-                crate::trigger::serve::DEFAULT_PORT,
+                crate::services::trigger::serve::DEFAULT_PORT,
                 Triggers::webhook_path(&t.id),
             ));
         }
@@ -339,7 +344,7 @@ fn remote_env(store: &Triggers) -> Result<String, String> {
          directory on a machine you run: a trigger's `cwd`, `mode` and `max_hours` are its environment.\n",
     );
     if triggers.is_empty() {
-        out.push_str("no triggers yet (RemoteTrigger or `wizard trigger add`).\n");
+        out.push_str("no triggers yet (RemoteTrigger or `wizard schedule trigger add`).\n");
     }
     for t in &triggers {
         out.push_str(&format!(
@@ -358,10 +363,10 @@ fn remote_env(store: &Triggers) -> Result<String, String> {
     }
     out.push_str(&format!(
         "scheduler: {}\nParallel work on this machine: `wizard fleet` and /background.",
-        if crate::schedule::daemon_running() {
+        if crate::services::schedule::daemon_running() {
             "running"
         } else {
-            "not running (scheduled triggers wait for `wizard scheduler`)"
+            "not running (scheduled triggers wait for `wizard schedule daemon`)"
         }
     ));
     Ok(out)
@@ -372,9 +377,9 @@ fn remote_env(store: &Triggers) -> Result<String, String> {
 /* ---------------------------------------------------------------------- */
 
 fn desktop(args: &str, root: &Path) -> Result<String, String> {
-    match (args, crate::desktop_app::available()) {
+    match (args, crate::platform::desktop_app::available()) {
         ("open", true) => {
-            crate::desktop_app::open(Some(root)).map_err(|e| format!("{e:#}"))?;
+            crate::platform::desktop_app::open(Some(root)).map_err(|e| format!("{e:#}"))?;
             Ok(format!("opened Wizard GUI in {}", root.display()))
         }
         ("", true) => Ok(format!(
@@ -386,7 +391,7 @@ fn desktop(args: &str, root: &Path) -> Result<String, String> {
             "This wizard was built without Wizard GUI, the desktop app, and no installed copy was found. \
              A release binary carries it; or get the app from {}. It is not a handoff of this session: \
              it starts its own, and /resume there continues this one.",
-            crate::desktop_app::RELEASES
+            crate::platform::desktop_app::RELEASES
         )),
         _ => Err("usage: /desktop [open]".into()),
     }
@@ -442,11 +447,11 @@ const VERTEX_NAMES: &[&str] = &[
 ];
 
 fn route_verdict(file: &Path) -> String {
-    let block = crate::usersettings::load_at(file.to_path_buf())
+    let block = crate::config::usersettings::load_at(file.to_path_buf())
         .ok()
-        .and_then(|(_, v)| crate::usersettings::env_of(&v))
+        .and_then(|(_, v)| crate::config::usersettings::env_of(&v))
         .unwrap_or_default();
-    match crate::cloudroute::route_with(&block) {
+    match crate::llm::providers::claude_code::cloudroute::route_with(&block) {
         None => "no cloud route is on".into(),
         Some(r) if r.missing.is_empty() => {
             format!(
@@ -469,7 +474,8 @@ const HOW_TO_USE: &str = "It applies to the Claude Code provider: `wizard --prov
 
 fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
     if args == "off" {
-        let path = crate::usersettings::merge_env_at(file.to_path_buf(), &[], BEDROCK_NAMES)?;
+        let path =
+            crate::config::usersettings::merge_env_at(file.to_path_buf(), &[], BEDROCK_NAMES)?;
         return Ok(format!(
             "Bedrock route removed from {}. {}",
             path.display(),
@@ -521,7 +527,7 @@ fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
     if let Some(model) = named.get("model") {
         pairs.push(("ANTHROPIC_MODEL", model.clone()));
     }
-    let path = crate::usersettings::merge_env_at(file.to_path_buf(), &pairs, &[])?;
+    let path = crate::config::usersettings::merge_env_at(file.to_path_buf(), &pairs, &[])?;
     Ok(format!(
         "Bedrock route saved to {} ({}). Now: {}. {HOW_TO_USE}",
         path.display(),
@@ -536,7 +542,8 @@ fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
 
 fn setup_vertex(file: &Path, args: &str) -> Result<String, String> {
     if args == "off" {
-        let path = crate::usersettings::merge_env_at(file.to_path_buf(), &[], VERTEX_NAMES)?;
+        let path =
+            crate::config::usersettings::merge_env_at(file.to_path_buf(), &[], VERTEX_NAMES)?;
         return Ok(format!(
             "Vertex route removed from {}. {}",
             path.display(),
@@ -589,7 +596,7 @@ fn setup_vertex(file: &Path, args: &str) -> Result<String, String> {
     if let Some(model) = named.get("model") {
         pairs.push(("ANTHROPIC_MODEL", model.clone()));
     }
-    let path = crate::usersettings::merge_env_at(file.to_path_buf(), &pairs, &[])?;
+    let path = crate::config::usersettings::merge_env_at(file.to_path_buf(), &pairs, &[])?;
     Ok(format!(
         "Vertex route saved to {} ({}). Now: {}. {HOW_TO_USE}",
         path.display(),

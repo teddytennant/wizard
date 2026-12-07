@@ -256,8 +256,8 @@ fn unreadable(fg: Option<Color>, bg: Option<Color>) -> bool {
 }
 
 /// `style` with a colour pair the reader could not see put back to `base`.
-fn legible(style: Style, base: Style, surface: Option<Color>) -> Style {
-    let bg = style.bg.or(base.bg).or(surface);
+fn legible(style: Style, base: Style) -> Style {
+    let bg = style.bg.or(base.bg);
     let fg = style.fg.or(base.fg);
     let hidden = if style.add_modifier.contains(Modifier::REVERSED) {
         // Reversed, the text is drawn in the background colour on the foreground.
@@ -300,15 +300,10 @@ fn ansi16(n: u8) -> Color {
 /// Convert text with SGR sequences into lines of styled spans. Style carries across lines the
 /// way a terminal would. `base` is what `ESC[0m` resets to. Tabs expand to the next 4-column
 /// stop, lone `\r` keeps only the text after it (progress bars), `\b` erases the previous
-/// character (overstrike), and other control bytes are dropped.
+/// character (overstrike), and other control bytes are dropped. A colour the output picks that
+/// the reader could not tell from the background (black on black, or an RGB too close to it) is
+/// dropped, so output cannot carry text that only the model sees.
 pub fn to_lines(s: &str, base: Style) -> Vec<Line<'static>> {
-    to_lines_on(s, base, None)
-}
-
-/// [`to_lines`] for lines drawn over `surface`: a colour the output picks that the reader could
-/// not tell from the background (black on black, or an RGB too close to it) is dropped, so
-/// output cannot carry text that only the model sees.
-pub fn to_lines_on(s: &str, base: Style, surface: Option<Color>) -> Vec<Line<'static>> {
     let mut style = base;
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut spans: Vec<Span<'static>> = Vec::new();
@@ -317,10 +312,7 @@ pub fn to_lines_on(s: &str, base: Style, surface: Option<Color>) -> Vec<Line<'st
 
     let flush = |cur: &mut String, spans: &mut Vec<Span<'static>>, style: Style| {
         if !cur.is_empty() {
-            spans.push(Span::styled(
-                std::mem::take(cur),
-                legible(style, base, surface),
-            ));
+            spans.push(Span::styled(std::mem::take(cur), legible(style, base)));
         }
     };
 
@@ -488,10 +480,10 @@ mod tests {
 
     #[test]
     fn text_the_reader_cannot_tell_from_the_background_is_put_back_to_base() {
-        let base = Style::default().fg(Color::Rgb(180, 170, 150));
         let surface = Color::Rgb(27, 23, 20);
+        let base = Style::default().fg(Color::Rgb(180, 170, 150)).bg(surface);
         let fg_of = |input: &str| {
-            let l = to_lines_on(input, base, Some(surface));
+            let l = to_lines(input, base);
             l[0].spans.last().unwrap().style
         };
         // black on black, the same named colour twice

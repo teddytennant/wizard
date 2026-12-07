@@ -468,7 +468,8 @@ fn model(app: &App, sel: usize, w: usize, h: usize) -> Panel {
 /// wizard's session file.
 fn session_meta(now: i64, s: &agent_core::SessionInfo) -> String {
     let mut out = ago(now, s.updated);
-    let branch = git_branch(std::path::Path::new(&s.cwd)).unwrap_or_else(|| "HEAD".into());
+    let branch = tuikit::git::head(std::path::Path::new(&s.cwd))
+        .map_or_else(|| "HEAD".into(), |h| h.short());
     out.push_str(&format!(" · {branch}"));
     let file = std::env::var_os("HOME").map(|h| {
         std::path::PathBuf::from(h)
@@ -493,20 +494,6 @@ fn human_size(n: u64) -> String {
     };
     let s = format!("{v:.1}");
     format!("{}{unit}", s.strip_suffix(".0").unwrap_or(&s))
-}
-
-/// The branch `.git/HEAD` names, walking up from `dir`.
-fn git_branch(dir: &std::path::Path) -> Option<String> {
-    for d in dir.ancestors() {
-        let head = d.join(".git/HEAD");
-        if let Ok(t) = std::fs::read_to_string(&head) {
-            return t
-                .trim()
-                .strip_prefix("ref: refs/heads/")
-                .map(str::to_string);
-        }
-    }
-    None
 }
 
 pub fn ago(now: i64, then: i64) -> String {

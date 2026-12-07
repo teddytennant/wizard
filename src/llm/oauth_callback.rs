@@ -1,26 +1,26 @@
 //! The loopback redirect a subscription sign-in comes back on.
 //!
-//! Both providers register one fixed loopback address with their client id —
-//! OpenAI's `localhost:1455/auth/callback`, xAI's `127.0.0.1:56121/callback` —
+//! Both providers register one fixed loopback address with their client id,
+//! OpenAI's `localhost:1455/auth/callback`, xAI's `127.0.0.1:56121/callback`,
 //! and redirect the browser nowhere else. So every caller, terminal or GUI,
 //! must own *that* port for the length of the flow; there is no other address
 //! to serve the redirect on.
 //!
 //! Which makes the port a scarce resource, and the wait for it cancellable:
 //! a sign-in that holds the port for its full [`CALLBACK_TIMEOUT`] would lock
-//! out the most natural retry there is — close the provider tab, click sign in
+//! out the most natural retry there is, close the provider tab, click sign in
 //! again. So the accept loop races the browser against a [`Cancel`] signal, and
 //! a cancelled flow drops the listener at once, leaving the port free for the
 //! sign-in that replaced it.
 //!
 //! Loopback also means *the browser's* loopback, which is only this machine
 //! when the browser runs here. Over SSH it is not, so a terminal sign-in can
-//! take the redirect off stdin instead — see [`PasteChannel`] — and says how
-//! to bridge the gap properly — see [`remote_hint`].
+//! take the redirect off stdin instead, see [`PasteChannel`], and says how
+//! to bridge the gap properly, see [`remote_hint`].
 //!
 //! The two providers differ only in how they classify a request target (their
-//! paths and error shapes differ); everything else — accepting, reading,
-//! answering the human's browser with a page — is here, once.
+//! paths and error shapes differ); everything else, accepting, reading,
+//! answering the human's browser with a page, is here, once.
 
 use std::io::{BufRead, Write};
 use std::net::TcpListener as StdTcpListener;
@@ -46,9 +46,9 @@ const MAX_REQUEST: usize = 8192;
 ///
 /// Closing a listening socket does not hand its port back synchronously: the
 /// socket stays in the kernel's bind table until it is destroyed. So the sign-in
-/// that *replaces* a cancelled one — the GUI's retry, which cancels, waits for
-/// the old flow's task to finish, and only then binds the port it just released
-/// — can still find that port occupied, by nothing but a socket on its way out.
+/// that *replaces* a cancelled one, the GUI's retry, which cancels, waits for
+/// the cancelled flow's task to finish, and only then binds the port it just released
+/// can still find that port occupied, by nothing but a socket on its way out.
 /// Every syscall in that window raises the same `EADDRINUSE` a genuine conflict
 /// does, which is why waiting for the task is necessary but not sufficient.
 ///
@@ -84,7 +84,7 @@ impl Cancel {
         Self(None)
     }
 
-    /// Resolves when the flow is cancelled — either explicitly or because the
+    /// Resolves when the flow is cancelled, either explicitly or because the
     /// [`Canceller`] was dropped.
     async fn triggered(&mut self) {
         match &mut self.0 {
@@ -108,9 +108,113 @@ pub enum Callback {
     Ignored,
 }
 
+/// Classify a request target against the redirect `path` both providers
+/// register: anything else is [`Callback::Ignored`], an OAuth `error` becomes
+/// `provider_error(detail)` (the `error_description` when there is one), and a
+/// code counts only with a `state` that matches.
+pub fn parse_callback(
+    target: &str,
+    path: &str,
+    expected_state: &str,
+    provider_error: impl FnOnce(String) -> String,
+) -> Callback {
+    let Ok(url) = reqwest::Url::parse(&format!("http://127.0.0.1{target}")) else {
+        return Callback::Ignored;
+    };
+    if url.path() != path {
+        return Callback::Ignored;
+    }
+    let (mut code, mut state, mut error, mut description) = (None, None, None, None);
+    for (key, value) in url.query_pairs() {
+        match key.as_ref() {
+            "code" => code = Some(value.into_owned()),
+            "state" => state = Some(value.into_owned()),
+            "error" => error = Some(value.into_owned()),
+            "error_description" => description = Some(value.into_owned()),
+            _ => {}
+        }
+    }
+    if let Some(error) = error {
+        return Callback::Failed(provider_error(description.unwrap_or(error)));
+    }
+    if state.as_deref() != Some(expected_state) {
+        return Callback::Failed("the sign-in state did not match; aborting".to_string());
+    }
+    match code {
+        Some(code) => Callback::Code(code),
+        None => Callback::Failed("the callback carried no authorization code".to_string()),
+    }
+}
+
+/// Bind the first free port of `ports` on 127.0.0.1, in order. Each one gets
+/// [`REBIND_GRACE`] first: closing a listener does not hand its port back
+/// synchronously, so the sign-in that *replaces* a cancelled one (the GUI's
+/// retry) can find the port it just released still in the kernel's bind table.
+/// The error is the last port's.
+pub fn bind_loopback(ports: &[u16]) -> std::io::Result<(StdTcpListener, u16)> {
+    let mut last = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+    for &port in ports {
+        let deadline = std::time::Instant::now() + REBIND_GRACE;
+        loop {
+            match StdTcpListener::bind(("127.0.0.1", port)) {
+                Ok(listener) => return Ok((listener, port)),
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::AddrInUse
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(err) => {
+                    last = err;
+                    break;
+                }
+            }
+        }
+    }
+    Err(last)
+}
+
+/// `bytes` bytes of OS randomness as lowercase hex, for `state` and `nonce`.
+pub fn random_hex(bytes: usize) -> Result<String> {
+    let mut buf = vec![0u8; bytes];
+    getrandom::fill(&mut buf).map_err(|err| anyhow::anyhow!("gathering randomness: {err}"))?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Read a token file; `Ok(None)` when nobody has signed in yet.
+pub fn load_tokens<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<Option<T>> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => Ok(Some(
+            serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?,
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// Write a token file atomically and owner-only, through
+/// [`crate::platform::secrets::write_private_atomic`]. A *fixed* scratch name
+/// would let two Wizards refreshing at the same moment interleave their writes
+/// into one inode, and the first rename would publish a JSON blob spliced from
+/// two token sets.
+pub fn save_tokens(path: &std::path::Path, tokens: &impl serde::Serialize) -> Result<()> {
+    let raw = serde_json::to_string_pretty(tokens).context("serializing OAuth tokens")?;
+    crate::platform::secrets::write_private_atomic(path, raw.as_bytes())
+}
+
+/// Delete a token file (a revoked or expired session). A missing file is fine.
+pub fn clear_tokens(path: &std::path::Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(err).with_context(|| format!("removing {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Serve the loopback redirect on `listener` until the browser brings the
 /// authorization code back, the flow is cancelled, or [`CALLBACK_TIMEOUT`]
-/// passes. The listener is dropped — and the port freed — the moment this
+/// passes. The listener is dropped, and the port freed, the moment this
 /// returns, whichever of the three it was.
 ///
 /// `classify` maps a request target (`/callback?code=…&state=…`) onto a
@@ -153,7 +257,7 @@ where
 ///
 /// The listener is not enough on a remote session. Both providers redirect to
 /// a loopback address, and loopback is resolved by *the machine running the
-/// browser* — so over SSH the redirect lands on the laptop's `127.0.0.1` while
+/// browser*, so over SSH the redirect lands on the laptop's `127.0.0.1` while
 /// the listener sits on the server's, and the flow can only time out. The URL
 /// the browser ends up on still carries the authorization code in its address
 /// bar, though, so a human who can read that bar can carry the code across the
@@ -163,8 +267,8 @@ pub enum PasteChannel {
     /// The sign-in owns the terminal (`wizard --login …`): prompt on stderr and
     /// read pasted redirects from stdin.
     Stdin,
-    /// Something else owns stdin — the TUI is reading keystrokes, the GUI has
-    /// no terminal at all — so there is nothing to prompt on and nothing to
+    /// Something else owns stdin, the TUI is reading keystrokes, the GUI has
+    /// no terminal at all, so there is nothing to prompt on and nothing to
     /// read. The loopback listener is the only channel.
     Disabled,
 }
@@ -172,7 +276,7 @@ pub enum PasteChannel {
 /// What a provider must supply to accept a pasted redirect: the callback path
 /// its `classify` expects, and the `state` it minted.
 ///
-/// The state is here for the one paste that carries no query at all — a bare
+/// The state is here for the one paste that carries no query at all, a bare
 /// code, copied out of a URL by hand. Rebuilding the target around the expected
 /// state is not a weakened check: `state` exists so that a *request arriving on
 /// the listener* has to prove it belongs to this flow, and a human typing into
@@ -221,7 +325,7 @@ where
                 match spec.classify(&line, &classify) {
                     Callback::Code(code) => return Ok(code),
                     Callback::Failed(message) => bail!(message),
-                    // Not a redirect at all — a stray keystroke, a half-copied
+                    // Not a redirect at all, a stray keystroke, a half-copied
                     // line. Say so and keep both channels open.
                     Callback::Ignored => {
                         eprintln!(
@@ -252,7 +356,7 @@ impl PasteSpec {
     /// Normalize a pasted line into a `/path?query` target.
     ///
     /// The host and port that come back are the browser machine's, not ours,
-    /// and the path is whatever that machine was redirected to — none of it
+    /// and the path is whatever that machine was redirected to, none of it
     /// tells us anything we do not already know. Only the query matters, so
     /// the target is rebuilt around [`Self::callback_path`] and the accepted
     /// shapes are as loose as a real paste is:
@@ -324,7 +428,7 @@ fn prompt_for_paste() {
 /// read blocked forever on a human who will never type. Tokio's runtime waits
 /// for its blocking pool at shutdown, so that parked read would hang the
 /// process *after* a successful sign-in. A plain thread has no such claim on
-/// the process — `main` returning ends it, parked reader and all.
+/// the process, `main` returning ends it, parked reader and all.
 fn stdin_lines() -> mpsc::Receiver<String> {
     let (tx, rx) = mpsc::channel(1);
     std::thread::spawn(move || {
@@ -352,7 +456,7 @@ fn stdin_lines() -> mpsc::Receiver<String> {
 // ---------------------------------------------------------------------------
 
 /// Guidance for a session whose browser, if it has one at all, is on another
-/// machine — or `None` when the browser is reachable and the flow needs no
+/// machine, or `None` when the browser is reachable and the flow needs no
 /// explaining.
 ///
 /// This is advice, not a gate: nothing downstream branches on it, and a wrong
@@ -362,7 +466,7 @@ pub fn remote_hint(port: u16) -> Option<String> {
 }
 
 /// [`remote_hint`] against an injected environment, so the wording and the
-/// detection can be tested without mutating this process's own env — which is
+/// detection can be tested without mutating this process's own env, which is
 /// `unsafe` under edition 2024 and racy besides, with the suite on threads.
 fn remote_hint_from<E>(port: u16, env: E) -> Option<String>
 where
@@ -390,7 +494,7 @@ where
     }
 
     // `SSH_CONNECTION` is `client-ip client-port server-ip server-port`, so
-    // its third field is this machine as the client can already reach it —
+    // its third field is this machine as the client can already reach it,
     // better than a hostname that may not resolve from over there.
     let destination = get("SSH_CONNECTION")
         .and_then(|conn| conn.split_whitespace().nth(2).map(str::to_string))
@@ -526,7 +630,7 @@ async fn read_target(stream: &mut TcpStream) -> Option<String> {
 }
 
 /// Answer the browser with a one-line page. The text can carry a provider's
-/// error string — attacker-adjacent input, rendered into HTML — so it is
+/// error string, attacker-adjacent input, rendered into HTML, so it is
 /// escaped.
 async fn respond(stream: &mut TcpStream, status: &str, message: &str) {
     let body = format!(
@@ -568,9 +672,9 @@ pub(crate) fn serial_callback_port() -> std::sync::MutexGuard<'static, ()> {
 ///
 /// Not `bind(0)`: that draws from the OS ephemeral range (32768–60999 here),
 /// which is exactly the range every other test's `bind(0)` draws from. A test
-/// that frees its port and then rebinds it — which is the whole point of
+/// that frees its port and then rebinds it, which is the whole point of
 /// `cancelling_frees_the_port_immediately`, and of the GUI's replace-a-sign-in
-/// regression — can find the kernel handed it to a concurrent test in between,
+/// test, can find the kernel handed it to a concurrent test in between,
 /// and fail on a race that says nothing about the code. So we walk a private
 /// range below the ephemeral one, where no `bind(0)` can land, and hand each
 /// port out once: a successful bind proves it is free, and dropping the
@@ -578,7 +682,7 @@ pub(crate) fn serial_callback_port() -> std::sync::MutexGuard<'static, ()> {
 /// caller.
 ///
 /// The counter starts at a per-process offset, because a probe cannot *hold*
-/// the port it is vouching for — the code under test has to bind it a moment
+/// the port it is vouching for, the code under test has to bind it a moment
 /// later, so the probe must let go. Within one process the counter makes that
 /// safe: a number is handed out once. Across two processes it is not, and two
 /// suites do run at once on this machine (a second checkout, CI beside a local
@@ -590,8 +694,7 @@ pub(crate) fn serial_callback_port() -> std::sync::MutexGuard<'static, ()> {
 pub(crate) fn private_test_port() -> u16 {
     /// The private range, carved into per-process slices. 16384 + 64 * 64 =
     /// 20480: clear of the ephemeral floor (32768) above, and clear of 21000
-    /// below it, where a checkout that predates this slicing starts its own
-    /// counter. Sixty-four ports is far more than any one process asks for.
+    /// below it. Sixty-four ports is far more than any one process asks for.
     const BASE: u16 = 16_384;
     const SLICE: u16 = 64;
     const SLICES: u16 = 64;
@@ -618,7 +721,7 @@ pub(crate) fn private_test_port() -> u16 {
 /// Take the shared test callback port, waiting out a teardown still in progress.
 ///
 /// The tests that stand in for a sign-in queue on [`serial_callback_port`], so
-/// only one holds the port at a time — but the lock is released when a test
+/// only one holds the port at a time, but the lock is released when a test
 /// ends, and the kernel does not destroy that test's listener on the same
 /// instant. The next test in the queue can therefore find the port still taken
 /// by a socket that is already closed. Production waits that out (xAI's
@@ -646,10 +749,9 @@ pub(crate) fn take_test_port(port: u16) -> StdTcpListener {
 //
 // Both sign-ins are authorization-code-with-PKCE against an OIDC discovery
 // document, so the verifier/challenge pair and the `exp` claim of the access
-// token are the same arithmetic in both. They lived in `xai_oauth.rs` and
-// `chatgpt_oauth.rs` imported them from there, which is a dependency edge
-// between two backends that have nothing to do with each other — and once each
-// is a plugin, an edge that makes deleting one break the other. RFC 7636 is
+// token are the same arithmetic in both. Keeping them in either backend's
+// file would be a dependency edge between two backends that have nothing to
+// do with each other, one that makes deleting one break the other. RFC 7636 is
 // not xAI's, so it sits here with the rest of the flow's shared machinery.
 
 /// A PKCE verifier/challenge pair (RFC 7636, S256).
@@ -760,7 +862,7 @@ mod tests {
     }
 
     /// Play the browser: send the redirect and read the page back. Async on
-    /// purpose — a blocking client on the test's runtime thread would starve the
+    /// purpose, a blocking client on the test's runtime thread would starve the
     /// server it is talking to, and the two would sit there until the timeout.
     async fn request(port: u16, target: &str) -> String {
         let mut stream = TcpStream::connect(("127.0.0.1", port))
@@ -794,8 +896,8 @@ mod tests {
         assert!(page.contains("Signed in to Wizard"), "{page}");
     }
 
-    /// The regression the GUI needs: a cancelled flow gives the port back at
-    /// once, rather than sitting on it for the full timeout.
+    /// The GUI needs this: a cancelled flow gives the port back at once,
+    /// rather than sitting on it for the full timeout.
     #[tokio::test]
     async fn cancelling_frees_the_port_immediately() {
         let (listener, port) = bind_private();
@@ -808,8 +910,8 @@ mod tests {
         let err = served.await.expect("join").expect_err("cancelled");
         assert!(err.to_string().contains("replaced"), "{err}");
 
-        // And now the port comes back. The task's future — and the listener it
-        // owns — is dropped before its `JoinHandle` resolves, but the kernel
+        // And now the port comes back. The task's future, and the listener it
+        // owns, is dropped before its `JoinHandle` resolves, but the kernel
         // does not always have the socket torn down by the time the very next
         // syscall asks for the port back, so the bind is retried briefly rather
         // than demanded on the first try. The claim under test is unharmed: the
@@ -876,7 +978,7 @@ mod tests {
         }
     }
 
-    /// The path a paste carries is the *browser machine's* — a tunnel rewrites
+    /// The path a paste carries is the *browser machine's*, a tunnel rewrites
     /// nothing, but a human retyping might. Only the query is load-bearing, so
     /// the target is rebuilt around the path the provider expects.
     #[test]
@@ -1006,7 +1108,7 @@ mod tests {
         );
     }
 
-    /// X11 forwarding gives the session a `DISPLAY`, and a browser — on the
+    /// X11 forwarding gives the session a `DISPLAY`, and a browser, on the
     /// *other* machine, whose loopback is not ours. Still a remote session.
     #[test]
     fn a_forwarded_display_does_not_make_the_session_local() {
@@ -1026,7 +1128,7 @@ mod tests {
     fn a_local_desktop_session_gets_no_hint() {
         let hint = remote_hint_from(56121, |key| match key {
             "DISPLAY" => Some(":0".to_string()),
-            // An empty SSH var is as good as unset — a login shell can export
+            // An empty SSH var is as good as unset, a login shell can export
             // one without a connection behind it.
             "SSH_CLIENT" => Some(String::new()),
             _ => None,
@@ -1035,7 +1137,7 @@ mod tests {
     }
 
     /// Without a `SSH_CONNECTION` to read this machine's address out of, the
-    /// command still has to be recognisable — a placeholder, not a broken line.
+    /// command still has to be recognisable, a placeholder, not a broken line.
     #[test]
     fn a_headless_session_still_gets_a_usable_command() {
         let hint = remote_hint_from(56121, |_| None);

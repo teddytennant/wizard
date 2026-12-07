@@ -9,7 +9,7 @@ Computer use is off until you set it up. With it off, the model does not get
 the tool at all; if a task needs a screen, it tells you and offers to set it
 up.
 
-**There is no per-action approval gate.** A click or a keystroke happens the
+**Nothing asks before an action unless you turn on [permission prompts](permissions.md).** A click or a keystroke happens the
 moment the model asks for it. `computer` is an `Execute`-access tool, which
 means plan mode refuses it and read-only subagents never get it, and that is
 all the access class does. Read [SECURITY.md](../SECURITY.md). The VM backend

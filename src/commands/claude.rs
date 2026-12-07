@@ -249,10 +249,10 @@ const WORKFLOW_COMMANDS: &[(&str, &str, &str)] = &[
 /// `/<name> <args>` for a bundled workflow: the prompt Claude Code's workflow
 /// commands send, which tells the model to call `Workflow` with the arguments.
 fn workflow_command(name: &str, noun: &str, ask: &str) -> Option<CustomCommand> {
-    let (_, text) = crate::workflow::store::BUNDLED
+    let (_, text) = crate::agent::workflow::store::BUNDLED
         .iter()
         .find(|(file, _)| *file == name)?;
-    let meta = crate::workflow::script::parse(text).ok()?.meta;
+    let meta = crate::agent::workflow::script::parse(text).ok()?.meta;
     let mut body = format!("Run the \"{name}\" workflow.\n{}\n", meta.description);
     if let Some(when) = &meta.when_to_use {
         body.push_str(when);
@@ -283,14 +283,14 @@ fn workflow_command(name: &str, noun: &str, ask: &str) -> Option<CustomCommand> 
 pub fn bundled() -> Vec<CustomCommand> {
     if crate::config::claude_env::truthy(
         &|n| std::env::var(n).ok(),
-        crate::workflow::store::BUNDLED_OFF,
+        crate::agent::workflow::store::BUNDLED_OFF,
     ) {
         return Vec::new();
     }
     let mut commands: Vec<CustomCommand> = BUNDLED
         .iter()
         .map(|(name, raw)| {
-            let (meta, body) = crate::skills::split_frontmatter(raw);
+            let (meta, body) = crate::agent::skills::split_frontmatter(raw);
             CustomCommand {
                 name: (*name).to_string(),
                 description: meta.description,
@@ -309,7 +309,7 @@ pub fn bundled() -> Vec<CustomCommand> {
     commands.push(CustomCommand {
         name: "workflow-authoring".to_string(),
         description: Some("load the reference for writing Workflow tool scripts".to_string()),
-        template: crate::workflow::AUTHORING.to_string(),
+        template: crate::agent::workflow::AUTHORING.to_string(),
         path: std::path::PathBuf::from("bundled/workflow-authoring.md"),
         pi_syntax: false,
     });
@@ -358,7 +358,7 @@ pub async fn run<S: CommandSurface + Send + ?Sized>(name: &str, args: &str, surf
             if args.is_empty() && surface.open(super::surface::Chooser::Workflows).await {
                 return;
             }
-            reply(surface, crate::workflow::command::run(args, &root));
+            reply(surface, crate::agent::workflow::command::run(args, &root));
         }
         "statusline" => reply(surface, super::misc::statusline(args, &root)),
         "autocompact" => reply(surface, super::misc::autocompact(args)),
@@ -383,9 +383,9 @@ pub async fn run<S: CommandSurface + Send + ?Sized>(name: &str, args: &str, surf
         },
         "output-style" => {
             if args.is_empty() {
-                surface.notice(crate::claude_dir::styles::report(&root));
+                surface.notice(crate::claude::dir::styles::report(&root));
             } else {
-                match crate::claude_dir::styles::set_active(&root, args) {
+                match crate::claude::dir::styles::set_active(&root, args) {
                     Ok(name) => {
                         surface.reload().await;
                         surface.notice(format!("output style: {name}"));
@@ -409,7 +409,7 @@ pub async fn run<S: CommandSurface + Send + ?Sized>(name: &str, args: &str, surf
         "import" => match args {
             "" | "claude" => {
                 surface
-                    .import_claude(crate::import_claude::ImportSelection {
+                    .import_claude(crate::claude::import::ImportSelection {
                         mcp: true,
                         commands: true,
                         verbs: true,
@@ -437,11 +437,11 @@ fn reply<S: CommandSurface + Send + ?Sized>(surface: &mut S, outcome: Result<Str
 }
 
 fn context_report(session: &super::surface::SessionSnapshot, root: &Path) -> String {
-    let instructions = crate::instructions::load(root).map_or(0, |text| text.len());
+    let instructions = crate::agent::instructions::load(root, None).map_or(0, |text| text.len());
     let skills = crate::agent::load_skills().len();
     let commands = super::load(root).len();
     let servers = crate::config::Config::mcp_config_path()
-        .and_then(|path| crate::mcp::McpConfig::load(&path))
+        .and_then(|path| crate::ext::mcp::McpConfig::load(&path))
         .map_or(0, |config| config.servers.len());
     let next = session
         .context_tokens
@@ -459,11 +459,11 @@ fn context_report(session: &super::surface::SessionSnapshot, root: &Path) -> Str
 fn mcp_report(root: &Path) -> String {
     let mut out = String::from("MCP servers\n");
     let configured = crate::config::Config::mcp_config_path()
-        .and_then(|path| crate::mcp::McpConfig::load(&path))
+        .and_then(|path| crate::ext::mcp::McpConfig::load(&path))
         .map(|config| config.servers)
         .unwrap_or_default();
-    let found = crate::claude_dir::mcp::discover(root);
-    let line = |server: &crate::mcp::McpServerConfig, source: &str| {
+    let found = crate::claude::dir::mcp::discover(root);
+    let line = |server: &crate::ext::mcp::McpServerConfig, source: &str| {
         let target = server
             .url
             .clone()
@@ -489,10 +489,14 @@ fn mcp_report(root: &Path) -> String {
             out.push_str(&line(server, source));
         }
     }
+    let why = match crate::claude::trust::status(root) {
+        crate::claude::trust::Status::Denied => {
+            "off: you said no to this project. `wizard mcp reset-project-choices` asks again"
+        }
+        _ => "off until approved: start wizard here and it asks, showing what would run",
+    };
     for name in &found.pending {
-        out.push_str(&format!(
-            "  {name:<18} waiting: .mcp.json runs commands, so it loads once the project is trusted (WIZARD_TRUST_PROJECT=1)\n"
-        ));
+        out.push_str(&format!("  {name:<18} {why}\n"));
     }
     for name in &found.unsupported {
         out.push_str(&format!("  {name:<18} skipped: SSE or malformed entry\n"));
@@ -599,8 +603,8 @@ fn schedule_report() -> String {
     }
     out.push_str(
         "\nManage them with `wizard schedule` (docs/scheduler.md). Entries named trigger-<id> are \
-         routines made by RemoteTrigger or `wizard trigger`; those can also fire on an HTTP call \
-         (docs/cloud-equivalents.md). Nothing fires unless `wizard scheduler` is running.",
+         routines made by RemoteTrigger or `wizard schedule trigger`; those can also fire on an HTTP call \
+         (docs/cloud-equivalents.md). Nothing fires unless `wizard schedule daemon` is running.",
     );
     out
 }
@@ -686,7 +690,7 @@ async fn plugin<S: CommandSurface + Send + ?Sized>(args: &str, root: &Path, surf
     let words: Vec<String> = args.split_whitespace().map(str::to_string).collect();
     let root = root.to_path_buf();
     let result = tokio::task::spawn_blocking(move || -> Result<String, String> {
-        use crate::claude_dir::plugins as p;
+        use crate::claude::dir::plugins as p;
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         match words.as_slice() {
             [] | ["list"] => Ok(p::report(&root)),
@@ -868,7 +872,7 @@ mod tests {
 
     #[test]
     fn a_project_file_shadows_a_bundled_command() {
-        let tmp = crate::claude_dir::testing::Tmp::new("shadow");
+        let tmp = crate::claude::dir::testing::Tmp::new("shadow");
         tmp.write(
             ".claude/commands/init.md",
             "---\ndescription: mine\n---\nmy init",
@@ -880,7 +884,7 @@ mod tests {
 
     #[test]
     fn claude_commands_load_with_folder_namespaces() {
-        let tmp = crate::claude_dir::testing::Tmp::new("ns");
+        let tmp = crate::claude::dir::testing::Tmp::new("ns");
         tmp.write(
             ".claude/commands/hi.md",
             "---\ndescription: say hi\n---\nSay hi to $ARGUMENTS",

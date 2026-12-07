@@ -2,18 +2,13 @@
 
 Wizard can extend itself. `/evolve` lets the agent add new capabilities: a skill, an external tool server, a LuaJIT scripted tool, a subagent, or, when needed, new Rust in its own core.
 
-The design borrows from the two self-modifying agents that pioneered this pattern:
-
-- **[Pi](https://newsletter.pragmaticengineer.com/p/building-pi-and-what-makes-self-modifying)** modifies its own installed source in place and `/reload`s it live, which works because it's interpreted (Node/TS) and has no compile step.
-- **[Hermes](https://hermes-agent.nousresearch.com/docs/)** never recompiles. It adds capability through portable skills, MCP servers (the channel for things like computer use), programmatic scripted tools (`execute_code`), and isolated subagents.
-
-Wizard is compiled Rust for the core and the TUI; you do **not** need a TypeScript interpreter or a bloated Electron runtime to extend it. Tier-1 scripted tools run through **embedded LuaJIT**, the just-in-time compiler, in-process: Pi-style live reload for glue, without shipping Node. Deep evolve still recompiles only when a change has to live in the Rust binary. Two tiers.
+There are two tiers. Tier 1 writes skills, MCP servers, scripted tools and subagents under `~/.wizard/` and loads them with `/reload`, no rebuild. Tier 2 (`--deep`) changes Wizard's Rust source, rebuilds it, tests it and swaps the binary.
 
 ---
 
 ## Tier 1: runtime extension (default, no recompile)
 
-Works on every install. `/evolve` writes config/data under `~/.wizard/` and `/reload` activates it live. Four channels — skill, MCP server, scripted tool, subagent — plus two things you can override by hand (the system prompt, and the whole harness bundle):
+Works on every install. `/evolve` writes config/data under `~/.wizard/` and `/reload` activates it live. Five channels (skill, MCP server, scripted tool, subagent, extension), plus two things you can override by hand (the system prompt, and the whole harness bundle):
 
 ### Skills
 
@@ -27,22 +22,11 @@ Wizard writes `~/.wizard/skills/conventional-commits/SKILL.md` and reloads the i
 
 ### MCP servers
 
-The path for capabilities that live outside Wizard: computer use, browser control, databases, search, anything shipped as an [MCP](https://modelcontextprotocol.io) server. Wizard is an MCP client; registering a server merges its tools into the registry with no rebuild.
-
 ```
-> /evolve give yourself computer use via an MCP server
+> /evolve give yourself a browser via an MCP server
 ```
 
-Wizard adds the server to `~/.wizard/mcp.toml`, connects, lists its tools, and they become callable on `/reload`.
-
-```toml
-# ~/.wizard/mcp.toml
-[[server]]
-name = "computer-use"
-transport = "stdio"
-command = "uvx"
-args = ["mcp-computer-use"]
-```
+Wizard adds the server to `~/.wizard/mcp.toml`, connects, and its tools are callable after `/reload`. The file format and `wizard mcp add` are in [MCP](mcp.md#adding-a-server).
 
 ### Scripted tools (LuaJIT by default)
 
@@ -69,7 +53,7 @@ type = "string"
 ```
 
 A program is the ad hoc form of the same rung. `run_code` runs one Lua program
-now, against Wizard's own tools, and throws it away — no file, no manifest, no
+now, against Wizard's own tools, and throws it away: no file, no manifest, no
 `/reload`. Write a scripted tool when you will want it again; run a program when
 the answer is "do these forty things once". See [code-mode.md](code-mode.md);
 it is off by default.
@@ -102,8 +86,6 @@ The full evolvable surface, not just the prompt, can be externalized as a *harne
 
 Any missing or empty file falls back to the compiled default, so a partial or broken bundle degrades gracefully and deleting a file reverts that component. `wizard harness export <dir>` dumps the current compiled defaults as a bundle: the seed an external harness-evolution loop (e.g. AHE) edits, measures, and hands back for review. Winning changes get baked into the source as new defaults and re-exported, which is what makes the loop recursive. Methodology credit: [Agentic Harness Engineering](https://github.com/china-qijizhifeng/agentic-harness-engineering) (arXiv:2604.25850).
 
-The old local `wizard bench` trajectory recorder/replay runner has been removed; measuring and improving harness quality is AHE's job ([wizard-ahe](https://github.com/teddytennant/wizard-ahe)).
-
 ### Subagents
 
 Configure a named, reusable subagent with its own prompt and tool scope, for fan-out or specialized sub-tasks. A subagent that names no `max_steps` takes the default ceiling of 50 steps; set a positive `max_steps` to raise or lower it, or `0` for no ceiling at all ([loadout.md](loadout.md#a-roster-of-subagents)).
@@ -111,6 +93,10 @@ Configure a named, reusable subagent with its own prompt and tool scope, for fan
 ```
 > /evolve add a "reviewer" subagent that audits diffs for security issues
 ```
+
+### Extensions
+
+A Pi-style TypeScript extension in `~/.wizard/extensions/` adds tools, slash commands and guards on tool calls, and runs on Node as written, with no rebuild. `/reload` starts it. What it can call is in [Pi packages](pi-plugins.md#extensions). Ask the agent for a tool or a guard and it writes the file.
 
 ---
 
@@ -128,7 +114,7 @@ The pipeline:
 2. **Ensure a toolchain**: if `cargo` is absent, install it via `rustup --profile minimal` (~0.5–1 GB, first deep evolve only). The default installer ships no toolchain; you pay for the compiler only if you use this tier.
 3. **Propose a diff** over Wizard's own source, in two model turns: a file-selection turn picks the relevant files from the repository listing (with a keyword-matching fallback when it fails), then the diff-authoring turn sees those files' actual contents (up to 8 files under a ~96 kB budget) so its hunks match the real source and survive `git apply --check`.
 4. **Clear the gate**, three rungs in order: `cargo build --release --locked`, then `cargo test --release --locked`, then a `--version` **smoke test** on the fresh binary. Any rung failing reverts the diff, records the failure with its output in `~/.wizard/evolution.jsonl`, and leaves the running binary alone.
-5. **Install** the new binary over the running executable (keeping the prior one as `<name>.prev` in the same directory). This step does not escalate with `sudo`: if the install path is not writable the deep evolve fails here, and the error names both the built binary under `~/.wizard/src/target/release/wizard` and the exact `sudo install` command that would finish the job by hand. The running binary is untouched either way. Failing to *locate* the running executable (it was unlinked, or its path cannot be canonicalised) fails the evolve at this same step, with the same message: there is no fallback to "just use the build output", because that is what reported a rebuild as landed while `wizard` on `PATH` stayed the old binary. The one case that returns the build path is the case where nothing needed installing, meaning Wizard is already running from it.
+5. **Install** the new binary over the running executable (keeping the prior one as `<name>.prev` in the same directory). This step does not escalate with `sudo`: if the install path is not writable the deep evolve fails here, and the error names both the built binary under `~/.wizard/src/target/release/wizard` and the exact `sudo install` command that would finish the job by hand. The running binary is untouched either way. If the running executable cannot be found (it was deleted, or its path cannot be resolved), the evolve fails here with the same message.
 6. **Restart into the new binary** when the surface supports it: the CLI path (`wizard --evolve --deep`) `exec`-replaces immediately; continuous mode writes an `evolve-reexec` marker and re-execs at a safe boundary; the interactive TUI/tool path reports the install and expects a restart (or continuous's own re-exec).
 
 If there's no toolchain or source and one can't be provisioned (offline, no `rustup`), deep evolve falls back to Tier 1 and says so, rather than failing.
@@ -141,7 +127,7 @@ If there's no toolchain or source and one can't be provisioned (offline, no `rus
 | Tests | `cargo test --release --locked` | "It compiles and prints a version string" is a bar any plausible-looking patch clears while quietly breaking the agent loop. `--release` reuses the artifacts the build just produced, and it carries `--locked` too so the lockfile rule holds for the whole gate |
 | Smoke test | the built binary, `--version` | It has to actually run on this machine before it replaces a binary that does |
 
-**The test rung is why a deep evolve now takes as long as it does.** It runs Wizard's whole suite, which on a laptop is minutes rather than seconds, on top of a release build that is already slow. That is the cost of the change being checked by something other than the compiler; budget for it before starting a deep evolve, especially from the TUI where the session waits on it.
+The test rung runs Wizard's whole suite on top of a release build, so a deep evolve takes minutes on a laptop, and the TUI session waits for it.
 
 The run is bounded: if the suite does not finish within **45 minutes** it is killed and the patch is rejected exactly as a failing test would be. `WIZARD_EVOLVE_TEST_TIMEOUT_SECS` overrides that bound with a number of seconds, for a slow or heavily loaded machine:
 
@@ -170,6 +156,7 @@ curl -fsSL https://raw.githubusercontent.com/teddytennant/wizard/main/install.sh
 | Add an external capability (computer use, browser, DB) | MCP (1) | No |
 | Add small glue/automation | Scripted tool (LuaJIT) | No |
 | Add a specialized sub-worker | Subagent (1) | No |
+| Add a tool, command or guard that needs code with state | Extension (1) | No |
 | Change Wizard's own built-in behavior or UI | Deep (2) | Yes |
 
 If an MCP server or script can do it, stay in Tier 1: it's instant, reversible, and works on every install. Use `--deep` only when the capability has to live inside the binary.

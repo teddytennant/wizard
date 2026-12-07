@@ -265,10 +265,6 @@ pub fn restore_syntax_theme(previous: Option<Theme>) {
     store_theme(previous);
 }
 
-pub fn syntax_theme_revision() -> u64 {
-    REVISION.load(Ordering::Acquire)
-}
-
 pub fn current_syntax_theme() -> Theme {
     match override_lock().read() {
         Ok(g) => g.clone().unwrap_or_else(adaptive_default),

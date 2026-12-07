@@ -2,22 +2,22 @@
 //! `auth.x.ai`, then plain `Bearer` access tokens against the
 //! OpenAI-compatible Chat Completions API at `https://api.x.ai/v1`.
 //!
-//! # Why this is core and `src/plugins/xai.rs` is the plugin
+//! # Why this is core and `src/llm/providers/xai.rs` is the plugin
 //!
 //! The chat transport is a plugin; this is not, and the split is by consumer
 //! rather than by subject. Five of the six things that read this module are
-//! not the chat provider: `plugins/web.rs` authenticates xAI's server-side
-//! **search** API with these tokens and `tools/image.rs` its **image** API —
-//! both core tools, both reaching for xAI whatever backend is configured —
+//! not the chat provider: `tools/web.rs` authenticates xAI's server-side
+//! **search** API with these tokens and `tools/image.rs` its **image** API,
+//! both core tools, both reaching for xAI whatever backend is configured,
 //! `sync.rs` backs the token file up, and onboarding and `app/prompts.rs` ask
-//! whether a session exists. Moving the store into the plugin would mean a
-//! build without `provider-xai` lost web search and image generation, which
-//! have nothing to do with which model answers a turn.
+//! whether a session exists. Moving the store into the provider would tie
+//! those to it, though they have nothing to do with which model answers a
+//! turn.
 //!
 //! So the token store is a credential subsystem that a chat provider happens
-//! to be one consumer of. What is provider-shaped — the two descriptors
-//! saying which credential goes with `kind = "xai"` and `kind = "xaioauth"` —
-//! is in [`crate::plugins::xai`], and nothing here names it.
+//! to be one consumer of. What is provider-shaped, the two descriptors
+//! saying which credential goes with `kind = "xai"` and `kind = "xaioauth"`,
+//! is in [`crate::llm::providers::xai`], and nothing here names it.
 //!
 //! The wire protocol is handled by [`super::wire::OpenAiProvider`]; this
 //! module only supplies the credentials:
@@ -50,7 +50,7 @@ use tokio::sync::Mutex;
 use super::oauth_callback::{self, Callback, Cancel, PasteChannel, Pkce, generate_pkce, jwt_exp};
 use super::wire::TokenSource;
 use crate::config::Config;
-use crate::subscription_usage::{LimitWindow, ProductShare, Source, Subscription};
+use crate::llm::subscription_usage::{LimitWindow, ProductShare, Source, Subscription};
 
 /// OpenID Connect discovery document for xAI accounts.
 const DISCOVERY_URL: &str = "https://auth.x.ai/.well-known/openid-configuration";
@@ -75,17 +75,10 @@ pub const DEFAULT_BASE_URL: &str = "https://api.x.ai/v1";
 pub const DEFAULT_MODEL: &str = "grok-4.7";
 
 /// The stamp written by builds that hardcoded the default. An xAI provider
-/// still carrying this, with no pin, was not a user choice.
+/// carrying this, with no pin, is not a user choice.
 pub const LEGACY_STAMP: &str = "grok-4.6";
 /// Default env var holding a plain xAI API key (`kind = "xai"`).
 pub const DEFAULT_KEY_ENV: &str = "XAI_API_KEY";
-
-/// `n` random bytes as lowercase hex (used for `state` and `nonce`).
-fn random_hex(n: usize) -> Result<String> {
-    let mut bytes = vec![0u8; n];
-    getrandom::fill(&mut bytes).map_err(|err| anyhow!("gathering randomness: {err}"))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
 
 // ---------------------------------------------------------------------------
 // JWT expiry
@@ -186,42 +179,11 @@ pub fn token_path() -> Result<PathBuf> {
     Ok(Config::wizard_dir()?.join("xai_oauth.json"))
 }
 
-/// Write tokens atomically, owner-only, through
-/// [`crate::platform::secrets::write_private_atomic`].
-///
-/// This used to be a hand-written copy of that sequence (create the parent,
-/// chmod 0700, open 0600, chmod again, write, fsync, rename) with a *fixed*
-/// scratch name, `.xai_oauth.json.tmp`. Two Wizards refreshing an expired
-/// access token at the same moment, which is ordinary on a machine running two
-/// sessions, both truncated that one name and interleaved their writes into a
-/// single inode: the first rename published a JSON blob spliced from two token
-/// sets and the second failed with ENOENT. The platform primitive owns the
-/// scratch name, the modes, and the fsync-before-rename for every secret
-/// Wizard stores.
-pub fn save_tokens(path: &Path, tokens: &StoredTokens) -> Result<()> {
-    let raw = serde_json::to_string_pretty(tokens).context("serializing xAI tokens")?;
-    crate::platform::secrets::write_private_atomic(path, raw.as_bytes())
-}
+pub use oauth_callback::{clear_tokens, save_tokens};
 
-/// Read stored tokens; `Ok(None)` when nobody has logged in yet.
+/// Read stored tokens; `Ok(None)` when nobody has signed in yet.
 pub fn load_tokens(path: &Path) -> Result<Option<StoredTokens>> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
-    };
-    let tokens: StoredTokens =
-        serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?;
-    Ok(Some(tokens))
-}
-
-/// Delete stored tokens (revoked/expired session). Missing file is fine.
-pub fn clear_tokens(path: &Path) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err).with_context(|| format!("removing {}", path.display())),
-    }
+    oauth_callback::load_tokens(path)
 }
 
 /// True when `~/.wizard/xai_oauth.json` holds an access token. The access
@@ -337,8 +299,8 @@ async fn begin_login(redirect_uri: &str) -> Result<PendingLogin> {
     let discovery = discover(&http).await?;
 
     let pkce = generate_pkce()?;
-    let state = random_hex(16)?;
-    let nonce = random_hex(16)?;
+    let state = oauth_callback::random_hex(16)?;
+    let nonce = oauth_callback::random_hex(16)?;
 
     let mut authorize_url = reqwest::Url::parse(&discovery.authorization_endpoint)
         .context("parsing the authorization endpoint")?;
@@ -392,7 +354,7 @@ async fn complete_login(pending: PendingLogin, code: &str, state: &str) -> Resul
     Ok(stored)
 }
 
-/// The provider entry a completed sign-in earns: no key, no env var — the token
+/// The provider entry a completed sign-in earns: no key, no env var, the token
 /// store is the credential.
 pub fn provider_config() -> crate::config::ProviderConfig {
     crate::config::ProviderConfig {
@@ -545,13 +507,13 @@ pub async fn refresh_unpinned_flagship(config: &mut crate::config::Config) -> bo
 /// A browser sign-in in flight, holding the listener the redirect will land on.
 ///
 /// xAI sends the browser to the one loopback address registered for
-/// [`CLIENT_ID`] and nowhere else, so *every* caller — the terminal flows and
-/// the GUI alike — must own that listener rather than serve the redirect on an
+/// [`CLIENT_ID`] and nowhere else, so *every* caller, the terminal flows and
+/// the GUI alike, must own that listener rather than serve the redirect on an
 /// origin of its own. [`wait_and_complete`] consumes this.
 pub struct PendingBrowserLogin {
     /// Send the user here.
     pub authorize_url: String,
-    /// The port the redirect will come back on — needed to explain the flow to
+    /// The port the redirect will come back on, needed to explain the flow to
     /// a session whose browser is on another machine.
     pub port: u16,
     listener: TcpListener,
@@ -562,7 +524,7 @@ pub struct PendingBrowserLogin {
 /// authorize URL. The caller sends the user to `authorize_url`, then hands this
 /// back to [`wait_and_complete`].
 pub async fn begin_browser_login() -> Result<PendingBrowserLogin> {
-    let listener = bind_callback_listener().await?;
+    let listener = bind_callback_listener()?;
     let port = listener
         .local_addr()
         .context("reading listener port")?
@@ -581,7 +543,7 @@ pub async fn begin_browser_login() -> Result<PendingBrowserLogin> {
 /// Wait for the browser to hit the callback, exchange the code, and persist the
 /// tokens. Consumes the pending login (and its listener).
 ///
-/// `cancel` abandons the wait and gives the port back at once — the GUI fires
+/// `cancel` abandons the wait and gives the port back at once, the GUI fires
 /// it when a second sign-in replaces this one. A caller with no competition for
 /// the port passes [`Cancel::never`].
 pub async fn wait_and_complete(
@@ -592,7 +554,7 @@ pub async fn wait_and_complete(
 }
 
 /// [`wait_and_complete`], with the option of taking the redirect off stdin as
-/// well as off the listener — the only way through for a session whose browser
+/// well as off the listener, the only way through for a session whose browser
 /// is on another machine and no tunnel between them.
 pub async fn wait_and_complete_with_paste(
     pending: PendingBrowserLogin,
@@ -666,12 +628,12 @@ fn callback_port() -> u16 {
     CALLBACK_PORT
 }
 
-/// Under test, a private port stands in for the registered one — chosen once,
-/// so it behaves exactly like the fixed port it replaces (tests that bind it
+/// Under test, a private port stands in for the registered one, chosen once,
+/// so it behaves exactly like the fixed port (tests that bind it
 /// still queue on [`oauth_callback::serial_callback_port`]).
 ///
 /// [`CALLBACK_PORT`] is machine-wide, and a sign-in the user actually has in
-/// flight — a `wizard gui` holding it for its five-minute callback window — owns
+/// flight, a `wizard gui` holding it for its five-minute callback window, owns
 /// it for real. The suite must neither take it from them nor fail because they
 /// have it, and it has no business binding a port a browser might be redirected
 /// to. Nothing here changes production: xAI still redirects only to
@@ -691,64 +653,26 @@ fn callback_port() -> u16 {
 
 /// Bind [`callback_port`], or fail. There is nothing to fall back to: an
 /// ephemeral port yields a redirect_uri xAI has never heard of, so it would
-/// authorize against an address the browser is never sent to — a sign-in that
-/// can only hang. Better to name the conflict — after [`REBIND_GRACE`] has ruled
-/// out the one conflict that is not one.
-async fn bind_callback_listener() -> Result<TcpListener> {
+/// authorize against an address the browser is never sent to, a sign-in that
+/// can only hang.
+fn bind_callback_listener() -> Result<TcpListener> {
     let port = callback_port();
-    let deadline = Instant::now() + oauth_callback::REBIND_GRACE;
-    loop {
-        match TcpListener::bind(("127.0.0.1", port)) {
-            Ok(listener) => return Ok(listener),
-            Err(err)
-                if err.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline =>
-            {
-                tokio::time::sleep(Duration::from_millis(2)).await;
-            }
-            Err(err) => {
-                return Err(err).with_context(|| {
-                    format!(
-                        "could not bind 127.0.0.1:{port} for the xAI sign-in callback; \
-                         it is the only redirect xAI accepts for this client, so the sign-in \
-                         cannot run elsewhere; close whatever is using it (another wizard \
-                         sign-in?) and retry"
-                    )
-                });
-            }
-        }
-    }
+    let (listener, _) = oauth_callback::bind_loopback(&[port]).with_context(|| {
+        format!(
+            "could not bind 127.0.0.1:{port} for the xAI sign-in callback; \
+             it is the only redirect xAI accepts for this client, so the sign-in \
+             cannot run elsewhere; close whatever is using it (another wizard \
+             sign-in?) and retry"
+        )
+    })?;
+    Ok(listener)
 }
 
 /// Classify a request line's target (e.g. `/callback?code=...&state=...`).
 fn parse_callback(target: &str, expected_state: &str) -> Callback {
-    let url = match reqwest::Url::parse(&format!("http://127.0.0.1{target}")) {
-        Ok(url) => url,
-        Err(_) => return Callback::Ignored,
-    };
-    if url.path() != CALLBACK_PATH {
-        return Callback::Ignored;
-    }
-    let mut code = None;
-    let mut state = None;
-    let mut error = None;
-    for (key, value) in url.query_pairs() {
-        match key.as_ref() {
-            "code" => code = Some(value.into_owned()),
-            "state" => state = Some(value.into_owned()),
-            "error" => error = Some(value.into_owned()),
-            _ => {}
-        }
-    }
-    if let Some(error) = error {
-        return Callback::Failed(format!("xAI returned an OAuth error: {error}"));
-    }
-    if state.as_deref() != Some(expected_state) {
-        return Callback::Failed("OAuth state mismatch; aborting the login".to_string());
-    }
-    match code {
-        Some(code) => Callback::Code(code),
-        None => Callback::Failed("the OAuth callback carried no code".to_string()),
-    }
+    oauth_callback::parse_callback(target, CALLBACK_PATH, expected_state, |detail| {
+        format!("xAI returned an OAuth error: {detail}")
+    })
 }
 
 /// Exchange the authorization code for tokens. xAI quirk: the token POST must
@@ -802,7 +726,7 @@ pub struct XaiTokenSource {
     /// The tokens, and when they were last replaced. Both live under the one
     /// lock, which is held *across* the refresh HTTP call: a refresh token is
     /// single-use, so two concurrent refreshes would spend the same one and
-    /// the loser would be told its grant was revoked — and then delete the
+    /// the loser would be told its grant was revoked, and then delete the
     /// token file. `/ultra` fans several candidates at one endpoint per turn,
     /// so concurrent is the ordinary case, not the exotic one.
     cache: Mutex<TokenCache>,
@@ -824,8 +748,8 @@ struct TokenCache {
 /// This is the whole point of the function. A refresh runs on the way into
 /// every model call, so whatever it raises is what the agent sees, and an
 /// untyped `anyhow` error reaches
-/// [`error_is_transient`](crate::agent::error_is_transient)'s permissive
-/// fallback and is retried — including the one case that must never be
+/// [`error_is_transient`](crate::llm::error_is_transient)'s permissive
+/// fallback and is retried, including the one case that must never be
 /// retried, a grant the user has to sign in again to replace. Naming a status
 /// makes each outcome say what it is: `None` for a transport failure that a
 /// retry may well fix, 401 for a session that is gone, the endpoint's own
@@ -872,7 +796,7 @@ impl XaiTokenSource {
 
     /// Refresh the access token via the stored refresh token. On a 400/401
     /// from the token endpoint the stored tokens are cleared (the grant is
-    /// gone for good) and the user is told to log in again — unless the file
+    /// gone for good) and the user is told to log in again, unless the file
     /// on disk is already a different grant, which is a sibling Wizard that
     /// signed in or refreshed while this one was holding a spent token.
     async fn refresh(&self, cache: &mut TokenCache) -> Result<()> {
@@ -981,7 +905,7 @@ impl TokenSource for XaiTokenSource {
             .map(|tokens| tokens.access_token.clone()))
     }
 
-    /// Force a refresh after the API answered 401 — unless somebody already
+    /// Force a refresh after the API answered 401, unless somebody already
     /// did.
     ///
     /// The 401 this reacts to happened strictly before this call started, so a
@@ -994,7 +918,7 @@ impl TokenSource for XaiTokenSource {
     /// just superseded; the first to be judged stale takes the whole session
     /// down, because a rejected refresh deletes the token file.
     ///
-    /// Timing is read before the lock deliberately — the wait *is* the window
+    /// Timing is read before the lock deliberately, the wait *is* the window
     /// in which someone else's refresh lands.
     async fn refresh_after_unauthorized(&self) -> Result<bool> {
         let entered = Instant::now();
@@ -1360,13 +1284,12 @@ mod tests {
 
     #[test]
     fn saving_tokens_leaves_no_scratch_file_and_never_reuses_a_fixed_name() {
-        // The store went through `platform::secrets`, which owns the scratch
-        // name. The name this module used to hard-code, `.xai_oauth.json.tmp`,
-        // was opened with `truncate(true)`: anything already sitting there was
-        // overwritten, which is both how two concurrent refreshes spliced one
-        // token file and how a name planted by another local user would have
-        // redirected the write. Planting that exact name is therefore the
-        // observation that the old sequence is gone.
+        // The store goes through `platform::secrets`, which owns the scratch
+        // name. A fixed name like `.xai_oauth.json.tmp` opened with
+        // `truncate(true)` would overwrite whatever sits there, which is how
+        // two concurrent refreshes splice one token file and how a name
+        // planted by another local user would redirect the write. Planting
+        // that exact name and seeing it untouched shows no fixed name is used.
         let dir = tempfile::tempdir().expect("tempdir");
         let home = dir.path().join("wizard-home");
         std::fs::create_dir_all(&home).expect("mkdir");
@@ -1472,13 +1395,13 @@ mod tests {
     #[test]
     fn an_occupied_callback_port_fails_instead_of_falling_back() {
         // xAI redirects only to the callback port, so an ephemeral fallback
-        // could never receive the browser — it would hang until the timeout.
+        // could never receive the browser, it would hang until the timeout.
         // The bind must fail loudly, naming the port that is in the way.
         let _serial = oauth_callback::serial_callback_port();
         let port = callback_port();
         let _held = oauth_callback::take_test_port(port);
         let err = runtime()
-            .block_on(bind_callback_listener())
+            .block_on(async { bind_callback_listener() })
             .expect_err("the port is taken");
         assert!(
             format!("{err:#}").contains(&port.to_string()),
@@ -1498,7 +1421,7 @@ mod tests {
         // the GUI's retry races the flow it has just cancelled.
         std::thread::spawn(move || drop(held));
         runtime()
-            .block_on(bind_callback_listener())
+            .block_on(async { bind_callback_listener() })
             .expect("the port comes back well inside the grace");
     }
 
@@ -1604,7 +1527,7 @@ mod tests {
     /// xAI rotates the refresh token, so N parallel subagents meeting one
     /// expiry queue N refreshes on this mutex, each spending a grant the
     /// previous one just superseded. The first the server judges stale comes
-    /// back as "revoked" — and a revoked refresh *deletes the token file*, so
+    /// back as "revoked", and a revoked refresh *deletes the token file*, so
     /// a burst of concurrency signs the user out of a session that was fine.
     ///
     /// The stored endpoint is deliberately not an x.ai host: a refresh that
@@ -1647,7 +1570,7 @@ mod tests {
         // taken before that, which is the whole point.
         tokio::time::sleep(Duration::from_millis(50)).await;
 
-        // The sibling's refresh lands and the lock is handed over — the exact
+        // The sibling's refresh lands and the lock is handed over, the exact
         // sequence a real one goes through.
         held.refreshed_at = Some(Instant::now());
         drop(held);
@@ -1775,7 +1698,7 @@ mod tests {
     fn weekly_usage_names_the_percent_the_reset_and_the_products() {
         let block = subscription_from_billing(&captured_credits(), Some("SuperGrok Heavy"));
         assert_eq!(block.windows[0].window_minutes, Some(7 * 24 * 60));
-        let text = crate::subscription_usage::render(&[block], Some("xai"));
+        let text = crate::llm::subscription_usage::render(&[block], Some("xai"));
         assert_eq!(
             text,
             "xAI (SuperGrok Heavy, active)\n  \
@@ -1792,7 +1715,7 @@ mod tests {
         let block = subscription_from_billing(&body, None);
         assert!(block.windows.is_empty());
         assert!(block.products.is_empty());
-        let text = crate::subscription_usage::render(&[block], None);
+        let text = crate::llm::subscription_usage::render(&[block], None);
         assert_eq!(text, "xAI\n  the account did not report a usage percent");
         assert!(!text.contains('%'));
     }
@@ -1804,7 +1727,7 @@ mod tests {
             "currentPeriod": {"type": "USAGE_PERIOD_TYPE_SOMETHING_ELSE"}
         });
         let block = subscription_from_billing(&body, None);
-        let text = crate::subscription_usage::render(&[block], None);
+        let text = crate::llm::subscription_usage::render(&[block], None);
         assert_eq!(text, "xAI\n  this period: 12.4% used");
         assert!(!text.contains("weekly"));
     }

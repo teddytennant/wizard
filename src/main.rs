@@ -12,10 +12,10 @@
 use std::io::Write;
 
 fn main() {
-    // `cli::parse` rather than `Cli::parse`: the subcommand listing in
-    // `--help` is built from what this build's plugins registered, and the
-    // help *subcommand* for a plugin-owned tree is forwarded to the plugin.
-    // Parsing is unchanged; see `wizard::cli::parse`.
+    // The clock for `--timing` starts here; nothing is written unless the
+    // flag, the config or the environment turns it on.
+    wizard::platform::logging::timing::begin();
+    // `cli::parse` rather than `Cli::parse`: `-h` gets the short listing.
     let cli = wizard::cli::parse();
 
     // Publish `--harness-dir` as `$WIZARD_HARNESS_DIR` before the tokio
@@ -30,20 +30,25 @@ fn main() {
     // processes and inherit the profile through the environment.
     // SAFETY: no other threads have been spawned yet.
     if let Some(profile) = &cli.token_profile {
-        unsafe { std::env::set_var(wizard::token_profile::ENV, profile) };
+        unsafe { std::env::set_var(wizard::agent::token_profile::ENV, profile) };
     }
 
     // Claude Code's flags that other subsystems read (`--append-system-prompt`,
     // `--bare`, `--plugin-dir`, `--mcp-config`, ...), published the same way.
     // SAFETY: no other threads have been spawned yet.
     unsafe { cli.claude.publish() };
+    // And `--timing`, so child Wizard processes time themselves too.
+    // SAFETY: no other threads have been spawned yet.
+    if cli.timing {
+        unsafe { std::env::set_var(wizard::platform::logging::timing::ENV, "1") };
+    }
 
     // Diagnostics before any surface starts. Every `tracing` event emitted
     // before the subscriber is installed is dropped, and the surfaces below
     // (the TUI, the ACP and MCP stdio servers, the GUI) are exactly the ones
     // that cannot print a diagnostic themselves. Failure is silent by design:
-    // see `wizard::logging::init`.
-    let _ = wizard::logging::init();
+    // see `wizard::platform::logging::init`.
+    let _ = wizard::platform::logging::init();
 
     // If the TUI is up when something panics, raw mode and the alternate
     // screen must be torn down before the panic message prints, or the
@@ -52,8 +57,8 @@ fn main() {
     // the process's stderr, the printed message is often never seen at all.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        wizard::app::restore_terminal_best_effort();
-        wizard::logging::log_panic(info);
+        wizard::tui::app::restore_terminal_best_effort();
+        wizard::platform::logging::log_panic(info);
         default_hook(info);
     }));
 
@@ -61,19 +66,26 @@ fn main() {
         .enable_all()
         .build()
         .expect("build tokio runtime");
-    let code = match runtime.block_on(wizard::run(cli)) {
+    let code = match runtime.block_on(async {
+        let code = wizard::run(cli).await;
+        // pi extensions get to run their `session_shutdown` handlers.
+        wizard::ext::pi::ext::shutdown().await;
+        code
+    }) {
         Ok(code) => code,
         Err(err) => {
             // Make sure the error lands on a sane terminal even when the TUI
             // errored out mid-frame.
-            wizard::app::restore_terminal_best_effort();
+            wizard::tui::app::restore_terminal_best_effort();
             eprintln!("error: {err:#}");
             1
         }
     };
     // Headless runs encode their outcome in the exit code (see
-    // `wizard::output::exit_code`); flush before exiting so structured
+    // `wizard::headless::output::exit_code`); flush before exiting so structured
     // output is never cut off.
     let _ = std::io::stdout().flush();
+    wizard::platform::logging::timing::finish(code);
+    wizard::llm::providers::close_idle_children();
     std::process::exit(code);
 }

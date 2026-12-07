@@ -16,11 +16,11 @@
 //!
 //! Two things the agent does are not reports at all: `exit_plan` asks for a
 //! verdict and `interview` asks for answers, and the turn is parked inside the
-//! tool until it gets one. Those used to carry a
-//! [`oneshot::Sender`](tokio::sync::oneshot::Sender) inside the event, which is
-//! what made the whole enum unclonable and unserializable: a reply channel
-//! cannot be duplicated (which of the two copies owns the answer?) and cannot
-//! be written to disk (what would a recorded sender even mean?).
+//! tool until it gets one. A [`oneshot::Sender`](tokio::sync::oneshot::Sender)
+//! inside the event would make the whole enum unclonable and unserializable: a
+//! reply channel cannot be duplicated (which of the two copies owns the
+//! answer?) and cannot be written to disk (what would a recorded sender even
+//! mean?).
 //!
 //! So the request stays on the stream, in order, as data, and the reply channel
 //! waits at a desk. [`AgentEvent::PlanReady`] carries a [`PlanGate`] and
@@ -55,7 +55,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use super::{DoneReason, ImageSource, InterviewQuestion, PlanVerdict};
-use crate::images::ImageRef;
+use crate::agent::images::ImageRef;
 use crate::tools::ToolOutput;
 
 /// Events emitted by the agent loop. The TUI renders them; the headless
@@ -74,14 +74,20 @@ pub enum AgentEvent {
     /// produced, as base64; the [`AgentEvent::Images`] that follows says where
     /// they landed on disk, which is what a renderer wants.
     ToolFinished { name: String, output: ToolOutput },
-    /// Images produced during this turn — by a tool, or by the model itself —
+    /// A tool call that policy refused: a deny rule, a hook's veto, or an ask
+    /// nobody was there to answer. Sent after the call's
+    /// [`AgentEvent::ToolStarted`] and before the [`AgentEvent::ToolFinished`]
+    /// that carries the refusal back to the model. The headless result's
+    /// `permission_denials` is built from these.
+    ToolDenied { name: String, args: Value },
+    /// Images produced during this turn, by a tool, or by the model itself,
     /// and written to the session's image directory
     /// (`~/.wizard/images/<session>/`).
     ///
     /// This is the event the surfaces render off. Each [`ImageRef`] names a
     /// file on disk plus its media type and size: the TUI prints the path when
     /// the terminal cannot draw the image, the GUI links to it for "open full
-    /// size". No base64 rides on this event — the payload the model needs stays
+    /// size". No base64 rides on this event, the payload the model needs stays
     /// in history, and a transcript frame references the image rather than
     /// embedding it.
     ///
@@ -101,7 +107,7 @@ pub enum AgentEvent {
     Notice(String),
     /// A completion stream died mid-response and is about to be retried from
     /// scratch. Whatever partial text was streamed so far never entered
-    /// history and will be re-generated — consumers rendering deltas must
+    /// history and will be re-generated, consumers rendering deltas must
     /// discard their partial buffer or the retry duplicates it.
     ///
     /// "Partial" means since the last [`AgentEvent::StepCompleted`], not since
@@ -120,7 +126,7 @@ pub enum AgentEvent {
         /// The hook's shell command.
         command: String,
         /// What the hook did.
-        outcome: crate::hooks::HookOutcome,
+        outcome: crate::ext::hooks::HookOutcome,
     },
     /// Plan mode: the model presented a plan via `exit_plan` and the turn is
     /// paused awaiting a verdict. The plan markdown is also persisted to
@@ -161,12 +167,12 @@ pub enum AgentEvent {
         args: Value,
         /// Why it needs approval, e.g. `Bash with command ls needs approval.`
         reason: String,
-        offer: Option<crate::permissions::Offer>,
+        offer: Option<crate::agent::permissions::Offer>,
         gate: PermissionGate,
     },
     /// Omakase (chef's-choice) mode: the model finished planning and, because
     /// there is no human review gate, is proceeding to execute. Informational
-    /// only — the plan markdown for the surface to display. The plan is also
+    /// only, the plan markdown for the surface to display. The plan is also
     /// persisted to `.wizard/plan.md`.
     OmakaseProceeding {
         /// The plan markdown the chef chose.
@@ -183,6 +189,12 @@ pub enum AgentEvent {
     Usage {
         prompt_tokens: u64,
         completion_tokens: u64,
+        /// The part of `prompt_tokens` read from the provider's cache.
+        #[serde(default)]
+        cache_read_tokens: u64,
+        /// The part of `prompt_tokens` written to the provider's cache.
+        #[serde(default)]
+        cache_write_tokens: u64,
     },
     /// Tokens that will load into the next model call after history shrank
     /// (`/compact`, auto-compaction). Replaces the context meter without
@@ -197,8 +209,12 @@ pub enum AgentEvent {
     /// record of a fan-out the user paid several× a normal turn for: the
     /// candidates' panes retire off the rail within seconds of finishing, while
     /// the main agent is still working. Surfaces that only print the turn's
-    /// answer ignore it — the drafts are advice, not the answer.
+    /// answer ignore it, the drafts are advice, not the answer.
     UltraGuidance { label: String, guidance: String },
+    /// A message the user typed while the turn ran has just entered the
+    /// conversation, at the top of a step. A surface that showed it as waiting
+    /// can now show it as read.
+    UserMessageRead(String),
     /// The todo list was replaced via the `todo` tool. Carries the full new
     /// list; the TUI mirrors it in a compact overlay above the composer,
     /// headless prints a one-line summary, the gateway ignores it.
@@ -252,7 +268,7 @@ pub enum AgentEvent {
         name: String,
         output: ToolOutput,
     },
-    /// [`AgentEvent::Images`], scoped to a subagent run — images produced
+    /// [`AgentEvent::Images`], scoped to a subagent run, images produced
     /// inside a run land in the same session directory and are announced the
     /// same way, so a run's pane can render them instead of losing them.
     SubagentRunImages {
@@ -306,7 +322,7 @@ pub enum AgentEvent {
     /// The test is the one [`run_command_interactive`](crate::tools) already
     /// applies to stop the unattended-time clock: the child's last write left
     /// the cursor mid-line, and it has been quiet since. That is the shape of a
-    /// question in every shell, installer and REPL. Emitted once per command —
+    /// question in every shell, installer and REPL. Emitted once per command,
     /// a command that has asked one question is assumed to be conversational
     /// from then on, and a composer that flipped back on the next line of
     /// output would be worse than one that stayed.
@@ -338,17 +354,12 @@ impl AgentEvent {
     /// Whether this asks the receiving machine to *do* something, as opposed to
     /// reporting what the sending machine already did.
     ///
-    /// The distinction only matters once an event can arrive from somewhere
-    /// else. A report is a thing to render; a request is a thing to obey, and
-    /// obeying one that came off a socket is letting a peer drive this
-    /// machine's menu. The mesh's `PeerTurn` refuses to carry
-    /// anything that answers `true` here.
+    /// A report is a thing to render; a request is a thing to obey, and
+    /// obeying one that came off a socket or a replayed recording would let it
+    /// drive this machine's menu.
     ///
-    /// **The match is exhaustive on purpose, with no wildcard arm.** The rule
-    /// this replaces lived in the mesh as a one-entry negative match on the
-    /// serde tag, which meant a variant added later crossed to peers by
-    /// default and the person adding it was never asked. Here, adding a variant
-    /// does not compile until somebody decides which half it is in.
+    /// **The match is exhaustive on purpose, with no wildcard arm.** Adding a
+    /// variant does not compile until somebody decides which half it is in.
     ///
     /// [`Self::PlanReady`] and [`Self::Interview`] are reports, not requests,
     /// even though a local surface answers them: the *question* is a fact about
@@ -358,9 +369,9 @@ impl AgentEvent {
     ///
     /// [`Self::ConsoleOpened`] is the same call and a sharper one, because what
     /// a claimed console gate buys is a writer into a shell on the sending
-    /// machine. It stays a report — a watcher should see that a command is
+    /// machine. It stays a report, a watcher should see that a command is
     /// waiting on somebody, and the [`Self::ConsoleOutput`] that follows is the
-    /// most interesting thing on the stream while it waits — and the ticket is
+    /// most interesting thing on the stream while it waits, and the ticket is
     /// voided by the same rule, keyed on the field being named `gate`.
     pub fn is_request(&self) -> bool {
         match self {
@@ -369,6 +380,7 @@ impl AgentEvent {
             | Self::ThinkingDelta(_)
             | Self::ToolStarted { .. }
             | Self::ToolFinished { .. }
+            | Self::ToolDenied { .. }
             | Self::Images { .. }
             | Self::StepCompleted { .. }
             | Self::Error(_)
@@ -387,6 +399,7 @@ impl AgentEvent {
             | Self::ContextSize { .. }
             | Self::UltraGuidance { .. }
             | Self::TodoUpdated(_)
+            | Self::UserMessageRead(_)
             | Self::TaskStarted { .. }
             | Self::TaskFinished { .. }
             | Self::SubagentStarted { .. }
@@ -425,8 +438,8 @@ impl AgentEvent {
 /// answered once: a plan review parks a
 /// [`oneshot::Sender`](tokio::sync::oneshot::Sender), and a command's console
 /// parks an [`mpsc::Sender`](tokio::sync::mpsc::Sender) that the surface writes
-/// to for as long as the command runs. The desk's job — issue a ticket, hold
-/// the channel, hand it over at most once — is the same either way, and
+/// to for as long as the command runs. The desk's job, issue a ticket, hold
+/// the channel, hand it over at most once, is the same either way, and
 /// [`GateDesk::open`] below is the convenience the one-shot desks share.
 struct GateDesk<S> {
     /// Next ticket number. Monotonic per desk and never reused, so a late
@@ -604,7 +617,7 @@ impl PermissionGate {
 /// A human types lines; a child consumes them one `read` at a time. Sixteen is
 /// far more than the backlog a person can build against a program that is
 /// asking them questions, and the bound is what keeps a surface that keeps
-/// typing at a wedged child from growing without limit — [`ConsoleWriter::line`]
+/// typing at a wedged child from growing without limit, [`ConsoleWriter::line`]
 /// reports the refusal rather than blocking the render loop.
 const CONSOLE_QUEUE: usize = 16;
 
@@ -617,7 +630,7 @@ const CONSOLE_QUEUE: usize = 16;
 /// (see `docs/interactive-commands.md`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsoleInput {
-    /// One line, without its terminator. The writer appends `\n` — a prompt
+    /// One line, without its terminator. The writer appends `\n`, a prompt
     /// answered without one is a prompt still waiting.
     Line(String),
     /// Close the child's stdin, which is what a terminal's Ctrl-D means: the
@@ -640,9 +653,7 @@ type ConsoleSlot = (Arc<AtomicBool>, mpsc::Sender<ConsoleInput>);
 ///
 /// Serializes as its number, for the same reason and with the same consequence
 /// as [`PlanGate`]: a console is a live child process in the process that
-/// spawned it, and a peer or a replayed recording holding the number can claim
-/// nothing. `crate::plugins::mesh::turn` voids it to ticket 0 on the way out, so
-/// watching a peer's session never becomes typing into a peer's shell.
+/// spawned it, and a replayed recording holding the number can claim nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConsoleGate(u64);
 
@@ -707,7 +718,7 @@ pub struct ConsoleWriter(mpsc::Sender<ConsoleInput>);
 
 impl ConsoleWriter {
     /// Send one line to the child, terminator included. `false` when the
-    /// command has ended or the queue is full — both are things to tell the
+    /// command has ended or the queue is full, both are things to tell the
     /// user rather than to block a render loop over, which is why this is
     /// non-blocking and says so in its return value rather than being `async`.
     pub fn line(&self, text: impl Into<String>) -> bool {

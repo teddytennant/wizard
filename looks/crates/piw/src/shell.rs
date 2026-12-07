@@ -3,7 +3,7 @@
 //! tree stopped on every way out.
 //!
 //! The command runs as `sh -c <line>` under `piw --guard` when piw knows its own path (the guard
-//! is backend-claude's: a child subreaper that ends the tree when it reads end of file on a pipe
+//! is `guard.rs`: a child subreaper that ends the tree when it reads end of file on a pipe
 //! piw holds, so it works for a quit, a signal, a panic and SIGKILL alike). Without it (tests)
 //! the shell leads a process group of its own, and cancel, timeout and drop signal the group.
 //!
@@ -143,7 +143,7 @@ impl ShellJob {
                         // own session: the terminal's ctrl+c and SIGHUP are for piw, and the
                         // guard must outlive piw to do its job
                         libc::setsid();
-                        const CTL_FD: libc::c_int = backend_claude::guard::CTL_FD;
+                        const CTL_FD: libc::c_int = crate::guard::CTL_FD;
                         if r == CTL_FD {
                             let fl = libc::fcntl(r, libc::F_GETFD);
                             libc::fcntl(r, libc::F_SETFD, fl & !libc::FD_CLOEXEC);

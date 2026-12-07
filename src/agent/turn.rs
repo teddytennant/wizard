@@ -1,5 +1,5 @@
 //! The one step loop, top to bottom: stream a completion, report it, execute
-//! the tool calls it made, feed the results back — until the model stops
+//! the tool calls it made, feed the results back, until the model stops
 //! calling tools, or a step cap, the time limit, a circuit breaker or an
 //! interrupt ends the run.
 //!
@@ -8,24 +8,22 @@
 //! Both things in this process that talk to a model in a cycle run [`run`]: the
 //! user's turn ([`Agent::run_turn`]) and every delegated sub-run
 //! ([`subagent::spawn`](super::subagent::spawn) — `spawn_subagent`, `/fork`,
-//! and each of `/ultra`'s candidates and judges). There used to be two loops,
-//! and the second one was the first one as it had been some months earlier: no
-//! compaction, no circuit breaker, no deadline, no way to interrupt it. Each of
-//! those was found and fixed once, in the parent, and then found again in the
-//! sub-loop — and a council fans N sub-runs out per turn, so every one of them
-//! was worth N.
+//! and each of `/ultra`'s candidates and judges). A second loop would drift
+//! from the first: compaction, the circuit breaker, the deadline and
+//! interruption would each need fixing twice, and a council fans N sub-runs
+//! out per turn.
 //!
-//! What differs between the two is [`Policy`] — data, decided by the caller,
-//! read by the loop — and the few operations that need whatever owns the
+//! What differs between the two is [`Policy`], data, decided by the caller,
+//! read by the loop, and the few operations that need whatever owns the
 //! history, which is [`Host`]. Everything else, including the tool-execution
-//! block ([`Dispatcher::dispatch`]), is the same code running twice. A
+//! block (`Dispatcher::dispatch`), is the same code running twice. A
 //! capability a sub-run does not want is a field on the policy set to `false`
 //! with the reason written next to it, not a branch missing from a second copy
 //! of the body; `steps_do_not_fork` in the tests below is what keeps it that
 //! way.
 //!
-//! Only the loop and its immediate drivers live here. The machinery it calls —
-//! prompt assembly, the compactor, the tool registry, usage recording — stays
+//! Only the loop and its immediate drivers live here. The machinery it calls,
+//! prompt assembly, the compactor, the tool registry, usage recording, stays
 //! in [`super`] and its siblings.
 
 use std::sync::Arc;
@@ -37,14 +35,15 @@ use futures_util::StreamExt;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use crate::dispatch::DispatchOutcome;
-use crate::hooks::PromptSubmit;
-use crate::images::ImageStore;
+use crate::agent::dispatch::DispatchOutcome;
+use crate::agent::images::ImageStore;
+use crate::ext::hooks::PromptSubmit;
 use crate::llm::provider::LlmProvider;
 use crate::llm::{
     CacheTokens, ChatMessage, ChatOptions, ChatRequest, ContentBlock, Image, Role, ThinkingBlock,
     ToolCall, ToolResultBlock, ToolSpec, TruncatedToolCall, is_length_cutoff,
 };
+use crate::platform::logging::timing::{self, Kind};
 use crate::tools::{ToolContext, ToolOutput};
 
 use super::budget::{self, TimeBudget};
@@ -59,7 +58,7 @@ use super::{
 /// Two shapes, and they are not interchangeable. A turn's progress *is* the
 /// session: the user is watching it stream and the surface renders every
 /// character. A sub-run's belongs to its own pane, keyed by a run id, and there
-/// may be no pane at all (a background subagent on a surface with no rail) —
+/// may be no pane at all (a background subagent on a surface with no rail),
 /// which is why the channel is optional on that arm and mandatory on this one.
 ///
 /// Anything with no run-scoped shape (a finished background task, a retry
@@ -110,8 +109,8 @@ impl Sink {
     }
 
     /// An event only a turn produces (a finished background task, the context
-    /// size after a compaction). A run reaches none of these — the policy that
-    /// would have to be on for it to try is off — so there is nothing to
+    /// size after a compaction). A run reaches none of these, the policy that
+    /// would have to be on for it to try is off, so there is nothing to
     /// translate.
     pub(super) async fn turn_event(&self, event: AgentEvent) -> bool {
         match self {
@@ -173,6 +172,17 @@ impl Sink {
         }
     }
 
+    /// A tool call that policy refused, between its start and its answer.
+    /// A sub-run's refusals stay in its own pane: nothing there has a shape
+    /// for them.
+    pub(crate) async fn tool_denied(&self, name: &str, args: &Value) -> bool {
+        self.turn_event(AgentEvent::ToolDenied {
+            name: name.to_string(),
+            args: args.clone(),
+        })
+        .await
+    }
+
     /// A tool call answered.
     pub(crate) async fn tool_finished(&self, name: &str, output: &ToolOutput) -> bool {
         match self {
@@ -206,12 +216,14 @@ impl Sink {
     }
 
     /// Tokens this call was billed for. A run reports them on the same event a
-    /// turn does — they bill the same parent, and the status bar has to add
-    /// them up — rather than on a run-scoped one.
-    pub(super) async fn usage(&self, prompt_tokens: u64, completion_tokens: u64) -> bool {
+    /// turn does, they bill the same parent, and the status bar has to add
+    /// them up, rather than on a run-scoped one.
+    pub(super) async fn usage(&self, tokens: crate::llm::usage::TurnTokens) -> bool {
         self.emit(AgentEvent::Usage {
-            prompt_tokens,
-            completion_tokens,
+            prompt_tokens: tokens.prompt,
+            completion_tokens: tokens.completion,
+            cache_read_tokens: tokens.cache_read,
+            cache_write_tokens: tokens.cache_write,
         })
         .await
     }
@@ -239,7 +251,7 @@ impl Sink {
     }
 
     /// Take custody of images this run produced and announce them where they
-    /// belong — see [`absorb_images`], which does the keeping; this decides
+    /// belong, see [`absorb_images`], which does the keeping; this decides
     /// which event carries the news.
     async fn absorb(
         &self,
@@ -275,7 +287,7 @@ impl Sink {
 ///
 /// This is where a sub-run's differences from a turn live, all of them, in one
 /// readable place. Each `false` below is a capability declined on purpose and
-/// for a reason that is written down beside it — which is the difference
+/// for a reason that is written down beside it, which is the difference
 /// between a sub-run that does not honour operator control and a sub-run that
 /// *forgot* to, and the whole reason there is a policy here instead of a second
 /// copy of the loop with a few blocks missing.
@@ -309,6 +321,9 @@ pub(super) struct Policy {
     /// Retries allowed per model call after the first attempt; `None` climbs
     /// for as long as the breaker permits.
     pub retry_budget: Option<u32>,
+    /// Most backoff a run somebody is waiting on spends on one call before it
+    /// gives up. See [`retry::Ladder::patience`].
+    pub retry_patience: Option<Duration>,
     /// Whether a tripped endpoint breaker is an outage this run waits out
     /// rather than one it ends on. See [`retry::Ladder::wait_out_outage`].
     pub wait_out_outage: bool,
@@ -340,6 +355,10 @@ pub(super) struct Policy {
     /// output is its last text, so one that spends its final step on a tool
     /// call hands its parent a half-sentence instead of an answer.
     pub last_step_notice: bool,
+    /// Whether finishing ends the process, and with it every background
+    /// command and subagent: a headless run. A reply that finishes over
+    /// running work then waits for it (see [`background_news`]).
+    pub finish_ends_background: bool,
 }
 
 impl Policy {
@@ -361,17 +380,29 @@ impl Policy {
                 .map(|effort| effort.as_str().to_string()),
             breaker: agent.llm_breaker.clone(),
             // In continuous mode the breaker is the *only* thing that shapes
-            // the ladder, which is why the budget is `None` there.
-            retry_budget: if agent.config.continuous {
+            // the ladder, which is why the budget is `None` there. The same
+            // goes for any other run nobody is watching.
+            retry_budget: if agent.config.continuous || agent.unattended {
                 None
             } else {
                 Some(RETRY_ATTEMPTS)
             },
+            // `wizard -p` is a script or a person waiting on one answer. A dead
+            // server should fail it in about the time pi takes (three tries,
+            // 14s), not in the four minutes the whole ladder adds up to. The
+            // other bar retries ten times from 0.5s doubling to 32s, about 2.5
+            // minutes, silently. 30s is two or three tries at the shipped 5s
+            // base, and `Retry-After` waits are not counted, so a 429 that
+            // names its deadline is still waited out.
+            retry_patience: (agent.print && !agent.config.continuous && !agent.unattended)
+                .then_some(PRINT_RETRY_PATIENCE),
             // A standing mission outlives any one outage: the breaker's job
-            // there is to space the retries out, not to end the run. An
-            // interactive turn does the opposite — somebody is waiting, and
+            // there is to space the retries out, not to end the run. So does
+            // a one-shot run started by a timer or a script, which would
+            // otherwise lose hours of work to a seven-minute rate limit. An
+            // interactive turn does the opposite, somebody is waiting, and
             // being told the provider is down beats a silent quarter-hour.
-            wait_out_outage: agent.config.continuous,
+            wait_out_outage: agent.config.continuous || agent.unattended,
             // A turn is the last thing that will catch a cutoff: nothing above
             // it is positioned to try again, and in sovereign mode the failure
             // is the end of the run.
@@ -386,6 +417,7 @@ impl Policy {
             operator_control: agent.mode == crate::config::Mode::Sovereign,
             pressure_signal: true,
             last_step_notice: false,
+            finish_ends_background: agent.print,
         }
     }
 
@@ -426,6 +458,7 @@ impl Policy {
             reasoning_effort,
             breaker,
             retry_budget: Some(RETRY_ATTEMPTS),
+            retry_patience: None,
             // Declined: a sub-run is one tool call of a turn that is itself
             // waiting, and it is raced against a deadline from the outside
             // ([`spawn`](super::subagent::spawn)). Parking it in a cooldown
@@ -435,8 +468,8 @@ impl Policy {
             wait_out_outage: false,
             // Declined: a sub-run's failure is not the end of anything.
             // `spawn` hands it back to the parent as the result of the
-            // `spawn_subagent` call, and the parent — which has the whole
-            // picture, and is where the recovery is on — decides whether to
+            // `spawn_subagent` call, and the parent, which has the whole
+            // picture, and is where the recovery is on, decides whether to
             // ask again and how. Spending a second full prompt inside each of
             // `/ultra`'s N candidates to work around a cutoff the parent is
             // going to hear about regardless is N times the cost for a
@@ -448,13 +481,12 @@ impl Policy {
             max_context_tokens,
             prune_after_tokens,
             auto_compact: true,
-            // On, now that a sub-run has its own task and subagent registries.
-            // Draining used to be declined because those registries were the
-            // parent's, and a drain here would steal notifications the parent
-            // still has to inject. They are not shared anymore (see `run_loop`),
-            // so the child is the only one who should hear about its own shell
-            // tasks. The run sink drops the surface event; the note lands in
-            // the child's history, not the parent's transcript.
+            // A sub-run has its own task and subagent registries (see
+            // `run_loop`), not the parent's, so a drain here cannot steal
+            // notifications the parent still has to inject. The child is the
+            // only one who should hear about its own shell tasks. The run sink
+            // drops the surface event; the note lands in the child's history,
+            // not the parent's transcript.
             background_drain: true,
             // Declined: `.wizard/loop-control` is the operator's handle on the
             // session's sovereign run. A `skip` written for the parent would be
@@ -462,12 +494,15 @@ impl Policy {
             // first, and the parent would never see it.
             operator_control: false,
             // Declined: the note's whole content is advice to call `compact`,
-            // and `compact` is parent-loop only — it is not in a sub-run's
+            // and `compact` is parent-loop only, it is not in a sub-run's
             // scope, and a fork's denylist strips it outright. The compactor
             // still runs on every step (see [`Host::compact`]); what a sub-run
             // does without is being *told* about the pressure it cannot act on.
             pressure_signal: false,
             last_step_notice: true,
+            // Declined: a sub-run's background work is its own registry's,
+            // and its parent is still there when it finishes.
+            finish_ends_background: false,
         }
     }
 }
@@ -476,32 +511,20 @@ impl Policy {
 /// continuous mode.
 pub(super) const RETRY_ATTEMPTS: u32 = 6;
 
-/// How long a completion stream may produce *nothing at all* before the loop
-/// gives up on it and lets the retry ladder open a fresh one.
+/// Backoff a print-mode run spends on one model call before giving up.
+const PRINT_RETRY_PATIENCE: Duration = Duration::from_secs(30);
+
+/// How long a completion stream may produce *nothing at all* before the loop gives up on
+/// it and lets the retry ladder open a fresh one.
 ///
-/// A run that is wedged and a run that has stopped look identical from the
-/// outside, and the shape that produces the first is an HTTP response whose
-/// body never ends: a proxy that dropped the connection without sending a FIN,
-/// a load balancer that idled the socket out, a local runtime that died with
-/// the socket still open. `stream.next()` on any of those never resolves and
-/// never errors, so the turn parks there for as long as the process lives —
-/// which is exactly what "sovereign mode randomly stops" looks like from a
-/// terminal.
-///
-/// The HTTP layer already answers this for hosted endpoints — a cloud chat
-/// client carries a five-minute `read_timeout` (see
-/// [`client_read_timeout_for`](crate::llm)) — and deliberately does not for
-/// local ones, because a large model prefilling a full context on CPU can
-/// legitimately produce nothing for a long time and killing *that* would be a
-/// regression traded for a fix. So this is not a second copy of the socket
-/// timeout: it is the only one a BYOM run has, sitting one layer up where
-/// every provider passes through the same code, including the ones that build
-/// their own HTTP client.
-///
-/// Ten minutes, comfortably above the cloud read timeout so it never
-/// second-guesses it, and above any prefill a local model has any business
-/// taking. A timeout is raised as a transport failure, which is transient, so
-/// the ladder redials rather than ending the run.
+/// A response body that never ends (a proxy that dropped the connection without a FIN, a
+/// load balancer that idled the socket out) makes `stream.next()` neither resolve nor
+/// error, and the turn parks there for as long as the process lives. Hosted clients carry a
+/// five-minute `read_timeout` (see [`client_read_timeout_for`](crate::llm)); local ones
+/// deliberately do not, because a large model prefilling on CPU can be silent for a long
+/// time. So this is the only timeout a BYOM run has, one layer up where every provider
+/// passes through. Ten minutes: above the cloud timeout and any sane prefill. The timeout
+/// is a transport failure, which is transient, so the ladder redials.
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// What one model call was billed for.
@@ -525,6 +548,16 @@ impl StepUsage {
     pub(super) fn reported(&self) -> bool {
         self.prompt.is_some() || self.completion.is_some()
     }
+
+    pub(super) fn tokens(&self) -> crate::llm::usage::TurnTokens {
+        crate::llm::usage::TurnTokens {
+            prompt: self.prompt.unwrap_or(0),
+            completion: self.completion.unwrap_or(0),
+            cache_read: self.cache.read,
+            cache_write: self.cache.write,
+            reasoning: self.reasoning.unwrap_or(0),
+        }
+    }
 }
 
 /// Whatever owns the history the loop is running over.
@@ -544,7 +577,7 @@ pub(super) trait Host: Send {
     /// registries and the project root off it.
     fn ctx(&self) -> &ToolContext;
 
-    /// Tool specs advertised on each request (empty under the JSON protocol —
+    /// Tool specs advertised on each request (empty under the JSON protocol,
     /// the loop applies that rule, not the host).
     fn tool_specs(&self) -> Vec<ToolSpec>;
 
@@ -568,19 +601,24 @@ pub(super) trait Host: Send {
     /// inside the retry ladder, which bills an attempt before judging it.
     async fn record_usage(&self, usage: &StepUsage, sink: &Sink);
 
-    /// Cut the history down, unconditionally — the loop has already decided
+    /// Cut the history down, unconditionally, the loop has already decided
     /// that it is time. The anchor, the note, and who is told all belong to
-    /// the owner (see [`context::Anchor`]).
-    async fn compact(&mut self, sink: &Sink);
+    /// the owner (see [`context::Anchor`]). `refused` is the estimated size of
+    /// a prompt the provider just refused as too long
+    /// ([`context::Pass::refused`]).
+    async fn compact(&mut self, sink: &Sink, refused: Option<u64>);
 
-    /// Run one tool call through [`Dispatcher::dispatch`] — the same pipeline
-    /// for both hosts, under the [`Pipeline`](crate::dispatch) each was built
+    /// Run one tool call through `Dispatcher::dispatch`, the same pipeline
+    /// for both hosts, under the [`Pipeline`](crate::agent::dispatch) each was built
     /// with.
     async fn dispatch(&mut self, call: &ToolCall, sink: &Sink) -> DispatchOutcome;
 
     /// The calls of one model response are about to be dispatched. The
     /// failure breaker counts a tool once per response.
     fn begin_step(&mut self) {}
+
+    /// The window this step was measured against.
+    fn note_window(&self, _window: Option<u32>) {}
 
     /// The model finished and the run is about to end. A `Stop` hook may ask
     /// for more: `Some(feedback)` becomes the next instruction.
@@ -600,7 +638,7 @@ pub(super) trait Host: Send {
         _calls: &[ToolCall],
         _results: &[ToolResultBlock],
         _sink: &Sink,
-    ) -> Option<crate::hooks::lifecycle::BatchVerdict> {
+    ) -> Option<crate::ext::hooks::lifecycle::BatchVerdict> {
         None
     }
 
@@ -615,6 +653,10 @@ pub(super) trait Host: Send {
     /// an interrupt can still say how far the run got after the future is
     /// dropped. A turn has no such caller; the default does nothing.
     fn note_step(&self, _step: u32) {}
+
+    /// Publish what the model just said on its way to calling a tool, for the
+    /// same reason: a stopped sub-run can still hand back what it had found.
+    fn note_text(&self, _text: &str) {}
 }
 
 /// Claude Code's `StopFailure` matcher value for an error message.
@@ -668,6 +710,82 @@ impl Ran {
 
 const PROMISE_NUDGE: &str = "You stopped on what you are about to do, not on a result. Nobody \
     is watching to say go on. Do it now, or if the work is finished, say what was done.";
+
+/// Opens the note a reply that finishes over running work gets first.
+const STILL_RUNNING_PREFIX: &str = "Still running in the background: ";
+
+/// The background commands and subagents still running, one line each.
+fn running_work(ctx: &ToolContext) -> Vec<String> {
+    let mut running: Vec<String> = ctx
+        .tasks
+        .list()
+        .into_iter()
+        .filter(|task| !task.status.is_finished())
+        .map(|task| format!("task #{} `{}`", task.id, task.command))
+        .collect();
+    running.extend(
+        ctx.subagents
+            .list()
+            .into_iter()
+            .filter(|run| run.result.is_none())
+            .map(|run| format!("subagent #{} ({})", run.id, run.name)),
+    );
+    running
+}
+
+/// Sleep until background work has something for the model: a command or
+/// subagent finished, a monitor printed, or the user wrote. The next step's
+/// drain hands it over.
+async fn background_news(ctx: &ToolContext) {
+    let tasks = ctx.tasks.changed();
+    let subagents = ctx.subagents.changed();
+    tokio::pin!(tasks, subagents);
+    tasks.as_mut().enable();
+    subagents.as_mut().enable();
+    if ctx.tasks.has_news() || ctx.subagents.has_news() {
+        return;
+    }
+    tokio::select! {
+        () = tasks => {}
+        () = subagents => {}
+        () = ctx.inbox.user_wrote() => {}
+    }
+}
+
+const SKIP_NOTICE: &str = "Operator control: skip the current sub-task and move on to the next \
+    part of the task.";
+
+/// Opens the user message a `Stop` hook's feedback rides on.
+const STOP_HOOK_PREFIX: &str = "Stop hook feedback: ";
+
+/// Opens each tool result under the JSON tool protocol ([`tool_feedback`]).
+const TOOL_RESULT_PREFIX: &str = "Tool result for `";
+
+/// Opens the user message a tool's images ride back on.
+const TOOL_IMAGES_PREFIX: &str = "Image(s) returned by `";
+
+/// Whether `text`, found on a user-role message, is something this loop wrote
+/// rather than something the user said: a nudge, or tool output riding the
+/// user role. Compaction repeats the user's words in its note
+/// ([`context::compact`]) and must not take these for them.
+pub(super) fn is_loop_text(text: &str) -> bool {
+    [
+        PROMISE_NUDGE,
+        CUT_OFF_NUDGE,
+        NO_CALL_NUDGE,
+        LAST_STEP_NOTICE,
+        SKIP_NOTICE,
+    ]
+    .contains(&text)
+        || [
+            STOP_HOOK_PREFIX,
+            TOOL_RESULT_PREFIX,
+            TOOL_IMAGES_PREFIX,
+            STILL_RUNNING_PREFIX,
+        ]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+}
 
 /// Times one turn is told to go on after stopping on a promise.
 const PROMISE_NUDGE_LIMIT: u32 = 3;
@@ -737,6 +855,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
     let mut promise_nudges = 0;
     let mut continuations = 0;
     let mut stop_continuations = 0u32;
+    let mut background_noted = false;
 
     for step in 1..=policy.max_steps {
         steps_used = step;
@@ -763,18 +882,18 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         // One reading of how full the next call's prompt is, and both things
         // that are done about it. Taken before the request rather than after
         // the step, so a reading from the previous call is acted on before the
-        // next one is billed — and so a `/fork` that inherited an already-full
+        // next one is billed, and so a `/fork` that inherited an already-full
         // parent history is cut before it sends anything.
         let mut reading = measure(host, policy).await;
         if reading.level == PressureLevel::Critical && policy.auto_compact {
-            host.compact(sink).await;
+            host.compact(sink, None).await;
             reading = measure(host, policy).await;
         } else if policy.prune_after_tokens > 0 && reading.tokens >= policy.prune_after_tokens {
             // Long before the window is full, and for free: the oldest tool
             // results stop being sent whole. A compaction pass does this too,
             // but it waits for a trigger a working session mostly never
-            // reaches, so until now every `cargo test` run and every file read
-            // whole rode along in the prompt for the rest of the session. This
+            // reaches, and every `cargo test` run and file read would
+            // otherwise ride along in the prompt whole. This
             // rewrites nothing unless it reclaims enough to pay for the cached
             // prefix it costs, so a step with nothing worth cutting is a scan
             // and no change at all.
@@ -788,6 +907,12 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
 
         let completion = completion(host, policy, sink).await;
         detach_notes(host, notes);
+        let completion = match completion {
+            Err(err) if crate::llm::error_is_context_overflow(&err) => {
+                recover_overflow(host, policy, sink, err).await
+            }
+            other => other,
+        };
 
         let streamed = match completion {
             // Cancelled mid-stream: the partial completion is discarded (it
@@ -845,6 +970,15 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             ..
         } = streamed;
         if images.is_empty() && completion_is_empty(&content, &tool_calls) {
+            // A sub-run that ends on nothing is reported to its parent as
+            // having no final text. A turn has nobody above it to say so, and
+            // "Completed" here would make a headless run exit 0 on no answer.
+            if matches!(sink, Sink::Turn(_)) {
+                anyhow::bail!(
+                    "the model returned an empty response {} times in a row",
+                    EMPTY_RETRY_LIMIT + 1
+                );
+            }
             sink.error("model returned an empty response".to_string())
                 .await;
             return Ok(Ran::ended(DoneReason::Completed, steps_used, last_text));
@@ -906,6 +1040,39 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                 host.push(ChatMessage::user(nudge));
                 continue;
             }
+            // Finishing ends a headless run and kills its background work. The
+            // first time a reply finishes over running work it is told so,
+            // because a server started as a task would die with the run (Grok
+            // Build waits on those and fails). Finishing over it again is a
+            // wait: sleep until it has news and hand that to the model, as
+            // `claude -p` does, instead of having the model poll.
+            if policy.finish_ends_background {
+                let running = running_work(host.ctx());
+                if !running.is_empty() && !background_noted {
+                    background_noted = true;
+                    host.push(ChatMessage::user(format!(
+                        "{STILL_RUNNING_PREFIX}{}. To wait for them, finish your reply again: \
+                         the run sleeps until one ends and wakes you with its result, so do \
+                         not poll. Stop what you do not need with task_kill. A server or \
+                         anything else that must outlive the run dies with it unless it is \
+                         started with `nohup <cmd> > log 2>&1 &`.",
+                        running.join(", ")
+                    )));
+                    continue;
+                }
+                if !running.is_empty() {
+                    sink.notice(format!("waiting for {}", running.join(", ")))
+                        .await;
+                    tokio::select! {
+                        () = background_news(host.ctx()) => {}
+                        () = sleep_until_deadline(policy.deadline) => {}
+                        () = crate::agent::cancelled(policy.cancel.as_ref()) => {
+                            return Ok(Ran::ended(cancelled_reason(policy), steps_used, last_text));
+                        }
+                    }
+                    continue;
+                }
+            }
             // Nobody is there to say "go on" to a turn that ends on what it is
             // about to do, so the loop says it, once.
             if policy.operator_control
@@ -918,13 +1085,13 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             }
             // `Stop` hooks: a hook may send the model back to work. Capped, so
             // a hook that always objects cannot hold the run open forever.
-            if stop_continuations < crate::hooks::lifecycle::STOP_CONTINUATION_CAP
+            if stop_continuations < crate::ext::hooks::lifecycle::STOP_CONTINUATION_CAP
                 && let Some(feedback) = host
                     .stop_feedback(&content, stop_continuations > 0, sink)
                     .await
             {
                 stop_continuations += 1;
-                host.push(ChatMessage::user(format!("Stop hook feedback: {feedback}")));
+                host.push(ChatMessage::user(format!("{STOP_HOOK_PREFIX}{feedback}")));
                 continue;
             }
             return Ok(Ran::ended(DoneReason::Completed, steps_used, content));
@@ -932,6 +1099,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         stop_continuations = 0;
         if !content.trim().is_empty() {
             last_text = content.clone();
+            host.note_text(&content);
             // What the model said on its way to calling something, for a pane
             // that renders whole messages. Nothing to render when it said
             // nothing.
@@ -942,12 +1110,12 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         // batch produced goes *after* it.
         //
         // Anthropic requires every result for an assistant turn to arrive in
-        // the single message that follows it, so answering call by call was an
+        // the single message that follows it, so answering call by call is an
         // HTTP 400 for any reply with two calls in it, which both Claude and
         // GPT emit by default. OpenAI takes one `tool` message per result, but
-        // only if nothing else comes between them, and the images payload and
-        // the failure nudge used to be pushed mid-batch. Accumulating here
-        // fixes both with one rule.
+        // only if nothing else comes between them, so the images payload and
+        // the failure nudge must not be pushed mid-batch. Accumulating here
+        // satisfies both with one rule.
         let mut results: Vec<ToolResultBlock> = Vec::with_capacity(tool_calls.len());
         // Images tools returned, paired with the tool that produced them, in
         // call order.
@@ -972,17 +1140,32 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                     &tool_calls[index..],
                     "(not executed — interrupted by user)",
                 );
-                ended = Some(DoneReason::Stopped);
+                ended = Some(cancelled_reason(policy));
                 break;
             }
             let mut outcome = match host.intercept(call, sink).await {
                 Some(outcome) => outcome,
-                None => CallOutcome::dispatched(host.dispatch(call, sink).await),
+                None => {
+                    let dispatched =
+                        until_interrupted(policy.cancel.as_ref(), host.dispatch(call, sink)).await;
+                    match dispatched {
+                        Some(dispatched) => CallOutcome::dispatched(dispatched),
+                        None => {
+                            let cut = ToolOutput::error(super::session::INTERRUPTED_TOOL_RESULT);
+                            sink.tool_finished(&call.function.name, &cut).await;
+                            CallOutcome {
+                                failed: true,
+                                ..CallOutcome::ended(cut.content, cancelled_reason(policy))
+                            }
+                        }
+                    }
+                }
             };
             if call.function.name == "read_file"
                 && outcome.images.is_empty()
-                && crate::token_profile::current().safe()
-                && let Some(stub) = reread_stub(host.history(), &outcome.body)
+                && crate::agent::token_profile::current().safe()
+                && let Some(stub) =
+                    reread_stub(host.history(), &call.function.arguments, &outcome.body)
             {
                 outcome.body = stub;
             }
@@ -1033,7 +1216,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                 .await;
             if !announced.is_empty() {
                 host.push(ChatMessage::user_with_images(
-                    format!("Image(s) returned by `{tool}`:"),
+                    format!("{TOOL_IMAGES_PREFIX}{tool}`:"),
                     announced,
                 ));
             }
@@ -1065,6 +1248,12 @@ pub(super) async fn drain_background(host: &mut impl Host, sink: &Sink) {
     }
     let mail = host.ctx().inbox.take();
     for message in mail {
+        if message.from == crate::tools::subagent_tasks::FROM_USER {
+            host.push(ChatMessage::user(message.text.clone()));
+            sink.turn_event(AgentEvent::UserMessageRead(message.text))
+                .await;
+            continue;
+        }
         host.push(ChatMessage::system(format!(
             "[message from {}] {}",
             message.from, message.text
@@ -1115,8 +1304,8 @@ pub(super) async fn honor_loop_control(
                 // A pause is the operator asking the run to wait, not asking it
                 // to stop obeying everything else. This loop observed neither
                 // the cancel handle nor the deadline, so a `pause` left in
-                // `.wizard/loop-control` — by an operator, or by a crashed
-                // script that never wrote the release — survived Ctrl-C and
+                // `.wizard/loop-control`, by an operator, or by a crashed
+                // script that never wrote the release, survived Ctrl-C and
                 // sailed straight past `--max-hours`, forever, in a two-second
                 // sleep nothing could interrupt.
                 if let Some(deadline) = policy.deadline
@@ -1131,21 +1320,41 @@ pub(super) async fn honor_loop_control(
                 };
                 match woke {
                     Wake::Poll => {}
-                    Wake::Cancelled => return Some(DoneReason::Stopped),
+                    // The deadline raises the cancel handle too.
+                    Wake::Cancelled => return Some(cancelled_reason(policy)),
                     Wake::Deadline => return Some(DoneReason::TimeLimit),
                 }
             }
             Some(LoopControl::Skip) => {
                 clear_loop_control(&root);
-                host.push(ChatMessage::user(
-                    "Operator control: skip the current sub-task and move on to the next \
-                     part of the task.",
-                ));
+                host.push(ChatMessage::user(SKIP_NOTICE));
                 return None;
             }
             None => return None,
         }
     }
+}
+
+/// How long a tool call may keep running once its turn is interrupted.
+///
+/// Longer than the 1.5 s the TUI and the gateway wait before they abort a
+/// turn outright, so their own rule still decides there.
+const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
+
+/// Run one tool call, but not far past an interrupt. A tool that watches the
+/// cancel handle returns at once with its own result. Any other gets
+/// [`INTERRUPT_GRACE`] to finish (a file write does) and is then dropped,
+/// which is `None`.
+async fn until_interrupted<T>(
+    cancel: Option<&super::CancelHandle>,
+    call: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::pin!(call);
+    tokio::select! {
+        done = &mut call => return Some(done),
+        () = super::cancelled(cancel) => {}
+    }
+    tokio::time::timeout(INTERRUPT_GRACE, call).await.ok()
 }
 
 /// Which of the three things a paused run is waiting on woke it.
@@ -1155,7 +1364,7 @@ enum Wake {
     Deadline,
 }
 
-/// Resolves at `deadline`, or never when there is none — the counterpart of
+/// Resolves at `deadline`, or never when there is none, the counterpart of
 /// [`super::cancelled`] for a run with no wall-clock cap.
 async fn sleep_until_deadline(deadline: Option<Instant>) {
     match deadline {
@@ -1166,25 +1375,21 @@ async fn sleep_until_deadline(deadline: Option<Instant>) {
 
 /// How full the next call's prompt is, from the numbers this run has.
 async fn measure(host: &impl Host, policy: &Policy) -> super::ContextPressure {
-    let last_prompt = host.last_prompt();
-    context::pressure(context::Measured {
-        tokens: last_prompt.unwrap_or_else(|| crate::llm::estimate_history_tokens(host.history())),
-        window: context::effective_window(
-            host.client().context_window(&policy.model).await,
-            policy.max_context_tokens,
-        ),
-        bytes: host
-            .history()
-            .iter()
-            .map(|message| message.text().len())
-            .sum(),
-        byte_threshold: policy.byte_threshold,
-        last_prompt,
-    })
+    let window = context::effective_window(
+        host.client().context_window(&policy.model).await,
+        policy.max_context_tokens,
+    );
+    host.note_window(window);
+    context::measure(
+        host.history(),
+        host.last_prompt(),
+        window,
+        policy.byte_threshold,
+    )
 }
 
-/// Push the ephemeral notes the next completion rides with — how full the
-/// context is, and how much of the run's clock is left — and report how many
+/// Push the ephemeral notes the next completion rides with, how full the
+/// context is, and how much of the run's clock is left, and report how many
 /// went on.
 ///
 /// Each is a **user** message at the very end of the history, and that is
@@ -1263,6 +1468,7 @@ async fn nudge_once(
     policy: &Policy,
     sink: &Sink,
 ) -> Result<Option<Streamed>> {
+    timing::reasked();
     let reading = measure(host, policy).await;
     let notes = attach_notes(host, policy, &reading);
     host.history_mut()
@@ -1281,19 +1487,19 @@ async fn nudge_once(
 ///
 /// [`retry::Ladder`] is right not to retry this on its own: the provider
 /// answered, the answer was just unusable, and re-sending the identical request
-/// re-bills the whole prompt to be cut off at the identical byte. What it got
-/// wrong was the conclusion. A truncation used to be a hard `Err` out of the
-/// loop, which [`crate::headless`] turns into a dead run — so a model that
-/// wrote one over-long `write_file` call ended a standing mission that had been
-/// going for hours, over a request it could have restated in two calls.
+/// re-bills the whole prompt to be cut off at the identical byte. But the
+/// turn must not end on it: a hard `Err` out of the loop becomes a dead run
+/// in [`crate::headless`], so a model that wrote one over-long `write_file`
+/// call would end a standing mission that had been going for hours, over a
+/// request it could restate in two calls.
 ///
 /// The re-ask is not the same request, and *how* it differs depends on which
-/// ceiling was hit — the two have opposite remedies, which is the whole reason
+/// ceiling was hit, the two have opposite remedies, which is the whole reason
 /// [`crate::llm::is_context_overflow`] exists:
 ///
 /// - **The output-token ceiling.** A per-reply budget the next request gets
 ///   again in full, so the fix is to ask for less in one go:
-///   [`TRUNCATED_TOOL_CALL_NUDGE`], which names concrete ways to be smaller
+///   `TRUNCATED_TOOL_CALL_NUDGE`, which names concrete ways to be smaller
 ///   because a model told only "that was too long" tends to re-emit the same
 ///   call and be cut off at the same byte.
 /// - **The context window.** The history itself no longer fits, and no amount
@@ -1305,7 +1511,7 @@ async fn nudge_once(
 /// retried step lands exactly where the first one would have.
 ///
 /// Exactly once. If the second reply is *also* cut off, the error surfaces as
-/// it did before — another attempt costs another full prompt to learn the same
+/// it did before, another attempt costs another full prompt to learn the same
 /// thing, and in the overflow case there is now nothing left to compact.
 async fn recover_truncated(
     host: &mut impl Host,
@@ -1313,6 +1519,7 @@ async fn recover_truncated(
     sink: &Sink,
     truncated: &TruncatedToolCall,
 ) -> Result<Option<Streamed>> {
+    timing::reasked();
     let overflowed = crate::llm::is_context_overflow(&truncated.reason);
     sink.error(format!(
         "{truncated}; {}",
@@ -1326,7 +1533,7 @@ async fn recover_truncated(
     // Compact before the reading is taken, so the pressure note the retry
     // carries describes the history it is actually being sent with.
     if overflowed {
-        host.compact(sink).await;
+        host.compact(sink, None).await;
     }
     let reading = measure(host, policy).await;
     let notes = attach_notes(host, policy, &reading);
@@ -1345,15 +1552,78 @@ async fn recover_truncated(
     })
 }
 
-/// The request one step sends.
+/// Times one step compacts and asks again after the provider refuses its
+/// prompt as too long.
+const OVERFLOW_RETRIES: u32 = 3;
+
+/// The provider refused the prompt as too long
+/// ([`ProviderError::is_context_overflow`](crate::llm::ProviderError::is_context_overflow)):
+/// compact, and send the step again.
+///
+/// Ending the run here would be wrong, because `--resume` would send the same
+/// history into the same refusal. It is reached when the reading that
+/// triggers compaction ahead of a request was wrong: the window is a guess
+/// from the model's name,
+/// the session was resumed or forked with no reported size yet, or one step
+/// added more than the headroom.
+///
+/// Each pass is told the size that was refused and aims for half of it
+/// ([`context::Pass::refused`]), so [`OVERFLOW_RETRIES`] passes get down to an
+/// eighth of the first refusal. The estimate is compared before and after
+/// every pass, and a pass that did not make the prompt smaller ends the climb
+/// at once with the provider's refusal: sending the same prompt again cannot
+/// work, and the session file still loads for a resume on a larger model or
+/// with a shorter request. Nothing here is a nudge, because the refused
+/// request produced no reply for the model to be told about.
+async fn recover_overflow(
+    host: &mut impl Host,
+    policy: &Policy,
+    sink: &Sink,
+    mut refusal: anyhow::Error,
+) -> Result<retry::Climbed<Streamed>> {
+    for _ in 0..OVERFLOW_RETRIES {
+        let before = crate::llm::estimate_history_tokens(host.history());
+        host.compact(sink, Some(before)).await;
+        if crate::llm::estimate_history_tokens(host.history()) >= before {
+            return Err(refusal.context(format!(
+                "the provider refused the prompt as too long and compaction could not make it \
+                 smaller (about {before} tokens)"
+            )));
+        }
+        let reading = measure(host, policy).await;
+        let notes = attach_notes(host, policy, &reading);
+        let retried = completion(host, policy, sink).await;
+        detach_notes(host, notes);
+        match retried {
+            Err(err) if crate::llm::error_is_context_overflow(&err) => refusal = err,
+            other => return other,
+        }
+    }
+    Err(refusal.context(format!(
+        "the prompt is still too long for the provider after {OVERFLOW_RETRIES} compactions"
+    )))
+}
+
+/// The request one step sends, with where the run works opening its first
+/// user message ([`super::prompts::working_directory_note`]).
 pub(super) fn request(
     history: &[ChatMessage],
     tools: Vec<ToolSpec>,
     policy: &Policy,
+    cwd: &std::path::Path,
 ) -> ChatRequest {
+    let mut messages = history.to_vec();
+    if let Some(first) = messages
+        .iter_mut()
+        .find(|message| message.role != Role::System)
+        && first.role == Role::User
+    {
+        let note = super::prompts::working_directory_note(cwd);
+        first.content.insert(0, ContentBlock::text(note));
+    }
     ChatRequest {
         model: policy.model.clone(),
-        messages: history.to_vec(),
+        messages,
         tools: if policy.native_tools {
             tools
         } else {
@@ -1383,10 +1653,11 @@ pub(super) async fn completion(
     policy: &Policy,
     sink: &Sink,
 ) -> Result<retry::Climbed<Streamed>> {
-    let request = request(host.history(), host.tool_specs(), policy);
+    let request = request(host.history(), host.tool_specs(), policy, &host.ctx().cwd);
     let ladder = retry::Ladder {
         breaker: &policy.breaker,
         budget: policy.retry_budget,
+        patience: policy.retry_patience,
         wait_out_outage: policy.wait_out_outage,
         deadline: policy.deadline,
         base_secs: policy.retry_base_secs,
@@ -1452,10 +1723,19 @@ async fn stream(
     if cancel.is_some_and(super::CancelHandle::is_cancelled) {
         return Ok(None);
     }
-    let mut stream = client
-        .chat_stream(request)
-        .await
-        .context("starting chat completion")?;
+    // Raced from the first byte of the request, not the first byte of the
+    // reply: a provider that accepts the connection and then says nothing
+    // would otherwise hold the run here, out of reach of Ctrl-C and SIGTERM.
+    // Three phases of one request, timed apart: until the provider answers,
+    // until the first text or call reaches this loop, and the rest.
+    let mut phase = timing::span(Kind::FirstByte, "");
+    let mut stream = tokio::select! {
+        biased;
+        () = super::cancelled(cancel) => return Ok(None),
+        started = client.chat_stream(request) => started.context("starting chat completion")?,
+    };
+    phase.advance(Kind::FirstToken, "");
+    let mut waiting = true;
 
     let mut streamed = Streamed::default();
     let mut gate = (!policy.native_tools).then(CallGate::default);
@@ -1463,13 +1743,10 @@ async fn stream(
         let next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next());
         let chunk = tokio::select! {
             biased;
+            // The deadline lands here too: it raises this same handle (see
+            // [`Agent::turn_inner`]), so a reply still streaming when
+            // `--max-hours` runs out is dropped rather than finished and acted on.
             () = super::cancelled(cancel) => return Ok(None),
-            // The deadline, mid-stream. Without this arm `--max-hours` could
-            // only be noticed between steps, so a run cut off during a long
-            // reply went on streaming it, ran every tool call it asked for,
-            // and only then looked at the clock — minutes of work, and writes
-            // to the workspace, after the run was over.
-            () = sleep_until_deadline(policy.deadline) => return Ok(None),
             chunk = next => match chunk {
                 // A stream that has gone silent is not a stream that ended:
                 // raise it as a transport failure so the ladder redials
@@ -1487,6 +1764,7 @@ async fn stream(
             },
         };
         let chunk = chunk.context("reading chat stream")?;
+        phase.touch();
         // Why the reply stopped, as the provider reported it. Only the final
         // chunk normally carries one, but a provider is free to report it
         // earlier, so the last one seen wins.
@@ -1499,6 +1777,10 @@ async fn stream(
         streamed.images.extend(chunk.images);
         if let Some(mut message) = chunk.message {
             let delta = message.text();
+            if waiting && (!delta.is_empty() || !message.tool_calls().is_empty()) {
+                waiting = false;
+                phase.advance(Kind::Stream, "");
+            }
             if !delta.is_empty() {
                 if chunk.thinking {
                     // Reasoning is surfaced to the UI but never becomes part
@@ -1559,6 +1841,7 @@ async fn stream(
     {
         sink.text_delta(gate.held).await;
     }
+    phase.end(true);
     Ok(Some(streamed))
 }
 
@@ -1621,33 +1904,85 @@ fn may_open_call(text: &str) -> bool {
 /// copy. Below this the stub saves nothing.
 const REREAD_STUB_MIN_BYTES: usize = 400;
 
-/// A stub for a `read_file` result that is byte-for-byte identical to one
-/// still whole in `history`, or `None` to send it as is.
+/// A stub for a `read_file` result the model already has: byte-for-byte
+/// identical to one still whole in `history`, or the same lines of the same
+/// path sitting inside a longer earlier read (a whole file, then a range of
+/// it). `None` sends the result as is.
 ///
 /// Comparing the fresh output with the earlier result, rather than trusting a
 /// path and an mtime, is what makes this safe: if the file changed on disk by
 /// any route (an `execute`, another process), or the earlier copy was shrunk,
 /// evicted or compacted away, the bytes differ and the model gets the full
-/// read. The session file is append-only and keeps both results whole.
-fn reread_stub(history: &[ChatMessage], body: &str) -> Option<String> {
+/// read. A range only counts when it sits at the same line numbers in the
+/// earlier copy, so "lines 135-470" in the stub is exactly what is above.
+/// The session file is append-only and keeps both results whole.
+fn reread_stub(history: &[ChatMessage], args: &Value, body: &str) -> Option<String> {
     if body.len() < REREAD_STUB_MIN_BYTES {
         return None;
     }
-    let earlier = history.iter().rev().find_map(|message| {
-        message.content.iter().find_map(|block| match block {
-            ContentBlock::ToolResult(result)
-                if result.name == "read_file" && result.content == body =>
-            {
-                Some(result.tool_use_id.clone())
-            }
+    let lines = body.lines().count();
+    let span = read_span(args);
+    let calls: std::collections::HashMap<&str, &Value> = history
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse(call) => Some((call.id.as_str(), &call.function.arguments)),
             _ => None,
         })
-    })?;
-    Some(format!(
-        "[unchanged: identical to the read_file result for call {earlier}, which is still in \
-         this conversation above; {} lines not repeated]",
-        body.lines().count()
-    ))
+        .collect();
+    history.iter().rev().find_map(|message| {
+        message.content.iter().find_map(|block| {
+            let ContentBlock::ToolResult(result) = block else {
+                return None;
+            };
+            if result.name != "read_file" {
+                return None;
+            }
+            let id = &result.tool_use_id;
+            if result.content == body {
+                return Some(format!(
+                    "[unchanged: identical to the read_file result for call {id}, which is \
+                     still in this conversation above; {lines} lines not repeated]"
+                ));
+            }
+            let (path, start) = span?;
+            let (earlier_path, earlier_start) = read_span(calls.get(id.as_str())?)?;
+            let skip = start.checked_sub(earlier_start)?;
+            if earlier_path != path || !holds_at_line(&result.content, skip, body) {
+                return None;
+            }
+            Some(format!(
+                "[unchanged: lines {start}-{} of {path} read exactly as they do in the \
+                 read_file result for call {id}, which is still in this conversation above]",
+                start + lines - 1
+            ))
+        })
+    })
+}
+
+/// The path and first line a `read_file` call asked for.
+fn read_span(args: &Value) -> Option<(&str, usize)> {
+    let path = args.get("path")?.as_str()?;
+    let start = match args.get("start_line") {
+        None | Some(Value::Null) => 1,
+        Some(start) => usize::try_from(start.as_u64()?).ok()?,
+    };
+    Some((path, start.max(1)))
+}
+
+/// Whether `part` is whole lines of `text` starting at its line `skip`
+/// (0-based).
+fn holds_at_line(text: &str, skip: usize, part: &str) -> bool {
+    let mut at = 0;
+    for _ in 0..skip {
+        match text[at..].find('\n') {
+            Some(newline) => at += newline + 1,
+            None => return false,
+        }
+    }
+    text[at..]
+        .strip_prefix(part)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('\n'))
 }
 
 pub(super) struct CallOutcome {
@@ -1697,6 +2032,20 @@ impl CallOutcome {
             },
         }
     }
+}
+
+/// How a `!` command and its output sit in the conversation.
+fn bash_record(command: &str, output: &str) -> String {
+    format!("<bash-input>{command}</bash-input>\n<bash-output>{output}</bash-output>")
+}
+
+/// The command and output of a message [`bash_record`] wrote, for a surface
+/// replaying the conversation.
+pub fn parse_bash_record(text: &str) -> Option<(&str, &str)> {
+    let (command, rest) = text
+        .strip_prefix("<bash-input>")?
+        .split_once("</bash-input>\n<bash-output>")?;
+    Some((command, rest.strip_suffix("</bash-output>")?))
 }
 
 /// The result body a tool's output feeds back as, with the error prefix the
@@ -1763,7 +2112,7 @@ pub(super) fn tool_feedback(native_tools: bool, results: Vec<ToolResultBlock>) -
     // same way the calls themselves arrived as JSON in the model's text.
     let text = results
         .iter()
-        .map(|result| format!("Tool result for `{}`:\n{}", result.name, result.content))
+        .map(|result| format!("{TOOL_RESULT_PREFIX}{}`:\n{}", result.name, result.content))
         .collect::<Vec<_>>()
         .join("\n\n");
     ChatMessage::user(text)
@@ -1773,7 +2122,7 @@ pub(super) fn tool_feedback(native_tools: bool, results: Vec<ToolResultBlock>) -
 /// surface is reading.
 ///
 /// A struct rather than an `impl Host for Agent`, because the loop's reporting
-/// is per-run and an agent outlives its turns — the channel is armed once per
+/// is per-run and an agent outlives its turns, the channel is armed once per
 /// turn and must not be a field the next turn can inherit.
 pub(super) struct TurnHost<'a> {
     pub agent: &'a mut Agent,
@@ -1783,6 +2132,13 @@ pub(super) struct TurnHost<'a> {
 impl Host for TurnHost<'_> {
     fn client(&self) -> &Arc<dyn LlmProvider> {
         &self.agent.client
+    }
+
+    fn note_window(&self, window: Option<u32>) {
+        let window = window.unwrap_or(0);
+        self.agent
+            .context_window
+            .store(window, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn ctx(&self) -> &ToolContext {
@@ -1834,12 +2190,11 @@ impl Host for TurnHost<'_> {
         if let Some(ticks) = usage.billed_ticks {
             self.agent.usage.record_billed(ticks);
         }
-        sink.usage(usage.prompt.unwrap_or(0), usage.completion.unwrap_or(0))
-            .await;
+        sink.usage(usage.tokens()).await;
     }
 
-    async fn compact(&mut self, sink: &Sink) {
-        let outcome = self.agent.compact_now().await;
+    async fn compact(&mut self, sink: &Sink, refused: Option<u64>) {
+        let outcome = self.agent.compact_with(&|_, _| {}, "auto", refused).await;
         match &outcome {
             super::CompactOutcome::Nothing => return,
             // Success is informational; only a truncation (the summary LLM
@@ -1871,7 +2226,7 @@ impl Host for TurnHost<'_> {
                 .message_display(last_text, self.agent.mode, sink.channel())
                 .await;
         }
-        if !hooks.listens(crate::hooks::event::HookEvent::Stop) {
+        if !hooks.listens(crate::ext::hooks::event::HookEvent::Stop) {
             return None;
         }
         hooks
@@ -1884,21 +2239,21 @@ impl Host for TurnHost<'_> {
         calls: &[ToolCall],
         results: &[ToolResultBlock],
         sink: &Sink,
-    ) -> Option<crate::hooks::lifecycle::BatchVerdict> {
+    ) -> Option<crate::ext::hooks::lifecycle::BatchVerdict> {
         let hooks = &self.agent.hooks;
-        if !hooks.listens(crate::hooks::event::HookEvent::PostToolBatch) {
+        if !hooks.listens(crate::ext::hooks::event::HookEvent::PostToolBatch) {
             return None;
         }
         let args: Vec<Value> = calls
             .iter()
             .map(|call| crate::agent::normalize_args(&call.function.arguments))
             .collect();
-        let batch: Vec<crate::hooks::lifecycle::BatchCall<'_>> = calls
+        let batch: Vec<crate::ext::hooks::lifecycle::BatchCall<'_>> = calls
             .iter()
             .zip(&args)
             .zip(results)
             .map(
-                |((call, args), result)| crate::hooks::lifecycle::BatchCall {
+                |((call, args), result)| crate::ext::hooks::lifecycle::BatchCall {
                     tool: &call.function.name,
                     args,
                     tool_use_id: &call.id,
@@ -1938,7 +2293,7 @@ impl Host for TurnHost<'_> {
     }
 
     /// `compact` mutates the history the loop is standing on, through
-    /// [`Agent::compact_now`] — intercepted so it runs mid-turn on every
+    /// [`Agent::compact_now`], intercepted so it runs mid-turn on every
     /// surface. The tool's own execute path only runs outside this loop.
     async fn intercept(&mut self, call: &ToolCall, sink: &Sink) -> Option<CallOutcome> {
         if call.function.name != crate::tools::compact::COMPACT_TOOL_NAME
@@ -1953,7 +2308,7 @@ impl Host for TurnHost<'_> {
 impl Agent {
     /// Run one user turn: append `input`, then loop
     /// (stream completion → emit deltas → execute tool calls → feed results
-    /// back) until the model stops calling tools — or, when `max_steps` is
+    /// back) until the model stops calling tools, or, when `max_steps` is
     /// capped, until the budget runs out.
     /// Always finishes with [`AgentEvent::Done`]. Each message is appended
     /// to the session file as it lands.
@@ -1976,9 +2331,14 @@ impl Agent {
         if let Some(warning) = self.load_warning.take() {
             let _ = emit(&events, AgentEvent::Error(warning)).await;
         }
+        let turn = timing::span(Kind::Turn, "");
         // Arm cancellation for this turn; a stale request from a previous
         // turn must not kill this one.
         self.cancel.clear();
+        // The tool breakers judge one turn. Left tripped, the eight failures
+        // that ended a continuous run's cycle ended every later cycle on its
+        // first failing command.
+        self.dispatcher.reset_failures();
         self.usage.begin_turn();
         self.turn_routing = None;
         // Republish to the plugin host bridge now that the turn's event
@@ -2000,7 +2360,11 @@ impl Agent {
                         Some(&events),
                     )
                     .await;
-                let _ = emit(&events, AgentEvent::Error(detail)).await;
+                let shown = match crate::config::providers::advice(&err) {
+                    Some(advice) => format!("{detail}\n{advice}"),
+                    None => detail,
+                };
+                let _ = emit(&events, AgentEvent::Error(shown)).await;
                 let _ = emit(
                     &events,
                     AgentEvent::Done {
@@ -2018,12 +2382,12 @@ impl Agent {
         self.record_turn_usage();
         // And the turn's event channel comes back out of the host bridge.
         //
-        // Not tidiness: [`crate::plugins::host::bind`] stores the binding in a
+        // Not tidiness: [`crate::ext::plugins::host::bind`] stores the binding in a
         // process-wide slot that outlives the turn, so the `Sender` cloned into
         // it above is a sender that never drops. Every caller who waits for the
-        // channel to *close* — `fleet::run_collect_text` collects a turn's text
+        // channel to *close*, `fleet::run_collect_text` collects a turn's text
         // by draining until `recv` returns `None`, and it is not the only shape
-        // like that — then waits forever, unless some other agent in the
+        // like that, then waits forever, unless some other agent in the
         // process happens to bind afterwards and free it. That is a hang whose
         // presence depends on what else is running, which is the worst kind.
         //
@@ -2031,7 +2395,33 @@ impl Agent {
         // before the turn: `wizard.ui.notify` goes back to the log, which is
         // where a notice with no transcript in front of it belongs.
         self.bind_host(None);
+        turn.end(result.is_ok());
         result
+    }
+
+    /// Run `command` the user typed after `!`: one `execute` call through the
+    /// same hooks and permission rules as the model's, shown like one, with no
+    /// model step. The command and its output go into the conversation as a
+    /// user message, the way Claude Code's bash mode records them, so the
+    /// next prompt can refer to them.
+    pub async fn run_shell(
+        &mut self,
+        command: &str,
+        events: mpsc::Sender<AgentEvent>,
+    ) -> Result<DoneReason> {
+        self.cancel.clear();
+        let call = ToolCall::new("execute", serde_json::json!({ "command": command }));
+        let sink = Sink::Turn(events.clone());
+        let outcome = TurnHost { agent: self }.dispatch(&call, &sink).await;
+        if let Some(output) = &outcome.output {
+            self.push(ChatMessage::user(bash_record(
+                command,
+                &result_body(output),
+            )));
+        }
+        let reason = outcome.done.unwrap_or(DoneReason::Completed);
+        emit(&events, AgentEvent::Done { reason }).await;
+        Ok(reason)
     }
 
     async fn turn_inner(
@@ -2063,17 +2453,18 @@ impl Agent {
             }
             PromptSubmit::Continue(None) => input.to_string(),
         };
+        self.hooks.turn_start(&input).await;
         // Turn boundary: a fresh checkpoint turn for the dispatcher's
         // snapshots, anchored in the session file so /rewind can truncate
-        // here. Best-effort — a marker failure never blocks the turn.
+        // here. Best-effort, a marker failure never blocks the turn.
         let turn = self.checkpoints.begin_turn();
         if let Err(err) = self.session.append_marker(turn, &input) {
             tracing::warn!("could not append turn marker: {err}");
         }
         let routed = self.route(&input, events).await;
         // Images the user attached (pasted into the TUI, passed on the command
-        // line). They are read off disk here — size-capped and media-typed from
-        // their bytes — and ride the user message as `Image`s, the same shape a
+        // line). They are read off disk here, size-capped and media-typed from
+        // their bytes, and ride the user message as `Image`s, the same shape a
         // tool's or the model's own images travel in. One that cannot be read
         // is reported and skipped: the rest of the turn still runs.
         let mut attachments: Vec<crate::llm::Image> = Vec::with_capacity(images.len());
@@ -2098,8 +2489,8 @@ impl Agent {
 
         // Ultra: the mixture-of-agents pre-phase. Candidates propose and judges
         // compare *before* the main loop starts, so their conclusions enter the
-        // turn as one system note and the loop below — the only thing in this
-        // session that may write — proceeds unchanged.
+        // turn as one system note and the loop below, the only thing in this
+        // session that may write, proceeds unchanged.
         //
         // Position is load-bearing. After the user push, so a cancellation here
         // leaves history exactly as a cancelled model stream does. Before
@@ -2169,7 +2560,22 @@ impl Agent {
         let policy = Policy::turn(self);
         let sink = Sink::Turn(events.clone());
         let mut host = TurnHost { agent: self };
-        match run(&mut host, &policy, &sink).await {
+        // One interrupt for everything in flight. Ctrl-C, SIGTERM and the
+        // deadline all raise the turn's cancel handle, and the model call, the
+        // backoff sleeps, the tools and the foreground subagents all watch
+        // that. [`cancelled_reason`] tells the deadline apart afterwards.
+        let alarm = async {
+            sleep_until_deadline(policy.deadline).await;
+            if let Some(cancel) = &policy.cancel {
+                cancel.cancel();
+            }
+            std::future::pending::<std::convert::Infallible>().await
+        };
+        let ran = tokio::select! {
+            ran = run(&mut host, &policy, &sink) => ran,
+            never = alarm => match never {},
+        };
+        match ran {
             Ok(ran) => Ok(ran.reason),
             // Endpoint breaker open: end the turn as a circuit breaker (rolled
             // back and clean in sovereign) rather than a hard error.
@@ -2185,6 +2591,27 @@ impl Agent {
         let name = crate::tools::compact::COMPACT_TOOL_NAME;
         if !sink.tool_started(name, &serde_json::json!({})).await {
             return CallOutcome::ended("(not executed — turn ended early)", DoneReason::Stopped);
+        }
+
+        // Under the floor a pass would bust the prompt cache for little gain,
+        // so touch nothing and say so.
+        let reading = self.context_pressure().await;
+        if reading.below_compact_floor() {
+            let output = ToolOutput::ok(format!(
+                "Context is at {}%; nothing was compacted. Compaction happens \
+                 automatically when the context is nearly full.",
+                (reading.fill * 100.0).round() as i32
+            ));
+            if !sink.tool_finished(name, &output).await {
+                return CallOutcome::ended(result_body(&output), DoneReason::Stopped);
+            }
+            return CallOutcome {
+                body: result_body(&output),
+                failed: false,
+                images: Vec::new(),
+                nudge: None,
+                done: None,
+            };
         }
 
         let outcome = self.compact_now().await;
@@ -2288,7 +2715,7 @@ mod tests {
     use super::*;
     use crate::agent::session::Session;
     use crate::config::Config;
-    use crate::hooks::HookEngine;
+    use crate::ext::hooks::HookEngine;
     use crate::llm::provider::LlmProvider;
     use crate::llm::{ChatChunk, ChatStream};
     use crate::tools::registry::ToolRegistry;
@@ -2392,15 +2819,9 @@ mod tests {
     fn final_chunk(message: ChatMessage) -> ChatChunk {
         ChatChunk {
             message: Some(message),
-            images: Vec::new(),
-            thinking: false,
             done: true,
             done_reason: Some("stop".to_string()),
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }
     }
 
@@ -2474,15 +2895,9 @@ mod tests {
         assistant.push_tool_call(empty_argument_call("execute"));
         vec![ChatChunk {
             message: Some(assistant),
-            images: Vec::new(),
-            thinking: false,
             done: true,
             done_reason: Some("length".to_string()),
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }]
     }
 
@@ -2496,15 +2911,9 @@ mod tests {
         ));
         vec![ChatChunk {
             message: Some(assistant),
-            images: Vec::new(),
-            thinking: false,
             done: true,
             done_reason: Some("tool_calls".to_string()),
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }]
     }
 
@@ -2550,8 +2959,8 @@ mod tests {
 
     /// A wedged run and a stopped run look identical from a terminal, and this
     /// is the shape that produces the first one: a response body that never
-    /// ends. The turn used to park inside `stream.next()` for as long as the
-    /// process lived.
+    /// ends. The turn must not park inside `stream.next()` for as long as the
+    /// process lives.
     ///
     /// Time is paused, so the ten-minute idle ceiling costs the test nothing.
     #[tokio::test(start_paused = true)]
@@ -2610,14 +3019,13 @@ mod tests {
         );
     }
 
-    /// A reply cut off mid tool call used to be a hard error out of the loop,
-    /// and [`crate::headless`] turns a hard error into a dead run — so a model
-    /// that wrote one over-long `write_file` call ended a mission that had been
-    /// running for hours.
+    /// A reply cut off mid tool call is not a hard error out of the loop:
+    /// [`crate::headless`] turns a hard error into a dead run, so one over-long
+    /// `write_file` call would end a mission that had been running for hours.
     ///
-    /// Refusing to *dispatch* it was always right; refusing to *ask again* was
-    /// not. The turn now re-asks once with a nudge to send something smaller,
-    /// and carries on with whatever comes back.
+    /// The truncated call is never dispatched, but the turn re-asks once with
+    /// a nudge to send something smaller, and carries on with whatever comes
+    /// back.
     #[tokio::test]
     async fn a_truncated_tool_call_is_re_asked_smaller_rather_than_ending_the_turn() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2677,14 +3085,50 @@ mod tests {
         );
     }
 
+    /// What compaction must not mistake for the user's words: every user-role
+    /// message the loop writes itself, tool output under the JSON protocol
+    /// included.
+    #[test]
+    fn the_loop_recognizes_its_own_user_messages() {
+        let feedback = tool_feedback(
+            false,
+            vec![ToolResultBlock {
+                tool_use_id: "id".to_string(),
+                name: "execute".to_string(),
+                content: "a build log".to_string(),
+                is_error: None,
+            }],
+        );
+        assert_eq!(feedback.role, Role::User);
+        for text in [
+            feedback.text(),
+            format!("{STOP_HOOK_PREFIX}the tests fail"),
+            format!("{TOOL_IMAGES_PREFIX}read_file`:"),
+            PROMISE_NUDGE.to_string(),
+            CUT_OFF_NUDGE.to_string(),
+            NO_CALL_NUDGE.to_string(),
+            LAST_STEP_NOTICE.to_string(),
+            SKIP_NOTICE.to_string(),
+        ] {
+            assert!(is_loop_text(&text), "{text}");
+        }
+        for text in [
+            "fix the parser",
+            "Tool results are wrong, look again",
+            "Stop. hook feedback later",
+        ] {
+            assert!(!is_loop_text(text), "{text}");
+        }
+    }
+
     /// The other cutoff, which has the opposite remedy.
     ///
-    /// `is_context_overflow` has always existed and has always said it was
-    /// "exposed so a caller that can drive compaction, rather than only report,
-    /// can tell them apart" — and there was no such caller: both cutoffs ended
-    /// the run identically. A history that no longer fits gets smaller by being
-    /// compacted, not by the model writing a shorter tool call, and telling it
-    /// to write a shorter one is advice that cannot work.
+    /// `is_context_overflow` is "exposed so a caller that can drive
+    /// compaction, rather than only report, can tell them apart", and this
+    /// turn is that caller: the two cutoffs must not be handled identically. A
+    /// history that no longer fits gets smaller by being compacted, not by the
+    /// model writing a shorter tool call, and telling it to write a shorter one
+    /// is advice that cannot work.
     #[tokio::test]
     async fn a_context_overflow_compacts_before_asking_again() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2695,15 +3139,9 @@ mod tests {
         let provider = Arc::new(ScriptedProvider::new(vec![
             vec![ChatChunk {
                 message: Some(cut_off),
-                images: Vec::new(),
-                thinking: false,
                 done: true,
                 done_reason: Some("context_length_exceeded".to_string()),
-                eval_count: None,
-                prompt_eval_count: None,
-                cache: CacheTokens::NONE,
-                reasoning_eval_count: None,
-                billed_ticks: None,
+                ..Default::default()
             }],
             // The compaction pass's own summary call.
             vec![final_chunk(ChatMessage::assistant("everything so far"))],
@@ -2879,11 +3317,11 @@ mod tests {
     /// The cached-prefix invariant, stated against two real requests.
     ///
     /// The live pressure note carries a token count that moves every step. It
-    /// used to ride a `Role::System` message, and Anthropic's adapter hoists
+    /// must not ride a `Role::System` message: Anthropic's adapter hoists
     /// every one of those into the request's top-level `system` field, so the
-    /// cached prefix was rewritten on every single request. That does not
+    /// cached prefix would be rewritten on every single request. That does not
     /// merely fail to hit: each miss is also a cache *write*, billed at 1.25x,
-    /// so the whole feature cost more than never caching at all. As a trailing
+    /// so caching would cost more than not caching at all. As a trailing
     /// user block the note sits after everything cacheable and the prefix does
     /// not move.
     #[tokio::test]
@@ -2971,6 +3409,110 @@ mod tests {
                 .all(|message| !message.text().starts_with(CONTEXT_PRESSURE_HEADING)),
             "the note is ephemeral"
         );
+    }
+
+    /// Each request of a run repeats the one before it byte for byte, on every
+    /// wire, up to where that request's per-step notes began. A provider
+    /// caches by prefix, so anything that moved there would be billed again
+    /// in full on every step.
+    #[tokio::test]
+    async fn every_step_repeats_the_last_request_up_to_its_notes() {
+        const STEPS: u64 = 8;
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Reported prompts in the elevated band and growing, so a pressure
+        // note with a new number rides every step, beside the clock.
+        let mut responses: Vec<Vec<ChatChunk>> = (0..STEPS)
+            .map(|step| {
+                let mut call = ChatMessage::assistant(format!("step {step}"));
+                call.push_tool_call(ToolCall::new("execute", json!({ "command": "ls" })));
+                if step % 3 == 0 {
+                    call.push_tool_call(ToolCall::new("execute", json!({ "command": "pwd" })));
+                }
+                vec![ChatChunk {
+                    prompt_eval_count: Some(110_000 + step * 2_000),
+                    done_reason: Some("tool_calls".to_string()),
+                    ..final_chunk(call)
+                }]
+            })
+            .collect();
+        responses.push(vec![final_chunk(ChatMessage::assistant("done"))]);
+        let provider = Arc::new(ScriptedProvider::with_window(responses, 200_000));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(BlobTool(64)));
+        let mut agent = test_agent(dir.path(), Arc::clone(&provider), registry);
+        agent.set_time_budget(Some(TimeBudget::new(
+            Instant::now(),
+            Duration::from_secs(3600),
+            budget::DEFAULT_WRAP_UP_AT,
+            budget::DEFAULT_FINISH_AT,
+        )));
+        let (tx, _rx) = mpsc::channel(256);
+        agent.run_turn("go", tx).await.expect("turn ok");
+
+        let requests = provider.requests();
+        assert_eq!(requests.len() as u64, STEPS + 1);
+        let anthropic = crate::llm::providers::anthropic::AnthropicProvider::new(
+            "http://127.0.0.1:9",
+            "claude-sonnet-5-5",
+            "",
+        );
+        let openai = crate::llm::wire::OpenAiProvider::new("http://127.0.0.1:9/v1", "grok-4.7", "")
+            .with_prompt_cache_key(crate::llm::wire::prompt_cache_key);
+        // A breakpoint marker moves to the newest message by design and is
+        // not part of what the provider matches.
+        let bodies = |request: &ChatRequest| {
+            let mut bodies = [
+                ("anthropic", anthropic.build_request_body(request)),
+                ("openai", openai.build_request_body(request)),
+            ];
+            bodies
+                .iter_mut()
+                .for_each(|(_, body)| strip_cache_control(body));
+            bodies
+        };
+        let notes = |request: &ChatRequest| {
+            let is_note = |message: &&ChatMessage| {
+                let text = message.text();
+                message.role == Role::User
+                    && (text.starts_with(CONTEXT_PRESSURE_HEADING)
+                        || text.starts_with(budget::TIME_BUDGET_HEADING))
+            };
+            request.messages.iter().rev().take_while(is_note).count()
+        };
+        assert_eq!(notes(&requests[STEPS as usize]), 2, "pressure and clock");
+        for (step, pair) in requests.windows(2).enumerate() {
+            let notes = notes(&pair[0]);
+            assert!(notes > 0, "step {step} carries the clock");
+            for ((wire, mut before), (_, mut after)) in
+                bodies(&pair[0]).into_iter().zip(bodies(&pair[1]))
+            {
+                let before_messages = before["messages"].take();
+                let after_messages = after["messages"].take();
+                assert_eq!(
+                    before, after,
+                    "{wire}: step {step} changed the request head"
+                );
+                let kept = before_messages.as_array().expect("messages").len() - notes;
+                for index in 0..kept {
+                    assert_eq!(
+                        before_messages[index].to_string(),
+                        after_messages[index].to_string(),
+                        "{wire}: step {step} moved message {index} of the cached prefix"
+                    );
+                }
+            }
+        }
+    }
+
+    fn strip_cache_control(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                map.remove("cache_control");
+                map.values_mut().for_each(strip_cache_control);
+            }
+            Value::Array(items) => items.iter_mut().for_each(strip_cache_control),
+            _ => {}
+        }
     }
 
     /// A run with no deadline is the run it always was: no time note anywhere
@@ -3080,9 +3622,9 @@ mod tests {
         );
     }
 
-    /// The deadline ends a call that is still in flight. Before this, it was
-    /// only checked between steps, so a reply that was still streaming when
-    /// the clock ran out finished, dispatched its tool calls, and wrote to the
+    /// The deadline ends a call that is still in flight. A deadline checked
+    /// only between steps would let a reply that was still streaming when the
+    /// clock ran out finish, dispatch its tool calls, and write to the
     /// workspace after the run was supposed to be over.
     #[tokio::test]
     async fn the_deadline_ends_a_model_call_that_is_still_streaming() {
@@ -3133,10 +3675,10 @@ mod tests {
         }
     }
 
-    /// The everyday cost this fixes: a working session's old tool output was
-    /// re-sent whole on every step until a compaction that, on a 500k window,
-    /// never came. Now it stops being sent long before that, and the pass is
-    /// free: no summarization call, no compaction note.
+    /// The everyday cost this avoids: a working session's old tool output
+    /// would be re-sent whole on every step until a compaction that, on a 500k
+    /// window, never comes. Instead it stops being sent long before that, and
+    /// the pass is free: no summarization call, no compaction note.
     #[tokio::test]
     async fn old_tool_results_shrink_between_steps_without_a_compaction() {
         const STEPS: usize = 20;
@@ -3182,7 +3724,7 @@ mod tests {
         assert!(elided >= 10, "old results were cut down: {elided}");
 
         // The newest results are still there whole, and the prompt is a
-        // fraction of the one the same session used to send.
+        // fraction of the one the same session sends without pruning.
         let whole = last
             .messages
             .iter()
@@ -3362,7 +3904,7 @@ mod tests {
     ///
     /// A step loop counts a budget, so the name alone is not enough to be one.
     /// `for step ` matched anything that happened to iterate something called
-    /// steps — `for step in sudo_install_plan(…)` in `update.rs` walks two
+    /// steps, `for step in sudo_install_plan(…)` in `update.rs` walks two
     /// `sudo` argv vectors, and the guard read it as a second agent loop and
     /// forced a rename that had nothing to do with the thing being guarded.
     /// Under the name-only rule the binding must therefore also range over
@@ -3382,7 +3924,7 @@ mod tests {
     /// fixture that walks eight fake steps is not a second agent loop.
     fn without_tests(source: &str) -> &str {
         source
-            .split_once("#[cfg(test)]")
+            .split_once("#[cfg(test)]\nmod tests")
             .map_or(source, |(before, _)| before)
     }
 
@@ -3405,13 +3947,11 @@ mod tests {
 
     /// **The anti-fork test.** There is one step loop in this program.
     ///
-    /// It had two. The second was `subagent::spawn`'s, and it was the first one
-    /// as it had stood some months earlier: no compaction, no circuit breaker,
-    /// no deadline, nothing that could interrupt it. Each of those was found
-    /// and fixed in the parent and then found again in the copy, and a council
-    /// fans N sub-runs out per turn, so every one of them was worth N. The
-    /// fixes eventually landed in both — and the *body* stayed forked, which is
-    /// how the next one would have gone the same way.
+    /// A second copy of the loop (in `subagent::spawn`, say) drifts from the
+    /// first: no compaction, no circuit breaker, no deadline, nothing that
+    /// could interrupt it. Each of those would be fixed in the parent and then
+    /// found again in the copy, and a council fans N sub-runs out per turn, so
+    /// every one of them is worth N.
     ///
     /// Grepping is the honest instrument here, for the same reason it is in
     /// `commands::surface`: a runtime assertion cannot observe a loop that a
@@ -3477,9 +4017,9 @@ mod tests {
         assert!(!is_a_step_loop("    for _step in recipe.iter() {"));
     }
 
-    /// A second loop that talks to a model has to climb the retry ladder — or
-    /// it is a loop with no circuit breaker, which is the worse bug and the one
-    /// that made `/ultra` spend N × 7 requests proving one outage. Pinning the
+    /// A second loop that talks to a model has to climb the retry ladder, or
+    /// it is a loop with no circuit breaker, which is the worse bug: `/ultra`
+    /// would spend N × 7 requests proving one outage. Pinning the
     /// call site is what makes "one loop" mean "one place that dials", the way
     /// `trust` pins which files may prompt on a terminal.
     #[test]
@@ -3511,7 +4051,7 @@ mod tests {
     /// And a second loop that runs tools has to go through the one dispatcher.
     /// Only this module (the loop, and the turn's host), the sub-run's host and
     /// code mode's bridge may hand it a call; anything else is a caller quietly
-    /// running a tool with some pipeline stage missing — a hook, a checkpoint, a
+    /// running a tool with some pipeline stage missing, a hook, a checkpoint, a
     /// breaker.
     ///
     /// `tools/code.rs` is on the list for the same reason `agent/subagent.rs`
@@ -3581,6 +4121,7 @@ mod tests {
             reasoning_effort,
             breaker: _,
             retry_budget,
+            retry_patience,
             wait_out_outage,
             recover_truncation,
             retry_base_secs,
@@ -3594,8 +4135,10 @@ mod tests {
             pressure_signal,
             last_step_notice,
             time_budget,
+            finish_ends_background,
         } = policy;
         assert!(auto_compact, "a sub-run keeps its own context in bounds");
+        assert!(!finish_ends_background, "its parent outlives it");
 
         // What it carries.
         assert_eq!(max_steps, 50);
@@ -3603,6 +4146,7 @@ mod tests {
         assert!(native_tools);
         assert_eq!(reasoning_effort, None);
         assert_eq!(retry_budget, Some(RETRY_ATTEMPTS));
+        assert_eq!(retry_patience, None);
         assert_eq!((retry_base_secs, retry_max_secs), (1, 30));
         assert_eq!(byte_threshold, 48_000);
         assert_eq!(max_context_tokens, 150_000);
@@ -3687,18 +4231,19 @@ mod tests {
                 .content
         };
 
+        let whole = serde_json::json!({ "path": "big.rs" });
         let first = read().await;
         let history = vec![ChatMessage::tool_result(
             "call_1",
             "read_file",
             first.clone(),
         )];
-        let stub = reread_stub(&history, &read().await).expect("unchanged file is stubbed");
+        let stub = reread_stub(&history, &whole, &read().await).expect("unchanged file is stubbed");
         assert!(stub.contains("call_1"), "{stub}");
 
         std::fs::write(&path, "let x = 2;\n".repeat(200)).unwrap();
         assert!(
-            reread_stub(&history, &read().await).is_none(),
+            reread_stub(&history, &whole, &read().await).is_none(),
             "a file that changed on disk is read again in full"
         );
 
@@ -3708,8 +4253,80 @@ mod tests {
         }
         std::fs::write(&path, "let x = 1;\n".repeat(200)).unwrap();
         assert!(
-            reread_stub(&shrunk, &read().await).is_none(),
+            reread_stub(&shrunk, &whole, &read().await).is_none(),
             "an earlier copy that was shrunk away is not pointed at"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A range of a file the model already read whole is stubbed while those
+    /// lines still read the same at the same line numbers; a shifted, edited
+    /// or different file goes through whole.
+    #[tokio::test]
+    async fn a_range_inside_an_earlier_read_is_stubbed() {
+        use crate::tools::Tool;
+        let dir = std::env::temp_dir().join(format!("wizard-range-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.rs");
+        let text = |first: &str| {
+            std::iter::once(first.to_string())
+                .chain((2..=300).map(|n| format!("let x{n} = {n};")))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        std::fs::write(&path, text("// top")).unwrap();
+        let ctx = crate::tools::ToolContext::new(&dir);
+        let read = |args: Value| {
+            let ctx = &ctx;
+            async move {
+                crate::tools::file::ReadFileTool
+                    .execute(args, ctx)
+                    .await
+                    .unwrap()
+                    .content
+            }
+        };
+        let whole = serde_json::json!({ "path": "big.rs" });
+        let range = serde_json::json!({ "path": "big.rs", "start_line": 100, "end_line": 220 });
+        let mut call = crate::llm::ToolCall::new("read_file", whole.clone());
+        call.id = "call_1".into();
+        let mut asked = ChatMessage::assistant("");
+        asked.push_tool_call(call);
+        let history = vec![
+            asked,
+            ChatMessage::tool_result("call_1", "read_file", read(whole.clone()).await),
+        ];
+
+        let stub = reread_stub(&history, &range, &read(range.clone()).await)
+            .expect("lines already read whole are stubbed");
+        assert!(
+            stub.contains("lines 100-220 of big.rs") && stub.contains("call_1"),
+            "{stub}"
+        );
+        let elsewhere = serde_json::json!({ "path": "other.rs", "start_line": 100 });
+        assert!(
+            reread_stub(&history, &elsewhere, &read(range.clone()).await).is_none(),
+            "the same text under another path is not pointed at"
+        );
+
+        std::fs::write(&path, format!("// added\n{}", text("// top"))).unwrap();
+        assert!(
+            reread_stub(&history, &range, &read(range.clone()).await).is_none(),
+            "lines that moved are read again even though the text is above"
+        );
+        std::fs::write(
+            &path,
+            text("// top").replace("let x150 = 150;", "let x150 = 0;"),
+        )
+        .unwrap();
+        assert!(
+            reread_stub(&history, &range, &read(range.clone()).await).is_none(),
+            "an edited range is read again"
+        );
+        std::fs::write(&path, text("// changed top")).unwrap();
+        assert!(
+            reread_stub(&history, &range, &read(range.clone()).await).is_some(),
+            "an edit outside the range leaves it stubbed"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3765,8 +4382,8 @@ mod tests {
         }
     }
 
-    /// On the JSON tool protocol a call is text the model wrote. It used to be
-    /// streamed to the surface like any other text, file body and all.
+    /// On the JSON tool protocol a call is text the model wrote. It must not be
+    /// streamed to the surface like other text, file body and all.
     #[tokio::test]
     async fn a_protocol_call_is_never_streamed_as_text() {
         let dir = tempfile::tempdir().expect("tempdir");

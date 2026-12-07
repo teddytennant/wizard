@@ -7,9 +7,11 @@ use std::io::Write;
 use crate::app::App;
 use crate::ui::AppAction;
 use crate::ui::history_cells::ErrorCell;
+use crate::ui::pickers::providers;
 use crate::ui::pickers::selection::{
     ItemAction, ListSelectionView, SelectionItem, SelectionParams,
 };
+use tuikit::provider_picker::Picker;
 
 /// The first row of `/statusline`: not an item, the switch for theme colours.
 const USE_THEME_COLORS: &str = "status-line-use-theme-colors";
@@ -174,6 +176,43 @@ impl<W: Write> App<W> {
     }
 
     /// Run a wizard slash command as a command turn: no echo, the answer comes back as a notice.
+    /// `/provider`: the picker takes the composer's place.
+    pub fn open_providers(&mut self) {
+        providers::lock(&self.providers).open();
+        self.providers_view = true;
+        self.pane
+            .push_view(Box::new(providers::ProviderView(self.providers.clone())));
+        self.pump_providers();
+    }
+
+    /// Send what the picker asks wizard, show what wizard said when it closed, and drop the
+    /// view once it is shut.
+    pub fn pump_providers(&mut self) {
+        let out = providers::lock(&self.providers).drain();
+        for line in out.prompts {
+            self.wizard_command(line);
+        }
+        if !providers::lock(&self.providers).showing() && std::mem::take(&mut self.providers_view) {
+            self.pane.view = None;
+        }
+        if let Some(said) = out.said {
+            self.on_backend(Picker::notice(said));
+        }
+        self.request_draw();
+    }
+
+    /// A command of wizard's the user typed. While a turn runs, wizard's own table says whether
+    /// it runs beside the turn; the rest wait in the queue like a message.
+    pub fn forward_command(&mut self, cmd: String) {
+        let waits =
+            agent_core::commands::during_turn(&self.commands, &cmd) == agent_core::DuringTurn::Wait;
+        if self.running && waits {
+            self.pane.queued.push(cmd);
+        } else {
+            self.wizard_command(cmd);
+        }
+    }
+
     pub fn wizard_command(&mut self, cmd: String) {
         let _ = self.tx.send(agent_core::Request::Prompt(cmd));
     }

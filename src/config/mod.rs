@@ -2,38 +2,23 @@
 //! well-known paths under `~/.wizard/` (see "Data on disk" in
 //! `docs/architecture.md`).
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-pub mod claude;
 pub mod claude_env;
-pub mod claude_policy;
 pub mod defaults;
 pub mod fast;
-pub mod key_helper;
+pub mod flag_env;
+mod permission_mode;
+pub mod providers;
+pub mod usersettings;
 
-use crate::cli::Cli;
 use crate::llm::provider::LlmProvider;
-// `ProviderKind` is re-exported from here (see below) because twenty-three
-// modules import it as `crate::config::ProviderKind` and it is, on disk, a
-// config field. The type itself lives with the registry that resolves it.
 use crate::llm::registry;
-// Every directory under `~/.wizard` is private state: session JSONLs carry
-// full tool output, `logs/` carries traces, `credentials.toml` carries API
-// keys. The mode used to be set only as a side effect of `crate::credentials`
-// writing a key, so an install that never stored one (a local-provider-only
-// setup) left the whole tree at the user's umask, world-readable on most
-// distros. `create_private_dir` creates it private instead, and tightens an
-// existing loose directory on the next load. The *how* (0700 on unix, an ACL
-// on Windows) and the deliberate warn-rather-than-fail policy for a filesystem
-// that cannot express it live in `platform::secrets`, next to the other half
-// of the same decision.
-use crate::platform::secrets::create_private_dir;
 
 /// Personality mode. Genie and sovereign share tools and model and differ in
 /// prompting, temperature, step budget, and confirmation behavior; chat keeps
@@ -86,7 +71,7 @@ impl Mode {
 
 /// How many model → tool → model round trips one turn may take.
 ///
-/// Zero — the default — means *unlimited*: the turn ends when the model stops
+/// Zero, the default, means *unlimited*: the turn ends when the model stops
 /// calling tools, or when something else stops it (interrupt, time limit,
 /// circuit breaker, sovereign loop-control file). A positive value re-imposes a
 /// ceiling; the turn then ends in [`DoneReason::MaxSteps`] when it is reached.
@@ -116,7 +101,7 @@ impl StepBudget {
     }
 
     /// The highest step number the loop may run, saturating at [`u32::MAX`] when
-    /// unlimited — four billion round trips is a limit no turn ever reaches, so
+    /// unlimited, four billion round trips is a limit no turn ever reaches, so
     /// the loop can stay a plain bounded range.
     pub const fn last_step(self) -> u32 {
         match self.cap() {
@@ -209,7 +194,7 @@ pub use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 #[serde(rename_all = "lowercase")]
 #[clap(rename_all = "lowercase")]
 pub enum GatewayKind {
-    /// No gateway — terminal only.
+    /// No gateway, terminal only.
     #[default]
     None,
     /// Telegram bot (long-poll `getUpdates` / `sendMessage`).
@@ -226,7 +211,7 @@ impl fmt::Display for GatewayKind {
 }
 
 /// Configuration for the optional messaging gateway. Bot tokens are never
-/// stored here — only the name of the environment variable that holds the
+/// stored here, only the name of the environment variable that holds the
 /// token (`token_env`). The token itself lives in
 /// `~/.wizard/credentials.toml` under `[keys] telegram` (preferred) or in the
 /// named env var.
@@ -266,17 +251,15 @@ impl GatewayConfig {
 ///
 /// A negative id is a group on every platform wired up so far, and the
 /// allow-list authorises a *chat* rather than a person, so a group in it hands
-/// full tool access to everyone in that group — including whoever joins it
+/// full tool access to everyone in that group, including whoever joins it
 /// later.
 ///
 /// It lives in core rather than in the gateway plugin for the same reason
 /// [`GatewayConfig`] itself does: it is a fact about a value core parses and
 /// keeps parsing on a build with no gateway in it, and its callers sit on both
-/// sides of the plugin boundary — `wizard doctor` is core, `wizard gateway
+/// sides of the plugin boundary, `wizard doctor` is core, `wizard gateway
 /// setup` is the plugin. They have to say the same sentence, or an operator
 /// hears the warning once and is reassured by its absence the second time.
-/// Same move [`crate::text::is_invisible`] made when its callers ended up on
-/// both sides of the mesh.
 ///
 /// It takes a slice rather than a [`GatewayConfig`] because one of those
 /// callers is asking about an id that is not in the config yet: `gateway
@@ -326,20 +309,22 @@ pub struct UiConfig {
     /// never set it picks up the default.
     #[serde(default = "default_compact", skip_serializing_if = "is_true")]
     pub compact: bool,
+    /// The wizard's hat that `wizard-tui` draws in the empty start of a session. On by default;
+    /// `false` leaves the space empty. Other looks ignore it.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub splash: bool,
     /// Which coding agent's terminal chrome the TUI wears: `wizard` (default),
-    /// `codex`, `grok`, `opencode`, `pi`, `jcode`, or `claude`. See [`crate::skin`], which owns the
+    /// `codex`, `grok`, `opencode`, `pi`, or `claude` (`jcode` opens the Wizard TUI, and `rune` is the old name of `wizard`). See [`crate::tui::skin`], which owns the
     /// glyphs, and `/ui` to change it live.
     ///
-    /// A skin brings its own palette ([`crate::skin::Skin::companion_theme`]),
-    /// which is now the only thing that decides the colors. There was once a
-    /// separate `theme` key here, above a `WIZARD_THEME` environment variable,
-    /// so the two could be set independently; in practice it meant choosing a
-    /// skin left the colors of the old one in place for anybody who had ever
-    /// set it. Chrome and palette travel together.
+    /// A skin brings its own palette ([`crate::tui::skin::PALETTE`]),
+    /// which is the only thing that decides the colors. A separate `theme` key
+    /// would let the two be set independently, and choosing a skin would then
+    /// leave the previous skin's colors in place. Chrome and palette travel
+    /// together.
     ///
-    /// `Option` because every install that predates the key has no key, and an
-    /// absent key has to keep meaning "let `WIZARD_SKIN` decide" rather than
-    /// "the default, definitively".
+    /// `Option` because an absent key has to mean "let `WIZARD_SKIN` decide"
+    /// rather than "the default, definitively".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<String>,
     /// `auto` (the default) doubles a key the multiplexer already owns.
@@ -371,6 +356,10 @@ fn default_compact() -> bool {
     true
 }
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 fn is_true(b: &bool) -> bool {
     *b
 }
@@ -381,6 +370,7 @@ impl Default for UiConfig {
             spinner_verbs: Vec::new(),
             vim: false,
             compact: true,
+            splash: true,
             skin: None,
             mux: MuxMode::Auto,
             mux_prefix: None,
@@ -427,7 +417,7 @@ impl UiConfig {
 }
 
 /// SplitMix64: a tiny, well-mixed hash so consecutive seeds do not walk the
-/// verb list in order. Not cryptographic — purely cosmetic.
+/// verb list in order. Not cryptographic, purely cosmetic.
 fn splitmix64(seed: u64) -> u64 {
     let mut x = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -437,7 +427,7 @@ fn splitmix64(seed: u64) -> u64 {
 
 /// Settings for the native web tools (`[web]` in `config.toml`): `web_fetch`
 /// response caps, the SSRF guard escape hatch, and `web_search` backend
-/// selection. Search API keys are never stored here — only the name of the
+/// selection. Search API keys are never stored here, only the name of the
 /// environment variable holding the key (`search_api_key_env`), read at call
 /// time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -512,11 +502,23 @@ pub fn resolve_search_backend(configured: &str, xai_credentials: bool) -> String
 /// three places, in the same order, the search tools look.
 pub fn xai_search_credentials() -> bool {
     let signed_in = crate::llm::xai_oauth::token_path().is_ok_and(|path| path.exists());
-    let stored = crate::credentials::get("xai").is_some_and(|key| !key.trim().is_empty());
+    let stored = crate::platform::credentials::get("xai").is_some_and(|key| !key.trim().is_empty());
     let env = std::env::var(crate::llm::xai_oauth::DEFAULT_KEY_ENV)
         .is_ok_and(|key| !key.trim().is_empty());
     signed_in || stored || env
 }
+
+/// Default `execute` foreground budget, in seconds, the value
+/// [`ShellConfig`] defaults to; the tool's own description reads it from here.
+///
+/// Short because reaching it is a handover, not a kill: see [`crate::tools::shell::OnTimeout`].
+pub const DEFAULT_FOREGROUND_SECS: u64 = 120;
+
+/// Lenses a fresh `[ultra]` runs. Deliberately three, not five: the pre-phase
+/// is `lenses × candidate_max_steps` model calls before the main agent emits
+/// its first token, and `edge-cases`/`architect` earn their keep only on gnarly
+/// work, add them with `/ultra config`.
+pub const DEFAULT_LENSES: &[&str] = &["implementer", "skeptic", "minimalist"];
 
 /// Shell tool settings (`[shell]` in `config.toml`).
 ///
@@ -528,20 +530,14 @@ pub fn xai_search_credentials() -> bool {
 pub struct ShellConfig {
     /// How long an `execute` call that does not name its own `timeout_secs`
     /// waits in the foreground before the command becomes a background task
-    /// (default 30 seconds).
+    /// (default 120 seconds, Claude Code's own default).
     ///
-    /// This is short on purpose, and it is short *because* the command is no
-    /// longer killed when it runs out. The old budget was two minutes and its
-    /// end was a death sentence, so the number had to cover the longest
-    /// command anybody might reasonably run — which meant every wedged command
-    /// cost two minutes of a turn doing nothing, and every genuinely long one
-    /// cost two minutes and then died anyway. With the handover in place the
-    /// two questions come apart: this one is only "how long is it worth
-    /// blocking the turn for an answer", and half a minute is a generous
-    /// answer to that. The command itself gets [`BACKGROUND_TIMEOUT`] either
-    /// way.
-    ///
-    /// [`BACKGROUND_TIMEOUT`]: crate::tools::tasks::BACKGROUND_TIMEOUT
+    /// The command is not killed when it runs out, so this is only "how long
+    /// is it worth blocking the turn for an answer". Half a minute was too
+    /// short an answer: builds and test runs crossed it, and each one became
+    /// a handover plus a `task_output` wait, two model requests where one
+    /// would do, each re-reading the whole context. The command itself runs
+    /// on either way.
     pub timeout_secs: u64,
     /// The shell every command line runs through (`execute`, background
     /// tasks, hooks, MCP stdio servers). Unset means `sh` from `PATH`, or on
@@ -556,7 +552,7 @@ pub struct ShellConfig {
 impl Default for ShellConfig {
     fn default() -> Self {
         Self {
-            timeout_secs: crate::tools::shell::DEFAULT_FOREGROUND_SECS,
+            timeout_secs: DEFAULT_FOREGROUND_SECS,
             program: None,
         }
     }
@@ -659,7 +655,7 @@ pub struct CheckpointConfig {
     /// Number of most recent turns whose snapshots are kept; older turns are
     /// garbage-collected at session start (default 50).
     ///
-    /// `0` means **keep none** — every snapshot is dropped at session start and
+    /// `0` means **keep none**, every snapshot is dropped at session start and
     /// `/rewind` has nothing to restore from. It does not mean "unlimited",
     /// which is the way a reader is most likely to take a zero here, and
     /// getting it wrong is silent: the setting takes effect at session start,
@@ -697,158 +693,27 @@ impl Default for FleetConfig {
     }
 }
 
-/// Self-update settings (`[update]` in `config.toml`); see `wizard update`.
-/// The passive startup check is a courtesy notice by default and never
-/// installs anything unless `auto` is set.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct UpdateConfig {
-    /// Print a one-line notice at startup when a newer release exists
-    /// (default true). Purely informational — no download.
-    #[serde(default = "default_update_notify")]
-    pub notify: bool,
-    /// Download and swap in a newer release on startup, in the background
-    /// (default false). Never hot-swaps the running process — the new binary
-    /// takes effect on the next launch.
-    #[serde(default = "default_update_auto")]
-    pub auto: bool,
-    /// GitHub `owner/repo` for the passive startup check and auto-update
-    /// (default `teddytennant/wizard`). `wizard update` always uses the
-    /// default repo.
-    #[serde(default = "default_update_repo")]
-    pub repo: String,
-    /// Hours between startup checks (default 24); a cache under
-    /// `~/.wizard/update-check.json` throttles network calls to this cadence.
-    #[serde(default = "default_update_interval_hours")]
-    pub interval_hours: u64,
-}
+/// Fraction of the budget spent before the note starts asking for the
+/// deliverable on disk.
+///
+/// Four tenths of a run is what is left here, and on the runs this was built
+/// from that is several model calls: long enough to write a draft and then
+/// keep improving it, short enough that a fresh direction will not land.
+pub const DEFAULT_WRAP_UP_AT: f64 = 0.6;
+
+/// Fraction of the budget spent before the note says to stop changing things.
+///
+/// The last seventh of a run is one or two model calls at the latencies a
+/// sovereign run actually sees, which is room to save and say where it is and
+/// not much else.
+pub const DEFAULT_FINISH_AT: f64 = 0.85;
 
 fn default_wrap_up_at() -> f64 {
-    crate::agent::budget::DEFAULT_WRAP_UP_AT
+    DEFAULT_WRAP_UP_AT
 }
 
 fn default_finish_at() -> f64 {
-    crate::agent::budget::DEFAULT_FINISH_AT
-}
-
-fn default_update_notify() -> bool {
-    true
-}
-
-fn default_update_auto() -> bool {
-    false
-}
-
-fn default_update_repo() -> String {
-    "teddytennant/wizard".to_string()
-}
-
-fn default_update_interval_hours() -> u64 {
-    24
-}
-
-impl Default for UpdateConfig {
-    fn default() -> Self {
-        Self {
-            notify: default_update_notify(),
-            auto: default_update_auto(),
-            repo: default_update_repo(),
-            interval_hours: default_update_interval_hours(),
-        }
-    }
-}
-
-/// Default port for the mesh listener.
-///
-/// Only reached when `[mesh] listen` is turned on, and deliberately not a
-/// well-known one: 4242 is what the design this transport is modelled on uses,
-/// it is outside the registered range, and it is not something else's default.
-pub const DEFAULT_MESH_PORT: u16 = 4242;
-
-/// Default bind address for the mesh listener: every interface, on
-/// [`DEFAULT_MESH_PORT`].
-///
-/// Wide, and that is the honest default *for a listener somebody turned on*:
-/// a mesh peer is on another machine, so binding loopback would make the
-/// feature do nothing and the first thing anyone did would be to change it.
-/// The protection is that the listener does not exist unless
-/// [`MeshConfig::listen`] is set, not that it exists somewhere hard to reach.
-pub const DEFAULT_MESH_LISTEN_ADDR: &str = "0.0.0.0:4242";
-
-/// P2P mesh settings (`[mesh]` in `config.toml`); see `wizard peers` and
-/// docs/mesh.md.
-///
-/// # Every default here is off
-///
-/// `listen` and `mdns` both default to `false`, and that is the whole point of
-/// this struct existing rather than the transport picking its own defaults. A
-/// mesh that opened a socket on install would be a security surface nobody
-/// asked for, and an mDNS advertisement broadcasts this machine's name and
-/// public key to every device on the network. Wizard has shipped fail-open
-/// defaults before (the Telegram allowlist that defaulted to allow-all, project
-/// hooks that ran themselves on session start), which is why these two are
-/// written down and pinned by a test rather than assumed.
-///
-/// There is deliberately **no key here that offers this machine as compute**.
-/// `accepts_work` stays false because nothing sets it: delegated work is tier 3
-/// and is cut from this release, so a configuration key for it would be a
-/// switch with nothing behind it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MeshConfig {
-    /// Accept inbound mesh connections (default **false**).
-    ///
-    /// With this off the node can still dial peers it has routes for; what it
-    /// cannot do is be dialled. That asymmetry is the point: reaching out is a
-    /// thing this machine chose to do, and listening is a thing other machines
-    /// get to do to it.
-    pub listen: bool,
-    /// Where the listener binds when [`MeshConfig::listen`] is on
-    /// (default [`DEFAULT_MESH_LISTEN_ADDR`]). Ignored otherwise.
-    pub listen_addr: String,
-    /// Announce this node on the local network, and look for peers there
-    /// (default **false**). See `crate::plugins::mesh::discovery` for what mDNS does
-    /// and, more importantly, what it does not.
-    pub mdns: bool,
-    /// Where to find peers, as `mesh address -> host:port`.
-    ///
-    /// Routing, not identity, and it carries no authority whatever: a mesh
-    /// address is a public key and does not encode a location, so the location
-    /// has to be written down somewhere. A wrong or hostile entry here causes a
-    /// refused handshake, never a misdirected stream, because the identity is
-    /// checked against the certificate the far end presents and not against
-    /// anything in this map.
-    ///
-    /// Adding a route does **not** add a peer. `wizard peers add` does that,
-    /// and it is still a paste and a human decision.
-    pub routes: BTreeMap<String, String>,
-}
-
-impl Default for MeshConfig {
-    fn default() -> Self {
-        Self {
-            listen: false,
-            listen_addr: DEFAULT_MESH_LISTEN_ADDR.to_string(),
-            mdns: false,
-            routes: BTreeMap::new(),
-        }
-    }
-}
-
-impl MeshConfig {
-    /// The socket the listener binds to, parsed.
-    ///
-    /// An error rather than a fallback for a malformed value: silently binding
-    /// the default when somebody typed an address they meant is how a node ends
-    /// up listening somewhere its operator did not intend.
-    pub fn listen_socket(&self) -> Result<std::net::SocketAddr> {
-        self.listen_addr.parse().map_err(|_| {
-            anyhow!(
-                "[mesh] listen_addr = {:?} is not a `host:port` address (for example {DEFAULT_MESH_LISTEN_ADDR:?})",
-                self.listen_addr
-            )
-        })
-    }
+    DEFAULT_FINISH_AT
 }
 
 /// Cross-machine sync settings (`[sync]` in `config.toml`); see `wizard sync`.
@@ -862,8 +727,8 @@ pub struct SyncConfig {
 }
 
 /// Model-fusion settings (`[fusion]` in `config.toml`); see `/fusion` and
-/// [`crate::llm::fusion`]. Panel and synthesizer reference existing
-/// [`ProviderConfig`] entries by name — each provider already binds a model, so
+/// [`crate::agent::fusion`]. Panel and synthesizer reference existing
+/// [`ProviderConfig`] entries by name, each provider already binds a model, so
 /// a panel member is just a registered provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FusionConfig {
@@ -881,7 +746,7 @@ fn default_fusion_rounds() -> u32 {
 }
 
 /// Decision-model settings (`[decisions]` in `config.toml`); see
-/// [`crate::decisions`] and docs/decisions.md. Absent, or present with no key
+/// [`crate::agent::decisions`] and docs/decisions.md. Absent, or present with no key
 /// for its provider, nothing is asked and every request is what it was.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -934,23 +799,23 @@ impl DecisionsConfig {
 /// Mixture-of-agents settings (`[ultra]` in `config.toml`); see `/ultra` and
 /// [`crate::agent::ultra`]. Unlike [`FusionConfig`], nothing here names a
 /// provider: ultra fans its candidates out over whatever model is *already*
-/// active — a provider binds exactly one model, so there is nothing else for
+/// active, a provider binds exactly one model, so there is nothing else for
 /// them to be on. A lens is therefore just a subagent definition, and the
 /// number of lenses *is* the candidate count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UltraConfig {
-    /// Candidate lenses, in order — one read-only subagent each. Names resolve
+    /// Candidate lenses, in order, one read-only subagent each. Names resolve
     /// against [`crate::agent::ultra::lens_catalog`]: ultra's built-in lenses,
     /// shadowed by anything of the same name in `~/.wizard/subagents/`, so a
     /// lens can be retuned or replaced with a TOML file and any subagent the
-    /// user already wrote can serve as one. Duplicates are rejected — the same
+    /// user already wrote can serve as one. Duplicates are rejected, the same
     /// prompt twice buys two near-identical drafts and two panes labeled the
     /// same thing.
     pub lenses: Vec<String>,
     /// Judges that compare the drafts head-to-head. `0` skips the compare
     /// phase and hands the raw drafts to the main agent; one is almost always
-    /// enough, since verdicts do not vote — the main agent decides.
+    /// enough, since verdicts do not vote, the main agent decides.
     pub judges: u8,
     /// Step budget for one candidate's sub-loop. Ultra owns this: a lens
     /// contributes a prompt, never its own budget or tool scope.
@@ -959,8 +824,8 @@ pub struct UltraConfig {
     pub judge_max_steps: u32,
     /// Wall-clock cap on one candidate or judge. Not optional, and not
     /// allowed to be zero: without it a throttled provider parks a candidate
-    /// inside [`crate::agent::subagent::spawn`]'s retry ladder (`retry_base`
-    /// doubling to `retry_max`, six attempts — 315s of sleeping at the shipped
+    /// inside [`crate::agent::subagent::spawn`]'s retry ladder (`retry_base_secs`
+    /// doubling to `retry_max_secs`, six attempts, 315s of sleeping at the shipped
     /// 5s/300s defaults) and the turn hangs for five minutes on a spinner.
     pub timeout_secs: u64,
     /// Ceiling on one draft's characters inside the injected guidance, applied
@@ -972,7 +837,7 @@ pub struct UltraConfig {
 impl Default for UltraConfig {
     fn default() -> Self {
         Self {
-            lenses: crate::agent::ultra::DEFAULT_LENSES
+            lenses: DEFAULT_LENSES
                 .iter()
                 .map(|name| (*name).to_string())
                 .collect(),
@@ -1011,7 +876,7 @@ pub struct ProviderConfig {
     /// the stale export cannot shadow the key just typed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
-    /// Path to the GGUF model file (llamacpp only) — used when Wizard spawns
+    /// Path to the GGUF model file (llamacpp only), used when Wizard spawns
     /// `llama-server` itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gguf_path: Option<String>,
@@ -1033,8 +898,8 @@ pub struct ProviderConfig {
     pub vision: Option<bool>,
     /// `Some(true)`: chosen in chat (or an explicit non-default pick) and kept
     /// until the next explicit choice. `Some(false)`: this xAI provider follows
-    /// the newest flagship Grok. Absent: a pre-pin config. `grok-4.6` (the old
-    /// stamp) still follows the newest; any other model is treated as a hand
+    /// the newest flagship Grok. Absent: a pre-pin config. `grok-4.6` (the
+    /// legacy stamp) still follows the newest; any other model is treated as a hand
     /// edit and left alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_pinned: Option<bool>,
@@ -1061,7 +926,7 @@ impl ProviderConfig {
     /// Follow the newest flagship Grok instead of the stored tag.
     ///
     /// An explicit pin wins. A missing pin follows only when the stored model
-    /// is empty or the old hardcoded stamp (`grok-4.6`): anything else was a
+    /// is empty or the legacy hardcoded stamp (`grok-4.6`): anything else is a
     /// hand edit and must not be overwritten.
     pub fn follows_newest_grok(&self) -> bool {
         if self.kind != ProviderKind::XAI && self.kind != ProviderKind::XAI_OAUTH {
@@ -1087,7 +952,7 @@ impl ProviderConfig {
         self.resolved_key_from(
             default_env,
             |name| std::env::var(name).ok(),
-            crate::credentials::get,
+            crate::platform::credentials::get,
         )
     }
 
@@ -1121,7 +986,7 @@ impl ProviderConfig {
     /// The registered descriptor for this provider's kind.
     ///
     /// `None` when nothing has registered that kind: a typo in `config.toml`,
-    /// or — once providers are plugins — a provider left out of this profile.
+    /// or, once providers are plugins, a provider left out of this profile.
     /// Callers that only need one field off it (a display name, whether a key
     /// is needed) treat the absence as "unknown backend" and carry on; only
     /// [`build`](Self::build) turns it into an error, because that is the one
@@ -1145,12 +1010,7 @@ impl ProviderConfig {
     /// The API key this provider would use right now: its configured env var,
     /// then its kind's default env var, then `credentials.toml`.
     ///
-    /// The per-kind default used to be a literal in each arm of `build`'s
-    /// match — `Some(openrouter::DEFAULT_KEY_ENV)` and friends — sitting
-    /// alongside a second, separately maintained copy of the same table in
-    /// `gui::settings::default_key_env`. Both now read the one descriptor, so
-    /// the settings sheet cannot disagree with the resolver about where a key
-    /// comes from, which it previously could and had to be kept from.
+    /// The per-kind default comes from the one descriptor.
     pub fn api_key(&self) -> String {
         self.resolved_key(self.credentials().default_env())
     }
@@ -1188,10 +1048,9 @@ impl ProviderConfig {
 
     /// Construct the client for this provider.
     ///
-    /// Was a nine-arm `match self.kind` that imported nine concrete provider
-    /// types. It is now one lookup, and the nine constructors live in the
-    /// modules that own them — which is the whole point of the change: a
-    /// tenth provider is a `register` call from anywhere, not an edit here.
+    /// One registry lookup; each constructor lives in the module that owns
+    /// it, so a new provider is a `register` call from anywhere, not an edit
+    /// here.
     ///
     /// A missing key stays a soft warning inside the backend's own
     /// constructor rather than an error, so `health()` can report the real
@@ -1204,14 +1063,14 @@ impl ProviderConfig {
     }
 
     /// Get the backend ready to answer: spawn `llama-server`, pull an Ollama
-    /// tag, or — for every hosted backend — nothing at all.
+    /// tag, or, for every hosted backend, nothing at all.
     ///
     /// `model` is the tag the caller will actually ask for, which is not
     /// always [`Self::model`]: an agent built with a `/model` override has to
     /// pull the model it is about to use, not the one in the file.
     ///
     /// An unregistered kind is *not* an error here. Preparation is best
-    /// effort by construction — every cloud backend has none — and the
+    /// effort by construction, every cloud backend has none, and the
     /// caller's next step is `build`, which is where an unknown kind is
     /// supposed to be reported.
     pub async fn prepare(&self, model: &str) -> Result<()> {
@@ -1229,13 +1088,13 @@ impl ProviderConfig {
 pub struct Config {
     /// Model tag for the synthesized local provider (default `qwen3.6:27b`).
     pub model: String,
-    /// Base URL of the Ollama server — only used by explicitly configured
+    /// Base URL of the Ollama server, only used by explicitly configured
     /// Ollama providers; the synthesized local default is always llama.cpp.
     pub ollama_host: String,
-    /// Base URL of the local llama.cpp `llama-server` — feeds the synthesized
+    /// Base URL of the local llama.cpp `llama-server`, feeds the synthesized
     /// default provider when `providers` is empty.
     pub llamacpp_host: String,
-    /// Path to the GGUF model file for the synthesized llama.cpp provider —
+    /// Path to the GGUF model file for the synthesized llama.cpp provider,
     /// used when Wizard spawns `llama-server` itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gguf_path: Option<String>,
@@ -1246,7 +1105,7 @@ pub struct Config {
     /// `/effort`. `None` leaves the provider default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
-    /// Agent loop limit per turn, on every surface — TUI, headless, gateway,
+    /// Agent loop limit per turn, on every surface, TUI, headless, gateway,
     /// GUI. `0` (the default) is unlimited: a turn runs until the model stops
     /// calling tools. A positive value caps the turn; sovereign raises a cap
     /// below its floor, since no one is at the prompt.
@@ -1269,21 +1128,21 @@ pub struct Config {
     /// error, restore that cycle's file checkpoints before moving on (the
     /// rollback is noted in `mission.toml`). Default false.
     pub rollback_failed_cycles: bool,
-    /// Continuous mode: how many cycles in a row may end badly — a hard error
-    /// or a tripped circuit breaker — before the perpetual run gives up.
+    /// Continuous mode: how many cycles in a row may end badly, a hard error
+    /// or a tripped circuit breaker, before the perpetual run gives up.
     ///
     /// A perpetual run is supposed to outlive its own mistakes. One malformed
     /// tool call, one unreadable file, one provider that blinked is not a
     /// reason to end a mission that was asked to run forever; the loop rolls
     /// the cycle back, tells the next cycle what went wrong, backs off, and
     /// tries again. What that alone cannot survive is a setup that is broken
-    /// rather than unlucky — no disk space, a model that cannot emit a tool
-    /// call this schema will accept — where retrying is an infinite loop that
+    /// rather than unlucky, no disk space, a model that cannot emit a tool
+    /// call this schema will accept, where retrying is an infinite loop that
     /// burns tokens and never lands. This is the line between the two: the
     /// streak is *consecutive*, so any cycle that finishes resets it to zero
     /// and only a genuinely stuck agent ever reaches the limit.
     ///
-    /// `0` disables the bound entirely — the run then only ever ends on
+    /// `0` disables the bound entirely, the run then only ever ends on
     /// `.wizard/loop-control`, `--max-hours`, or a signal. It does not mean
     /// "give up immediately".
     pub max_consecutive_failures: u32,
@@ -1306,7 +1165,7 @@ pub struct Config {
     /// Cap on the idle backoff ladder, in seconds. Default 900 (15 minutes).
     pub idle_backoff_max_secs: u64,
     /// Quality gates: commands that must exit zero before a sovereign or
-    /// continuous run is allowed to finish (see [`crate::gates`] and
+    /// continuous run is allowed to finish (see [`crate::agent::gates`] and
     /// `docs/modes.md`). Merged with `--gate` flags and the project's own
     /// `.wizard/gates.toml`; never applied in genie mode.
     ///
@@ -1340,6 +1199,12 @@ pub struct Config {
     /// money. Set it to `true` or `false` and that answer holds everywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_review: Option<bool>,
+    /// The model the completion review runs on. Unset, the provider's small
+    /// model when it names one (Haiku on `claudecode` and `anthropic`), else
+    /// the run's own: the reviewer reads files and reruns checks, which does
+    /// not need the model that did the work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_model: Option<String>,
     /// Send a turn that ran long and changed something back to the agent once,
     /// in the same conversation, to check its work against the request (see
     /// [`crate::agent::critic::SELF_CHECK_PROMPT`]). Off by default. Where the
@@ -1352,8 +1217,9 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_profile: Option<String>,
     /// When the provider's context window is unknown and the serialized chat
-    /// history exceeds this many bytes, compact older messages into a summary.
-    /// With a known window, the reported prompt size governs instead.
+    /// history (not counting the system prompt, which no pass can cut) exceeds
+    /// this many bytes, compact older messages into a summary. With a known
+    /// window, the reported prompt size governs instead.
     pub compact_threshold_bytes: usize,
     /// Compact a full context before the next request. `false` is Claude
     /// Code's `autoCompactEnabled: false` and `DISABLE_AUTO_COMPACT`: the
@@ -1361,14 +1227,11 @@ pub struct Config {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub auto_compact: bool,
     /// Treat the provider's context window as no larger than this many
-    /// tokens (`0` uses the whole window). Compaction triggers at 80% of it,
-    /// so the default compacts at 120k tokens whatever the model claims to
-    /// hold.
-    ///
-    /// A fraction of the window is the right rule at 32k and the wrong one at
-    /// 500k, where 80% is 400k tokens and nothing ever reaches it. The cap is
-    /// what keeps the fraction meaningful on a large window without making it
-    /// useless on a small one.
+    /// tokens. Compaction triggers at 80% of it. `0`, the default, uses the
+    /// model's own window as the provider reports it, so the pressure notes
+    /// and compaction move with the model instead of stopping at a number
+    /// picked for a 200k model.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub max_context_tokens: u32,
     /// Fraction of a timed run's wall clock (`--max-hours`, a schedule
     /// entry's `max_hours`) spent before each step's note starts asking for
@@ -1400,7 +1263,7 @@ pub struct Config {
     #[serde(default)]
     pub active_provider: Option<String>,
     /// Optional messaging gateway (`wizard --gateway`). Defaults to
-    /// [`GatewayKind::None`] — terminal only.
+    /// [`GatewayKind::None`], terminal only.
     #[serde(default)]
     pub gateway: GatewayConfig,
     /// Cosmetic TUI settings (spinner verbs).
@@ -1425,10 +1288,6 @@ pub struct Config {
     /// Cross-machine sync settings (`wizard sync`).
     #[serde(default)]
     pub sync: SyncConfig,
-    /// P2P mesh settings (`wizard peers`). Every default is off; see
-    /// [`MeshConfig`].
-    #[serde(default)]
-    pub mesh: MeshConfig,
     /// Model-fusion settings (`/fusion`). Absent until configured; the toggle
     /// falls back to a default panel derived from `providers` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1455,6 +1314,10 @@ pub struct Config {
     /// loud failure. See docs/code-mode.md.
     #[serde(default)]
     pub code_mode: bool,
+    /// Record where each run's time goes (`--timing` for one run). Read it
+    /// with `wizard doctor --timing`. See docs/logging.md.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub timing: bool,
     /// Computer use (`[computer]`): off until `wizard computer setup` turns it
     /// on. See [`ComputerConfig`].
     #[serde(default)]
@@ -1481,7 +1344,7 @@ pub struct PermissionsConfig {
     /// `default`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions` or
     /// `auto`. Unset is `default`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mode: Option<crate::permissions::PermissionMode>,
+    pub mode: Option<PermissionMode>,
     /// Rules that let a call run.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
@@ -1527,13 +1390,14 @@ impl Default for Config {
             gate_max_attempts: 3,
             gate_timeout_secs: 1_800,
             completion_review: None,
+            review_model: None,
             self_check: false,
             token_profile: None,
             compact_threshold_bytes: 48_000,
             auto_compact: true,
             time_wrap_up_at: default_wrap_up_at(),
             time_finish_at: default_finish_at(),
-            max_context_tokens: 150_000,
+            max_context_tokens: 0,
             prune_after_tokens: 0,
             providers: Vec::new(),
             active_provider: None,
@@ -1545,11 +1409,11 @@ impl Default for Config {
             fleet: FleetConfig::default(),
             update: UpdateConfig::default(),
             sync: SyncConfig::default(),
-            mesh: MeshConfig::default(),
             fusion: None,
             ultra: None,
             decisions: None,
             code_mode: false,
+            timing: false,
             computer: ComputerConfig::default(),
             permissions: PermissionsConfig::default(),
             run_permissions: PermissionsConfig::default(),
@@ -1558,50 +1422,16 @@ impl Default for Config {
     }
 }
 
-/// Relocates `~/.wizard` for this process: set from `WIZARD_HOME`, or by
-/// [`use_wizard_dir`] — which the test suite calls, so that a test exercising
-/// something that persists config (the TUI's `/vim` toggle, say) writes to a
-/// temp directory instead of the developer's real config file.
-static WIZARD_DIR: OnceLock<PathBuf> = OnceLock::new();
-
-/// Point this process at `dir` instead of `~/.wizard`. First call wins, so
-/// parallel tests all land in the same temp dir.
-pub fn use_wizard_dir(dir: PathBuf) {
-    let _ = WIZARD_DIR.set(dir);
-}
-
-/// Send this test binary's `~/.wizard` to a temp directory of its own.
-#[cfg(test)]
-fn use_temp_wizard_dir() {
-    if WIZARD_DIR.get().is_some() {
-        return;
-    }
-    let dir = std::env::temp_dir().join(format!("wizard-test-home-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    use_wizard_dir(dir);
-}
+pub use crate::platform::paths::use_wizard_dir;
+pub use crate::platform::update::UpdateConfig;
+pub use permission_mode::PermissionMode;
 
 impl Config {
     /// `~/.wizard` — root of all Wizard state on disk. `WIZARD_HOME` (or a
     /// [`use_wizard_dir`] override) relocates it wholesale (sandboxes, CI, a
     /// second install).
     pub fn wizard_dir() -> Result<PathBuf> {
-        // Every path into `~/.wizard` — config, credentials, sessions — comes
-        // through here, so redirecting it under `cfg(test)` is what keeps the
-        // suite off the developer's real state. It is not hypothetical: the
-        // TUI's `/vim` toggle persists config, and the vim tests exercise it,
-        // which used to overwrite the real config.toml with a default one —
-        // silently deleting the developer's providers on every `cargo test`.
-        #[cfg(test)]
-        use_temp_wizard_dir();
-        if let Some(dir) = WIZARD_DIR.get() {
-            return Ok(dir.clone());
-        }
-        if let Some(dir) = std::env::var_os("WIZARD_HOME").filter(|dir| !dir.is_empty()) {
-            return Ok(PathBuf::from(dir));
-        }
-        let home = dirs::home_dir().context("could not determine home directory")?;
-        Ok(home.join(".wizard"))
+        crate::platform::paths::state_dir()
     }
 
     /// `~/.wizard/config.toml`
@@ -1609,23 +1439,23 @@ impl Config {
         Ok(Self::wizard_dir()?.join("config.toml"))
     }
 
-    /// `~/.wizard/mcp.toml` — MCP server declarations.
+    /// `~/.wizard/mcp.toml`, MCP server declarations.
     pub fn mcp_config_path() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("mcp.toml"))
     }
 
-    /// `~/.wizard/sessions/` — JSONL chat history.
+    /// `~/.wizard/sessions/`, JSONL chat history.
     pub fn sessions_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("sessions"))
     }
 
-    /// `~/.wizard/images/` — images produced during a session, one directory
-    /// per session id (`crate::images::ImageStore`).
+    /// `~/.wizard/images/`, images produced during a session, one directory
+    /// per session id (`crate::agent::images::ImageStore`).
     pub fn images_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("images"))
     }
 
-    /// `~/.wizard/attachments/` — non-image files a user attached, one
+    /// `~/.wizard/attachments/`, non-image files a user attached, one
     /// directory per session id. Images do not land here: they belong to the
     /// content-addressed [`images_dir`](Self::images_dir), which is the only
     /// directory the GUI will serve an image back out of.
@@ -1633,56 +1463,56 @@ impl Config {
         Ok(Self::wizard_dir()?.join("attachments"))
     }
 
-    /// `~/.wizard/drafts/` — long code blocks the model wrote in its
+    /// `~/.wizard/drafts/`, long code blocks the model wrote in its
     /// reasoning, one directory per session
     /// (`crate::agent::drafts::DraftStore`).
     pub fn drafts_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("drafts"))
     }
 
-    /// `~/.wizard/tools/` — agent-authored scripted tools.
+    /// `~/.wizard/tools/`, agent-authored scripted tools.
     pub fn scripted_tools_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("tools"))
     }
 
-    /// `~/.wizard/skills/` — user/evolved skills (in addition to bundled ones).
+    /// `~/.wizard/skills/`, user/evolved skills (in addition to bundled ones).
     pub fn skills_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("skills"))
     }
 
-    /// `~/.wizard/subagents/` — user-defined subagent definitions (TOML).
+    /// `~/.wizard/subagents/`, user-defined subagent definitions (TOML).
     pub fn subagents_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("subagents"))
     }
 
-    /// `~/.wizard/src/` — source checkout for deep evolve.
+    /// `~/.wizard/src/`, source checkout for deep evolve.
     pub fn source_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("src"))
     }
 
-    /// `~/.wizard/memory/` — persistent per-project memory
-    /// (`crate::memory::MemoryStore`).
+    /// `~/.wizard/memory/`, persistent per-project memory
+    /// (`crate::agent::memory::MemoryStore`).
     pub fn memory_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("memory"))
     }
 
-    /// `~/.wizard/evolution.jsonl` — self-extension log.
+    /// `~/.wizard/evolution.jsonl`, self-extension log.
     pub fn evolution_log_path() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("evolution.jsonl"))
     }
 
-    /// `~/.wizard/logs/` — debug traces.
+    /// `~/.wizard/logs/`, debug traces.
     pub fn logs_dir() -> Result<PathBuf> {
-        Ok(Self::wizard_dir()?.join("logs"))
+        crate::platform::paths::logs_dir()
     }
 
-    /// `~/.wizard/schedule.toml` — cron schedule entries
-    /// (`crate::schedule`).
+    /// `~/.wizard/schedule.toml`, cron schedule entries
+    /// (`crate::services::schedule`).
     pub fn schedule_path() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("schedule.toml"))
     }
 
-    /// `~/.wizard/system_prompt.md` — optional override for the baked base
+    /// `~/.wizard/system_prompt.md`, optional override for the baked base
     /// personality prompt. When this file (or the path in `$WIZARD_SYSTEM_PROMPT`)
     /// exists and is non-empty, its contents replace the compiled prompt; this
     /// is the surface external harness-evolution tools mutate. Absent → baked
@@ -1693,9 +1523,9 @@ impl Config {
 
     /// The active harness bundle directory, if any: `$WIZARD_HARNESS_DIR`
     /// (set directly or via `--harness-dir`). A bundle shadows the compiled
-    /// harness defaults per component — `system_prompt.md`,
+    /// harness defaults per component, `system_prompt.md`,
     /// `tool_descriptions/<tool>.md`, `skills/<name>/SKILL.md`,
-    /// `subagents/<name>.toml` — and any missing file falls back to the
+    /// `subagents/<name>.toml`, and any missing file falls back to the
     /// default, so a partial or broken bundle degrades gracefully. This is
     /// the surface external harness-evolution tools (e.g. AHE) mutate;
     /// `wizard harness export` produces a bundle of the current defaults.
@@ -1711,19 +1541,7 @@ impl Config {
     /// if it does not exist yet. Idempotent; called on every load so a fresh
     /// install is usable without running the installer.
     pub fn ensure_dirs() -> Result<()> {
-        for dir in [
-            Self::wizard_dir()?,
-            Self::sessions_dir()?,
-            Self::scripted_tools_dir()?,
-            Self::skills_dir()?,
-            Self::subagents_dir()?,
-            Self::memory_dir()?,
-            Self::logs_dir()?,
-            Self::wizard_dir()?.join("running"),
-        ] {
-            create_private_dir(&dir)?;
-        }
-        Ok(())
+        crate::platform::paths::ensure_state_tree()
     }
 
     /// Load config from disk, falling back to defaults when the file is
@@ -1758,29 +1576,9 @@ impl Config {
         Ok(config)
     }
 
-    /// `model` from `~/.wizard/settings.json`, the Claude-format file Wizard
-    /// owns. `config.toml` is read first and this wins over it, because a
-    /// user who writes the key into a second file means it. The environment
-    /// still wins over both.
-    fn apply_wizard_settings_model(&mut self) {
-        let Ok(dir) = Self::wizard_dir() else { return };
-        let settings = claude::load_from(
-            std::path::Path::new("/nonexistent-wizard-project"),
-            &[(dir, true)],
-            &[],
-            claude::Trust::Refused,
-        );
-        if let Some(model) = settings.model.filter(|m| !m.trim().is_empty()) {
-            self.model = model.clone();
-            if let Some(index) = self.active_index() {
-                self.providers[index].model = model;
-            }
-        }
-    }
-
     /// Parse a config file. Unknown keys are ignored; missing keys take the
     /// documented defaults. Ollama-era files (`model` / `ollama_host` only)
-    /// parse fine but synthesize a llama.cpp provider like everything else —
+    /// parse fine but synthesize a llama.cpp provider like everything else,
     /// Ollama is opt-in via an explicit `[[providers]]` entry.
     fn from_toml(raw: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(raw)
@@ -1843,7 +1641,7 @@ impl Config {
 
     /// Index of the provider [`active`](Self::active) would return, if it is a
     /// configured row rather than the synthesized local fallback.
-    fn active_index(&self) -> Option<usize> {
+    pub(crate) fn active_index(&self) -> Option<usize> {
         if self.providers.is_empty() {
             return None;
         }
@@ -1883,7 +1681,7 @@ impl Config {
     }
 
     /// `Some(name)` when [`active_provider`](Self::active_provider) names no
-    /// configured provider (typo, or the provider was removed) — in that case
+    /// configured provider (typo, or the provider was removed), in that case
     /// [`active`](Self::active) silently falls back to the first provider (or
     /// the synthesized local one). `None` when the selection resolves or no
     /// provider is named. Surfaced as a warning on load and by `wizard doctor`.
@@ -1920,81 +1718,13 @@ impl Config {
         })
     }
 
-    /// Build a [`FusionProvider`](crate::llm::fusion::FusionProvider) from the
-    /// effective fusion config, resolving panel/synthesizer names against
-    /// `providers`. Errors when no fusion config is resolvable or a referenced
-    /// provider name is unknown.
-    pub fn build_fusion(&self) -> Result<crate::llm::fusion::FusionProvider> {
-        let fusion = self
-            .effective_fusion()
-            .context("no [fusion] config and no providers to derive one from")?;
-        self.build_fusion_from(&fusion)
-    }
-
-    /// Build a [`FusionProvider`](crate::llm::fusion::FusionProvider) from a
-    /// specific fusion config (used by `/fusion config` before persisting).
-    pub fn build_fusion_from(
-        &self,
-        fusion: &FusionConfig,
-    ) -> Result<crate::llm::fusion::FusionProvider> {
-        use crate::llm::fusion::{FusionProvider, PanelMember};
-
-        let find = |name: &str| -> Result<&ProviderConfig> {
-            self.providers
-                .iter()
-                .find(|p| p.name == name)
-                .with_context(|| format!("fusion references unknown provider '{name}'"))
-        };
-
-        let mut panel = Vec::new();
-        for name in &fusion.panel {
-            let pc = find(name)?;
-            panel.push(PanelMember {
-                name: pc.name.clone(),
-                provider: pc.build()?,
-                model: pc.model.clone(),
-            });
-        }
-
-        let synth_pc = find(&fusion.synthesizer)?;
-        let synthesizer = synth_pc.build()?;
-
-        let label = format!(
-            "fusion: {} \u{00d7}{}",
-            fusion.panel.join("+"),
-            fusion.rounds
-        );
-        FusionProvider::new(
-            panel,
-            synthesizer,
-            synth_pc.model.clone(),
-            fusion.rounds,
-            label,
-        )
-    }
-
     /// The effective ultra config: the explicit `[ultra]` block if set,
-    /// otherwise the defaults. Never `None` — unlike
+    /// otherwise the defaults. Never `None`, unlike
     /// [`effective_fusion`](Self::effective_fusion), ultra resolves no provider
     /// names, it just reuses the active one, so there is nothing to derive and
     /// nothing to fail on.
     pub fn effective_ultra(&self) -> UltraConfig {
         self.ultra.clone().unwrap_or_default()
-    }
-
-    /// Build the `/ultra` engine from the effective config.
-    pub fn build_ultra(&self) -> Result<crate::agent::ultra::UltraEngine> {
-        self.build_ultra_from(&self.effective_ultra())
-    }
-
-    /// Build the engine from a specific config — used by `/ultra config` to
-    /// validate a selection *before* persisting it, and by `restore_ultra` to
-    /// re-arm a rebuilt agent.
-    pub fn build_ultra_from(
-        &self,
-        ultra: &UltraConfig,
-    ) -> Result<crate::agent::ultra::UltraEngine> {
-        crate::agent::ultra::UltraEngine::build(ultra, &Self::subagents_dir()?)
     }
 
     /// Apply environment-variable overrides on top of file/default config.
@@ -2003,7 +1733,7 @@ impl Config {
         self.apply_env_from(|name| std::env::var(name).ok());
     }
 
-    /// Testable core of [`apply_env`]: `lookup` supplies the value of an
+    /// Testable core of `apply_env`: `lookup` supplies the value of an
     /// environment variable, or `None` when unset.
     ///
     /// `WIZARD_MODEL` overrides the legacy `model` field and, when providers
@@ -2064,8 +1794,8 @@ impl Config {
     ///
     /// Through the scratch-file-and-rename primitive, not `fs::write`, which
     /// truncates the target and then fills it. That window is short but this
-    /// runs constantly — `/settings`, `/mode`, `/vim`, every provider change,
-    /// every onboarding step — and what it truncates is the file wizard needs
+    /// runs constantly, `/settings`, `/mode`, `/vim`, every provider change,
+    /// every onboarding step, and what it truncates is the file wizard needs
     /// to start. A crash, a full disk or a `kill -9` inside it left a
     /// config.toml that does not parse, and the next launch refused to run
     /// until the user found and deleted it by hand. A rename is atomic, so a
@@ -2075,8 +1805,8 @@ impl Config {
         let raw = toml::to_string_pretty(self).context("serializing config")?;
         crate::platform::secrets::write_atomic(&path, raw.as_bytes())
             .with_context(|| format!("writing {}", path.display()))?;
-        crate::hooks::emit_detached(
-            crate::hooks::event::HookEvent::ConfigChange,
+        crate::ext::hooks::broadcast_detached(
+            crate::ext::hooks::event::HookEvent::ConfigChange,
             Some("user_settings".to_string()),
             serde_json::json!({ "source": "user_settings", "file_path": path }),
         );
@@ -2151,76 +1881,6 @@ impl Config {
         toml::from_str::<OnlyProviders>(&raw)
             .map(|only| only.providers.into_iter().map(|row| row.kind).collect())
             .unwrap_or_default()
-    }
-
-    /// Apply CLI flag overrides on top of file/env config for this run.
-    /// CLI mode wins; sovereign mode raises a capped `max_steps` to its floor
-    /// (an unlimited budget stays unlimited).
-    pub fn apply_cli(&mut self, cli: &Cli) {
-        if let Some(mode) = cli.mode {
-            self.mode = mode;
-        }
-        if cli.continuous {
-            self.mode = Mode::Sovereign;
-            self.continuous = true;
-        }
-        if cli.plan {
-            self.plan_first = true;
-        }
-        if cli.omakase {
-            self.omakase = true;
-        }
-        // Either flag settles the question for this run; clap makes them
-        // mutually exclusive, so neither can be reached through the other.
-        if cli.completion_review {
-            self.completion_review = Some(true);
-        }
-        if cli.no_completion_review {
-            self.completion_review = Some(false);
-        }
-        // Omakase is a flavor of plan mode, so it implies `plan_first` — and it
-        // implies it however it was asked for. Doing this after the flag rather
-        // than inside it makes `omakase = true` in config.toml, with no
-        // `--omakase` and no `--plan`, mean the same thing as the flag: every
-        // surface that starts a session in plan mode from `plan_first` starts
-        // this one in plan mode too.
-        if self.omakase {
-            self.plan_first = true;
-        }
-        self.max_steps = self.max_steps.for_mode(self.mode);
-        self.apply_permission_flags(cli);
-        // Claude Code's `--model`, `--effort` and `--max-turns`: after the mode
-        // floor, so a deliberately small `--max-turns` stays small.
-        cli.claude.apply_to(self);
-    }
-
-    /// `--permission-mode`, `--allowedTools` and `--disallowedTools`, and a
-    /// `plan` default mode from any settings layer. Plan mode is Wizard's own
-    /// read-only-then-approve loop, so it becomes `plan_first` and not a rule.
-    fn apply_permission_flags(&mut self, cli: &Cli) {
-        let split = |values: &[String]| -> Vec<String> {
-            values.iter().flat_map(|v| split_rules(v)).collect()
-        };
-        self.run_permissions.allow = split(&cli.allowed_tools);
-        self.run_permissions.deny = split(&cli.disallowed_tools);
-        self.run_add_dirs = cli.claude.add_dir.clone();
-        let flag_mode = cli.permission_mode.or(cli
-            .claude
-            .dangerously_skip_permissions
-            .then_some(crate::permissions::PermissionMode::BypassPermissions));
-        self.run_permissions.mode = flag_mode;
-        let mut mode = flag_mode.or(self.permissions.mode);
-        if mode.is_none()
-            && let Ok(root) = std::env::current_dir()
-        {
-            let settings = claude::load(&root, claude::Trust::Refused);
-            if settings.permissions_opt_in {
-                mode = settings.default_mode;
-            }
-        }
-        if mode == Some(crate::permissions::PermissionMode::Plan) {
-            self.plan_first = true;
-        }
     }
 }
 

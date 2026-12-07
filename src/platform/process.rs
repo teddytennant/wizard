@@ -5,8 +5,8 @@
 //! scripts and the test binaries, and a background task can spawn whatever it
 //! likes. Killing the child Wizard spawned therefore kills the least
 //! interesting process in the tree, and leaves the rest running with the
-//! output pipes still open, which is what used to hang a timed-out tool call
-//! until the orphan finished.
+//! output pipes still open, which would hang a timed-out tool call until the
+//! orphan finished.
 //!
 //! Unix answers with a process group: the child is made its own group leader
 //! at spawn, and `kill(-pgid)` then reaches everything it forked. Windows has
@@ -207,8 +207,8 @@ pub fn exec_replace(binary: &std::path::Path) -> Result<std::convert::Infallible
 ///
 /// The consequence is not theoretical and not confined to the failure being
 /// reported. From that point on, any write to a pipe whose reader has gone
-/// kills the process outright instead of returning `EPIPE` — the behaviour
-/// [`crate::output`] relies on to survive `wizard ... | head`. It reached CI
+/// kills the process outright instead of returning `EPIPE`, the behaviour
+/// [`crate::headless::output`] relies on to survive `wizard ... | head`. It reached CI
 /// as a suite that died mid-run with signal 13, in a different place each
 /// time, because which test wrote to a closed pipe first depends on how the
 /// harness scheduled them.

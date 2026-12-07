@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::{invalid, str_arg};
-use crate::skills::{self, Skill};
+use crate::agent::skills::{self, Skill};
 use crate::tools::{Tool, ToolAccess, ToolContext, ToolError, ToolOutput};
 
 pub fn tools() -> Vec<Arc<dyn Tool>> {
@@ -81,7 +81,7 @@ impl Tool for SkillTool {
             if wanted == "workflow-authoring" {
                 return Ok(ToolOutput::ok(format!(
                     "Launching skill: workflow-authoring\n\n{}",
-                    crate::workflow::AUTHORING.trim()
+                    crate::agent::workflow::AUTHORING.trim()
                 )));
             }
             let hint = closest(wanted, &all)

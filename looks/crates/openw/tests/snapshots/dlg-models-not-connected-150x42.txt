@@ -14,15 +14,15 @@
 
                                                  Search
 
-                                                 Popular providers
-                                                 xAI (SuperGrok account sign-in)
-                                                 ChatGPT (Plus, Pro or Team account sign-in)
-                                                 Anthropic (API key)
-                                      ┃          OpenAI-compatible (API key or local server)
-                                      ┃  Ask     Local model (Ollama or llama.cpp)
+                                                 Providers
+                                                 Connect a provider (add one, then pick a model)
+
+                                                 View all providers ctrl+a
                                       ┃
-                                      ┃  Buil    View all providers ctrl+a
-                                      ╹▀▀▀▀▀▀                                                            ▀▀▀▀▀▀▀▀
+                                      ┃  Ask anything… "Fix broken tests"
+                                      ┃
+                                      ┃  Build · No provider selected Connect a provider
+                                      ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
                                                                                       tab agents  ctrl+p commands
 
 

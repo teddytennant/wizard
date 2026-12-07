@@ -1,14 +1,15 @@
 //! Tests for [`crate::config`].
 //!
 //! Split out of `config.rs` rather than left at the bottom of it: the module
-//! is the widest surface in the tree — every `~/.wizard` path, every env
-//! override, the provider table — and its tests had grown to be more than half
+//! is the widest surface in the tree, every `~/.wizard` path, every env
+//! override, the provider table, and its tests had grown to be more than half
 //! the file, which made the file's real length a poor signal about the code in
 //! it.
 
 use clap::Parser;
 
 use super::*;
+use crate::cli::Cli;
 
 fn cli(args: &[&str]) -> Cli {
     Cli::try_parse_from(std::iter::once("wizard").chain(args.iter().copied())).expect("valid args")
@@ -16,11 +17,10 @@ fn cli(args: &[&str]) -> Cli {
 
 #[test]
 fn tests_never_write_to_the_real_wizard_dir() {
-    // Regression guard, and not a hypothetical one: the suite exercises
-    // code that persists config (the TUI's `/vim` toggle, `/mode`,
-    // provider setup, onboarding). When this pointed at $HOME, running
-    // `cargo test` silently overwrote the developer's own config.toml —
-    // providers and all. It did, once.
+    // The suite exercises code that persists config (the TUI's `/vim`
+    // toggle, `/mode`, provider setup, onboarding). If this pointed at $HOME,
+    // running `cargo test` would silently overwrite the developer's own
+    // config.toml, providers and all.
     let dir = Config::wizard_dir().expect("a wizard dir");
     let home = dirs::home_dir().expect("a home dir");
     assert_ne!(dir, home.join(".wizard"));
@@ -63,7 +63,7 @@ fn defaults_match_docs() {
         true
     ));
     assert_eq!(config.compact_threshold_bytes, 48_000);
-    assert_eq!(config.max_context_tokens, 150_000);
+    assert_eq!(config.max_context_tokens, 0);
     assert_eq!(config.prune_after_tokens, 0);
     assert!(!config.rollback_failed_cycles);
     assert_eq!(config.max_consecutive_failures, 5);
@@ -82,7 +82,7 @@ fn checkpoints_section_parses() {
 
 /// A config written before the knob existed must keep the documented
 /// default rather than deserializing to `0`, which the loop reads as "no
-/// bound at all" — the exact opposite of the safe reading.
+/// bound at all", the exact opposite of the safe reading.
 #[test]
 fn max_consecutive_failures_defaults_when_absent_and_zero_is_explicit() {
     let config: Config = toml::from_str("continuous = true").expect("valid toml");
@@ -154,47 +154,12 @@ fn missing_keys_take_defaults() {
 }
 
 #[test]
-fn the_mesh_listener_and_mdns_are_both_off_by_default() {
-    // The one thing about `[mesh]` that must not drift. A mesh that opened
-    // a socket on install would be a security surface nobody asked for,
-    // and an mDNS advertisement broadcasts this machine's public key to
-    // every device on the network. Both are opt-in, and this is the test
-    // that says so.
-    let mesh = MeshConfig::default();
-    assert!(!mesh.listen, "the mesh listener is off until somebody asks");
-    assert!(!mesh.mdns, "and so is announcing this machine on the LAN");
-    assert!(mesh.routes.is_empty());
-    assert_eq!(mesh.listen_addr, DEFAULT_MESH_LISTEN_ADDR);
-    assert_eq!(Config::default().mesh, mesh);
-
-    // A config file that says nothing about the mesh reads back as off,
-    // rather than as whatever a missing field happens to deserialize to.
-    let quiet: Config = toml::from_str("model = \"qwen3.6:27b\"").expect("parse");
-    assert!(!quiet.mesh.listen);
-    assert!(!quiet.mesh.mdns);
-    // And a `[mesh]` section that sets something *else* still leaves the
-    // listener off: this is the fail-open shape the module keeps warning
-    // about, where a field added later defaults to the permissive side.
-    let partial: Config = toml::from_str("[mesh]\nmdns = true\n").expect("parse");
-    assert!(partial.mesh.mdns);
-    assert!(!partial.mesh.listen);
-}
-
-#[test]
-fn a_malformed_listen_address_is_an_error_rather_than_a_silent_fallback() {
-    // Binding the default when somebody typed an address they meant is how
-    // a node ends up listening somewhere its operator did not intend.
-    let mesh = MeshConfig::default();
-    assert_eq!(
-        mesh.listen_socket().expect("the default parses").port(),
-        DEFAULT_MESH_PORT
-    );
-    let broken = MeshConfig {
-        listen_addr: "0.0.0.0".to_string(),
-        ..MeshConfig::default()
-    };
-    let err = broken.listen_socket().expect_err("no port");
-    assert!(format!("{err:#}").contains("host:port"), "{err:#}");
+fn a_mesh_section_from_an_older_config_is_ignored() {
+    let old: Config = toml::from_str(
+        "model = \"qwen3.6:27b\"\n[mesh]\nlisten = true\nlisten_addr = \"0.0.0.0:4242\"\n",
+    )
+    .expect("an old [mesh] section still loads");
+    assert_eq!(old.model, "qwen3.6:27b");
 }
 
 /// `WIZARD_CODE_MODE` moves in both directions, and an unrecognised value
@@ -245,6 +210,7 @@ fn full_file_round_trips() {
         gate_max_attempts: 4,
         gate_timeout_secs: 600,
         completion_review: Some(false),
+        review_model: Some("haiku".to_string()),
         self_check: true,
         token_profile: Some("lean".into()),
         compact_threshold_bytes: 96_000,
@@ -303,15 +269,6 @@ fn full_file_round_trips() {
         sync: SyncConfig {
             source: Some("https://example.com/wizard-sync.tar.gz".to_string()),
         },
-        mesh: MeshConfig {
-            listen: true,
-            listen_addr: "127.0.0.1:4300".to_string(),
-            mdns: true,
-            routes: BTreeMap::from([(
-                "wiz1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
-                "10.0.0.9:4242".to_string(),
-            )]),
-        },
         fusion: Some(FusionConfig {
             panel: vec!["openai".to_string()],
             synthesizer: "openai".to_string(),
@@ -335,6 +292,7 @@ fn full_file_round_trips() {
             section_min: 0.3,
         }),
         code_mode: true,
+        timing: true,
         computer: ComputerConfig {
             enabled: true,
             backend: ComputerBackend::Vm,
@@ -347,7 +305,7 @@ fn full_file_round_trips() {
             },
         },
         permissions: PermissionsConfig {
-            mode: Some(crate::permissions::PermissionMode::AcceptEdits),
+            mode: Some(crate::agent::permissions::PermissionMode::AcceptEdits),
             allow: vec!["Bash(ls:*)".to_string()],
             ask: Vec::new(),
             deny: vec!["Read(.env)".to_string()],
@@ -391,6 +349,7 @@ fn full_file_round_trips() {
     assert_eq!(parsed.max_context_tokens, original.max_context_tokens);
     assert_eq!(parsed.prune_after_tokens, original.prune_after_tokens);
     assert_eq!(parsed.code_mode, original.code_mode);
+    assert_eq!(parsed.timing, original.timing);
     assert_eq!(parsed.computer, original.computer);
     assert_eq!(parsed.providers.len(), 1);
     assert_eq!(parsed.providers[0].name, "openai");
@@ -601,7 +560,7 @@ fn gateway_defaults_to_none_and_round_trips() {
     assert_eq!(parsed.gateway.allowed_chat_ids, vec![7]);
 }
 
-/// Adversarial: onboarding now pastes the key instead of naming an env
+/// Adversarial: onboarding pastes the key instead of naming an env
 /// var, so the stored key must be what the provider actually reads back,
 /// and must still lose to an exported variable (the documented override).
 ///
@@ -614,7 +573,7 @@ fn gateway_defaults_to_none_and_round_trips() {
 /// interleaved writer and fail for reasons that have nothing to do with
 /// precedence. The on-disk half of the contract is covered where it
 /// belongs and without sharing: the `store_get_remove_round_trip` and
-/// `stored_file_is_0600` tests in `crate::credentials` both run against a
+/// `stored_file_is_0600` tests in `crate::platform::credentials` both run against a
 /// tempdir of their own.
 #[test]
 fn the_env_var_wins_over_a_stored_provider_key() {
@@ -640,8 +599,8 @@ fn the_env_var_wins_over_a_stored_provider_key() {
     }
     let nothing = |_: &str| None;
 
-    // Neither stored nor exported: no key at all. This is the state
-    // onboarding used to leave behind, and it 401s on the first turn.
+    // Neither stored nor exported: no key at all, which 401s on the first
+    // turn.
     assert_eq!(provider.resolved_key_from(None, nothing, nothing), "");
 
     // Paste-and-store, exactly as onboarding does: with no variable
@@ -710,7 +669,7 @@ fn the_env_var_wins_over_a_stored_provider_key() {
 /// [`crate::platform::secrets`] and are asserted there (exactly 0700, plus
 /// the exFAT/CIFS case where the chmod cannot work at all). What config
 /// owns, and what this covers, is the *set* of directories: a new one
-/// added to `ensure_dirs` and not created privately is the regression.
+/// added to `ensure_dirs` and not created privately would fail this.
 #[test]
 fn state_dirs_are_created_private() {
     Config::ensure_dirs().expect("ensure_dirs");
@@ -731,7 +690,7 @@ fn state_dirs_are_created_private() {
 #[test]
 fn legacy_ollama_config_synthesizes_llamacpp() {
     // A file with only model/ollama_host (no providers table) still
-    // parses, but the synthesized local provider is llama.cpp — Ollama
+    // parses, but the synthesized local provider is llama.cpp, Ollama
     // is opt-in via an explicit [[providers]] entry.
     let config =
         Config::from_toml("model = \"qwen3.5:9b\"\nollama_host = \"http://10.0.0.5:11434\"")
@@ -765,7 +724,7 @@ fn fresh_default_synthesizes_llamacpp() {
 
 #[test]
 fn saved_default_config_stays_llamacpp_on_reload() {
-    // save() writes every field, including ollama_host — its presence
+    // save() writes every field, including ollama_host, its presence
     // must not change the synthesized llama.cpp default.
     let raw = toml::to_string_pretty(&Config::default()).expect("serialize");
     assert!(raw.contains("ollama_host"), "save writes legacy fields");
@@ -817,7 +776,7 @@ fn an_unpinned_xai_provider_follows_the_flagship_and_a_choice_does_not() {
         active_provider: Some("xai-oauth".to_string()),
         ..Config::default()
     };
-    // The old stamp, with no pin, is the case this change exists for.
+    // The legacy stamp, with no pin, is the case to follow.
     assert!(config.active().follows_newest_grok());
     assert!(config.adopt_unpinned_flagship("grok-4.7"));
     assert_eq!(config.active().model, "grok-4.7");
@@ -922,7 +881,6 @@ fn openrouter_kind_round_trips_through_toml() {
 /// The `build()` at the end is what needs the plugin; the serde round trip
 /// above it does not, and is covered for every kind by
 /// `registry::a_kind_serializes_as_the_bare_string_it_is_on_disk`.
-#[cfg(feature = "provider-cloudflare")]
 #[test]
 fn cloudflare_kind_round_trips_through_toml() {
     let original = Config {
@@ -991,13 +949,11 @@ usd_per_mtok_out = 15.0
 /// The whole back-compat claim, against a literal file rather than
 /// against a round trip of something this code built.
 ///
-/// The nine kinds were enum variants with `#[serde(rename_all =
-/// "lowercase")]`; they are now registry ids. Nothing but this test can
-/// tell you the two spellings still match, because every other test in
-/// this file writes the config before it reads it and would pass just as
-/// happily if both halves had moved together. `chatgptoauth` is included
-/// here and was missing from the old `/provider add` parser's list, which
-/// is how that drift was found.
+/// Kinds are registry ids spelled the way older builds wrote them. Nothing
+/// but this test can tell you the spellings still match, because every other
+/// test in this file writes the config before it reads it and would pass just
+/// as happily if both halves had moved together. `chatgptoauth` is included
+/// because `/provider add` once missed it.
 #[test]
 fn a_config_written_by_an_older_build_loads_unchanged() {
     let raw = r#"
@@ -1105,8 +1061,8 @@ model = "auto"
     //
     // Counted rather than asserted straight through the loop, because a kind
     // whose provider is a plugin the build left out resolves to nothing *on
-    // purpose* — see `plugins::anthropic_is_present_exactly_when_its_feature_is`.
-    // The count is what stops the skip from swallowing a real regression: a
+    // purpose*, see `plugins::anthropic_is_present_exactly_when_its_feature_is`.
+    // The count is what stops the skip from swallowing a real failure: a
     // kind that stops resolving for any other reason takes it below the floor.
     let mut resolved = 0;
     for provider in &config.providers {
@@ -1158,12 +1114,12 @@ model = "auto"
     }
 }
 
-/// A kind nothing has registered — a typo, or a provider left out of this
-/// profile once providers are plugins — loads rather than making the whole
+/// A kind nothing has registered, a typo, or a provider left out of this
+/// profile once providers are plugins, loads rather than making the whole
 /// file unparseable, and complains when something tries to use it.
 ///
-/// This is the one deliberate behavior change in the move off the enum,
-/// which is why it is pinned rather than left to be discovered.
+/// This is deliberate, which is why it is pinned rather than left to be
+/// discovered.
 #[test]
 fn an_unknown_kind_loads_and_fails_at_build() {
     let raw = r#"
@@ -1184,10 +1140,9 @@ model = "gpt-4o"
 
     // The healthy provider is still selectable and still builds, which is
     // the point: one missing backend must not cost the user the others. Only
-    // meaningful where `openai` is one of the backends this build has — with
+    // meaningful where `openai` is one of the backends this build has, with
     // the plugin left out both entries in the file are absent plugins, which
     // is a different (and also correct) story.
-    #[cfg(feature = "provider-openai")]
     assert!(config.providers[1].build().is_ok());
 
     let message = match config.providers[0].build() {
@@ -1195,16 +1150,12 @@ model = "gpt-4o"
         Err(err) => err.to_string(),
     };
     assert!(message.contains("some-provider-plugin"), "{message}");
-    // The valid list is generated from what is installed rather than typed
-    // out, which is the whole improvement over the old enum's error — and
-    // which means on a build with no provider plugins there is nothing in it
-    // to check.
-    #[cfg(feature = "provider-openai")]
+    // The valid list is the table, not typed out.
     assert!(message.contains("openai"), "{message}");
 }
 
-/// Preparation is best effort by construction — every hosted backend has
-/// none — so an unregistered kind stays quiet here and the complaint comes
+/// Preparation is best effort by construction, every hosted backend has
+/// none, so an unregistered kind stays quiet here and the complaint comes
 /// from `build`, which is the call that cannot degrade.
 #[tokio::test]
 async fn preparing_an_unknown_kind_is_not_an_error() {
@@ -1224,9 +1175,8 @@ async fn preparing_an_unknown_kind_is_not_an_error() {
     assert!(provider.build().is_err());
 }
 
-/// Each of the nine descriptors resolves its key from the same place the
-/// old `match` arm did. The three that carried a default env var are the
-/// ones worth asserting: those literals used to live in two files.
+/// Each descriptor resolves its key from its declared default env var. The
+/// three that carry one are the ones worth asserting.
 #[test]
 fn a_kinds_default_key_env_is_what_its_build_arm_used_to_pass() {
     // `None` for a kind this build does not ship, so each assertion below is
@@ -1379,7 +1329,7 @@ fn active_provider_mismatch_flags_unknown_names_only() {
     };
     assert_eq!(config.active_provider_mismatch().as_deref(), Some("claud"));
 
-    // A named provider with no providers configured is also a mismatch —
+    // A named provider with no providers configured is also a mismatch,
     // the synthesized local default runs instead.
     let config = Config {
         active_provider: Some("ghost".to_string()),
@@ -1412,6 +1362,22 @@ fn env_model_overrides_active_provider_when_configured() {
     });
     assert_eq!(config.active().model, "gpt-4o-mini");
     assert_eq!(config.model, "gpt-4o-mini", "legacy field also updated");
+}
+
+#[test]
+fn timing_is_off_unless_the_config_says_so() {
+    let old: Config = toml::from_str("model = \"m\"").expect("an old config");
+    assert!(!old.timing);
+    let saved = toml::to_string(&old).expect("serializes");
+    assert!(
+        !saved.contains("timing"),
+        "off is not written back: {saved}"
+    );
+    assert!(
+        toml::from_str::<Config>("timing = true")
+            .expect("valid")
+            .timing
+    );
 }
 
 #[test]
@@ -1654,9 +1620,9 @@ fn unknown_keys_are_ignored_and_not_written_back() {
 
 #[test]
 fn a_legacy_gui_step_budget_still_loads() {
-    // The GUI used to keep a budget of its own (`[gui] max_steps`). It now
-    // runs on the shared one like every other surface, and a config still
-    // carrying the old section must load — not fail — and not gain it back.
+    // The GUI runs on the shared step budget like every other surface, and a
+    // config carrying the legacy `[gui] max_steps` section must load, not
+    // fail, and not gain it back.
     let config: Config =
         toml::from_str("max_steps = 12\n[gui]\nmax_steps = 250\n").expect("old section parses");
     assert_eq!(config.max_steps, StepBudget::new(12));
@@ -1736,20 +1702,15 @@ fn a_real_config_file_still_deserializes_after_the_provider_registry() {
         .iter()
         .find(|provider| provider.name == "xai")
         .expect("the configured provider survives the round trip");
-    // The point of the whole change: `kind` is now an open id rather than an
-    // enum variant, and the spelling on disk has to keep resolving.
+    // `kind` is an open id, and the spelling on disk has to keep resolving.
     assert_eq!(provider.kind.as_str(), "xaioauth");
     assert_eq!(provider.model, "grok-4.6");
 
     // A kind that parses must still be one the registry can actually build,
-    // otherwise "it loads" is worthless — on a build that ships it. Absent its
-    // plugin the same id parses and resolves to nothing, which is the other
-    // half of the same rule and is asserted in
-    // `plugins::a_kind_is_installed_exactly_when_its_plugin_is_compiled_in`.
-    assert_eq!(
+    // otherwise "it loads" is worthless.
+    assert!(
         crate::llm::registry::installed(&provider.kind).is_some(),
-        cfg!(feature = "provider-xai"),
-        "a shipped provider id must resolve exactly when its plugin is in"
+        "a shipped provider id must resolve"
     );
 }
 
@@ -1776,8 +1737,8 @@ fn a_real_config_file_round_trips_through_serialization() {
 /// warning is about a value core parses on every build, and a build that left
 /// the gateway out must still be able to tell an operator that the allow-list
 /// they are looking at authorises a room rather than a person. Asserting it
-/// from inside the plugin's own test module meant the `--no-default-features`
-/// leg compiled no assertion about it at all.
+/// from inside the plugin's own test module would have hidden it from this
+/// suite.
 #[test]
 fn a_group_id_in_the_allow_list_is_warned_about_and_a_direct_chat_is_not() {
     let warning = group_chat_warning(&[-1001234567890]).expect("a negative id is a group");
@@ -1793,7 +1754,7 @@ fn a_group_id_in_the_allow_list_is_warned_about_and_a_direct_chat_is_not() {
         config.gateway.allowed_chat_ids = vec![-1001234567890];
         config
     };
-    let check = crate::doctor::check_gateway_allow_list(&config);
+    let check = crate::commands::doctor::check_gateway_allow_list(&config);
     assert!(check.detail.contains(&warning), "{}", check.detail);
 
     assert_eq!(group_chat_warning(&[123, 456]), None);
@@ -1821,7 +1782,7 @@ fn computer_use_is_off_until_configured() {
 
 #[test]
 fn dangerously_skip_permissions_runs_in_bypass_mode_unless_a_mode_is_named() {
-    use crate::permissions::PermissionMode;
+    use crate::agent::permissions::PermissionMode;
     let mut config = Config::default();
     config.apply_permission_flags(&cli(&["--dangerously-skip-permissions", "-p", "x"]));
     assert_eq!(

@@ -24,6 +24,13 @@ pub enum Action {
     ToolsExpand,
     MessageCopy,
     FollowUp,
+    /// Send the draft and what is queued to the running turn now.
+    SendNow,
+    /// Ctrl+S, for a terminal that cannot tell Ctrl+Enter from Enter: [`Action::SendNow`] while a
+    /// turn runs, nothing otherwise. Claude Code's chord is Ctrl+X Ctrl+S; Ctrl+X is Pi's copy.
+    SendQueued,
+    /// Move the command the turn waits on to the background.
+    Background,
     Dequeue,
     PageUp,
     PageDown,
@@ -187,6 +194,9 @@ impl Keymap {
                 b(ToolsExpand, &["ctrl+o"]),
                 b(MessageCopy, &["ctrl+x"]),
                 b(FollowUp, &["alt+enter"]),
+                b(SendNow, &["ctrl+enter"]),
+                b(SendQueued, &["ctrl+s"]),
+                b(Background, &["ctrl+b"]),
                 b(Dequeue, &["alt+up"]),
                 b(PageUp, &["pageUp"]),
                 b(PageDown, &["pageDown"]),

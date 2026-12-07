@@ -12,8 +12,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use agent_core::{
-    BackendHandle, Config, Event, HistoryItem, Request, SessionInfo, SlashCommand, StopReason,
-    Usage,
+    Config, Event, HistoryItem, Request, SessionInfo, SlashCommand, StopReason, Usage,
 };
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
@@ -29,6 +28,7 @@ use crate::term::InlineTerminal;
 use crate::ui::bottom_pane::{BottomPane, PaneEvent};
 use crate::ui::composer::PLACEHOLDERS;
 use crate::ui::history_cells::{ChatLog, ErrorCell, InfoCell, UserCell};
+use crate::ui::pickers::providers;
 use crate::ui::session_header::{DEFAULT_TIP, SessionHeaderCell, SessionInfoCell, TooltipCell};
 use crate::ui::transcript_view::TranscriptView;
 use crate::ui::{AppAction, BoxedCell, HistoryCell, Overlay, OverlayResult};
@@ -149,6 +149,10 @@ pub struct App<W: Write> {
     pub pending_perms: crate::ui::approval::PendingPerms,
     /// Last key press, so an approval does not land on a half-typed draft.
     pub last_input: Instant,
+    /// Ctrl+B and Ctrl+Enter while a turn runs, and the Ctrl+X chords for terminals without them.
+    pub turn_keys: agent_core::turn_keys::TurnKeys,
+    /// Keeps what was being typed from answering an approval that opens under it.
+    pub approval_quiet: agent_core::quiet::Quiet,
     /// Where a `!cmd` thread reports; `None` runs the command inline (headless tests).
     pub msg_tx: Option<UnboundedSender<Msg>>,
     pub should_exit: bool,
@@ -171,6 +175,9 @@ pub struct App<W: Write> {
     /// A `/rewind <turn>` is in flight: its answer is read, not shown, and the session is
     /// loaded again once the turn ends.
     pub rewind: Option<RewindFlow>,
+    /// The provider picker, `/provider`, and whether its view is the one in the bottom pane.
+    pub providers: crate::ui::pickers::providers::Shared,
+    pub providers_view: bool,
     /// Text for the composer once the session replay is on screen (a rewound prompt).
     pub prefill_after_load: Option<String>,
     /// `/raw`: history is written as plain source text the terminal wraps itself.
@@ -273,6 +280,8 @@ impl<W: Write> App<W> {
             esc_primed: false,
             pending_perms: Default::default(),
             last_input: Instant::now(),
+            turn_keys: Default::default(),
+            approval_quiet: Default::default(),
             msg_tx: None,
             should_exit: false,
             switched: false,
@@ -284,6 +293,8 @@ impl<W: Write> App<W> {
             git_read: None,
             theme_warning,
             rewind: None,
+            providers: Default::default(),
+            providers_view: false,
             prefill_after_load: None,
             raw_output: false,
             image_sends: Vec::new(),
@@ -334,6 +345,7 @@ impl<W: Write> App<W> {
     fn queue_cell_lines(&mut self, cell: &dyn HistoryCell) {
         if self.term.is_owned() {
             // The owned transcript lays the cell out itself on the next frame.
+            cell.placed();
             return;
         }
         let lines = self.separated_lines(cell);
@@ -391,6 +403,9 @@ impl<W: Write> App<W> {
     // ---- backend events -----------------------------------------------------------------------
 
     pub fn on_backend(&mut self, ev: Event) {
+        if providers::lock(&self.providers).event(&ev) {
+            return self.pump_providers();
+        }
         self.export.apply(&ev);
         self.log.set_context(self.screen.width, &self.opts.cwd);
         if let (Event::Notice { text, .. }, Some(flow)) = (&ev, self.rewind.as_mut()) {
@@ -441,6 +456,8 @@ impl<W: Write> App<W> {
             Event::TurnStart => {
                 self.set_running(true);
             }
+            // only rune sends a pi extension's message on
+            Event::UserMessage(_) => {}
             Event::Usage(u) => {
                 self.usage = u.clone();
                 // Only shown when the status line is off; wizard may not report either number.
@@ -462,9 +479,24 @@ impl<W: Write> App<W> {
             Event::Permission(req) => {
                 crate::ui::approval::on_permission(self, req.clone());
             }
+            Event::Subagents(runs) => self.pane.subagents = runs.clone(),
+            // The preview shows a steer while it waits. Once the agent has read it, it is
+            // part of the conversation, at the point where it was read.
+            Event::Steered { read: false, .. } => {}
+            Event::Steered { read: true, .. } => {
+                for c in self.log.apply(&ev) {
+                    self.push_cell(c);
+                }
+                if !self.pane.steers.is_empty() {
+                    let text = self.pane.steers.remove(0);
+                    self.push_cell(Box::new(UserCell { text: text.clone() }));
+                    self.export.push_user(&text);
+                }
+            }
             Event::TurnEnd(reason) => {
-                let steers = std::mem::take(&mut self.pane.steers);
-                let interrupted = matches!(reason, StopReason::Cancelled) && !steers.is_empty();
+                // wizard sends an unread steer as the next turn, and says so with `Steered`
+                let steers = !self.pane.steers.is_empty();
+                let interrupted = matches!(reason, StopReason::Cancelled) && steers;
                 let end = match interrupted {
                     true => Event::TurnEnd(StopReason::EndTurn),
                     false => ev.clone(),
@@ -480,12 +512,8 @@ impl<W: Write> App<W> {
                 }
                 self.set_running(false);
                 if self.rewind.is_some() {
-                    // the steers wait behind the rewind, first in the queue
-                    self.pane.queued.splice(0..0, steers);
                     self.finish_rewind();
-                } else if !steers.is_empty() {
-                    self.submit_prompt(steers.join("\n"));
-                } else {
+                } else if !steers {
                     self.send_queued();
                 }
             }
@@ -801,6 +829,7 @@ impl<W: Write> App<W> {
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         self.last_input = Instant::now();
+        self.transcript.clear_selection();
         if let Some(ov) = &mut self.overlay {
             match ov.handle_key(key) {
                 OverlayResult::Pending => {}
@@ -821,6 +850,19 @@ impl<W: Write> App<W> {
             && self.transcript.handle_scroll_key(key)
         {
             self.request_draw();
+            return;
+        }
+        if self.running
+            && self.pane.view.is_none()
+            && !self.pane.composer.popup_active()
+            && self.turn_key(key)
+        {
+            self.request_draw();
+            return;
+        }
+        // Esc and Ctrl+C refuse an approval at once; any other key waits for a quiet moment.
+        let refuses = key.code == KeyCode::Esc || (ctrl && key.code == KeyCode::Char('c'));
+        if self.pane.view.is_some() && !refuses && !self.approval_quiet.allows() {
             return;
         }
         // Anything but Esc resets the primed backtrack.
@@ -911,6 +953,57 @@ impl<W: Write> App<W> {
         self.request_draw();
     }
 
+    /// Ctrl+B moves the command the turn waits on to the background; Ctrl+Enter, or Ctrl+X
+    /// Ctrl+S where the terminal cannot send it, sends the draft and what is queued to the
+    /// turn now. True when the key was one of these.
+    fn turn_key(&mut self, key: KeyEvent) -> bool {
+        use agent_core::turn_keys::{Chord, Feed};
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let chord = match key.code {
+            KeyCode::Enter if ctrl => Chord::CtrlEnter,
+            KeyCode::Char('b') if ctrl => Chord::CtrlB,
+            KeyCode::Char('s') if ctrl => Chord::CtrlS,
+            KeyCode::Char('x') if ctrl => Chord::CtrlX,
+            _ => Chord::Other,
+        };
+        match self.turn_keys.feed(chord) {
+            Feed::Pass => return false,
+            Feed::Eat => {}
+            Feed::SendNow => {
+                if self.pane.composer.is_empty() {
+                    self.steer_queue();
+                } else {
+                    self.route_to_pane(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                }
+                self.background();
+            }
+            Feed::Background => self.background(),
+        }
+        true
+    }
+
+    /// Let the running turn go on without the command it waits on.
+    fn background(&mut self) {
+        let _ = self.tx.send(Request::Background);
+        self.push_cell(Box::new(InfoCell {
+            text: "Moving the running command to the background.".into(),
+            hint: None,
+        }));
+    }
+
+    /// The queued messages reach the running turn at its next step; queued commands and `!`
+    /// lines stay queued.
+    fn steer_queue(&mut self) {
+        let queued = &mut self.pane.queued;
+        let messages = agent_core::commands::take_messages(&self.commands, queued, |q| q);
+        let (shell, messages): (Vec<_>, Vec<_>) =
+            messages.into_iter().partition(|m| m.starts_with('!'));
+        queued.splice(0..0, shell);
+        if !messages.is_empty() {
+            self.steer(messages.join("\n\n"));
+        }
+    }
+
     fn route_to_pane(&mut self, key: KeyEvent) {
         match self.pane.handle_key(key) {
             PaneEvent::None => {}
@@ -938,14 +1031,21 @@ impl<W: Write> App<W> {
     }
 
     /// Text from the composer: a steer while a turn runs, else a new turn. Slash commands never
-    /// get here; the composer dispatches them itself. Wizard cannot add to a running turn, so a
-    /// steer waits for the turn to end, or for Esc to end it.
+    /// get here; the composer dispatches them itself.
     fn submit_plain(&mut self, text: String) {
         if self.running {
-            self.pane.steers.push(text);
+            self.steer(text);
         } else {
             self.submit_prompt(text);
         }
+    }
+
+    /// Hand the running turn a message. It reads it at its next step, without stopping, and
+    /// until then the preview above the composer shows it.
+    fn steer(&mut self, text: String) {
+        let send = self.outgoing(&text);
+        self.pane.steers.push(text);
+        let _ = self.tx.send(Request::Steer(send));
     }
 
     /// Run `!cmd` now, even while a turn runs, and print the result above the composer.
@@ -1025,7 +1125,7 @@ impl<W: Write> App<W> {
             return;
         }
         if self.running {
-            self.pane.steers.push(text);
+            self.steer(text);
         } else {
             self.submit_prompt(text);
         }
@@ -1035,7 +1135,9 @@ impl<W: Write> App<W> {
         if let Some(ov) = &mut self.overlay {
             ov.handle_paste(text);
         } else if let Some(v) = &mut self.pane.view {
-            v.handle_paste(text);
+            if self.approval_quiet.allows() {
+                v.handle_paste(text);
+            }
         } else {
             self.pane.composer.handle_paste(text);
         }
@@ -1072,6 +1174,7 @@ impl<W: Write> App<W> {
                 let _ = self.tx.send(Request::SetMode(m));
             }
             AppAction::ChangeModel { model, effort } => self.change_model(model, effort),
+            AppAction::ProviderPump => self.pump_providers(),
             AppAction::StartFresh => self.start_fresh(),
             AppAction::Decide {
                 id,
@@ -1658,19 +1761,12 @@ pub fn spawn_backend(
     msg_tx: UnboundedSender<Msg>,
 ) -> Result<(UnboundedSender<Request>, tokio::task::JoinHandle<()>)> {
     use agent_core::Backend;
-    let BackendHandle { tx, mut rx } = if mock {
+    let handle = if mock {
         crate::fake::FakeBackend::spawn(cwd, resume)?
     } else {
         backend_wizard::WizardBackend::spawn(cwd, resume)?
     };
-    let fwd = tokio::spawn(async move {
-        while let Some(ev) = rx.recv().await {
-            if msg_tx.send(Msg::Backend(ev)).is_err() {
-                break;
-            }
-        }
-    });
-    Ok((tx, fwd))
+    Ok(handle.forward(msg_tx, Msg::Backend))
 }
 
 /// The event loop. Returns when the user quits or the terminal closes.

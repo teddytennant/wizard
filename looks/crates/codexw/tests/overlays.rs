@@ -275,11 +275,9 @@ fn exec_approval_replaces_the_composer_and_y_approves() {
     );
     assert!(text.contains("  Environment: local"));
     assert!(text.contains("  $ touch approved.txt && echo created"));
-    assert!(text.contains("› 1. Yes, proceed (y)"));
-    assert!(text.contains(
-        "2. Yes, and don't ask again for commands that start with `touch approved.txt` (p)"
-    ));
-    assert!(text.contains("3. No, and tell Wizard what to do differently (esc)"));
+    assert!(text.contains("› 1. allow (y)"));
+    assert!(text.contains("2. always allow touch approved.txt (a)"));
+    assert!(text.contains("3. deny (esc)"));
     assert!(text.contains("  Press enter to confirm or esc to cancel"));
     assert!(
         !text.contains("Improve documentation"),
@@ -334,13 +332,48 @@ fn exec_approval_escape_cancels_the_turn() {
     );
 }
 
+/// An approval can open under the user's hands. What they were typing, pasting or sending must
+/// not answer it: its keys count only once it has been on screen for a quiet moment. Esc
+/// refuses at once.
 #[test]
-fn approval_keys_not_on_the_list_do_nothing_and_p_always_allows() {
+fn keys_typed_as_an_approval_opens_do_not_answer_it() {
+    let mut h = harness(120, 36, 6);
+    ready(&mut h);
+    h.app.approval_quiet = agent_core::quiet::Quiet::new(std::time::Duration::from_secs(60));
+    h.app.on_backend(Event::Permission(bash_request()));
+    h.draw();
+    for code in [
+        KeyCode::Char('y'),
+        KeyCode::Char('p'),
+        KeyCode::Char('1'),
+        KeyCode::Enter,
+    ] {
+        h.key(code);
+    }
+    h.app.on_paste("y\n");
+    h.draw();
+    assert!(h.screen.text().contains("Would you like to run"));
+    assert!(
+        h.sent().is_empty(),
+        "nothing typed in that moment is an answer"
+    );
+
+    h.key(KeyCode::Esc);
+    let sent = h.sent();
+    assert!(
+        sent.iter()
+            .any(|r| matches!(r, Request::Decide { allow: false, .. })),
+        "Esc refuses without waiting: {sent:?}"
+    );
+}
+
+#[test]
+fn approval_keys_not_on_the_list_do_nothing_and_a_always_allows() {
     let mut h = harness(120, 36, 6);
     ready(&mut h);
     h.app.on_backend(Event::Permission(bash_request()));
     h.draw();
-    for c in ['d', 'a', 'c'] {
+    for c in ['d', 'p', 'c'] {
         h.key(KeyCode::Char(c));
     }
     h.draw();
@@ -438,7 +471,7 @@ fn patch_approval_has_two_blank_rows_and_ctrl_a_shows_the_diff() {
         .unwrap();
     assert_eq!(rows[at + 1], "");
     assert_eq!(rows[at + 2], "");
-    assert!(rows[at + 3].starts_with("› 1. Yes, proceed (y)"));
+    assert!(rows[at + 3].starts_with("› 1. allow (y)"));
     h.ctrl('a');
     h.draw();
     assert!(h.screen.in_alt_screen());

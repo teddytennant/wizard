@@ -6,14 +6,13 @@
 //!
 //! # What ends a run
 //!
-//! Three things, and until recently there were none of them. A sub-loop used
-//! to default to *no* step ceiling, carry no deadline, and observe no
-//! cancellation, which meant nothing in the process could end one: a subagent
-//! that talked itself into re-reading the same file forever spent the API
-//! budget until the operator killed Wizard, and a foreground one could not be
-//! interrupted at all: Esc reached the parent's turn and stopped nothing.
+//! A sub-loop with *no* step ceiling, no deadline and no cancellation could
+//! not be ended by anything in the process: a subagent that talked itself into
+//! re-reading the same file forever would spend the API budget until the
+//! operator killed Wizard, and a foreground one could not be interrupted at
+//! all: Esc would reach the parent's turn and stop nothing.
 //!
-//! So a run now ends on whichever of these comes first:
+//! So a run ends on whichever of these comes first:
 //!
 //! - the model stops calling tools (the ordinary end),
 //! - [`SubagentConfig::max_steps`], which defaults to [`DEFAULT_MAX_STEPS`]
@@ -25,11 +24,10 @@
 //!   provider is down.
 //!
 //! The last three are enforced by [`spawn`] itself and not by its callers.
-//! That is deliberate: `/ultra` used to wrap every candidate in its own biased
-//! `select!` because `spawn` had neither of the first two, which put the
-//! knowledge of how to abort a run and how to close out its pane in the one
-//! caller that happened to need it. A caller that forgot is a run nothing can
-//! stop.
+//! That is deliberate: if callers wrapped each run in their own biased
+//! `select!`, the knowledge of how to abort a run and how to close out its
+//! pane would live in whichever caller happened to need it. A caller that
+//! forgot would leave a run nothing can stop.
 //!
 //! # What it shares with the parent turn
 //!
@@ -37,10 +35,10 @@
 //! by resemblance. A sub-run climbs the parent's retry ladder over the
 //! parent's breaker ([`crate::agent::retry`]) and steers by the same context
 //! reading and the same compactor ([`crate::agent::context`]); what differs is
-//! passed *in* — a scoped registry, a step budget, no user to interview, no
-//! slash commands, no session file — rather than reimplemented here. Each
-//! capability this loop lacked used to be one bug; `/ultra` and `/fusion` fan
-//! N of these out per turn, which made each one N.
+//! passed *in*, a scoped registry, a step budget, no user to interview, no
+//! slash commands, no session file, rather than reimplemented here. A
+//! capability this loop lacked would be one bug; `/ultra` and `/fusion` fan
+//! N of these out per turn, which makes each one N.
 //!
 //! Shell tasks and nested subagent runs are not shared. The parent drains
 //! those registries itself, so a child that registered a background command
@@ -57,9 +55,9 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::agent::dispatch::{DispatchOutcome, Dispatcher};
 use crate::config::{Config, StepBudget};
-use crate::dispatch::{DispatchOutcome, Dispatcher};
-use crate::hooks::HookEngine;
+use crate::ext::hooks::HookEngine;
 use crate::llm::provider::LlmProvider;
 use crate::llm::{ChatMessage, Role, ToolCall, ToolSpec};
 use crate::tools::subagent_tasks::SubagentRunResult;
@@ -76,7 +74,7 @@ pub const SPAWN_SUBAGENT_TOOL_NAME: &str = "spawn_subagent";
 
 /// Step ceiling a definition gets when it does not set one.
 ///
-/// Deliberately finite, where this used to be [`StepBudget::UNLIMITED`]. The
+/// Deliberately finite, not [`StepBudget::UNLIMITED`]. The
 /// parent turn is unlimited for a reason (a human is at the prompt and can
 /// interrupt it), and a subagent inherited that reason without inheriting the
 /// human: nobody is watching a background run, and a foreground one reports
@@ -97,15 +95,15 @@ pub const DEFAULT_MAX_STEPS: u32 = 50;
 /// which the run has produced nothing and will keep producing nothing.
 pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
-/// What a subagent reports when its loop ended without any final text — it
+/// What a subagent reports when its loop ended without any final text, it
 /// only ever called tools, or the model returned nothing. Not an error, but
 /// not an answer either, which is why a caller that *judges* subagent output
 /// ([`crate::agent::ultra`]) has to be able to tell the two apart.
 pub const NO_FINAL_TEXT: &str = "(subagent produced no final text)";
 
 /// Session-unique id for one subagent run. Every `AgentEvent::SubagentRun*`
-/// event carries it, so a surface can demux concurrent runs — including two
-/// runs of the same subagent — into separate panes.
+/// event carries it, so a surface can demux concurrent runs, including two
+/// runs of the same subagent, into separate panes.
 pub fn next_run_id() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -324,7 +322,7 @@ pub fn available_configs(dir: &Path) -> Vec<SubagentConfig> {
 /// `dir`.
 pub fn available_configs_with_claude(dir: &Path) -> Vec<SubagentConfig> {
     let claude = std::env::current_dir()
-        .map(|project| crate::claude_dir::agents::available(&project))
+        .map(|project| crate::claude::dir::agents::available(&project))
         .unwrap_or_default();
     available_configs_with(dir, claude)
 }
@@ -549,7 +547,7 @@ pub fn fork_config() -> SubagentConfig {
         description: "User-spawned side quest that inherits the full conversation \
                       context and reports back when finished."
             .to_string(),
-        // Unused when `inherited_history` is set — the parent's system prompt
+        // Unused when `inherited_history` is set, the parent's system prompt
         // already sits at history[0]. Kept as a safe fallback if a caller
         // ever spawns a fork without history.
         system_prompt: "You are a focused fork of Wizard. Complete the given side \
@@ -587,6 +585,21 @@ pub async fn spawn_fork(
 /// streamed for the surface to render as its pane.
 type Progress = tokio::sync::mpsc::Sender<crate::agent::AgentEvent>;
 
+/// A run's own background commands and subagents, stopped when the run ends
+/// however it ends: finished, failed, interrupted or past its deadline, when
+/// its future is dropped. Nothing reads them after the run has reported.
+struct OwnedWork(
+    Arc<crate::tools::tasks::TaskRegistry>,
+    Arc<crate::tools::subagent_tasks::SubagentTaskRegistry>,
+);
+
+impl Drop for OwnedWork {
+    fn drop(&mut self) {
+        self.0.kill_all();
+        self.1.kill_all();
+    }
+}
+
 /// Run `task` in an isolated context defined by `config`: fresh history,
 /// scoped registry, step budget, deadline, and the caller's cancellation.
 /// The parent's lifecycle `hooks` apply to the subagent's tool calls too.
@@ -608,10 +621,10 @@ type Progress = tokio::sync::mpsc::Sender<crate::agent::AgentEvent>;
 /// history and nothing else.
 ///
 /// A caller cannot do this for itself correctly. Wrapping the whole thing in
-/// its own `select!` was what `/ultra` did, and it left that caller unable to
-/// know whether this function had already closed the pane out before its
-/// future was dropped, so it guessed, and a second `SubagentRunDone` flips a
-/// pane from `Done` to `Failed`. Inside, the question does not arise: the same
+/// its own `select!` leaves that caller unable to know whether this function
+/// had already closed the pane out before its future was dropped, so it would
+/// guess, and a second `SubagentRunDone` flips a pane from `Done` to
+/// `Failed`. Inside, the question does not arise: the same
 /// function that emits the terminal event decides the run is over.
 #[allow(clippy::too_many_arguments)]
 pub async fn spawn(
@@ -629,6 +642,13 @@ pub async fn spawn(
     // interrupt can still say how far the run got. Zero means the run never
     // reached a step, not that the counter was thrown away.
     let steps = Arc::new(AtomicU32::new(0));
+    // Likewise the last thing it said, so a run that is stopped hands back
+    // what it had found instead of nothing.
+    let said = Arc::new(std::sync::Mutex::new(String::new()));
+    let timed = crate::platform::logging::timing::span(
+        crate::platform::logging::timing::Kind::Subagent,
+        &config.name,
+    );
     let stop = tokio::select! {
         biased;
         () = cancelled(options.cancel.as_ref()) => SubagentStop::Cancelled {
@@ -651,21 +671,38 @@ pub async fn spawn(
             hooks,
             ctx,
             Arc::clone(&steps),
-        ) => return result,
+            Arc::clone(&said),
+        ) => {
+            timed.end(result.is_ok());
+            return result;
+        }
     };
 
     // The loop's future has just been dropped mid-run, so it never reached its
     // own terminal event. Close the pane out here or it sits at "running" for
     // the rest of the session. The count is in `steps`, which outlived the drop.
     close_pane(&ctx.events, run, stop.steps_used(), &stop.to_string()).await;
-    Err(anyhow::Error::new(stop))
+    let said = said.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if said.trim().is_empty() {
+        return Err(anyhow::Error::new(stop));
+    }
+    // The stop stays the error's own type, which callers downcast to; the
+    // partial report rides behind it as the cause.
+    let tail = said.len().saturating_sub(PARTIAL_REPORT_BYTES);
+    let tail = (tail..=said.len())
+        .find(|at| said.is_char_boundary(*at))
+        .unwrap_or(said.len());
+    Err(anyhow::anyhow!("the last thing it reported was:\n{}", &said[tail..]).context(stop))
 }
+
+/// How much of a stopped run's last message goes back to its parent.
+const PARTIAL_REPORT_BYTES: usize = 2_000;
 
 /// Emit the terminal `SubagentRunDone` for a run that ended badly.
 ///
-/// One function because there are five ways for a run to end early — the
+/// One function because there are five ways for a run to end early, the
 /// interrupt, the deadline, a permanent provider error, an exhausted retry
-/// ladder, an open breaker — and a pane left at "running" is indistinguishable
+/// ladder, an open breaker, and a pane left at "running" is indistinguishable
 /// from a run still working, so the failure mode of forgetting one is a rail
 /// that never empties.
 async fn close_pane(events: &Option<Progress>, run: u64, steps_used: u32, error: &str) {
@@ -698,8 +735,8 @@ async fn elapsed(deadline: Option<Duration>) {
 /// Everything here that differs from a turn's [`TurnHost`](super::turn) is a
 /// thing that genuinely needs the owner of the history: there is no session to
 /// persist to, the compactor cuts under a different anchor, and the tokens are
-/// billed as delegated. What the run merely *chooses* — what bounds it, which
-/// of the turn's gates it keeps — is [`Policy::sub_run`], not code in here.
+/// billed as delegated. What the run merely *chooses*, what bounds it, which
+/// of the turn's gates it keeps, is [`Policy::sub_run`], not code in here.
 struct SubRun<'a> {
     client: &'a Arc<dyn LlmProvider>,
     /// The context nested tools run in. Todos, the checkpoint store and the
@@ -709,6 +746,8 @@ struct SubRun<'a> {
     /// Steps entered so far. Outlives this future, so [`spawn`]'s deadline
     /// and cancel arms can read it after the loop is dropped.
     steps: Arc<AtomicU32>,
+    /// The last text the model produced, kept for the same reason.
+    said: Arc<std::sync::Mutex<String>>,
     /// This run's tool pipeline, over its scoped registry. The same
     /// [`Dispatcher`] a turn uses, built for a sub-run.
     dispatcher: Dispatcher,
@@ -725,6 +764,9 @@ struct SubRun<'a> {
     /// Cap on the window this run compacts against, from the same config key
     /// the parent reads ([`crate::config::Config::max_context_tokens`]).
     max_context_tokens: u32,
+    /// `retry_base_secs` and `retry_max_secs`, for a compaction summary that
+    /// has to be asked for again.
+    backoff: (u64, u64),
     /// The sub-loop's own last reported prompt size, which is what decides
     /// when it compacts.
     ///
@@ -760,6 +802,12 @@ impl Host for SubRun<'_> {
         self.steps.store(step, Ordering::Relaxed);
     }
 
+    fn note_text(&self, text: &str) {
+        if let Ok(mut said) = self.said.lock() {
+            text.clone_into(&mut said);
+        }
+    }
+
     async fn stop_feedback(
         &mut self,
         last_text: &str,
@@ -768,7 +816,7 @@ impl Host for SubRun<'_> {
     ) -> Option<String> {
         if !self
             .hooks
-            .listens(crate::hooks::event::HookEvent::SubagentStop)
+            .listens(crate::ext::hooks::event::HookEvent::SubagentStop)
         {
             return None;
         }
@@ -798,7 +846,7 @@ impl Host for SubRun<'_> {
 
     /// In memory and nowhere else: a sub-run has no session file, and its
     /// record is the one report it hands back. That is the whole economy of
-    /// delegation — a multi-step sub-task costs the parent one turn of context.
+    /// delegation, a multi-step sub-task costs the parent one turn of context.
     fn push(&mut self, message: ChatMessage) {
         self.history.push(message);
     }
@@ -807,8 +855,8 @@ impl Host for SubRun<'_> {
         *self.reading()
     }
 
-    /// A sub-run's tokens are the parent's — one bill, one status bar, and a
-    /// council makes N candidate runs the price of every turn — but they are
+    /// A sub-run's tokens are the parent's, one bill, one status bar, and a
+    /// council makes N candidate runs the price of every turn, but they are
     /// recorded as *delegated*: they belong on the totals and must never
     /// become the parent's `last_prompt`, which is what decides when the
     /// parent compacts. This run's own reading is kept here instead.
@@ -829,10 +877,10 @@ impl Host for SubRun<'_> {
         if usage.prompt.is_some() {
             *self.reading() = usage.prompt;
         }
-        sink.usage(prompt, completion).await;
+        sink.usage(usage.tokens()).await;
     }
 
-    /// The same cut a turn makes, under [`context::Anchor::SubLoop`] — a
+    /// The same cut a turn makes, under [`context::Anchor::SubLoop`], a
     /// sub-loop's history has exactly one user message, so the conversation
     /// anchor would walk the boundary all the way back onto it and find
     /// nothing it was allowed to cut, and a run that outgrew its window simply
@@ -841,9 +889,9 @@ impl Host for SubRun<'_> {
     /// The pass is logged rather than announced. There is no run-scoped event
     /// for "the context was managed", and borrowing one that renders as the
     /// subagent's own words would put a sentence it never said into the
-    /// transcript the council reads back — which is exactly what [`Sink`] does
+    /// transcript the council reads back, which is exactly what [`Sink`] does
     /// with a notice on this arm.
-    async fn compact(&mut self, sink: &Sink) {
+    async fn compact(&mut self, sink: &Sink, refused: Option<u64>) {
         let budget = context::Budget {
             window: context::effective_window(
                 self.client.context_window(&self.model).await,
@@ -851,12 +899,25 @@ impl Host for SubRun<'_> {
             ),
             byte_threshold: self.byte_threshold,
         };
+        let todos = self
+            .ctx
+            .todos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let compacted = context::compact(
             &mut self.history,
-            context::Anchor::SubLoop,
-            budget,
-            self.client,
-            &self.model,
+            context::Pass {
+                anchor: context::Anchor::SubLoop,
+                budget,
+                client: self.client,
+                model: &self.model,
+                backoff: self.backoff,
+                pinned: None,
+                todos: (!todos.is_empty()).then(|| crate::tools::todo::render(&todos)),
+                refused,
+                report: &|_, _| {},
+            },
         )
         .await;
         // The summarizer's tokens are the parent's, like every other token a
@@ -873,8 +934,14 @@ impl Host for SubRun<'_> {
                     tracker.record_billed(ticks);
                 }
             }
-            sink.usage(compacted.usage.prompt, compacted.usage.completion)
-                .await;
+            sink.usage(crate::llm::usage::TurnTokens {
+                prompt: compacted.usage.prompt,
+                completion: compacted.usage.completion,
+                cache_read: compacted.usage.cache_read,
+                cache_write: compacted.usage.cache_write,
+                reasoning: compacted.usage.reasoning,
+            })
+            .await;
         }
         if compacted.outcome == context::CompactOutcome::Nothing {
             return;
@@ -902,7 +969,7 @@ impl Host for SubRun<'_> {
 /// the interrupt and the deadline that can end it early.
 ///
 /// Which is to say: the setup, [`turn::run`], and the report. The loop itself
-/// is the parent's, and has been since criterion 6 — see [`super::turn`].
+/// is the parent's, see [`super::turn`].
 #[allow(clippy::too_many_arguments)]
 async fn run_loop(
     run: u64,
@@ -914,6 +981,7 @@ async fn run_loop(
     hooks: &Arc<HookEngine>,
     ctx: &ToolContext,
     steps: Arc<AtomicU32>,
+    said: Arc<std::sync::Mutex<String>>,
 ) -> Result<SubagentResult> {
     let loaded = Config::load().unwrap_or_default();
     let model = options
@@ -933,7 +1001,7 @@ async fn run_loop(
         // its own model and `probe_native_tools` answers `false` on any error,
         // so a `/fork` of a code-mode session could hit a transient probe
         // failure and then have `run_code` written into its system prompt by
-        // `render_tool_protocol` below — a multi-line Lua program as a
+        // `render_tool_protocol` below, a multi-line Lua program as a
         // hand-emitted JSON string field, which is the exact outcome
         // `build_tool_registry` exists to prevent.
         scoped.remove(crate::tools::code::RUN_CODE_TOOL_NAME);
@@ -990,6 +1058,10 @@ async fn run_loop(
     let ctx = ToolContext {
         todos,
         events: None,
+        // The run's tools watch the interrupt the run itself is under and no
+        // other. A background run has none, so the parent's Esc (or a flag
+        // left raised by its last turn) must not reach its commands.
+        cancel: options.cancel.clone(),
         // A child's shell tasks are its own. Sharing the parent's registry
         // is how a backgrounded execute landed in the parent's transcript:
         // the parent drains that registry directly, and `events: None` does
@@ -1023,6 +1095,7 @@ async fn run_loop(
         ..ctx.clone()
     };
     let handback = Arc::clone(&ctx.handback);
+    let _owned = OwnedWork(Arc::clone(&ctx.tasks), Arc::clone(&ctx.subagents));
 
     let sink = Sink::Run {
         run,
@@ -1057,6 +1130,7 @@ async fn run_loop(
         dispatcher: Dispatcher::sub_run(scoped, Arc::clone(hooks)),
         ctx,
         steps: Arc::clone(&steps),
+        said,
         history,
         model,
         agent_name: config.name.clone(),
@@ -1064,6 +1138,7 @@ async fn run_loop(
         hooks: Arc::clone(hooks),
         byte_threshold: loaded.compact_threshold_bytes,
         max_context_tokens: loaded.max_context_tokens,
+        backoff: (loaded.retry_base_secs, loaded.retry_max_secs),
         last_prompt: std::sync::Mutex::new(None),
     };
 
@@ -1083,7 +1158,7 @@ async fn run_loop(
             return Err(err);
         }
     };
-    // Unreachable in practice — this run's policy carries no interrupt, because
+    // Unreachable in practice, this run's policy carries no interrupt, because
     // `spawn` races the whole loop against one — but a `spawn` that grows a
     // per-step interrupt later must not silently turn it into a completed run.
     if ran.reason == crate::agent::DoneReason::Stopped {
@@ -1136,7 +1211,7 @@ async fn run_loop(
     })
 }
 
-/// `spawn_subagent` — the tool the parent model calls to fan out work.
+/// `spawn_subagent`, the tool the parent model calls to fan out work.
 pub struct SpawnSubagentTool {
     /// Available subagent definitions, by name.
     pub configs: Vec<SubagentConfig>,
@@ -1175,7 +1250,7 @@ impl SpawnSubagentTool {
         registry: Arc<ToolRegistry>,
         hooks: Arc<HookEngine>,
     ) -> Self {
-        let short = crate::token_profile::current().safe();
+        let short = crate::agent::token_profile::current().safe();
         let roster = configs
             .iter()
             .map(|c| {
@@ -1196,10 +1271,13 @@ impl SpawnSubagentTool {
             "Delegate a self-contained sub-task to an isolated subagent. It runs its own \
              loop with a fresh context and scoped tools, then returns one final report — \
              intermediate steps never enter your context.\n\n\
-             Default to `background: true` (returns immediately; progress streams; report \
-             lands when done). Use synchronous only when you need the report in this same \
-             turn. Don't delegate trivial one-tool actions, work that needs the user \
-             mid-flight, or a task you can't fully describe.\n\n\
+             Pass `background: true` unless you need the report in this same turn: the \
+             call returns at once, the user sees the progress, and the report is added to \
+             your context when the subagent finishes. With nothing else to do until then, \
+             call `subagent_status` with `wait: true`; don't sleep and check. Without \
+             `background` the call blocks until the report is back. Don't delegate trivial \
+             one-tool actions, work that needs the user mid-flight, or a task you can't \
+             fully describe.\n\n\
              `task` is the ONLY context the subagent gets besides its own prompt — goal, \
              paths, constraints, and exactly what to report back. One well-scoped task \
              beats a chain of follow-ups.\n\n\
@@ -1254,9 +1332,9 @@ impl Tool for SpawnSubagentTool {
                 "task": { "type": "string", "description": "Self-contained task description with all needed context" },
                 "background": {
                     "type": "boolean",
-                    "description": "Run detached and return immediately instead of waiting for \
-                        the report. Default false. Set true for self-contained, non-blocking \
-                        delegation — the common case — so the user isn't stuck waiting on you."
+                    "description": "true: return at once; the report is added to your \
+                        context when the subagent finishes. false or omitted: block until \
+                        the report is back."
                 }
             },
             "required": ["subagent", "task"]
@@ -1279,7 +1357,7 @@ impl Tool for SpawnSubagentTool {
             tool: SPAWN_SUBAGENT_TOOL_NAME.to_string(),
             message: err.to_string(),
         })?;
-        if crate::token_profile::current().safe() && args.task.trim() == "describe" {
+        if crate::agent::token_profile::current().safe() && args.task.trim() == "describe" {
             return Ok(
                 match self.configs.iter().find(|c| c.name == args.subagent) {
                     Some(c) => ToolOutput::ok(format!(
@@ -1352,37 +1430,19 @@ impl Tool for SpawnSubagentTool {
             let mut fut_options = options.clone();
             fut_options.inbox = ctx.subagents.inbox_of(id);
             let fut = async move {
-                match spawn(
-                    run,
-                    &config,
-                    &task,
-                    &fut_options,
-                    &client,
-                    &registry,
-                    &hooks,
-                    &fut_ctx,
+                as_run_result(
+                    run_owned(
+                        run,
+                        config,
+                        task,
+                        fut_options,
+                        client,
+                        registry,
+                        hooks,
+                        fut_ctx,
+                    )
+                    .await,
                 )
-                .await
-                {
-                    Ok(result) => SubagentRunResult {
-                        completed: result.completed,
-                        output: result.output,
-                        steps_used: result.steps_used,
-                        error: None,
-                    },
-                    Err(err) => {
-                        let steps_used = err
-                            .downcast_ref::<SubagentStop>()
-                            .map(|stop| stop.steps_used())
-                            .unwrap_or(0);
-                        SubagentRunResult {
-                            completed: false,
-                            output: format!("subagent failed: {err:#}"),
-                            steps_used,
-                            error: Some(format!("{err:#}")),
-                        }
-                    }
-                }
             };
             // Announce the run *before* attaching the driver, so the pane
             // exists by the time the subagent's first event lands in it.
@@ -1409,9 +1469,9 @@ impl Tool for SpawnSubagentTool {
             }
             ctx.subagents.attach(id, fut);
             return Ok(ToolOutput::ok(format!(
-                "Delegated to subagent '{name}' (#{id}): {}.\nRunning in the background — \
-                 you'll see its progress as it works, and the report lands in your context \
-                 once it's done.",
+                "Delegated to subagent '{name}' (#{id}): {}.\nRunning in the background. Its \
+                 report is added to your context when it finishes. To wait for it, call \
+                 subagent_status with id {id} and wait: true.",
                 args.task
             )));
         }
@@ -1429,21 +1489,49 @@ impl Tool for SpawnSubagentTool {
             .await;
         }
 
-        let result = spawn(
+        // The run goes on a task of its own so that Ctrl+B can hand it to the background registry
+        // while it works, as it hands a command to the task registry. Dropped, it is aborted.
+        let fut = run_owned(
             run,
-            config,
-            &args.task,
-            &options,
-            &self.client,
-            &self.registry,
-            &self.hooks,
-            ctx,
-        )
-        .await
-        .map_err(|err| ToolError::Execution {
-            tool: SPAWN_SUBAGENT_TOOL_NAME.to_string(),
-            source: err,
-        })?;
+            config.clone(),
+            args.task.clone(),
+            options.clone(),
+            Arc::clone(&self.client),
+            Arc::clone(&self.registry),
+            Arc::clone(&self.hooks),
+            ctx.clone(),
+        );
+        let mut running = AbortOnDrop(Some(tokio::spawn(fut)));
+        let backgroundable = self.binding.cancel();
+        let ended = tokio::select! {
+            ended = running.join() => ended,
+            () = crate::agent::background_requested(backgroundable.as_ref()) => {
+                let id = ctx.subagents.reserve(&config.name, &args.task);
+                let moved = running.0.take();
+                ctx.subagents.attach(id, async move {
+                    match moved {
+                        Some(task) => task.await.map_or_else(
+                            |_| SubagentRunResult::killed(),
+                            as_run_result,
+                        ),
+                        None => SubagentRunResult::killed(),
+                    }
+                });
+                return Ok(ToolOutput::ok(format!(
+                    "The user moved subagent '{}' to the background (ctrl+b) as #{id}. Its report \
+                     is added to your context when it finishes. To wait for it, call \
+                     subagent_status with id {id} and wait: true.",
+                    config.name
+                )));
+            }
+        };
+        let result = ended
+            .map_err(anyhow::Error::from)
+            .and_then(|ran| ran)
+            .map_err(|err| ToolError::Execution {
+                tool: SPAWN_SUBAGENT_TOOL_NAME.to_string(),
+                source: err,
+            })?;
 
         let summary = format!(
             "Subagent '{}' {} after {} step(s).\n\n{}",
@@ -1461,6 +1549,68 @@ impl Tool for SpawnSubagentTool {
         } else {
             ToolOutput::error(summary)
         })
+    }
+}
+
+/// [`spawn`] over what it needs owned, so that the run can go on a task of its own.
+#[allow(clippy::too_many_arguments)]
+async fn run_owned(
+    run: u64,
+    config: SubagentConfig,
+    task: String,
+    options: SpawnOptions,
+    client: Arc<dyn LlmProvider>,
+    registry: Arc<ToolRegistry>,
+    hooks: Arc<HookEngine>,
+    ctx: ToolContext,
+) -> Result<SubagentResult> {
+    spawn(
+        run, &config, &task, &options, &client, &registry, &hooks, &ctx,
+    )
+    .await
+}
+
+/// A run's end as the registry keeps it: a failure is a result with its error.
+fn as_run_result(ended: Result<SubagentResult>) -> SubagentRunResult {
+    match ended {
+        Ok(result) => SubagentRunResult {
+            completed: result.completed,
+            output: result.output,
+            steps_used: result.steps_used,
+            error: None,
+        },
+        Err(err) => {
+            let steps_used = err
+                .downcast_ref::<SubagentStop>()
+                .map(|stop| stop.steps_used())
+                .unwrap_or(0);
+            SubagentRunResult {
+                completed: false,
+                output: format!("subagent failed: {err:#}"),
+                steps_used,
+                error: Some(format!("{err:#}")),
+            }
+        }
+    }
+}
+
+/// A foreground run's task, aborted if the call that waits on it goes away.
+struct AbortOnDrop(Option<tokio::task::JoinHandle<Result<SubagentResult>>>);
+
+impl AbortOnDrop {
+    async fn join(&mut self) -> Result<Result<SubagentResult>, tokio::task::JoinError> {
+        match self.0.as_mut() {
+            Some(task) => task.await,
+            None => std::future::pending().await,
+        }
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
     }
 }
 
@@ -1506,8 +1656,8 @@ mod tests {
         fail_retry_after: Option<std::time::Duration>,
         /// What `supports_native_tools` reports.
         native_tools: bool,
-        /// What `context_window` reports, which is what the pressure bands —
-        /// and therefore compaction — are measured against.
+        /// What `context_window` reports, which is what the pressure bands,
+        /// and therefore compaction, are measured against.
         window: Option<u32>,
         /// Leading calls that hang forever before the scripted responses
         /// start, so a test can interrupt a run mid-call and still have the
@@ -1651,15 +1801,9 @@ mod tests {
     fn chunk(content: &str, thinking: bool, done: bool) -> ChatChunk {
         ChatChunk {
             message: Some(ChatMessage::assistant(content)),
-            images: Vec::new(),
             thinking,
             done,
-            done_reason: None,
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }
     }
 
@@ -1798,7 +1942,7 @@ mod tests {
     /// The spawn tool reads the parent's live model out of the slot handed to
     /// `Agent::bind_subagent_model`. A surface that builds the tool and drops
     /// the handle strands its subagents on the *configured* model, silently
-    /// ignoring `/model` — which is what the TUI did until its registry was
+    /// ignoring `/model`, which is what the TUI did until its registry was
     /// made to hand the handle back.
     #[tokio::test]
     async fn a_bound_model_handle_is_what_subagents_run_on() {
@@ -1877,7 +2021,7 @@ mod tests {
     async fn images_inside_a_subagent_run_are_persisted_and_announced_on_the_run() {
         // A tool inside a run returns an image: it must reach the subagent's
         // model (following user message), land in the session's image store,
-        // and be announced on the run's own events — not lost between panes.
+        // and be announced on the run's own events, not lost between panes.
         struct ShotTool;
         #[async_trait]
         impl Tool for ShotTool {
@@ -1910,15 +2054,8 @@ mod tests {
         let provider = ScriptedProvider::new(vec![
             vec![ChatChunk {
                 message: Some(call),
-                images: Vec::new(),
-                thinking: false,
                 done: true,
-                done_reason: None,
-                eval_count: None,
-                prompt_eval_count: None,
-                cache: CacheTokens::NONE,
-                reasoning_eval_count: None,
-                billed_ticks: None,
+                ..Default::default()
             }],
             vec![chunk("done", false, true)],
         ]);
@@ -1929,7 +2066,7 @@ mod tests {
         ));
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let ctx = ToolContext::new(&tmp.0)
-            .with_images(Arc::new(crate::images::ImageStore::in_dir(
+            .with_images(Arc::new(crate::agent::images::ImageStore::in_dir(
                 tmp.0.join("images"),
             )))
             .with_events(tx);
@@ -1986,7 +2123,7 @@ mod tests {
     async fn a_subagents_tokens_bill_the_parent_and_reach_the_surface() {
         let tmp = TempDir::new();
         // Two model calls: one that asks for a tool, then the report. Both
-        // report counts, and both have to be accounted for — an ultra turn is
+        // report counts, and both have to be accounted for, an ultra turn is
         // N of these runs, and the status bar shows one number.
         //
         // Both also report a cache split, which is the shape that actually
@@ -2022,7 +2159,7 @@ mod tests {
             tmp.0.clone(),
             "test".to_string(),
         ));
-        let usage = Arc::new(crate::usage::UsageTracker::new());
+        let usage = Arc::new(crate::llm::usage::UsageTracker::new());
         let (events, mut drain) = tokio::sync::mpsc::channel(64);
         let ctx = ToolContext::new(&tmp.0)
             .with_usage(Arc::clone(&usage))
@@ -2072,15 +2209,15 @@ mod tests {
         // split dropped, which is what this priced before the threading.
         let (prompt, completion) = usage.session_totals();
         let (cache_read, cache_write) = usage.session_cache_totals();
-        let inputs = crate::usage::PriceInputs {
+        let inputs = crate::llm::usage::PriceInputs {
             model: "claude-opus-5",
             endpoint: "https://api.anthropic.com",
             usd_per_mtok_in: None,
             usd_per_mtok_out: None,
             self_hosted: false,
         };
-        let billed = crate::usage::estimate_cost(
-            crate::usage::TurnTokens {
+        let billed = crate::llm::usage::estimate_cost(
+            crate::llm::usage::TurnTokens {
                 prompt,
                 completion,
                 cache_read,
@@ -2089,8 +2226,8 @@ mod tests {
             },
             &inputs,
         );
-        let as_all_fresh = crate::usage::estimate_cost(
-            crate::usage::TurnTokens {
+        let as_all_fresh = crate::llm::usage::estimate_cost(
+            crate::llm::usage::TurnTokens {
                 prompt,
                 completion,
                 cache_read: 0,
@@ -2110,6 +2247,7 @@ mod tests {
             if let crate::agent::AgentEvent::Usage {
                 prompt_tokens,
                 completion_tokens,
+                ..
             } = event
             {
                 reported.push((prompt_tokens, completion_tokens));
@@ -2179,7 +2317,7 @@ mod tests {
             "test".to_string(),
         ));
         let ctx = ToolContext::new(&tmp.0).with_images(Arc::new(
-            crate::images::ImageStore::in_dir(tmp.0.join("images")),
+            crate::agent::images::ImageStore::in_dir(tmp.0.join("images")),
         ));
         let client: Arc<dyn LlmProvider> = provider.clone();
         let mut registry = ToolRegistry::new();
@@ -2308,15 +2446,9 @@ mod tests {
         }
         let provider = ScriptedProvider::new(vec![vec![ChatChunk {
             message: Some(message),
-            images: Vec::new(),
-            thinking: false,
             done: true,
             done_reason: Some("length".to_string()),
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }]]);
         let client: Arc<dyn LlmProvider> = provider.clone();
 
@@ -2374,10 +2506,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_subagent_waits_the_server_stated_retry_after() {
         // `/ultra` fans N candidates at one endpoint; on a shared 429 they
-        // used to sleep an identical `retry_base * 2^attempt` and re-storm it
-        // in lockstep, ignoring the deadline the endpoint had just named. The
-        // shipped ladder's first rung is 5s, so a wait past 30s can only have
-        // come from the header.
+        // must not all sleep an identical `retry_base * 2^attempt` and
+        // re-storm it in lockstep, ignoring the deadline the endpoint just
+        // named. The shipped ladder's first rung is 5s, so a wait past 30s can
+        // only have come from the header.
         let tmp = TempDir::new();
         let provider = ScriptedProvider::rate_limited(
             1,
@@ -2418,15 +2550,8 @@ mod tests {
         message.push_tool_call(ToolCall::new(name.to_string(), json!({})));
         ChatChunk {
             message: Some(message),
-            images: Vec::new(),
-            thinking: false,
             done: true,
-            done_reason: None,
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }
     }
 
@@ -2435,15 +2560,8 @@ mod tests {
         message.push_tool_call(ToolCall::new(name.to_string(), arguments));
         ChatChunk {
             message: Some(message),
-            images: Vec::new(),
-            thinking: false,
             done: true,
-            done_reason: None,
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }
     }
 
@@ -3036,6 +3154,184 @@ mod tests {
         assert!(closed[0].contains("timed out"), "{}", closed[0]);
     }
 
+    /// A tool that never returns.
+    struct HangingTool;
+
+    #[async_trait]
+    impl Tool for HangingTool {
+        fn name(&self) -> &str {
+            "wait"
+        }
+        fn description(&self) -> &str {
+            "Never returns (test tool)."
+        }
+        fn parameters(&self) -> serde_json::Value {
+            json!({ "type": "object", "properties": {} })
+        }
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> Result<ToolOutput, ToolError> {
+            std::future::pending().await
+        }
+    }
+
+    /// Ctrl+B: the foreground subagent the turn waits on becomes a background run, the call
+    /// returns at once, and the run goes on and reports through the registry.
+    #[tokio::test]
+    async fn ctrl_b_moves_a_foreground_subagent_to_the_background() {
+        let tmp = TempDir::new();
+        let ctx = ToolContext::new(&tmp.0);
+        let client: Arc<dyn LlmProvider> =
+            ScriptedProvider::new(vec![vec![tool_call_chunk("wait", "working on it")]]);
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(HangingTool));
+        let tool =
+            SpawnSubagentTool::new(vec![worker()], client, Arc::new(registry), test_hooks(&tmp));
+        let cancel = CancelHandle::default();
+        tool.binding
+            .bind("m".into(), cancel.clone(), breaker::LlmBreaker::new());
+
+        let press = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            cancel.background();
+        };
+        let (out, ()) = tokio::join!(
+            tool.execute(
+                json!({ "subagent": worker().name, "task": "find the leak" }),
+                &ctx
+            ),
+            press
+        );
+        let out = out.expect("the call returns");
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains("moved subagent") && out.content.contains("(ctrl+b)"),
+            "{}",
+            out.content
+        );
+        assert_eq!(ctx.subagents.pending_count(), 1, "the run keeps going");
+        ctx.subagents.kill_all();
+    }
+
+    /// A run stopped at its deadline hands back more than "timed out",
+    /// however much it had found by then.
+    #[tokio::test]
+    async fn a_stopped_run_hands_back_the_last_thing_it_reported() {
+        let tmp = TempDir::new();
+        let ctx = ToolContext::new(&tmp.0);
+        let client: Arc<dyn LlmProvider> = ScriptedProvider::new(vec![vec![tool_call_chunk(
+            "wait",
+            "The leak is in cache.rs; confirming it now.",
+        )]]);
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(HangingTool));
+
+        let err = spawn(
+            next_run_id(),
+            &worker(),
+            "find the leak",
+            &SpawnOptions {
+                deadline: Some(Duration::from_millis(300)),
+                ..SpawnOptions::default()
+            },
+            &client,
+            &registry,
+            &test_hooks(&tmp),
+            &ctx,
+        )
+        .await
+        .expect_err("a deadline is a stop");
+
+        assert!(
+            matches!(
+                err.downcast_ref::<SubagentStop>(),
+                Some(SubagentStop::DeadlineExceeded { steps_used: 1, .. })
+            ),
+            "callers still downcast to the stop: {err:#}"
+        );
+        let text = format!("{err:#}");
+        assert!(text.starts_with("timed out after"), "{text}");
+        assert!(text.contains("The leak is in cache.rs"), "{text}");
+    }
+
+    /// A background run does not watch the parent turn's Esc. It is stopped
+    /// through its registry: `kill` (the `kill_subagent` tool) and `kill_all`,
+    /// which is what quitting Wizard and the end of a headless run call. Both
+    /// have to take the command the run is in the middle of, and whatever
+    /// that command forked.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn stopping_a_background_run_stops_the_commands_it_started() {
+        for quit in [false, true] {
+            let tmp = TempDir::new();
+            let ctx = ToolContext::new(&tmp.0);
+            let client: Arc<dyn LlmProvider> = ScriptedProvider::new(vec![vec![tool_call_with(
+                "execute",
+                json!({ "command": "sleep 300 & echo $! > child.pid; wait", "timeout_secs": 600 }),
+            )]]);
+            let mut tools = ToolRegistry::new();
+            tools.register(Arc::new(crate::tools::shell::ExecuteTool));
+            let hooks = test_hooks(&tmp);
+            let registry = Arc::new(crate::tools::subagent_tasks::SubagentTaskRegistry::new());
+            let run_ctx = ctx.clone();
+            let id = registry.spawn("worker", "run the build", async move {
+                let ran = spawn(
+                    next_run_id(),
+                    &worker(),
+                    "run the build",
+                    &SpawnOptions::default(),
+                    &client,
+                    &tools,
+                    &hooks,
+                    &run_ctx,
+                )
+                .await;
+                SubagentRunResult {
+                    completed: ran.is_ok(),
+                    output: String::new(),
+                    steps_used: 0,
+                    error: None,
+                }
+            });
+
+            let pid_file = tmp.0.join("child.pid");
+            let mut child = None;
+            for _ in 0..500 {
+                child = std::fs::read_to_string(&pid_file)
+                    .ok()
+                    .and_then(|text| text.trim().parse::<i32>().ok());
+                if child.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let child = child.expect("the run started its command");
+            let running = |pid: i32| {
+                std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").starts_with(" Z"))
+            };
+            assert!(running(child));
+
+            if quit {
+                registry.kill_all();
+            } else {
+                assert!(registry.kill(id));
+            }
+            for _ in 0..300 {
+                if !running(child) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(
+                !running(child),
+                "quit={quit}: the forked sleep is still running"
+            );
+        }
+    }
+
     /// A deadline drops the loop future. The step count has to survive that
     /// drop, or a run that wrote files and then hung reports "0 step(s)".
     #[tokio::test]
@@ -3046,8 +3342,8 @@ mod tests {
         ctx.events = Some(tx);
 
         // Hangs on the first call, after the loop has entered step 1 and
-        // published the count. The old path reported 0, which is also what
-        // a run that never started reports, so the two were indistinguishable.
+        // published the count. Reporting 0 here would be indistinguishable
+        // from a run that never started.
         let provider = ScriptedProvider::stalling(1, Vec::new());
         let client: Arc<dyn LlmProvider> = provider;
         let started = std::time::Instant::now();
@@ -3088,9 +3384,60 @@ mod tests {
         assert!(saw, "the pane has to close");
     }
 
+    /// A child's background command is the child's, and nothing reads it
+    /// once the child has reported. With no time limit on background tasks,
+    /// a reviewer's queued build would otherwise run on for the rest of the
+    /// session.
+    #[tokio::test]
+    async fn a_child_stops_its_background_commands_when_it_ends() {
+        let tmp = TempDir::new();
+        let ctx = ToolContext::new(&tmp.0);
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(crate::tools::shell::ExecuteTool));
+        let call = tool_call_with(
+            "execute",
+            json!({ "command": "echo $$ > child.pid; exec sleep 30", "run_in_background": true }),
+        );
+        let started = tool_call_with(
+            "execute",
+            json!({ "command": "until [ -s child.pid ]; do sleep 0.05; done" }),
+        );
+        let provider = ScriptedProvider::new(vec![
+            vec![call],
+            vec![started],
+            vec![chunk("done", false, true)],
+        ]);
+        let client: Arc<dyn LlmProvider> = provider.clone();
+        spawn(
+            next_run_id(),
+            &worker(),
+            "background a command",
+            &SpawnOptions::default(),
+            &client,
+            &registry,
+            &test_hooks(&tmp),
+            &ctx,
+        )
+        .await
+        .expect("the child finishes");
+
+        let pid = std::fs::read_to_string(tmp.0.join("child.pid")).expect("the command ran");
+        let alive = || {
+            std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+                .is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").starts_with(" Z"))
+        };
+        for _ in 0..300 {
+            if !alive() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the child's background command outlived it");
+    }
+
     /// A backgrounded `execute` belongs to the child. The parent drains its
     /// own registry straight into the transcript, so sharing that registry
-    /// is how a child's shell task used to show up there.
+    /// would make a child's shell task show up there.
     #[tokio::test]
     async fn a_child_shell_task_does_not_land_in_the_parent_registry() {
         let tmp = TempDir::new();
@@ -3150,14 +3497,13 @@ mod tests {
     /// does, rather than climbing until the provider refuses the prompt.
     ///
     /// This is the case a fifty-step budget makes *likelier*, not rarer:
-    /// fifty round trips of tool output is precisely what fills a window, and
-    /// before the sub-loop shared the parent's compactor there was nothing in
-    /// it that could give any of that back.
+    /// fifty round trips of tool output is precisely what fills a window, so
+    /// the sub-loop shares the parent's compactor to give some of it back.
     #[tokio::test]
     async fn a_sub_run_that_outgrows_its_window_compacts_instead_of_failing() {
         let tmp = TempDir::new();
         // Twenty messages of inherited conversation (`/fork`'s shape), which
-        // is a history whose only user message is at index 1 — the shape the
+        // is a history whose only user message is at index 1, the shape the
         // conversation anchor could never find a cut in.
         let mut inherited = vec![
             ChatMessage::system("you are the parent"),
@@ -3234,7 +3580,7 @@ mod tests {
             .find(|message| {
                 message
                     .text()
-                    .starts_with(crate::agent::COMPACT_SUMMARY_HEADING)
+                    .contains(crate::agent::COMPACT_SUMMARY_HEADING)
             })
             .expect("the summary replaced the span");
         assert!(note.text().contains("a terse progress note"));
@@ -3254,8 +3600,76 @@ mod tests {
         );
     }
 
+    /// A sub-run whose prompt the provider refuses as too long compacts and
+    /// asks again, as a turn does: the recovery is in the loop they share.
+    /// The error must not come back to the parent as a failed `spawn_subagent`.
+    #[tokio::test]
+    async fn a_sub_run_whose_prompt_is_refused_compacts_and_asks_again() {
+        let tmp = TempDir::new();
+        let mut inherited = vec![
+            ChatMessage::system("you are the parent"),
+            ChatMessage::user("the original request"),
+        ];
+        for step in 0..9 {
+            let call = ToolCall::new("probe", json!({}));
+            let output = format!("output {step} {}", "x".repeat(2_000));
+            let result = ChatMessage::tool_result(&call.id, "probe", output);
+            let mut assistant = ChatMessage::assistant(format!("parent step {step}"));
+            assistant.push_tool_call(call);
+            inherited.push(assistant);
+            inherited.push(result);
+        }
+        // The first request is refused with a 413; then the summary, then the
+        // report.
+        let provider = ScriptedProvider::flaky(
+            413,
+            1,
+            vec![
+                vec![chunk("a terse progress note", false, true)],
+                vec![chunk("the report", false, true)],
+            ],
+        );
+        let client: Arc<dyn LlmProvider> = provider.clone();
+        let options = SpawnOptions {
+            inherited_history: Some(inherited),
+            ..Default::default()
+        };
+
+        let result = spawn(
+            next_run_id(),
+            &worker(),
+            "carry on",
+            &options,
+            &client,
+            &ToolRegistry::new(),
+            &test_hooks(&tmp),
+            &ToolContext::new(&tmp.0),
+        )
+        .await
+        .expect("a refused prompt is compacted, not handed back as an error");
+        assert!(result.completed);
+        assert_eq!(result.output, "the report");
+
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3, "the refused step, the summary, the step");
+        let size = |request: &ChatRequest| crate::llm::estimate_history_tokens(&request.messages);
+        assert!(
+            size(&requests[2]) < size(&requests[0]) / 2,
+            "the retry is half the size or less: {} -> {}",
+            size(&requests[0]),
+            size(&requests[2])
+        );
+        assert!(
+            requests[2]
+                .messages
+                .iter()
+                .any(|message| message.text().contains("the original request")),
+            "and still carries the request"
+        );
+    }
+
     /// The breaker a parent shares is the breaker its delegated runs answer
-    /// to, so an outage is proved once rather than N times — which is the
+    /// to, so an outage is proved once rather than N times, which is the
     /// difference between a council noticing a dead endpoint and a council
     /// spending N × 7 requests on it.
     #[tokio::test(start_paused = true)]
@@ -3421,7 +3835,7 @@ mod tests {
     }
 
     /// The default is a run that *can* be ended: unlimited steps plus no
-    /// deadline was a run nothing in the process could stop.
+    /// deadline would be a run nothing in the process could stop.
     #[test]
     fn the_default_run_is_bounded_in_steps_and_in_time() {
         assert_eq!(

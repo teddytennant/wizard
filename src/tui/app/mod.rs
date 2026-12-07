@@ -1,0 +1,5032 @@
+//! TUI state machine: application state, slash commands, and the genie-mode
+//! main loop. Rendering lives in [`crate::tui::ui`]; raw events in
+//! [`crate::tui::event`].
+
+mod command;
+mod editor;
+pub(crate) mod feed;
+mod goal;
+mod link;
+mod paste;
+mod picker;
+mod program_status;
+mod prompts;
+mod recover;
+mod runtime;
+mod session;
+mod term;
+#[cfg(test)]
+mod tests;
+mod transcript;
+
+pub(crate) use command::git_diff_text;
+pub use picker::{Picker, PickerItem, PickerKind, Selection, StatusLine, Suggestion};
+pub use prompts::{Console, Interview, PlanReview, ProviderPrompt};
+pub use runtime::{TuiExit, run_tui};
+pub use term::restore_terminal_best_effort;
+pub use transcript::{Found, PaneStatus, SubagentPane, TranscriptView};
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
+use serde_json::Value;
+
+use crate::agent::{Agent, AgentEvent, DoneReason, PlanVerdict, RewindWhat, ultra};
+// The built-in command table and its parser live in [`crate::commands`].
+use crate::agent::session_registry::{self, SessionRecord, SessionState};
+use crate::claude::import::{self, ImportSelection};
+use crate::claude::keybindings::{Keymap, Resolved, Stroke};
+use crate::commands::CustomCommand;
+use crate::commands::{PluginsAction, ProviderAction, SlashCommand, Surface, UltraAction};
+use crate::config::{Config, Mode, ReasoningEffort, UltraConfig};
+use crate::tools::todo::TodoItem;
+use crate::tui::event::Event;
+use crate::tui::image_view::ImageCache;
+use crate::tui::theme;
+use crate::tui::vim::{Out as VimOut, VimKey, VimMode, VimState};
+use editor::{Edit, Motion};
+
+use crate::agent::transcript::{ToolItemOutput, TranscriptItem};
+use paste::{
+    clipboard_image_bytes, looks_like_image_path_token, parse_data_image_url,
+    resolve_pasted_image_path, save_image_bytes, save_pasted_image_bytes, sniff_image_ext,
+};
+use picker::{
+    is_builtin_command, plugin_remove_picker, plugin_target_picker, rewind_what_picker,
+    split_target,
+};
+use prompts::{
+    AddRow, PROVIDER_ADD_ROW, PROVIDER_FOUND_MARK, PromptField, ULTRA_JUDGE_ROW, WEB_BACKENDS,
+    prompt_question, provider_types, web_backend_label, web_backend_needs_key,
+    xai_oauth_session_present,
+};
+use transcript::PANE_LINGER;
+
+/// Prefix on a `/resume` picker row that comes from Claude Code's history.
+const CLAUDE_ROW: &str = "claude:";
+
+/// How many user prompts may sit behind a running turn. Beyond this the next
+/// Enter is refused with a notice rather than growing without bound.
+const MESSAGE_QUEUE_CAP: usize = 32;
+
+/// A paste longer than this many lines, or bytes, folds to one token in the composer.
+const PASTE_FOLD_LINES: usize = 10;
+const PASTE_FOLD_BYTES: usize = 2_000;
+
+/// How long Ctrl-C waits for the turn to stop on its own before the task is
+/// aborted instead.
+///
+/// The cooperative stop is worth waiting for: it keeps the agent (an abort
+/// loses it and forces a rebuild off the session), it keeps the partial answer,
+/// and it lets every subagent in flight, every `/ultra` candidate, close its
+/// own pane out instead of being dropped mid-poll. Where the flag *is* checked
+/// (each stream chunk, each tool boundary, each poll of the ultra fan-out) it
+/// lands in milliseconds; this budget only bounds the case where it cannot be
+/// checked, i.e. a tool call already running, which no flag can shorten.
+const INTERRUPT_GRACE: Duration = Duration::from_millis(1_500);
+
+/// Outcome of a background agent rebuild (model switch, crash recovery),
+/// delivered to the main loop via [`Event::AgentRebuilt`].
+pub struct AgentRebuild {
+    /// Agent to restore into the main loop's slot. `None` when the rebuild
+    /// failed outright and no previous agent could be preserved.
+    pub agent: Option<Agent>,
+    /// On a successful model switch, the tag to record in config/status.
+    pub model: Option<String>,
+    /// Write `model` onto the active provider and pin it. Only a switch the
+    /// user asked for sets this. Compact and crash rebuilds leave it false, or
+    /// an unpinned provider would stop tracking the newest Grok.
+    pub pin_model: bool,
+    /// Notice appended to the transcript.
+    pub notice: String,
+}
+
+impl std::fmt::Debug for AgentRebuild {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentRebuild")
+            .field("agent", &self.agent.is_some())
+            .field("model", &self.model)
+            .field("pin_model", &self.pin_model)
+            .field("notice", &self.notice)
+            .finish()
+    }
+}
+
+/// The git diff sidebar's contents while it is open (`/diff`).
+#[derive(Debug, Default)]
+pub struct DiffPane {
+    /// The rendered diff, cached so the sidebar does not shell out per frame.
+    pub text: String,
+    /// First visible line, clamped to the content height by the renderer.
+    pub scroll: u16,
+}
+
+/// Where ↑/↓ recall has got to in [`App::history`], and what it displaced.
+#[derive(Debug)]
+struct HistoryBrowse {
+    /// Index into `history` of the entry currently in the composer.
+    position: usize,
+    /// The in-progress input saved when browsing started, restored by ↓ past
+    /// the newest entry.
+    draft: String,
+}
+
+/// What the input line is currently doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InputMode {
+    /// Composing a chat message.
+    #[default]
+    Chat,
+    /// Composing a `/slash` command.
+    Command,
+    /// Answering an inline prompt (the interactive provider-setup flow): the
+    /// composer collects one field at a time instead of submitting a message.
+    Prompt,
+}
+
+/// One line for a failed provider probe. An auth failure names the command
+/// that fixes it; anything else is reported as unreachable, with the error.
+pub fn health_line(err: &str) -> String {
+    if err.starts_with("no API key") {
+        return err.to_string();
+    }
+    if err.contains("not signed in to xAI") {
+        return "not signed in to xAI: /login xai".to_string();
+    }
+    if err.contains("not signed in to ChatGPT") {
+        return "not signed in to ChatGPT: run wizard --login chatgpt".to_string();
+    }
+    for code in ["401", "403"] {
+        if rejected_with(err, code) {
+            let host = err
+                .split("://")
+                .nth(1)
+                .and_then(|rest| rest.split(['/', ' ', ':']).next())
+                .unwrap_or("the provider");
+            return format!("{host} rejected the key ({code}): /provider to replace it");
+        }
+    }
+    // A transport error carries the URL and the library's prose; the host is
+    // the part the user can act on, and it fits a 40-column card.
+    let host = err
+        .split("://")
+        .nth(1)
+        .and_then(|rest| rest.split(['/', ' ', ':', ')']).next())
+        .filter(|host| !host.is_empty());
+    match host {
+        Some(host) => format!("cannot reach {host}"),
+        None => format!("provider unreachable: {err}"),
+    }
+}
+
+/// True when `err` reports HTTP status `code`, as the providers word it
+/// (`HTTP 401`, `status 401`, `401 Unauthorized`, `(401)`): the digits as a
+/// word of their own, not inside a port, a request id or a byte count.
+fn rejected_with(err: &str, code: &str) -> bool {
+    let is_boundary = |c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == ':');
+    let mut rest = err;
+    while let Some(at) = rest.find(code) {
+        let before = rest[..at].chars().next_back();
+        let after = rest[at + code.len()..].chars().next();
+        if before.is_none_or(is_boundary) && after.is_none_or(is_boundary) {
+            return true;
+        }
+        rest = &rest[at + code.len()..];
+    }
+    false
+}
+
+/// A setup flow the main loop runs with the TUI suspended, since the wizard
+/// owns the terminal while it asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupSection {
+    /// Every question, as `wizard --onboard` asks them.
+    Wizard,
+    /// The messaging-gateway questions alone.
+    Gateway,
+    /// Find, install and sign in Claude Code, then switch to it.
+    ClaudeCode,
+    /// Find and sign in `cursor-agent`, then switch to it.
+    Cursor,
+}
+
+/// How long the "N characters copied" badge stays up after a drag-copy.
+const COPIED_FOR: Duration = Duration::from_secs(3);
+
+/// Full TUI state. [`crate::tui::ui::draw`] renders it; [`App::handle_event`]
+/// mutates it.
+#[derive(Debug)]
+pub struct App {
+    pub config: Config,
+    pub input: String,
+    /// Cursor position in `input`, in characters.
+    pub cursor: usize,
+    pub input_mode: InputMode,
+    /// Modal (vim-style) editing state for the composer. Inert (always
+    /// insert-like) unless `vim.enabled`.
+    pub vim: VimState,
+    /// The bindings from `keybindings.json` (empty until `load_claude_input`).
+    pub keymap: Keymap,
+    /// The conversation, its uncommitted streaming tail, this screen's fold
+    /// flags and its scroll position. One [`crate::agent::transcript::TranscriptModel`]
+    /// and no copy of it: see [`transcript`].
+    pub transcript: TranscriptView,
+    pub status: StatusLine,
+    /// Latched once the user submits anything, a slash command dispatches
+    /// without adding transcript entries, so `has_conversation` alone would
+    /// leave the welcome screen up after it.
+    pub welcome_dismissed: bool,
+    /// The git diff sidebar while it is open: its cached contents and the
+    /// scroll offset (in lines, from the top) that lets PgUp/PgDn page a diff
+    /// taller than the pane. `None` is the sidebar being closed, there is no
+    /// separate visibility flag to disagree with the contents.
+    pub diff: Option<DiffPane>,
+    /// Compact todo band above the composer (toggled by `/todos`;
+    /// auto-shown on the first todo update of the session). Reserves layout
+    /// rows so it never covers transcript text.
+    pub show_todos: bool,
+    /// The agent's current todo list, mirrored from
+    /// [`AgentEvent::TodoUpdated`].
+    pub todos: Vec<TodoItem>,
+    /// Whether a todo update has arrived yet (drives the one-time
+    /// auto-show).
+    todos_seen: bool,
+    /// Full-screen agent dashboard visibility (toggled by `/dashboard`).
+    pub show_dashboard: bool,
+    /// Every subagent run this session, oldest first, the rail below the
+    /// composer. Fed by the `AgentEvent::SubagentRun*` events.
+    pub panes: Vec<SubagentPane>,
+    /// Background-subagent registry, so the rail can kill a detached run even
+    /// while a turn holds the agent. `None` until the agent is built.
+    pub subagents: Option<Arc<crate::tools::subagent_tasks::SubagentTaskRegistry>>,
+    /// The window the agent last measured against, by the same route.
+    pub context_window: Option<Arc<std::sync::atomic::AtomicU32>>,
+    /// Background-shell-task registry, for the same reason and by the same
+    /// route: `/bashes` has to answer while a turn holds the agent, which is
+    /// the only time somebody asks it. `None` until the agent is built.
+    pub tasks: Option<Arc<crate::tools::tasks::TaskRegistry>>,
+    /// Selected rail row while the rail has keyboard focus (↓ from the
+    /// composer). `None` means the composer has focus and several runs
+    /// collapse to one summary row. Indexes [`App::panes`].
+    pub rail_focus: Option<usize>,
+    /// The pane the user is *inside*: its transcript replaces the main chat
+    /// until Esc. Indexes [`App::panes`].
+    pub attached: Option<usize>,
+    /// This session's id (heartbeat filename + dashboard identity).
+    pub session_id: String,
+    /// This session's display name (from the first prompt, or the id).
+    pub session_name: String,
+    /// Unix start time, stamped once at registration.
+    pub session_started_unix: u64,
+    /// Live sessions on the machine, refreshed from the registry while the
+    /// dashboard is open.
+    pub sessions: Vec<SessionRecord>,
+    /// Armed by a first Ctrl-C; a second one exits. Disarmed by any other key.
+    pub ctrl_c_armed: bool,
+    /// Ctrl-X was pressed and its second key (Ctrl-S, Ctrl-B) has not come: the chords for
+    /// terminals that cannot send Ctrl-Enter, and for tmux where Ctrl-B is the prefix.
+    ctrl_x_armed: bool,
+    /// Selected row in the dashboard list.
+    pub dashboard_selected: usize,
+    /// Dispatch input at the bottom of the dashboard (the prompt for a new
+    /// background session).
+    pub dashboard_input: String,
+    /// Recent transcript of the selected session (role, text), shown in the
+    /// dashboard's peek panel; refreshed as the selection moves.
+    pub peek_lines: Vec<(String, String)>,
+    /// Active or just-completed mouse text selection, if any. Drives the
+    /// highlight overlay and clipboard copy.
+    pub selection: Option<Selection>,
+    /// Consecutive left-clicks on one cell. 2 copies the word, 3 the line.
+    click_count: u8,
+    last_click: Option<(u16, u16, Instant)>,
+    /// Screen rows of tool-card header lines visible in the last-drawn frame,
+    /// as `(row, transcript index)`, the click-to-toggle hit map. Rebuilt by
+    /// [`crate::tui::ui::draw`] every frame (hence the interior mutability: draw
+    /// takes `&App`) and emptied while an overlay covers the transcript.
+    pub card_hits: std::cell::RefCell<Vec<(u16, usize)>>,
+    /// Screen rows of compact-view summary lines, as `(row, anchor)`. A click
+    /// here opens that turn's work. Separate from [`Self::card_hits`] because
+    /// the anchor is also the first tool's index, and a click on the card
+    /// must not be read as a click on the summary.
+    pub group_hits: std::cell::RefCell<Vec<(u16, usize)>>,
+    /// Where the text sits on each transcript row of the last-drawn frame, as
+    /// `(row, first column, end column exclusive)`. Everything left of the
+    /// first is gutter (margin, marker, rail) and everything from the end on is
+    /// the scrollbar, so a drag-copy skips both. Rebuilt every frame like
+    /// `card_hits`, and empty while an overlay covers the transcript.
+    pub text_origins: std::cell::RefCell<Vec<(u16, u16, u16)>>,
+    /// What this terminal can draw an image with, and every image it has drawn
+    /// recently. Starts at the half-block floor so a frame can be rendered
+    /// before anything has asked the terminal; `run_tui` replaces it with
+    /// [`ImageCache::detect`] before it takes the screen. Interior mutability
+    /// for the same reason as `card_hits` — draw takes `&App`, and decoding a
+    /// PNG once per image is exactly what a cache is for.
+    pub images: std::cell::RefCell<ImageCache>,
+    /// Transcript rows laid out by earlier frames, so a frame lays out only
+    /// what changed. See [`crate::tui::ui::rows`].
+    pub rows: std::cell::RefCell<crate::tui::ui::rows::RowCache>,
+    /// The last frame no longer shows the state. Input always draws; this is
+    /// for what changes while nobody types: an agent event, a notice, a tick
+    /// that moved something. Cleared when a frame is drawn.
+    pub stale: bool,
+    pub should_quit: bool,
+    /// The full look `/ui` asked for. Started after the TUI has quit and given
+    /// the terminal back.
+    pub look: Option<crate::tui::skin::Skin>,
+    /// What a full look handed over when this TUI started from one: session
+    /// state that [`Self::save_config`] keeps out of `config.toml`.
+    pub handed_over: Option<crate::tui::skin::handoff::Overlay>,
+    /// Tick counter driving the busy spinner.
+    pub tick: u64,
+    /// Matching commands for the current `/input`, shown as the suggestion
+    /// popup: everything [`crate::commands::available`] offers this surface,
+    /// the built-in table and whatever plugins registered, plus the
+    /// workspace's own custom commands.
+    pub suggestions: Vec<Suggestion>,
+    /// Highlighted row in `suggestions`.
+    pub suggestion_index: usize,
+    /// Whether any key has reached [`App::handle_key`] this session. Read by
+    /// [`App::notice`] to tell a reply to the user from a startup message.
+    key_pressed: bool,
+    /// The composer text the popup was dismissed at, if Escape dismissed it.
+    ///
+    /// Dismissal has to be state rather than an empty list, because
+    /// [`Self::sync_input_mode`] runs after *every* key and rebuilds the
+    /// suggestions from the input, so clearing the list on Escape was undone
+    /// before the next frame, and Escape appeared to do nothing at all.
+    /// Holding the text it was dismissed at means the popup stays shut until
+    /// the draft actually changes, which is what dismissing a completion menu
+    /// means everywhere else.
+    dismissed_suggestions_for: Option<String>,
+    /// Custom commands loaded from `~/.wizard/commands/` and
+    /// `<project>/.wizard/commands/` (set by `run_tui`, refreshed by
+    /// `/reload`).
+    pub custom_commands: Vec<CustomCommand>,
+    /// Project root `@file` references resolve against.
+    pub project_root: PathBuf,
+    /// Open selection popup (model / mode / rewind / subagent picker), if any.
+    pub picker: Option<Picker>,
+    /// The reading that fills `picker` after it opened, if any.
+    pub feed: Option<feed::Feed>,
+    /// Feeds started so far, for the next one's id.
+    feeds: u64,
+    /// In-progress interactive provider setup, when the composer is collecting
+    /// fields ([`InputMode::Prompt`]).
+    pub prompt: Option<ProviderPrompt>,
+    /// When the composer is collecting a pasted API key for a keyed
+    /// `web_search` backend (the backend name); set from the `/settings` web
+    /// search picker, consumed by [`App::submit_web_key`].
+    pub web_key_backend: Option<String>,
+    /// Image files staged for the next submit (from paste of image paths or
+    /// `data:image/...;base64,...` blobs). Merged with `@file` image refs on
+    /// submit, then cleared.
+    pub pending_images: Vec<PathBuf>,
+    /// Long pastes standing in the composer as `[Pasted text #N +L lines]`, N counting from 1.
+    /// Expanded on submit, cleared with the draft.
+    pub pending_pastes: Vec<String>,
+    /// The text the last Ctrl-K, Ctrl-U, Ctrl-W, Alt-D or Alt-Backspace took, for Ctrl-Y.
+    pub killed: String,
+    /// Whether plan mode is active (mirrors the agent's flag for the status
+    /// bar; toggled by `/plan` and Shift+Tab).
+    pub plan_mode: bool,
+    /// Whether omakase (chef's-choice) mode is active (mirrors the agent's
+    /// flag; toggled by `/omakase`). Implies `plan_mode`.
+    pub omakase: bool,
+    /// Edits and commands ask first, for the status line: Shift+Tab's ask
+    /// stop, or a session whose own permission mode asks.
+    pub asking: bool,
+    /// The permission mode Shift+Tab's ask stop replaced, put back when the
+    /// cycle moves on. `None` while the stop is off.
+    pub ask_restore: Option<(crate::agent::permissions::PermissionMode, bool)>,
+    /// Whether the active client is a [`FusionProvider`](crate::agent::fusion)
+    /// (`/fusion` toggled on). Drives the loud status-bar indicator and lets
+    /// `/fusion` toggle back to the underlying single provider.
+    pub fusion_active: bool,
+    /// The mixture-of-agents roster `/ultra` is running, or `None` when ultra is
+    /// off. Holds the *built* engine, not the [`UltraConfig`] behind it, for two
+    /// reasons: the `ULTRA ×N` badge then counts the lenses the agent will
+    /// actually fan out over rather than a config that may no longer resolve,
+    /// and [`restore_ultra`](session::restore_ultra) can re-arm a rebuilt agent by cloning the handle
+    /// instead of rebuilding a roster that could fail at exactly the moment
+    /// there is no good way to report it. The engine binds no client, the agent
+    /// supplies the live one, so the same instance survives a `/model` switch
+    /// and the candidates follow the new model.
+    pub ultra: Option<Arc<ultra::UltraEngine>>,
+    /// Open plan-review modal (the turn is paused inside `exit_plan` until
+    /// it resolves), if any.
+    pub plan_review: Option<PlanReview>,
+    /// Tool calls waiting for approval; the first is the one on screen.
+    pub permission_prompts: Vec<crate::tui::ui::permission_prompt::PermissionPrompt>,
+    /// The panel `/workflows` opens; it takes every key while it is up.
+    pub workflow_panel: Option<crate::tui::ui::workflow_panel::WorkflowPanel>,
+    /// Open interview modal (the turn is paused inside the `interview` tool
+    /// until the user answers or dismisses), if any.
+    pub interview: Option<Interview>,
+    /// The running foreground command this composer is typing into, if any.
+    ///
+    /// Unlike `plan_review` and `interview` this is not a modal: the turn is
+    /// not paused, the transcript keeps moving, and the user can walk away from
+    /// it with Esc. What it changes is where Enter goes, see [`Console`] and
+    /// [`App::submit_console`].
+    pub console: Option<Console>,
+    /// A console whose writer we hold but whose command has not asked anything
+    /// yet, if any.
+    ///
+    /// Every foreground command opens a console, and almost none of them ever
+    /// prompt. Claiming has to be eager, the gate is claimed once, and the
+    /// writer has to be ours before a question can appear, but taking the
+    /// composer over for the whole of every `ls` is what this field exists to
+    /// avoid. It is promoted into `console` on `ConsoleWaiting` and dropped
+    /// on `ConsoleClosed`, so a command that never asks anything never touches
+    /// the composer at all.
+    pub console_pending: Option<Console>,
+    /// Previously submitted inputs, oldest first (↑/↓ recall).
+    pub history: Vec<String>,
+    /// Where in `history` the composer is, and the draft it displaced, while
+    /// the user is browsing it. `None` when composing fresh input, one field,
+    /// because a saved draft with no position (or the reverse) is not a state
+    /// the recall can be in.
+    history_browse: Option<HistoryBrowse>,
+    /// How many characters the last drag-copy put on the clipboard, and when.
+    /// Drawn on the composer's top rule until [`COPIED_FOR`] has passed.
+    pub copied: Option<(usize, Instant)>,
+    /// When the in-flight turn started (drives the elapsed-time display).
+    pub turn_started: Option<Instant>,
+    /// How long the turn that last finished ran.
+    pub turn_took: Duration,
+    /// Label of an in-progress background agent rebuild (model switch,
+    /// crash recovery); rendered as a spinner in the status bar. Input that
+    /// needs the agent is rejected with a notice while this is `Some`.
+    pub rebuilding: Option<String>,
+    /// Verb shown next to the busy spinner ("Conjuring…"); re-rolled at the
+    /// start of each busy period by [`App::roll_spinner_verb`].
+    pub spinner_verb: String,
+    /// Number of verb rolls so far, mixed into the roll seed so back-to-back
+    /// turns starting on the same tick still draw fresh verbs.
+    verb_rolls: u64,
+    /// Set by the `/settings` "Open config file" row; the main loop (which owns
+    /// the terminal) suspends the TUI, opens `$EDITOR` on the config file, then
+    /// reloads config. Cleared once handled.
+    pub pending_edit_config: bool,
+    /// A `/setup` row that needs the terminal: run by the main loop, like
+    /// the config editor.
+    pub pending_setup: Option<SetupSection>,
+    /// Prompts an empty session offers, from the cwd. Empty once the
+    /// conversation starts, or when nothing was derived.
+    pub starter_prompts: Vec<String>,
+    /// Up to three recent sessions for the welcome list, loaded once at
+    /// startup. `(id, summary)`. Empty in tests and whenever the sessions
+    /// directory cannot be read.
+    pub recent_sessions: Vec<(String, String)>,
+    /// Transcript search. `None` when closed. The string is the query.
+    pub find: Option<String>,
+    /// Input-history search. `None` when closed.
+    pub history_search: Option<String>,
+    /// Background-task output, over the transcript.
+    pub task_view: bool,
+    /// The key list, from `?` on an empty composer.
+    pub keys_help: bool,
+    /// Which row of a search or history overlay is selected.
+    pub overlay_index: usize,
+    /// The starter prompt ↓/↑ landed on; `None` until they were used.
+    pub starter_index: Option<usize>,
+    /// The first run's one-line summary, when this session followed one.
+    pub first_run_summary: Option<String>,
+    /// What the first run's credential check could not settle (no answer in
+    /// time, no key to check): one warning on the card, gone with it.
+    pub first_run_notice: Option<String>,
+    /// Set by Ctrl-G; the main loop suspends the TUI, opens the composer draft
+    /// in `$EDITOR`, and reads the result back. Cleared once handled.
+    pub pending_edit_prompt: bool,
+    /// Set by `/compact`; the main loop takes the agent and runs compaction in
+    /// the background. Cleared once the task is spawned.
+    pub pending_compact: bool,
+    /// True while a background `/compact` is running: the status bar shows an
+    /// animated progress bar instead of its usual contents.
+    pub compacting: bool,
+    /// Tokens in the window when this compaction started, and how many
+    /// summary chunks have finished. The status bar's bar reads both.
+    pub compact_before: u64,
+    pub compact_done: u32,
+    pub compact_total: u32,
+    /// Set by `/btw <question>`; the main loop answers it off the event loop
+    /// against a snapshot of the conversation (so it works mid-turn too).
+    /// Cleared once the task is spawned.
+    pub pending_btw: Option<String>,
+    /// True while a background `/btw` is in flight, so a second one is refused
+    /// rather than stacked.
+    pub btw_inflight: bool,
+    /// The standing goal a critic-gated `/goal` loop is pursuing, or `None`
+    /// when no loop is active. Set by `/goal`, and only ever cleared through
+    /// the exits in [`goal`], so nothing can strand part of the loop.
+    pub active_goal: Option<String>,
+    /// When the goal was set, from the mission so it outlasts a restart.
+    pub goal_since: Option<chrono::DateTime<chrono::Utc>>,
+    /// Working turns spent on the goal so far.
+    pub goal_rounds: u32,
+    /// The exact next prompt that counts as a goal turn (the kickoff or a
+    /// rework). When the main loop starts a turn on
+    /// this prompt it flags the turn as a goal turn and clears this. Matching on
+    /// the text keeps a user's own message, queued ahead, from being mistaken
+    /// for a goal turn.
+    pub expected_goal_prompt: Option<String>,
+    /// The in-flight turn is a goal turn, so an independent critic judges the
+    /// result when it completes.
+    pub goal_turn_running: bool,
+    /// True while that critic is judging, so nothing else starts a second one.
+    pub goal_inflight: bool,
+    /// Goal turns in a row that did no work.
+    pub goal_idle_turns: u32,
+    /// Critics in a row that failed to reach a verdict.
+    pub goal_critic_failures: u32,
+    /// Which loop the critic in flight belongs to. Advanced whenever a loop
+    /// ends or is replaced, so a stale verdict is recognized and dropped.
+    pub goal_epoch: u64,
+    /// The critic in flight, so ending the loop stops spending on it.
+    pub goal_critic: Option<tokio::task::AbortHandle>,
+    /// The request the in-flight turn is answering, kept for the completion
+    /// review. The user's own words, not a summary of them: the agent's
+    /// reading of the request is the thing under review.
+    pub review_request: Option<String>,
+    /// The exact next prompt that is the review's own rework, armed when one is
+    /// queued. A turn starting on it continues the same claim, same request and
+    /// same round count, instead of opening a new one. Matching on the text,
+    /// like `expected_goal_prompt`, keeps a user's own message queued ahead of
+    /// it from being mistaken for the rework.
+    pub expected_review_rework: Option<String>,
+    /// True while a completion review is judging, so nothing starts a second.
+    pub review_inflight: bool,
+    /// Reviews spent on the claim being judged. Reset when one lands.
+    pub review_rounds: u32,
+    /// The agent's effect count as of the last claim that landed, so a turn
+    /// that wrote nothing and ran nothing is not reviewed.
+    pub review_effects_mark: u64,
+    /// Set by `/fork <task>`; the main loop detaches a side quest that inherits
+    /// the full conversation (so it works mid-turn too). Cleared once spawned.
+    pub pending_fork: Option<String>,
+    /// Set when the background MCP connect finishes while a turn is running
+    /// (so the agent is out of its slot and can't take the rebuilt registry
+    /// yet). The main loop merges the MCP tools once the turn returns the
+    /// agent. Cleared then.
+    pub mcp_merge_pending: bool,
+    /// Slash commands the agent asked to run via the `run_command` tool during
+    /// the current turn (raw command lines, e.g. `/effort high`). A turn in
+    /// flight cannot be reconfigured, so the main loop drains and dispatches
+    /// these once the turn ends and the agent is back in its slot.
+    pub pending_agent_commands: Vec<String>,
+    /// User prompts submitted while a turn is already running. FIFO; the main
+    /// loop pops one after each turn finishes (and after any post-turn slash
+    /// commands the agent queued) so the next turn starts without the user
+    /// having to retype. Each entry is already preprocessed and has already
+    /// been written to the transcript + history on enqueue. Capped at
+    /// [`MESSAGE_QUEUE_CAP`].
+    pub message_queue: VecDeque<crate::commands::Preprocessed>,
+    /// The running turn's inbox. A message typed while it runs goes here and
+    /// the agent reads it at the top of its next step. `None` between turns.
+    pub steer: Option<Arc<crate::tools::subagent_tasks::Inbox>>,
+    /// True while the background MCP connect is in flight (servers spawning,
+    /// `initialize` round-trips). Drives a transient status-bar indicator so a
+    /// message sent before the tools arrive isn't a silent surprise. Cleared on
+    /// the no-servers early-return and once the connect finishes or fails.
+    pub mcp_connecting: bool,
+    /// Set by the deferred cloud-provider health probe when it fails, so the
+    /// breakage is visible at launch (welcome screen + status bar) instead of
+    /// only on the first message. Cleared once a turn completes successfully,
+    /// the provider has proven itself, so a transient blip self-heals.
+    pub provider_health_error: Option<String>,
+    /// The provider a first Del in the provider picker asked to remove; a
+    /// second Del on the same row removes it.
+    remove_armed: Option<String>,
+    /// Set when the provider picker starts an add or a remove, so the picker
+    /// comes back once it is done.
+    pub(super) back_to_providers: bool,
+    /// A browser sign-in that is waiting; Esc stops it.
+    pub(super) sign_in: Option<tokio::task::AbortHandle>,
+}
+
+impl App {
+    /// The context window the meter counts against: what the agent last
+    /// measured, or the configured cap before it has measured anything.
+    pub fn context_window(&self) -> u64 {
+        let measured = self.context_window.as_ref().map_or(0, |window| {
+            window.load(std::sync::atomic::Ordering::Relaxed)
+        });
+        match measured {
+            0 => u64::from(self.config.max_context_tokens),
+            window => u64::from(window),
+        }
+    }
+
+    pub fn new(config: Config) -> Self {
+        // Install the active skin and theme before anything can draw. Both
+        // resolve config > environment > default, and `[ui] skin` / `[ui]
+        // theme` are the config half of each; passing them here is what makes
+        // the documented precedence real.
+        //
+        let skin_warning = crate::tui::skin::warning(config.ui.skin.as_deref());
+        let theme_warning = theme::init(crate::tui::skin::PALETTE);
+        let mode = config.mode;
+        // Omakase implies plan mode (the read-only exploration phase).
+        let omakase = config.omakase;
+        let plan_mode = config.plan_first || omakase;
+        let spinner_verb = config.ui.spinner_verb(0).to_string();
+        // Vim mode starts in Insert so typing works immediately; `Esc` drops
+        // to Normal.
+        let mut vim = VimState::default();
+        vim.set_enabled(config.ui.vim);
+        let status = StatusLine {
+            model: config.active().model,
+            mode,
+            step: 0,
+            max_steps: config.max_steps,
+            busy: false,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            context_tokens: 0,
+            background_tasks: 0,
+            background_subagents: 0,
+        };
+        let mut app = Self {
+            config,
+            input: String::new(),
+            cursor: 0,
+            input_mode: InputMode::default(),
+            vim,
+            keymap: Keymap::new(),
+            transcript: TranscriptView::new(),
+            status,
+            welcome_dismissed: false,
+            diff: None,
+            show_todos: false,
+            todos: Vec::new(),
+            todos_seen: false,
+            show_dashboard: false,
+            panes: Vec::new(),
+            subagents: None,
+            context_window: None,
+            tasks: None,
+            rail_focus: None,
+            attached: None,
+            session_id: String::new(),
+            session_name: String::new(),
+            session_started_unix: 0,
+            sessions: Vec::new(),
+            ctrl_c_armed: false,
+            ctrl_x_armed: false,
+            dashboard_selected: 0,
+            dashboard_input: String::new(),
+            peek_lines: Vec::new(),
+            selection: None,
+            click_count: 0,
+            last_click: None,
+            card_hits: std::cell::RefCell::new(Vec::new()),
+            group_hits: std::cell::RefCell::new(Vec::new()),
+            text_origins: std::cell::RefCell::new(Vec::new()),
+            images: std::cell::RefCell::new(ImageCache::fallback()),
+            rows: std::cell::RefCell::default(),
+            stale: true,
+            should_quit: false,
+            look: None,
+            handed_over: None,
+            tick: 0,
+            suggestions: Vec::new(),
+            suggestion_index: 0,
+            key_pressed: false,
+            dismissed_suggestions_for: None,
+            custom_commands: Vec::new(),
+            project_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            picker: None,
+            feed: None,
+            feeds: 0,
+            prompt: None,
+            web_key_backend: None,
+            pending_images: Vec::new(),
+            pending_pastes: Vec::new(),
+            killed: String::new(),
+            plan_mode,
+            omakase,
+            asking: false,
+            ask_restore: None,
+            fusion_active: false,
+            ultra: None,
+            plan_review: None,
+            permission_prompts: Vec::new(),
+            workflow_panel: None,
+            interview: None,
+            console: None,
+            console_pending: None,
+            history: Vec::new(),
+            history_browse: None,
+            copied: None,
+            turn_started: None,
+            turn_took: Duration::ZERO,
+            rebuilding: None,
+            spinner_verb,
+            verb_rolls: 0,
+            pending_edit_config: false,
+            pending_setup: None,
+            starter_prompts: Vec::new(),
+            recent_sessions: Vec::new(),
+            find: None,
+            history_search: None,
+            task_view: false,
+            keys_help: false,
+            overlay_index: 0,
+            starter_index: None,
+            first_run_summary: None,
+            first_run_notice: None,
+            pending_edit_prompt: false,
+            pending_compact: false,
+            compacting: false,
+            compact_before: 0,
+            compact_done: 0,
+            compact_total: 0,
+            pending_btw: None,
+            btw_inflight: false,
+            active_goal: None,
+            goal_since: None,
+            goal_rounds: 0,
+            expected_goal_prompt: None,
+            goal_turn_running: false,
+            review_request: None,
+            expected_review_rework: None,
+            review_inflight: false,
+            review_rounds: 0,
+            review_effects_mark: 0,
+            goal_inflight: false,
+            goal_idle_turns: 0,
+            goal_critic_failures: 0,
+            goal_epoch: 0,
+            goal_critic: None,
+            pending_fork: None,
+            mcp_merge_pending: false,
+            pending_agent_commands: Vec::new(),
+            message_queue: VecDeque::new(),
+            steer: None,
+            mcp_connecting: false,
+            provider_health_error: None,
+            remove_armed: None,
+            back_to_providers: false,
+            sign_in: None,
+        };
+        app.transcript.set_compact(app.config.ui.compact);
+        // A skin or theme that would not load is worth saying out loud (the
+        // user asked for it); the defaults are already installed, so the
+        // session continues either way.
+        for warning in [skin_warning, theme_warning].into_iter().flatten() {
+            app.notice(warning);
+        }
+        app
+    }
+
+    /// True while the home screen should remain up: the conversation hasn't
+    /// begun. Early system notices (e.g. a provider-health warning) land in the
+    /// transcript before the user sends anything; those alone shouldn't dismiss
+    /// the opening screen, so only non-`Notice` entries count as conversation.
+    pub fn has_conversation(&self) -> bool {
+        self.transcript
+            .iter()
+            .any(|item| !matches!(item, TranscriptItem::Notice(_)))
+    }
+
+    /// The agent's autonomy setting. Derived, not stored: `/mode` writes it
+    /// through to the config, so a second copy on `App` could only ever be a
+    /// chance to disagree with the file the next reload reads.
+    pub fn mode(&self) -> Mode {
+        self.config.mode
+    }
+
+    /// True while the welcome screen should render: the conversation hasn't
+    /// begun, nothing was ever submitted (a slash command counts even though
+    /// it adds no transcript entries), and no turn is in flight.
+    pub fn welcome_visible(&self) -> bool {
+        !self.has_conversation()
+            && !self.welcome_dismissed
+            && self.transcript.streaming() == ("", "")
+            && !self.status.busy
+    }
+
+    /// Pick a fresh spinner verb for a new busy period. It stays until the
+    /// next roll, so one turn reads as one activity.
+    pub fn roll_spinner_verb(&mut self) {
+        self.verb_rolls = self.verb_rolls.wrapping_add(1);
+        let seed = self.tick.wrapping_add(self.verb_rolls);
+        self.spinner_verb = self.config.ui.spinner_verb(seed).to_string();
+    }
+
+    /// Append a system notice to the transcript.
+    pub fn notice(&mut self, message: impl Into<String>) {
+        self.stale = true;
+        // A notice raised after the user has touched the keyboard is an answer
+        // to something they did, so it has to be visible, which means getting
+        // out from behind the welcome screen.
+        //
+        // `has_conversation` filters notices out on purpose, so that a startup
+        // notice (a hook that appended context, an MCP server that did not
+        // connect) does not replace the splash on a session nobody has used
+        // yet. That is right for those, and wrong for these: Ctrl-V on a fresh
+        // session printed "no image on the clipboard to attach" into a
+        // transcript nobody could see, and, worse, the first Ctrl-C's
+        // "press Ctrl-C again to exit" was invisible too, so a fresh session
+        // gave no warning at all before the second press quit it.
+        //
+        // Keyed on whether a key has been pressed, which is exactly the
+        // difference between the two cases.
+        if self.key_pressed {
+            self.welcome_dismissed = true;
+        }
+        self.transcript.notice(message.into());
+    }
+
+    /// The settings menu rows, in display order: `(action id, label, current
+    /// value)`. [`open_settings_picker`](Self::open_settings_picker) renders
+    /// the label/value and [`apply_setting`](Self::apply_setting) dispatches by
+    /// the row index, so both share this single ordered source of truth.
+    ///
+    /// Numeric/list fields (`max_steps`, retry/compaction knobs, spinner verbs,
+    /// gateway, …) are intentionally absent, the overlay has no text input, so
+    /// they live behind the "Open config file" row.
+    fn settings_rows(&self) -> Vec<(&'static str, String, String)> {
+        let on = |b: bool| if b { "on" } else { "off" }.to_string();
+        let providers = self.config.providers.len();
+        let import_detail = if import::claude_home().is_some() {
+            "MCP servers, commands, spinner verbs".to_string()
+        } else {
+            "no ~/.claude found".to_string()
+        };
+        let config_path = Config::path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "~/.wizard/config.toml".to_string());
+        vec![
+            ("model", "Model".to_string(), self.config.active().model),
+            ("mode", "Mode".to_string(), self.mode().to_string()),
+            (
+                "plan_first",
+                "Plan mode at startup".to_string(),
+                on(self.config.plan_first),
+            ),
+            (
+                "continuous",
+                "Continuous (sovereign)".to_string(),
+                on(self.config.continuous),
+            ),
+            (
+                "plan_each_cycle",
+                "Plan each cycle".to_string(),
+                on(self.config.plan_each_cycle),
+            ),
+            (
+                "rollback",
+                "Rollback failed cycles".to_string(),
+                on(self.config.rollback_failed_cycles),
+            ),
+            (
+                "vim",
+                "Vim mode (modal input)".to_string(),
+                on(self.config.ui.vim),
+            ),
+            (
+                "web_backend",
+                "Web search backend".to_string(),
+                self.config.web.search_backend.clone(),
+            ),
+            (
+                "web_allow_local",
+                "Web: allow localhost".to_string(),
+                on(self.config.web.allow_local),
+            ),
+            (
+                "fleet_synthesize",
+                "Fleet: synthesis turn".to_string(),
+                on(self.config.fleet.synthesize),
+            ),
+            (
+                "import",
+                "Import from Claude Code".to_string(),
+                import_detail,
+            ),
+            (
+                "gateway",
+                "Messaging gateway…".to_string(),
+                self.config.gateway.kind.to_string(),
+            ),
+            (
+                "provider",
+                "Manage providers…".to_string(),
+                format!("{providers} configured"),
+            ),
+            ("config_file", "Open config file…".to_string(), config_path),
+            (
+                "wizard",
+                "Setup wizard…".to_string(),
+                "every question".to_string(),
+            ),
+        ]
+    }
+
+    /// Open the `/settings` menu as a [`Picker`]. Re-callable: toggles re-open
+    /// it so the new value is visible.
+    pub fn open_settings_picker(&mut self) {
+        let items: Vec<PickerItem> = self
+            .settings_rows()
+            .into_iter()
+            .map(|(_, label, detail)| PickerItem {
+                value: label,
+                detail,
+                current: false,
+            })
+            .collect();
+        self.picker = Some(Picker {
+            kind: PickerKind::Settings,
+            title: " settings ".to_string(),
+            items,
+            selected: 0,
+            filter: String::new(),
+        });
+    }
+
+    /// Dispatch the settings row at `selected`. Routing rows return an
+    /// [`AppAction`] to run a command; inline toggle/cycle rows mutate config,
+    /// persist, and re-open the menu (keeping the cursor on the same row).
+    fn apply_setting(&mut self, selected: usize) -> Option<AppAction> {
+        let rows = self.settings_rows();
+        let (id, _, _) = rows.get(selected)?;
+        match *id {
+            "model" => return Some(AppAction::Command(SlashCommand::Model(None))),
+            "mode" => return Some(AppAction::Command(SlashCommand::Mode(None))),
+            "provider" => {
+                return Some(AppAction::Command(SlashCommand::Provider(
+                    ProviderAction::List,
+                )));
+            }
+            "import" => {
+                self.open_claude_import_picker();
+                return None;
+            }
+            "gateway" => {
+                self.pending_setup = Some(SetupSection::Gateway);
+                return None;
+            }
+            "wizard" => {
+                self.pending_setup = Some(SetupSection::Wizard);
+                return None;
+            }
+            "config_file" => {
+                // Handled by the main loop, which owns the terminal.
+                self.pending_edit_config = true;
+                return None;
+            }
+            "vim" => {
+                let on = !self.config.ui.vim;
+                self.config.ui.vim = on;
+                // Keep the live composer state in step with the persisted flag.
+                self.vim.set_enabled(on);
+            }
+            "plan_first" => self.config.plan_first = !self.config.plan_first,
+            "continuous" => self.config.continuous = !self.config.continuous,
+            "plan_each_cycle" => self.config.plan_each_cycle = !self.config.plan_each_cycle,
+            "rollback" => {
+                self.config.rollback_failed_cycles = !self.config.rollback_failed_cycles;
+            }
+            "web_backend" => {
+                self.open_web_backend_picker();
+                return None;
+            }
+            "web_allow_local" => self.config.web.allow_local = !self.config.web.allow_local,
+            "fleet_synthesize" => self.config.fleet.synthesize = !self.config.fleet.synthesize,
+            _ => return None,
+        }
+        // Inline change: persist and re-open, restoring the cursor so repeated
+        // toggles stay on the same row. (These flags take effect at the next
+        // cycle / startup, not mid-session.)
+        if let Err(err) = self.save_config() {
+            self.notice(format!("could not save config: {err:#}"));
+        }
+        self.open_settings_picker();
+        if let Some(picker) = self.picker.as_mut() {
+            picker.selected = selected.min(picker.items.len().saturating_sub(1));
+        }
+        None
+    }
+
+    /// Open the "import from Claude Code" multi-select. Each row is a toggleable
+    /// artifact (Space toggles, Enter runs); order is mcp / commands / verbs to
+    /// match the [`ImportSelection`] built in the Enter handler.
+    fn open_claude_import_picker(&mut self) {
+        if import::claude_home().is_none() {
+            self.notice("no Claude Code install found (~/.claude)");
+            return;
+        }
+        let (mcp, commands, verbs) = import::counts();
+        let items = vec![
+            PickerItem {
+                value: format!("MCP servers ({mcp})"),
+                detail: "merge into ~/.wizard/mcp.toml".to_string(),
+                current: false,
+            },
+            PickerItem {
+                value: format!("Custom commands ({commands})"),
+                detail: "copy into ~/.wizard/commands/".to_string(),
+                current: false,
+            },
+            PickerItem {
+                value: format!("Spinner verbs ({verbs})"),
+                detail: "adopt Claude Code's spinner verbs".to_string(),
+                current: false,
+            },
+        ];
+        self.picker = Some(Picker {
+            kind: PickerKind::ClaudeImport,
+            title: " import from claude code ".to_string(),
+            items,
+            selected: 0,
+            filter: String::new(),
+        });
+    }
+
+    /// Open the `/fusion config` multi-select: one row per configured provider,
+    /// pre-toggled to the current/effective panel. Space toggles membership;
+    /// Enter saves `[fusion]` (first toggled row = synthesizer).
+    pub fn open_fusion_picker(&mut self) {
+        if self.config.providers.is_empty() {
+            self.notice("fusion needs configured providers: add at least two with /provider first");
+            return;
+        }
+        let in_panel: std::collections::HashSet<String> = self
+            .config
+            .effective_fusion()
+            .map(|fusion| fusion.panel.into_iter().collect())
+            .unwrap_or_default();
+        let items = self
+            .config
+            .providers
+            .iter()
+            .map(|provider| PickerItem {
+                value: provider.name.clone(),
+                detail: format!("{} · {}", provider.kind, provider.model),
+                current: in_panel.contains(&provider.name),
+            })
+            .collect();
+        self.picker = Some(Picker {
+            kind: PickerKind::FusionPanel,
+            title: " fusion panel ".to_string(),
+            items,
+            selected: 0,
+            filter: String::new(),
+        });
+    }
+
+    /// Open the `/ultra config` multi-select: one row per lens in the catalog
+    /// (ultra's built-ins plus every subagent in `~/.wizard/subagents/`),
+    /// pre-toggled to the configured roster, and a final [`ULTRA_JUDGE_ROW`] for
+    /// the compare phase. Space toggles; Enter saves `[ultra]`. There is no
+    /// separate "candidate count" row because there is no separate number: one
+    /// toggled lens is one candidate.
+    pub fn open_ultra_picker(&mut self) {
+        let ultra = self.config.effective_ultra();
+        let roster: std::collections::HashSet<&str> =
+            ultra.lenses.iter().map(String::as_str).collect();
+        let catalog = ultra::lens_catalog(&Config::subagents_dir().unwrap_or_default());
+        let mut items: Vec<PickerItem> = catalog
+            .iter()
+            .map(|lens| PickerItem {
+                value: lens.name.clone(),
+                detail: lens.description.clone(),
+                current: roster.contains(lens.name.as_str()),
+            })
+            .collect();
+        items.push(PickerItem {
+            value: ULTRA_JUDGE_ROW.to_string(),
+            detail: match ultra.judges {
+                0 => "off: the drafts go to the agent uncompared".to_string(),
+                1 => "compares the drafts head-to-head before the agent executes".to_string(),
+                n => format!("{n} judges compare the drafts head-to-head"),
+            },
+            current: ultra.judges > 0,
+        });
+        self.picker = Some(Picker {
+            kind: PickerKind::UltraLenses,
+            title: " ultra roster ".to_string(),
+            items,
+            selected: 0,
+            filter: String::new(),
+        });
+    }
+
+    /// Open the `/resume` picker: every past session on disk, newest first,
+    /// each row labeled with its first prompt and age, then the conversations
+    /// Claude Code recorded for this directory, marked `claude` (choosing one
+    /// imports a copy, as `/resume-claude` does). `claude_only` is
+    /// `/resume-claude`, which lists only those.
+    ///
+    /// It paints at once and the rows stream in from a thread
+    /// ([`feed::read_resume_rows`]) as each file's first lines are read; the
+    /// current session is marked, and selecting it is a no-op.
+    pub fn open_resume_picker(
+        &mut self,
+        tx: tokio::sync::mpsc::Sender<crate::tui::event::Event>,
+        claude_only: bool,
+    ) {
+        let sessions = if claude_only {
+            None
+        } else {
+            match crate::config::Config::sessions_dir() {
+                Ok(dir) => Some(dir),
+                Err(err) => {
+                    self.notice(format!("cannot locate sessions: {err:#}"));
+                    return;
+                }
+            }
+        };
+        let (kind, title) = if claude_only {
+            // Says what Enter *does*, because it is not what the other
+            // picker's Enter does: this one copies a conversation out of
+            // another program rather than reopening one of Wizard's own.
+            (
+                PickerKind::ResumeClaude,
+                " continue from claude code · enter imports a copy",
+            )
+        } else {
+            (PickerKind::Resume, " resume session")
+        };
+        let id = self.start_feed(kind);
+        let cancel = self
+            .feed
+            .as_ref()
+            .map(feed::Feed::cancelled)
+            .expect("just started");
+        let cwd = self.project_root.display().to_string();
+        let current = self.session_id.clone();
+        let reader = std::thread::Builder::new()
+            .name("resume-list".to_string())
+            .spawn(move || {
+                feed::read_resume_rows(id, sessions.as_deref(), &cwd, &current, &cancel, &tx);
+            });
+        if let Err(err) = reader {
+            self.feed = None;
+            self.notice(format!("cannot list sessions: {err}"));
+            return;
+        }
+        self.picker = Some(Picker {
+            kind,
+            title: format!("{title}{} ", feed::LOADING),
+            items: Vec::new(),
+            selected: 0,
+            filter: String::new(),
+        });
+    }
+
+    /// Start a new [`feed::Feed`] for a picker of `kind`, ending any earlier
+    /// one, and return its id.
+    pub(crate) fn start_feed(&mut self, kind: PickerKind) -> u64 {
+        self.feeds += 1;
+        self.feed = Some(feed::Feed::new(self.feeds, kind));
+        self.feeds
+    }
+
+    /// Rows for the picker `feed` opened. Ignored, and the reading behind it
+    /// stopped, when that picker has closed.
+    pub fn take_rows(
+        &mut self,
+        feed: u64,
+        rows: Vec<PickerItem>,
+        done: bool,
+        notice: Option<String>,
+    ) {
+        let ours = self.feed.as_ref().filter(|open| open.id == feed);
+        let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|picker| ours.is_some_and(|open| open.kind == picker.kind))
+        else {
+            if ours.is_some() {
+                self.feed = None;
+            }
+            return;
+        };
+        for row in rows {
+            // The model picker opens on the current model; the list names it
+            // again, with the detail the first row did not have yet.
+            match picker.items.first_mut() {
+                Some(first) if picker.kind == PickerKind::Model && first.value == row.value => {
+                    first.detail = row.detail;
+                }
+                _ => picker.items.push(row),
+            }
+        }
+        if done {
+            self.feed = None;
+            picker.title = picker.title.replace(feed::LOADING, "");
+            if picker.items.is_empty() {
+                let kind = picker.kind;
+                self.picker = None;
+                self.notice(match kind {
+                    PickerKind::ResumeClaude => format!(
+                        "Claude Code has no sessions recorded for {}. It files them under a slug \
+                         of the working directory, so this is also what you get when it was run \
+                         elsewhere.",
+                        self.project_root.display()
+                    ),
+                    _ => "no past sessions to resume".to_string(),
+                });
+            }
+        }
+        if let Some(notice) = notice {
+            self.notice(notice);
+        }
+    }
+
+    /// Rebuild the transcript view from a session's persisted messages, so a
+    /// resumed conversation reads back the way it was left.
+    ///
+    /// What the messages *mean* is [`crate::agent::transcript`]'s reading, the same
+    /// one the GUI's replay and a live turn use; all this does is project it
+    /// into the rows the TUI draws ([`transcript`]). A
+    /// reading kept per surface drifts: one surface drops system notes the GUI
+    /// shows, or reports every failed tool call as a success because the
+    /// session file does not record the failure flag.
+    /// `config` as `config.toml` should hold it: without what a look handed over.
+    pub(crate) fn config_to_save(&self) -> Config {
+        match &self.handed_over {
+            Some(overlay) => overlay.strip(&self.config),
+            None => self.config.clone(),
+        }
+    }
+
+    /// The user set `setting` here: it is theirs to save, whatever a look
+    /// handed over.
+    pub(crate) fn keep(&mut self, setting: crate::tui::skin::handoff::Setting) {
+        if let Some(overlay) = self.handed_over.as_mut() {
+            overlay.keep(setting);
+        }
+    }
+
+    /// Every save of the session's config goes through here.
+    pub(crate) fn save_config(&self) -> anyhow::Result<()> {
+        self.config_to_save().save()
+    }
+
+    fn load_transcript(&mut self, entries: &[crate::agent::session::SessionEntry]) {
+        self.transcript.replay(entries);
+    }
+
+    /// Open the provider picker: the configured providers with their state
+    /// (enter switches, del removes), then what is already on this machine
+    /// and not added yet (enter adds it, nothing to type), then the row that
+    /// opens the add menu.
+    pub fn open_provider_picker(&mut self) {
+        use crate::config::providers;
+        let active = self.config.active().name;
+        let mut items: Vec<PickerItem> = self
+            .config
+            .providers
+            .iter()
+            .map(|provider| PickerItem {
+                value: provider.name.clone(),
+                detail: format!(
+                    "{} · {}",
+                    provider.model,
+                    providers::state(provider).label()
+                ),
+                current: provider.name == active,
+            })
+            .collect();
+        let selected = items.iter().position(|item| item.current).unwrap_or(0);
+        for found in providers::found(&self.config, &providers::process_env) {
+            items.push(PickerItem {
+                value: format!("{PROVIDER_FOUND_MARK}{}", found.add),
+                detail: found.why,
+                current: false,
+            });
+        }
+        items.push(PickerItem {
+            value: PROVIDER_ADD_ROW.to_string(),
+            detail: String::new(),
+            current: false,
+        });
+        self.remove_armed = None;
+        self.picker = Some(Picker {
+            kind: PickerKind::Provider,
+            title: " providers ".to_string(),
+            items,
+            selected,
+            filter: String::new(),
+        });
+    }
+
+    /// Open the add-provider menu: the rows of [`provider_types`].
+    pub fn open_provider_type_picker(&mut self) {
+        let items: Vec<PickerItem> =
+            provider_types(&self.config, &crate::config::providers::process_env)
+                .into_iter()
+                .map(|row| PickerItem {
+                    value: row.label,
+                    detail: row.detail,
+                    current: false,
+                })
+                .collect();
+        self.picker = Some(Picker {
+            kind: PickerKind::ProviderType,
+            title: " add provider ".to_string(),
+            items,
+            selected: 0,
+            filter: String::new(),
+        });
+    }
+
+    /// Open the `web_search` backend picker (from `/settings`). Marks the
+    /// current backend so the user sees what is active.
+    pub fn open_web_backend_picker(&mut self) {
+        let active = self.config.web.search_backend.trim().to_ascii_lowercase();
+        let items: Vec<PickerItem> = WEB_BACKENDS
+            .iter()
+            .map(|(value, label, detail)| PickerItem {
+                value: (*value).to_string(),
+                detail: format!("{label}: {detail}"),
+                current: *value == active || (*value == "xai" && active == "grok"),
+            })
+            .collect();
+        self.picker = Some(Picker {
+            kind: PickerKind::WebBackend,
+            title: " web search ".to_string(),
+            items,
+            selected: 0,
+            filter: String::new(),
+        });
+    }
+
+    /// Apply a `web_search` backend selection that needs no key entry
+    /// (DuckDuckGo, or xAI once a session/key exists): persist and report.
+    fn set_web_backend(&mut self, id: &str, note: &str) {
+        self.config.web.search_backend = id.to_string();
+        if let Err(err) = self.save_config() {
+            self.notice(format!("could not save config: {err:#}"));
+            return;
+        }
+        self.notice(note.to_string());
+    }
+
+    /// Handle a row from the `web_search` backend picker: DuckDuckGo applies at
+    /// once; keyed backends start an inline key prompt; xAI reuses the OAuth
+    /// session when present (no re-login) and otherwise points the user at
+    /// `/login xai`.
+    fn select_web_backend(&mut self, id: &str) {
+        match id {
+            "xai" | "grok" => {
+                if xai_oauth_session_present() {
+                    self.set_web_backend(
+                        "xai",
+                        "web search: using your xAI sign-in (no new login needed)",
+                    );
+                } else if crate::platform::credentials::get("xai").is_some() {
+                    self.set_web_backend("xai", "web search: using xAI (stored API key)");
+                } else {
+                    self.set_web_backend(
+                        "xai",
+                        "web search set to xAI: run /login xai to sign in, or set XAI_API_KEY",
+                    );
+                }
+            }
+            keyed if web_backend_needs_key(keyed) => self.begin_web_key_prompt(keyed),
+            other => {
+                let label = web_backend_label(other).to_string();
+                self.set_web_backend(other, &format!("web search: using {label}"));
+            }
+        }
+    }
+
+    /// Start the inline prompt that collects (and stores) a pasted API key for
+    /// a keyed `web_search` backend.
+    fn begin_web_key_prompt(&mut self, id: &str) {
+        self.web_key_backend = Some(id.to_string());
+        self.input_mode = InputMode::Prompt;
+        self.clear_input();
+        self.suggestions.clear();
+        self.suggestion_index = 0;
+        self.notice(format!(
+            "paste your {} API key, then enter (esc to cancel):",
+            web_backend_label(id)
+        ));
+    }
+
+    /// Consume the composer input as the pasted API key: store it under the
+    /// backend name in `~/.wizard/credentials.toml`, switch to that backend,
+    /// and return to normal input. An empty entry cancels.
+    fn submit_web_key(&mut self) -> Option<AppAction> {
+        let id = self.web_key_backend.take()?;
+        let key = self.input.trim().to_string();
+        self.input.clear();
+        self.cursor = 0;
+        self.input_mode = InputMode::Chat;
+        self.sync_input_mode();
+        if key.is_empty() {
+            self.notice("cancelled (no key entered)");
+            return None;
+        }
+        if let Err(err) = crate::platform::credentials::store(&id, &key) {
+            self.notice(format!("could not save the {id} API key: {err:#}"));
+            return None;
+        }
+        let label = web_backend_label(&id).to_string();
+        self.set_web_backend(
+            &id,
+            &format!("web search: using {label} (key saved to ~/.wizard/credentials.toml)"),
+        );
+        None
+    }
+
+    /// True when the composer is collecting a masked field (an API key) in an
+    /// inline prompt, provider setup or web-search key entry. Drives the
+    /// bullet masking in [`crate::tui::ui`].
+    pub fn prompt_is_masked(&self) -> bool {
+        if self.web_key_backend.is_some() {
+            return true;
+        }
+        self.input_mode == InputMode::Prompt
+            && self
+                .prompt
+                .as_ref()
+                .and_then(|prompt| prompt.queue.front())
+                .copied()
+                == Some(PromptField::ApiKey)
+    }
+
+    /// Start the inline provider-setup prompt: switch the composer into
+    /// [`InputMode::Prompt`] and ask the first queued field.
+    pub fn begin_provider_prompt(&mut self, prompt: ProviderPrompt) {
+        self.prompt = Some(prompt);
+        self.input_mode = InputMode::Prompt;
+        self.clear_input();
+        self.suggestions.clear();
+        self.suggestion_index = 0;
+        if let Some(prompt) = self.prompt.as_ref()
+            && let Some(field) = prompt.queue.front().copied()
+        {
+            let question = prompt_question(field, prompt);
+            self.notice(question);
+        }
+    }
+
+    /// Stop a browser sign-in that is still waiting, which also frees its
+    /// callback port. False when none is.
+    fn cancel_sign_in(&mut self) -> bool {
+        match self.sign_in.take() {
+            Some(task) if !task.is_finished() => {
+                task.abort();
+                self.notice("sign-in cancelled");
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Cancel an in-progress provider-setup prompt and return to normal input.
+    fn cancel_prompt(&mut self) {
+        self.prompt = None;
+        self.web_key_backend = None;
+        self.input.clear();
+        self.cursor = 0;
+        self.input_mode = InputMode::Chat;
+        self.sync_input_mode();
+        self.notice("cancelled");
+    }
+
+    /// Take the input as the answer to the front prompt field. With more
+    /// fields queued, ask the next; with none, run the `/provider add` the
+    /// answers make. An empty answer cancels, except a key that is optional.
+    fn submit_prompt_field(&mut self) -> Option<AppAction> {
+        let value = self.input.trim().to_string();
+        let prompt = self.prompt.as_mut()?;
+        let field = prompt.queue.pop_front()?;
+        if value.is_empty() && !(field == PromptField::ApiKey && prompt.server) {
+            self.cancel_prompt();
+            return None;
+        }
+        match field {
+            PromptField::BaseUrl => prompt.what = value,
+            PromptField::AccountId => prompt.account = value,
+            PromptField::ApiKey => prompt.key = value,
+        }
+        self.input.clear();
+        self.cursor = 0;
+        if let Some(next) = prompt.queue.front().copied() {
+            let question = prompt_question(next, prompt);
+            self.notice(question);
+            return None;
+        }
+        let prompt = self.prompt.take().expect("prompt is set");
+        self.input_mode = InputMode::Chat;
+        self.sync_input_mode();
+        self.back_to_providers = true;
+        Some(AppAction::Command(SlashCommand::Provider(prompt.command())))
+    }
+
+    /// Current state for this session's heartbeat: needs-input when paused on a
+    /// plan review, working while a turn streams, otherwise idle.
+    fn session_state(&self) -> SessionState {
+        if self.plan_review.is_some()
+            || self.interview.is_some()
+            || !self.permission_prompts.is_empty()
+        {
+            SessionState::NeedsInput
+        } else if self.status.busy {
+            SessionState::Working
+        } else {
+            SessionState::Idle
+        }
+    }
+
+    /// One-line summary of what this session is doing, for the dashboard row.
+    fn session_activity(&self) -> String {
+        if self.plan_review.is_some() {
+            return "waiting for plan approval".to_string();
+        }
+        if self.interview.is_some() {
+            return "waiting for interview answers".to_string();
+        }
+        if !self.permission_prompts.is_empty() {
+            return "waiting for permission".to_string();
+        }
+        if !self.status.busy {
+            return "idle".to_string();
+        }
+        // The newest in-flight tool call reads best; fall back to the verb.
+        for item in self.transcript.iter().rev() {
+            if let TranscriptItem::Tool(tool) = item
+                && tool.output.is_none()
+            {
+                return tool.name.clone();
+            }
+        }
+        format!("{}…", self.spinner_verb)
+    }
+
+    // ---- Subagent rail -------------------------------------------------
+    //
+    // The rail is the row of dots under the composer, one per subagent run.
+    // ↓ from the composer focuses it, ↑/↓ move between dots, Enter opens the
+    // selected one as a full chat view, Esc backs out.
+
+    /// Index of the pane for `run`, if it is still on the rail.
+    fn pane_index(&self, run: u64) -> Option<usize> {
+        self.panes.iter().position(|pane| pane.run == run)
+    }
+
+    /// Append to a pane's transcript and bump its unread badge, unless the
+    /// user is currently watching that pane, in which case they have already
+    /// seen it. Scroll position is left alone: a following pane stays pinned
+    /// by its follow flag, a scrolled-up pane keeps its top-anchored offset.
+    fn pane_write(&mut self, run: u64, unread: bool, write: impl FnOnce(&mut TranscriptView)) {
+        let Some(index) = self.pane_index(run) else {
+            return;
+        };
+        let attached = self.attached == Some(index);
+        let pane = &mut self.panes[index];
+        write(&mut pane.transcript);
+        if unread && !attached {
+            pane.unread += 1;
+        }
+    }
+
+    /// Fold a subagent run's event into that run's own transcript, as the
+    /// plain conversation event it is.
+    ///
+    /// The `SubagentRun*` events are the same four things a main turn emits
+    /// (a message, a tool call, its result, images) with a run id bolted on so
+    /// concurrent runs do not interleave. Translating them back rather than
+    /// folding them by hand is what keeps a pane's rendering identical to the
+    /// main chat's: there is one reducer, not two.
+    fn pane_event(&mut self, run: u64, event: AgentEvent) {
+        self.pane_write(run, true, |view| view.apply(&event));
+    }
+
+    /// The pane the user is inside, if any.
+    pub fn attached_pane(&self) -> Option<&SubagentPane> {
+        self.attached.and_then(|index| self.panes.get(index))
+    }
+
+    /// Number of runs still going.
+    ///
+    /// Not "the count shown on the rail header", which is what this claimed:
+    /// there is no rail header, `draw_rail` paints rows and nothing else, and
+    /// the status bar's running count comes from `status.background_subagents`,
+    /// which the event handler keeps by hand. Nothing calls this.
+    #[cfg(test)]
+    pub fn running_panes(&self) -> usize {
+        self.panes
+            .iter()
+            .filter(|pane| pane.status == PaneStatus::Running)
+            .count()
+    }
+
+    /// Move the rail selection by `delta`, clamped at both ends. Moving up off
+    /// the top row returns focus to the composer, which is what makes ↑/↓ feel
+    /// continuous between the two.
+    fn rail_select(&mut self, delta: isize) {
+        let Some(current) = self.rail_focus else {
+            return;
+        };
+        let next = current as isize + delta;
+        if next < 0 {
+            self.rail_focus = None;
+            return;
+        }
+        self.rail_focus = Some((next as usize).min(self.panes.len().saturating_sub(1)));
+    }
+
+    /// Give the rail keyboard focus, selecting the first running pane if there
+    /// is one (that is the one you almost always want) and the last pane
+    /// otherwise. No-op when nothing has been delegated yet.
+    pub fn focus_rail(&mut self) -> bool {
+        if self.panes.is_empty() {
+            return false;
+        }
+        let target = self
+            .panes
+            .iter()
+            .position(|pane| pane.status == PaneStatus::Running)
+            .unwrap_or(self.panes.len() - 1);
+        self.rail_focus = Some(target);
+        true
+    }
+
+    /// Open a pane as the main chat view: its transcript takes over the
+    /// screen until Esc. Clears the unread badge, you are looking at it now.
+    /// Starts following the live tail so opening a running agent shows the
+    /// newest work rather than whatever offset it last held.
+    pub fn attach_pane(&mut self, index: usize) {
+        let Some(pane) = self.panes.get_mut(index) else {
+            return;
+        };
+        pane.unread = 0;
+        pane.transcript.scroll_to_bottom();
+        self.attached = Some(index);
+        self.rail_focus = Some(index);
+    }
+
+    /// Attach the pane `delta` rows away from `index`, wrapping around the
+    /// rail so ↓ always lands on another run and the browse never dead-ends at
+    /// the last one.
+    ///
+    /// With a single run there is nowhere to step, so ↑/↓ fall back to their
+    /// other job and scroll the pane you are reading.
+    fn step_pane(&mut self, index: usize, delta: isize) {
+        let len = self.panes.len();
+        if len < 2 {
+            self.scroll_pane(index, if delta < 0 { 1 } else { -1 });
+            return;
+        }
+        let next = (index as isize + delta).rem_euclid(len as isize) as usize;
+        self.attach_pane(next);
+    }
+
+    /// Leave the attached pane and go all the way back to the main chat, with
+    /// focus in the composer, one Esc, and you are typing again. (Leaving
+    /// focus parked on the rail meant a second Esc to actually get out, which
+    /// is one too many for the way back.)
+    pub fn detach_pane(&mut self) {
+        if let Some(index) = self.attached.take()
+            && let Some(pane) = self.panes.get_mut(index)
+        {
+            pane.unread = 0;
+        }
+        self.rail_focus = None;
+        // A run that finished while you were watching it has been sitting on
+        // the rail with its linger clock stopped; let it retire now.
+        self.retire_finished_panes();
+    }
+
+    /// Scroll the pane at `index` by `delta` lines, per `scroll_step`.
+    fn scroll_pane(&mut self, index: usize, delta: i16) {
+        if let Some(pane) = self.panes.get_mut(index) {
+            pane.transcript.scroll_by(delta);
+        }
+    }
+
+    /// Jump a pane (or the main transcript when no pane is attached) to the
+    /// live tail and re-enable stick-to-bottom.
+    fn scroll_to_bottom(&mut self) {
+        match self.attached.and_then(|index| self.panes.get_mut(index)) {
+            Some(pane) => pane.transcript.scroll_to_bottom(),
+            None => self.transcript.scroll_to_bottom(),
+        }
+    }
+
+    /// Jump a pane (or the main transcript when no pane is attached) to its
+    /// first line.
+    fn scroll_to_top(&mut self) {
+        match self.attached.and_then(|index| self.panes.get_mut(index)) {
+            Some(pane) => pane.transcript.scroll_to_top(),
+            None => self.transcript.scroll_to_top(),
+        }
+    }
+
+    /// Scroll the main transcript by `delta` lines, per `scroll_step`.
+    fn scroll_transcript(&mut self, delta: i16) {
+        self.transcript.scroll_by(delta);
+    }
+
+    /// Close out every pane still marked running, because the turn that owned
+    /// them was killed outright rather than asked to stop.
+    ///
+    /// A run's pane is closed by the `SubagentRunDone` its own loop emits. Abort
+    /// the turn's task and that loop is dropped mid-poll, so the event never
+    /// comes: the pane keeps `finished: None`, [`App::retire_finished_panes`]
+    /// retains it forever (`None => true`), and the rail grows a permanent
+    /// pulsing row, one per in-flight run, every time a turn is aborted.
+    ///
+    /// The cooperative path ([`CancelHandle`](crate::agent::CancelHandle)) does not need this: every loop
+    /// closes its own pane on the way out. This is for the fallback that does
+    /// not give them the chance.
+    pub fn fail_running_panes(&mut self, why: &str) {
+        let now = Instant::now();
+        for pane in &mut self.panes {
+            if pane.status != PaneStatus::Running {
+                continue;
+            }
+            pane.status = PaneStatus::Failed;
+            pane.finished = Some(now);
+            pane.transcript.notice(format!("failed: {why}"));
+        }
+    }
+
+    /// A question the turn asked is moot once the turn is over (an interrupt
+    /// resolves its gate as cancelled), and a modal left open would eat keys.
+    fn drop_modals(&mut self) {
+        self.permission_prompts.clear();
+        self.plan_review = None;
+        self.interview = None;
+    }
+
+    /// Put the UI back to an idle, usable state after a turn ended without
+    /// ever saying so.
+    ///
+    /// The ordinary end of a turn is [`AgentEvent::Done`], and everything the
+    /// spinner, the rail and the composer need to know is folded out of it.
+    /// Two paths never produce one: a turn task aborted after the cooperative
+    /// interrupt ran out of patience, and a turn task that died where nothing
+    /// was watching. Each of those leaves a different piece of the surface
+    /// lying: the status bar spins over a turn that has ended, the rail keeps
+    /// a pulsing row for every subagent that was in flight (`/ultra` leaves
+    /// several), and the composer keeps typing into the stdin of a command
+    /// whose console is gone, which is what makes Enter appear to do nothing
+    /// at all.
+    ///
+    /// `why` is what the abandoned subagent panes say about themselves, so it
+    /// should name the event from the user's side ("interrupted"), not the
+    /// mechanism.
+    ///
+    /// Deliberately *not* touching [`App::message_queue`]: whether prompts
+    /// typed behind the turn should survive depends on why the turn ended, and
+    /// only the caller knows that.
+    pub(super) fn end_turn_abruptly(&mut self, why: &str) {
+        self.transcript.commit();
+        self.fail_running_panes(why);
+        self.close_stale_console();
+        self.drop_modals();
+        self.status.busy = false;
+        self.status.step = 0;
+        self.turn_started = None;
+    }
+
+    /// Drop finished runs off the rail once they have been resting long enough
+    /// to notice, so the rail shows live work instead of accumulating every
+    /// subagent the session ever ran.
+    ///
+    /// Nothing is lost: a foreground run's report is the output of its
+    /// `spawn_subagent` card in the main chat, a background run's report is
+    /// written back into that same card when it lands (see
+    /// [`App::record_subagent_report`]), and an `/ultra` candidate's draft is in
+    /// the collapsed guidance card that phase pushes
+    /// ([`AgentEvent::UltraGuidance`]).
+    ///
+    /// The pane you are *inside* never retires under you, its clock starts
+    /// when you leave it.
+    pub fn retire_finished_panes(&mut self) {
+        if self.panes.is_empty() {
+            return;
+        }
+        // Selections are indices, and retiring shifts them, remember what they
+        // point *at*, then re-find it afterwards.
+        let attached_run = self.attached.and_then(|i| self.panes.get(i)).map(|p| p.run);
+        let focus_run = self
+            .rail_focus
+            .and_then(|i| self.panes.get(i))
+            .map(|p| p.run);
+
+        let now = Instant::now();
+        let before = self.panes.len();
+        self.panes.retain(|pane| match pane.finished {
+            _ if Some(pane.run) == attached_run => true,
+            Some(at) => now.duration_since(at) < PANE_LINGER,
+            None => true,
+        });
+        if self.panes.len() == before {
+            return;
+        }
+
+        self.attached = attached_run.and_then(|run| self.pane_index(run));
+        // If the run the rail was sitting on just retired, focus falls back to
+        // the composer rather than silently jumping to some other subagent.
+        self.rail_focus = focus_run.and_then(|run| self.pane_index(run));
+    }
+
+    /// Write a finished background run's report into the `spawn_subagent` card
+    /// that launched it, replacing the "delegated, running in the background"
+    /// placeholder. The card is the durable record of the run once its pane
+    /// retires off the rail.
+    fn record_subagent_report(&mut self, name: &str, task: &str, report: &str, is_error: bool) {
+        self.transcript.amend_tool(
+            |tool| {
+                tool.name == "spawn_subagent"
+                    && tool.args.get("subagent").and_then(Value::as_str) == Some(name)
+                    && tool.args.get("task").and_then(Value::as_str) == Some(task)
+            },
+            ToolItemOutput {
+                content: report.to_string(),
+                is_error,
+            },
+        );
+    }
+
+    /// Kill the selected run. Only background runs can be killed, a
+    /// foreground run has the parent turn blocked on it, so the way to stop it
+    /// is to interrupt the turn (Ctrl-C).
+    fn kill_pane(&mut self, index: usize) {
+        let Some(pane) = self.panes.get(index) else {
+            return;
+        };
+        let (name, bg) = (pane.name.clone(), pane.bg);
+        let Some(bg) = bg else {
+            self.notice(format!(
+                "subagent '{name}' is running in the foreground; ctrl-c interrupts the turn it \
+                 is blocking"
+            ));
+            return;
+        };
+        let Some(registry) = self.subagents.clone() else {
+            return;
+        };
+        if registry.kill(bg) {
+            // Aborting the driver task means the run emits no closing event of
+            // its own, so retire the pane here.
+            if let Some(pane) = self.panes.get_mut(index) {
+                pane.status = PaneStatus::Failed;
+                pane.finished = Some(Instant::now());
+                pane.transcript.notice("killed on request".to_string());
+            }
+            self.notice(format!("killed subagent '{name}' (#{bg})"));
+        } else {
+            self.notice(format!("subagent '{name}' (#{bg}) already finished"));
+        }
+    }
+
+    /// Build this session's heartbeat record from current state.
+    pub fn session_record(&self) -> SessionRecord {
+        SessionRecord {
+            id: self.session_id.clone(),
+            name: self.session_name.clone(),
+            cwd: self.project_root.display().to_string(),
+            model: self.status.model.clone(),
+            mode: self.mode().to_string(),
+            state: self.session_state(),
+            activity: self.session_activity(),
+            pid: std::process::id(),
+            started_unix: self.session_started_unix,
+            updated_unix: 0, // stamped by session_registry::write
+        }
+    }
+
+    /// Reload the live-session list from the registry, keeping the selection
+    /// in range. Cheap (a few small files); safe to poll. The peek panel is
+    /// refreshed separately on a slower cadence, see [`App::refresh_peek`].
+    pub fn refresh_sessions(&mut self) {
+        self.adopt_sessions(session_registry::list());
+    }
+
+    /// Show `list`, keeping the selection on the same session when the list
+    /// re-sorts under it (the order moves with state and heartbeat time).
+    fn adopt_sessions(&mut self, list: Vec<session_registry::SessionRecord>) {
+        let selected = self
+            .sessions
+            .get(self.dashboard_selected)
+            .map(|s| s.id.clone());
+        self.sessions = list;
+        if let Some(at) = selected.and_then(|id| self.sessions.iter().position(|s| s.id == id)) {
+            self.dashboard_selected = at;
+        } else if self.dashboard_selected >= self.sessions.len() {
+            self.dashboard_selected = self.sessions.len().saturating_sub(1);
+        }
+    }
+
+    /// Reload the peek panel with the selected session's recent transcript.
+    /// Reads only the tail of the session file, so it is cheap enough to call
+    /// on selection changes and a ~1s poll, but not every frame.
+    pub fn refresh_peek(&mut self) {
+        self.peek_lines = match self.sessions.get(self.dashboard_selected) {
+            Some(session) => crate::agent::session::peek(&session.id, 50),
+            None => Vec::new(),
+        };
+    }
+
+    /// Spawn a detached background session for `prompt`: a headless sovereign
+    /// `wizard --bg` run that registers in the session registry, so it shows up
+    /// in every dashboard on the machine and survives this session exiting.
+    fn dispatch_session(&mut self, prompt: String) {
+        use std::os::unix::process::CommandExt;
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(err) => {
+                self.notice(format!("could not locate the wizard binary: {err}"));
+                return;
+            }
+        };
+        let spawned = std::process::Command::new(exe)
+            .arg("--bg")
+            .arg("--mode")
+            .arg("sovereign")
+            .arg("-p")
+            .arg(&prompt)
+            .arg("--cwd")
+            .arg(&self.project_root)
+            .current_dir(&self.project_root)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            // Own process group: detached from the TUI's job control, and
+            // killable as a group when stopped.
+            .process_group(0)
+            .spawn();
+        match spawned {
+            Ok(_) => {
+                self.notice(format!("dispatched background session: {prompt}"));
+                self.refresh_sessions();
+            }
+            Err(err) => self.notice(format!("dispatch failed: {err}")),
+        }
+    }
+
+    /// Stop the selected background session (Ctrl-X): SIGTERM its process group
+    /// and drop its registry row. Refuses to stop the session you're in.
+    fn stop_selected_session(&mut self) {
+        let Some(session) = self.sessions.get(self.dashboard_selected) else {
+            return;
+        };
+        if session.id == self.session_id {
+            self.notice("that's this session: use /quit to leave it");
+            return;
+        }
+        let (id, name, pid) = (session.id.clone(), session.name.clone(), session.pid as i32);
+        // A finished row keeps its old pid for a day, and the system may have given it
+        // to something else. Nothing runs behind it, so only the row goes.
+        if session.state.is_terminal() || pid <= 1 {
+            session_registry::remove(&id);
+            self.notice(format!("removed session: {name}"));
+            self.refresh_sessions();
+            return;
+        }
+        // Signal the whole group (dispatched sessions are group leaders, so
+        // their tool subprocesses die too); fall back to the bare pid.
+        unsafe {
+            if libc::kill(-pid, libc::SIGTERM) != 0 {
+                libc::kill(pid, libc::SIGTERM);
+            }
+        }
+        session_registry::remove(&id);
+        self.notice(format!("stopped session: {name}"));
+        self.refresh_sessions();
+    }
+
+    /// Move the dashboard selection up/down, clamped to the session list.
+    fn dashboard_select(&mut self, delta: isize) {
+        let len = self.sessions.len();
+        if len == 0 {
+            self.dashboard_selected = 0;
+            return;
+        }
+        let last = len - 1;
+        self.dashboard_selected = match delta {
+            d if d < 0 => self.dashboard_selected.checked_sub(1).unwrap_or(last),
+            _ if self.dashboard_selected >= last => 0,
+            _ => self.dashboard_selected + 1,
+        };
+        self.refresh_peek();
+    }
+
+    /// Recompute [`InputMode`] from the input text, then refresh the command
+    /// suggestions.
+    fn sync_input_mode(&mut self) {
+        // While answering an inline prompt the composer stays in Prompt mode no
+        // matter what is typed (a key never flips it to Command/Chat), and the
+        // suggestion popup is suppressed.
+        if self.prompt.is_some() || self.web_key_backend.is_some() {
+            return;
+        }
+        // A console owns the composer the same way: what is typed goes to a
+        // child process verbatim, so `/usr/local` must not open a command
+        // popup that Enter would then be read as completing.
+        if self.console.is_some() {
+            self.input_mode = InputMode::Chat;
+            self.suggestions.clear();
+            self.suggestion_index = 0;
+            return;
+        }
+        self.input_mode = if self.input.trim_start().starts_with('/') {
+            InputMode::Command
+        } else {
+            InputMode::Chat
+        };
+        // Dismissed, and the draft has not moved on: stay shut. Any edit clears
+        // the dismissal, so typing another character reopens the popup.
+        if self.dismissed_suggestions_for.as_deref() == Some(self.input.as_str()) {
+            self.suggestions.clear();
+            self.suggestion_index = 0;
+            return;
+        }
+        self.dismissed_suggestions_for = None;
+        self.refresh_suggestions();
+    }
+
+    /// Rebuild the suggestion list from the typed `/command` prefix.
+    /// Ranked by `fuse`, as Claude Code's menu is; suggestions disappear
+    /// once arguments are being typed.
+    fn refresh_suggestions(&mut self) {
+        // Remember an actively moved highlight (off the top row) so it does
+        // not jump identity when the list is rebuilt; the default highlight
+        // must keep tracking the best match.
+        let previous = if self.suggestion_index > 0 {
+            self.suggestions
+                .get(self.suggestion_index)
+                .map(|spec| spec.name.clone())
+        } else {
+            None
+        };
+        self.suggestions.clear();
+        if self.input_mode != InputMode::Command || self.picker.is_some() {
+            self.suggestion_index = 0;
+            return;
+        }
+        let Some(token) = self.input.trim_start().strip_prefix('/') else {
+            self.suggestion_index = 0;
+            return;
+        };
+        if token.contains(char::is_whitespace) {
+            self.suggestion_index = 0;
+            return;
+        }
+        // Builtins in display order, then plugin commands by name, then custom
+        // commands (already sorted). Anything this surface cannot run is left
+        // out rather than offered and then refused, the window dims those
+        // instead, because it has the room to.
+        let candidates: Vec<Suggestion> = crate::commands::available(Surface::Tui)
+            .iter()
+            .map(Suggestion::from)
+            .chain(self.custom_commands.iter().map(Suggestion::from))
+            .collect();
+        // Rank the way Claude Code's menu does: a fuzzy search over names, then commands whose
+        // descriptions have a word that starts with what is typed.
+        let ranked: Vec<usize> = if token.is_empty() {
+            (0..candidates.len()).collect()
+        } else {
+            let items: Vec<crate::tui::fuse::Item> = candidates
+                .iter()
+                .map(|spec| crate::tui::fuse::Item {
+                    name: &spec.name,
+                    description: &spec.description,
+                    aliases: &[],
+                })
+                .collect();
+            crate::tui::fuse::rank(&items, token)
+        };
+        self.suggestions
+            .extend(ranked.into_iter().map(|i| candidates[i].clone()));
+        self.suggestion_index = previous
+            .and_then(|name| self.suggestions.iter().position(|spec| spec.name == name))
+            .unwrap_or(0);
+    }
+
+    /// Replace the input with the highlighted suggestion. Returns the
+    /// completed suggestion, or `None` when nothing is highlighted.
+    fn accept_suggestion(&mut self) -> Option<Suggestion> {
+        let spec = self.suggestions.get(self.suggestion_index)?.clone();
+        let mut text = format!("/{}", spec.name);
+        if spec.takes_args {
+            text.push(' ');
+        }
+        self.set_input(text);
+        Some(spec)
+    }
+
+    // --- input editing (cursor is a character index into `input`) ---
+
+    /// Byte offset of the cursor in `input`.
+    fn byte_index(&self) -> usize {
+        self.char_byte(self.cursor)
+    }
+
+    /// Byte offset of character index `n` in `input` (its end when out of
+    /// range).
+    fn char_byte(&self, n: usize) -> usize {
+        self.input
+            .char_indices()
+            .nth(n)
+            .map(|(index, _)| index)
+            .unwrap_or(self.input.len())
+    }
+
+    fn clamp_normal_cursor(&mut self) {
+        self.vim.clamp(&self.input, &mut self.cursor);
+    }
+
+    fn set_input(&mut self, text: String) {
+        self.cursor = text.chars().count();
+        self.input = text;
+        // History recall goes through here, and in Normal mode a caret one past
+        // the last character is not a place vim ever leaves you: the block sat
+        // in the empty cell after the text and the first `x` deleted nothing,
+        // moving the block instead. Vim lands *on* a character after a recall,
+        // and the first `x` deletes it.
+        self.clamp_normal_cursor();
+        self.sync_input_mode();
+    }
+
+    fn clear_input(&mut self) {
+        self.input.clear();
+        self.cursor = 0;
+        self.history_browse = None;
+        // Staged attachments belong to the composer's contents; emptying it
+        // drops them too, so a cancelled draft never carries a ghost image
+        // into the next submit.
+        self.pending_images.clear();
+        self.pending_pastes.clear();
+        self.sync_input_mode();
+    }
+
+    /// `text` with each long paste's token put back to what was pasted.
+    fn expand_pastes(&self, text: &str) -> String {
+        let mut text = text.to_string();
+        for (i, pasted) in self.pending_pastes.iter().enumerate() {
+            text = text.replace(&paste_token(i + 1, pasted), pasted);
+        }
+        text
+    }
+
+    /// Replace the composer with text edited externally (Ctrl-G). Editors
+    /// append a trailing newline, so at most one line ending is trimmed; the
+    /// cursor lands at the end.
+    fn set_input_from_editor(&mut self, mut text: String) {
+        if text.ends_with('\n') {
+            text.pop();
+            if text.ends_with('\r') {
+                text.pop();
+            }
+        }
+        self.history_browse = None;
+        self.set_input(text);
+    }
+
+    fn insert_char(&mut self, c: char) {
+        self.transcript.clear_group_focus();
+        let index = self.byte_index();
+        self.input.insert(index, c);
+        self.cursor += 1;
+    }
+
+    fn insert_str(&mut self, text: &str) {
+        let index = self.byte_index();
+        self.input.insert_str(index, text);
+        self.cursor += text.chars().count();
+    }
+
+    /// Apply one editing key (see [`editor`]).
+    fn edit(&mut self, edit: Edit) {
+        let chars: Vec<char> = self.input.chars().collect();
+        match edit {
+            Edit::Move(motion) => self.cursor = editor::target(&chars, self.cursor, motion),
+            Edit::Delete(motion) => {
+                self.delete_to(editor::target(&chars, self.cursor, motion));
+            }
+            Edit::Kill(motion) => {
+                let removed = self.delete_to(editor::target(&chars, self.cursor, motion));
+                // A key typed into a masked field is not kept for a later Ctrl-Y.
+                if !removed.is_empty() && !self.prompt_is_masked() {
+                    self.killed = removed;
+                }
+            }
+            Edit::Yank => {
+                let text = self.killed.clone();
+                self.insert_str(&text);
+            }
+            Edit::Newline => self.insert_char('\n'),
+        }
+    }
+
+    /// Delete from the caret to character `to` and return what went. A pasted image or long
+    /// paste is one unit: a delete that reaches into its token takes the whole token, and an
+    /// image whose token goes is unstaged, the rest renumbered.
+    fn delete_to(&mut self, to: usize) -> String {
+        let (mut a, mut b) = (self.cursor.min(to), self.cursor.max(to));
+        if a == b {
+            return String::new();
+        }
+        if let Some((start, _, _)) = token_at(&self.input, a) {
+            a = start;
+        }
+        if let Some((_, end, _)) = token_at(&self.input, b - 1) {
+            b = end;
+        }
+        let range = self.char_byte(a)..self.char_byte(b);
+        let removed: String = self.input.drain(range).collect();
+        self.cursor = a;
+        let mut images: Vec<usize> = tokens(&removed).iter().map(|t| t.2).collect();
+        images.sort_unstable_by(|x, y| y.cmp(x));
+        for n in images.into_iter().filter(|n| *n > 0) {
+            if n <= self.pending_images.len() {
+                self.pending_images.remove(n - 1);
+            }
+            renumber_image_tokens_after(&mut self.input, n);
+        }
+        self.cursor = self.cursor.min(self.input.chars().count());
+        removed
+    }
+
+    // --- vim modal editing ---
+
+    /// `/vim`: toggle modal editing, persist the choice to `[ui] vim`, and
+    /// reset to Insert so typing works immediately when enabling.
+    pub fn toggle_vim(&mut self) {
+        let on = !self.vim.enabled;
+        self.vim.set_enabled(on);
+        self.config.ui.vim = on;
+        if let Err(err) = self.save_config() {
+            self.notice(format!("could not save config: {err:#}"));
+        }
+        self.notice(if on {
+            "vim mode on: esc for NORMAL (hjkl/w/b/e move · i/a/I/A insert · \
+             x/dd/dw/cw edit · u undo), i to type. /vim to leave"
+        } else {
+            "vim mode off"
+        });
+    }
+
+    /// Shift+Tab's ask stop lives in the agent's policy, and a rebuilt agent
+    /// starts without it.
+    pub(crate) fn keep_asking(&self, agent: &crate::agent::Agent) {
+        if self.ask_restore.is_some() {
+            agent.hooks().ask_first();
+        }
+    }
+
+    /// `/view [compact|full]`: switch the main transcript between the full
+    /// view and the compact one, or flip it with no argument, and persist the
+    /// choice to `[ui] compact`. A subagent's pane stays full: opening one is
+    /// asking to watch it work.
+    pub fn set_compact_view(&mut self, compact: Option<bool>) {
+        let on = compact.unwrap_or(!self.transcript.compact());
+        self.transcript.set_compact(on);
+        self.config.ui.compact = on;
+        if let Err(err) = self.save_config() {
+            self.notice(format!("could not save config: {err:#}"));
+        }
+        self.notice(if on {
+            "compact view: commands and edits stay, the rest of a turn's work is one line. tab, enter or click opens it. /view full for everything"
+        } else {
+            "full view"
+        });
+    }
+
+    /// Read `keybindings.json` (user, then project) and Claude's `editorMode`. Called once at
+    /// startup; a `[ui] vim` already on in wizard's config stays on.
+    pub fn load_claude_input(&mut self, home: &std::path::Path, project: &std::path::Path) {
+        self.keymap = Keymap::load(home, project);
+        if !self.vim.enabled {
+            let vim = [
+                home.join(".claude/settings.json"),
+                project.join(".claude/settings.json"),
+                project.join(".claude/settings.local.json"),
+            ]
+            .iter()
+            .filter_map(|f| std::fs::read_to_string(f).ok())
+            .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .filter_map(|d| d.get("editorMode")?.as_str().map(|m| m == "vim"))
+            .next_back()
+            .unwrap_or(false);
+            self.vim.set_enabled(vim);
+        }
+    }
+
+    /// The contexts a key is looked up in, from what is on screen.
+    fn keymap_contexts(&self) -> Vec<&'static str> {
+        let mut c = vec!["Global"];
+        if self.picker.is_some() || self.overlay_active() {
+            c.push("Select");
+        } else {
+            c.push("Chat");
+            if !self.suggestions.is_empty() {
+                c.push("Autocomplete");
+            }
+        }
+        c
+    }
+
+    /// `keybindings.json`: `Some` when a rule from the file took the key.
+    fn keymap_key(&mut self, key: KeyEvent) -> Option<Option<AppAction>> {
+        self.keymap.reload();
+        if !self.keymap.has_user_rules() {
+            return None;
+        }
+        let contexts = self.keymap_contexts();
+        let stroke = Stroke::from(key);
+        match self
+            .keymap
+            .resolve(&contexts, stroke.clone(), std::time::Instant::now())
+        {
+            Resolved::Action(a) => Some(self.run_key_action(&a)),
+            Resolved::Unbound => self
+                .keymap
+                .default_bound(&contexts, &stroke)
+                .then_some(None),
+            Resolved::Pending | Resolved::Cancelled => Some(None),
+            Resolved::Default => None,
+        }
+    }
+
+    /// What an action from the file does here. Actions wizard has no use for do nothing.
+    fn run_key_action(&mut self, action: &str) -> Option<AppAction> {
+        if let Some(name) = action.strip_prefix("command:") {
+            self.set_input(format!("/{name}"));
+            return self.submit();
+        }
+        match action {
+            "app:exit" => self.should_quit = true,
+            "app:toggleTodos" => self.show_todos = !self.show_todos,
+            "app:toggleTranscript" => self.set_compact_view(None),
+            "history:search" => self.open_overlay(OverlayKind::History),
+            "history:previous" => self.history_prev(),
+            "history:next" => self.history_next(),
+            "scroll:pageUp" => self.transcript.scroll_pages(1),
+            "scroll:pageDown" => self.transcript.scroll_pages(-1),
+            "scroll:top" => self.scroll_to_top(),
+            "scroll:bottom" => self.scroll_to_bottom(),
+            "chat:cancel" if self.status.busy => return Some(AppAction::Interrupt),
+            "chat:clearInput" => self.clear_input(),
+            "chat:cycleMode" if self.mode() == crate::config::Mode::Genie => {
+                return Some(AppAction::CycleMode);
+            }
+            "chat:externalEditor" => self.pending_edit_prompt = true,
+            "chat:modelPicker" if !self.status.busy => {
+                return Some(AppAction::Command(SlashCommand::Model(None)));
+            }
+            "chat:newline" => self.edit(Edit::Newline),
+            "chat:submit" => return self.submit(),
+            _ => {}
+        }
+        self.sync_input_mode();
+        None
+    }
+
+    /// Modal editing for the composer: the keys go to the engine in `crate::tui::vim`. `Some` is the
+    /// answer when the engine took the key; `None` lets ordinary editing have it.
+    fn vim_key(&mut self, key: KeyEvent) -> Option<Option<AppAction>> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let vk = match key.code {
+            KeyCode::Esc => VimKey::Esc,
+            KeyCode::Char('[') if ctrl => VimKey::Esc,
+            _ if ctrl || alt => return None,
+            KeyCode::Char(c) => VimKey::Char(c),
+            KeyCode::Backspace => VimKey::Backspace,
+            KeyCode::Delete => VimKey::Delete,
+            KeyCode::Left => VimKey::Left,
+            KeyCode::Right => VimKey::Right,
+            KeyCode::Up => VimKey::Up,
+            KeyCode::Down => VimKey::Down,
+            KeyCode::Home => VimKey::Home,
+            KeyCode::End => VimKey::End,
+            _ => VimKey::Other,
+        };
+        let insert = self.vim.mode == VimMode::Insert;
+        if insert && !matches!(vk, VimKey::Esc | VimKey::Char(_) | VimKey::Backspace) {
+            return None;
+        }
+        let pending = self.vim.is_pending();
+        let was_visual = self.vim.is_visual();
+        let out = self.vim.key(&mut self.input, &mut self.cursor, vk);
+        match out {
+            VimOut::HistoryUp => self.history_prev(),
+            VimOut::HistoryDown => {
+                if self.history_browse.is_some() {
+                    self.history_next();
+                } else {
+                    self.focus_rail();
+                }
+            }
+            VimOut::Pass => {
+                // typing in INSERT goes on to ordinary editing; so do Enter, Tab and the page
+                // keys in NORMAL. A letter the engine has no command for is swallowed.
+                if insert || matches!(vk, VimKey::Other) {
+                    if matches!(vk, VimKey::Other)
+                        && key.code == KeyCode::Tab
+                        && !self.suggestions.is_empty()
+                    {
+                        self.accept_suggestion();
+                        self.vim.insert_mode();
+                        self.sync_input_mode();
+                        return Some(None);
+                    }
+                    return None;
+                }
+                return Some(None);
+            }
+            VimOut::Handled => {
+                if vk == VimKey::Esc && !pending && !was_visual && !insert {
+                    let action = self.vim_escape();
+                    self.sync_input_mode();
+                    return Some(action);
+                }
+            }
+        }
+        self.sync_input_mode();
+        Some(None)
+    }
+
+    /// Esc in NORMAL with nothing half typed keeps wizard's escape hatches (close the diff,
+    /// dismiss the todos, scroll to the end, interrupt), since it would otherwise do nothing.
+    fn vim_escape(&mut self) -> Option<AppAction> {
+        if self.diff.take().is_some() {
+        } else if !self.suggestions.is_empty() {
+            self.dismissed_suggestions_for = Some(self.input.clone());
+            self.suggestions.clear();
+            self.suggestion_index = 0;
+        } else if self.show_todos {
+            self.show_todos = false;
+        } else if self.transcript.focused_group().is_some() {
+            self.transcript.clear_group_focus();
+        } else if !self.transcript.follow {
+            self.scroll_to_bottom();
+        } else if self.status.busy && self.input.is_empty() {
+            return Some(AppAction::Interrupt);
+        }
+        None
+    }
+
+    // --- input history (↑/↓ recall, shell-style) ---
+
+    fn history_prev(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        let position = match &self.history_browse {
+            None => {
+                self.history_browse = Some(HistoryBrowse {
+                    position: self.history.len() - 1,
+                    draft: self.input.clone(),
+                });
+                self.history.len() - 1
+            }
+            Some(browse) if browse.position == 0 => return,
+            Some(browse) => browse.position - 1,
+        };
+        self.set_input(self.history[position].clone());
+        if let Some(browse) = self.history_browse.as_mut() {
+            browse.position = position;
+        }
+    }
+
+    fn history_next(&mut self) {
+        let Some(browse) = self.history_browse.as_mut() else {
+            return;
+        };
+        if browse.position + 1 < self.history.len() {
+            browse.position += 1;
+            let entry = self.history[browse.position].clone();
+            self.set_input(entry);
+            return;
+        }
+        // Past the newest entry: back to whatever was being composed.
+        let draft = std::mem::take(&mut browse.draft);
+        self.history_browse = None;
+        self.set_input(draft);
+    }
+
+    /// Toggle the expansion of the most recent finished tool card (Ctrl-T),
+    /// or every compact summary when that view is on.
+    fn toggle_last_tool_card(&mut self) {
+        if self.transcript.compact() {
+            self.transcript.toggle_all_groups();
+        } else {
+            self.transcript.toggle_last_tool();
+        }
+    }
+
+    /// Toggle the tool card whose header line was drawn on screen row `row`
+    /// in the last frame (a plain click on it). No-op off-card, on a
+    /// still-running card, or while an overlay covers the transcript (the
+    /// hit map is empty then, see `card_hits`).
+    fn toggle_card_at(&mut self, row: u16) {
+        let hit = self
+            .card_hits
+            .borrow()
+            .iter()
+            .find(|(y, _)| *y == row)
+            .map(|(_, index)| *index);
+        // A still-running card has nothing folded away, so clicking it is a
+        // no-op rather than a fold with no content behind it.
+        if let Some((_, index)) = self
+            .group_hits
+            .borrow()
+            .iter()
+            .find(|(y, _)| *y == row)
+            .copied()
+        {
+            self.transcript.toggle_group(index);
+            return;
+        }
+        if let Some(index) = hit
+            && let Some(TranscriptItem::Tool(tool)) = self.transcript.get(index)
+            && tool.output.is_some()
+        {
+            self.transcript.toggle(index);
+        }
+    }
+
+    /// Dispatch one event from the merged stream. Returns the user action
+    /// the main loop must perform (start a turn, run a slash command, ...).
+    pub fn handle_event(&mut self, event: Event) -> Result<Option<AppAction>> {
+        match event {
+            Event::Key(key) => {
+                let action = self.handle_key(key)?;
+                if matches!(action, Some(AppAction::Interrupt)) {
+                    self.transcript.stop_running();
+                }
+                Ok(action)
+            }
+            Event::Mouse(mouse) => {
+                let cell = (mouse.column, mouse.row);
+                match mouse.kind {
+                    MouseEventKind::ScrollUp => {
+                        self.scroll_transcript(3);
+                        // The content under each cell just moved, so the old
+                        // selection no longer maps to it.
+                        self.selection = None;
+                    }
+                    MouseEventKind::ScrollDown => {
+                        self.scroll_transcript(-3);
+                        self.selection = None;
+                    }
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+                        let now = Instant::now();
+                        let count = match self.last_click {
+                            Some((x, y, at))
+                                if (x, y) == cell
+                                    && now.saturating_duration_since(at) <= DOUBLE_CLICK =>
+                            {
+                                self.click_count.saturating_add(1).min(3)
+                            }
+                            _ => 1,
+                        };
+                        self.click_count = count;
+                        self.last_click = Some((cell.0, cell.1, now));
+                        // A tool-card header already owns the click (toggle).
+                        // Stealing the second one as a word-copy made a
+                        // quick expand-then-collapse miss.
+                        let on_card = self.card_hits.borrow().iter().any(|(y, _)| *y == cell.1)
+                            || self.group_hits.borrow().iter().any(|(y, _)| *y == cell.1);
+                        if !on_card {
+                            match count {
+                                2 => {
+                                    return Ok(Some(AppAction::SelectWord {
+                                        x: cell.0,
+                                        y: cell.1,
+                                    }));
+                                }
+                                3 => return Ok(Some(AppAction::SelectLine { y: cell.1 })),
+                                _ => {}
+                            }
+                        }
+                        self.selection = Some(Selection {
+                            anchor: cell,
+                            head: cell,
+                            dragging: true,
+                        });
+                    }
+                    MouseEventKind::Drag(MouseButton::Left) => {
+                        if let Some(sel) = self.selection.as_mut() {
+                            sel.head = cell;
+                        }
+                    }
+                    MouseEventKind::Up(MouseButton::Left) => {
+                        // Double/triple click already copied and left a
+                        // finished (non-dragging) selection. Leave it.
+                        if self.selection.as_ref().is_some_and(|s| !s.dragging) {
+                            return Ok(None);
+                        }
+                        if let Some(sel) = self.selection.as_mut() {
+                            sel.head = cell;
+                            sel.dragging = false;
+                            if sel.is_empty() {
+                                // A plain click (no drag) clears any previous
+                                // selection, and on a tool-card header line
+                                // toggles that card's output.
+                                self.selection = None;
+                                self.toggle_card_at(cell.1);
+                            } else {
+                                // Hand off to the main loop: it owns the
+                                // terminal, so it reads the rendered cells and
+                                // copies them.
+                                return Ok(Some(AppAction::CopySelection));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(None)
+            }
+            Event::Paste(text) => {
+                if let Some(prompt) = self.permission_prompts.first_mut() {
+                    prompt.paste(&text);
+                } else if !self.paste_into_modal(&text) {
+                    self.handle_paste(&text);
+                }
+                Ok(None)
+            }
+            Event::Resize(_, _) => Ok(None),
+            Event::PickerRows {
+                feed,
+                rows,
+                done,
+                notice,
+            } => {
+                self.take_rows(feed, rows, done, notice);
+                Ok(None)
+            }
+            Event::InputClosed(why) => {
+                // Nothing can reach this session again, so staying up only
+                // produces a window that repaints forever and answers nothing.
+                // The notice is recorded before quitting so the reason lands in
+                // the transcript on disk, where it can still be read afterwards.
+                self.notice(format!("{why}: ending the session"));
+                self.should_quit = true;
+                Ok(None)
+            }
+            Event::Tick => {
+                self.tick = self.tick.wrapping_add(1);
+                let mut changed = false;
+                if let Some(panel) = self.workflow_panel.as_mut() {
+                    panel.refresh();
+                }
+                if self
+                    .copied
+                    .is_some_and(|(_, at)| at.elapsed() >= COPIED_FOR)
+                {
+                    self.copied = None;
+                    changed = true;
+                }
+                // Keep the dashboard's session list current while it's open.
+                if self.show_dashboard {
+                    // List is cheap (small files); peek reads a transcript tail
+                    // so poll it less often.
+                    if self.tick.is_multiple_of(4) {
+                        self.refresh_sessions();
+                    }
+                    if self.tick.is_multiple_of(10) {
+                        self.refresh_peek();
+                    }
+                }
+                // Age finished runs off the rail (the tick is ~100ms, so this
+                // is a cheap retain over a handful of panes).
+                let panes = self.panes.len();
+                self.retire_finished_panes();
+                changed |= self.panes.len() != panes;
+                self.stale |= changed;
+                Ok(None)
+            }
+            Event::Agent(agent_event) => {
+                self.handle_agent_event(agent_event);
+                Ok(None)
+            }
+            Event::Notice(message) => {
+                self.notice(message);
+                Ok(None)
+            }
+            // Owned by the main loop (it holds the agent slot / config); never
+            // reach here.
+            Event::CompactProgress { done, total } => {
+                self.compact_done = done;
+                self.compact_total = total;
+                Ok(None)
+            }
+            Event::AgentRebuilt(_)
+            | Event::ProviderActivated(_)
+            | Event::McpConnected { .. }
+            | Event::ProviderHealthFailed(_)
+            | Event::StarterPrompts(_)
+            | Event::Pi(_)
+            | Event::BtwFinished
+            | Event::PluginsChanged(_)
+            | Event::GoalCritiqued { .. }
+            | Event::CompletionReviewed(_)
+            | Event::Signal(_) => Ok(None),
+        }
+    }
+
+    /// Whether something on screen moves with the clock: a spinner, an
+    /// elapsed time, a row that ages off, a panel that polls. While it is
+    /// false a tick draws nothing, so an idle session costs no CPU however
+    /// long its transcript is.
+    pub fn animating(&self) -> bool {
+        self.status.busy
+            || self.compacting
+            || self.rebuilding.is_some()
+            || self.mcp_connecting
+            || self.active_goal.is_some()
+            || self.status.background_tasks > 0
+            || self.status.background_subagents > 0
+            || !self.panes.is_empty()
+            || self.copied.is_some()
+            || self.show_dashboard
+            || self.workflow_panel.is_some()
+    }
+
+    /// Keyboard handling for the current [`InputMode`]. Priority: global
+    /// chords, open picker, then line editing.
+    pub fn handle_key(&mut self, key: KeyEvent) -> Result<Option<AppAction>> {
+        if key.kind == KeyEventKind::Release {
+            return Ok(None);
+        }
+        // From here on, a notice is a reply to the user rather than something
+        // the session did on its own. See `App::notice`.
+        self.key_pressed = true;
+
+        // Any keystroke dismisses a lingering text selection (it was copied on
+        // release; the highlight is just a leftover once the user moves on).
+        self.selection = None;
+
+        // Any key other than Ctrl-C disarms the "press again to exit" latch.
+        let is_ctrl_c =
+            key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+        if !is_ctrl_c {
+            self.ctrl_c_armed = false;
+        }
+
+        // Rules from keybindings.json come before the built-in keys.
+        if self.prompt.is_none()
+            && let Some(action) = self.keymap_key(key)
+        {
+            return Ok(action);
+        }
+
+        // Global chords, regardless of input mode.
+        if let Some(action) = self.chord_key(key) {
+            return Ok(action);
+        }
+
+        if self.overlay_active() {
+            return self.overlay_key(key);
+        }
+
+        if self.show_dashboard {
+            self.dashboard_key(key);
+            return Ok(None);
+        }
+
+        if let Some(index) = self.attached
+            && self.pane_key(index, key)
+        {
+            return Ok(None);
+        }
+
+        if let Some(index) = self.rail_focus
+            && self.attached.is_none()
+            && self.rail_key(index, key)
+        {
+            return Ok(None);
+        }
+
+        // The workflow panel captures every key until it is closed.
+        if let Some(panel) = self.workflow_panel.as_mut() {
+            if panel.handle_key(key) {
+                self.workflow_panel = None;
+            }
+            return Ok(None);
+        }
+
+        // A permission prompt captures all keys: the turn is parked before the
+        // tool runs until it is answered.
+        if !self.permission_prompts.is_empty() {
+            if self.permission_prompts[0].handle_key(key) {
+                self.permission_prompts.remove(0);
+                if let Some(next) = self.permission_prompts.first_mut() {
+                    next.hold();
+                }
+            }
+            return Ok(None);
+        }
+
+        // An open plan review captures all keys: the turn is paused inside
+        // exit_plan until a verdict is sent.
+        if self.plan_review.is_some() {
+            self.handle_plan_review_key(key);
+            return Ok(None);
+        }
+
+        // An open interview captures all keys: the turn is paused inside the
+        // interview tool until the user answers or dismisses it.
+        if self.interview.is_some() {
+            self.handle_interview_key(key);
+            return Ok(None);
+        }
+
+        // An open picker captures navigation keys (and type-to-filter for models).
+        if let Some(action) = self.picker_key(key) {
+            return Ok(action);
+        }
+
+        // In the inline provider-setup prompt, Esc cancels; every other key
+        // falls through to normal line editing and the Enter→submit path
+        // (which `submit` routes to `submit_prompt_field`).
+        if (self.prompt.is_some() || self.web_key_backend.is_some()) && key.code == KeyCode::Esc {
+            self.cancel_prompt();
+            return Ok(None);
+        }
+
+        // Modal (vim) editing. In Normal mode keys are motions/operators, not
+        // text; in Insert mode the only extra binding is Esc → Normal, and
+        // everything else falls through to ordinary line editing below.
+        if self.vim.enabled
+            && let Some(action) = self.vim_key(key)
+        {
+            return Ok(action);
+        }
+
+        if let Some(action) = self.starter_key(&key) {
+            return Ok(action);
+        }
+
+        let action = self.composer_key(key);
+        self.sync_input_mode();
+        Ok(action)
+    }
+
+    /// The Ctrl chords that work whatever has focus. [`None`] when `key` is not
+    /// one of them.
+    fn chord_key(&mut self, key: KeyEvent) -> Option<Option<AppAction>> {
+        let after_ctrl_x = std::mem::take(&mut self.ctrl_x_armed);
+        if !key.modifiers.contains(KeyModifiers::CONTROL) {
+            return None;
+        }
+        if after_ctrl_x {
+            match key.code {
+                KeyCode::Char('s') => return Some(self.send_now()),
+                KeyCode::Char('b') if self.foreground_command() => return Some(self.background()),
+                _ => {}
+            }
+        }
+        match key.code {
+            // Ctrl-Enter sends now; Ctrl-X Ctrl-S is the same where the terminal cannot tell it
+            // from Enter.
+            KeyCode::Enter if self.status.busy => return Some(self.send_now()),
+            KeyCode::Char('x')
+                if self.status.busy && !self.show_dashboard && !self.overlay_active() =>
+            {
+                self.ctrl_x_armed = true;
+                return Some(None);
+            }
+            KeyCode::Char('b') if self.foreground_command() => return Some(self.background()),
+            KeyCode::Char('c') => {
+                // Once interrupts a running turn; pressed again (while
+                // armed) it exits. Idle: first press arms, second exits.
+                // A draft goes first, into history where Up finds it, so
+                // the press that quits never takes typed text with it.
+                if !self.input.is_empty() && (self.ctrl_c_armed || !self.status.busy) {
+                    if self.input_mode != InputMode::Prompt {
+                        self.push_history(&self.expand_pastes(&self.input));
+                    }
+                    self.clear_input();
+                    self.ctrl_c_armed = false;
+                    return Some(None);
+                }
+                if self.ctrl_c_armed {
+                    self.should_quit = true;
+                    return Some(None);
+                }
+                self.ctrl_c_armed = true;
+                if self.status.busy {
+                    // The cancel handle reaches a parked `execute` from
+                    // inside the tool, which kills the command's whole
+                    // process group, the same kill the timeout does. No
+                    // notice here: `turn stopped` lands once the turn has
+                    // actually ended, after the text it interrupted, and
+                    // the status line says what a second Ctrl-C does.
+                    return Some(Some(AppAction::Interrupt));
+                }
+                self.notice("press ctrl-c again to exit");
+                return Some(None);
+            }
+            KeyCode::Char('d') => {
+                // A running command's console owns Ctrl-D, exactly as a
+                // terminal does: it closes the child's stdin so a program
+                // reading a list of lines learns there are no more. Quitting
+                // Wizard out from under a command the user is mid-answer
+                // with would be the wrong reading of the same key.
+                if let Some(console) = self.console.as_ref() {
+                    console.writer.eof();
+                    self.notice("stdin closed (ctrl-d): the command sees end of input");
+                    return Some(None);
+                }
+                self.should_quit = true;
+                return Some(None);
+            }
+            // Ctrl-End jumps the transcript (or attached pane) to the live
+            // tail and re-enables stick-to-bottom after reading history
+            // during a long stream.
+            KeyCode::End => {
+                self.scroll_to_bottom();
+                return Some(None);
+            }
+            KeyCode::Home => {
+                self.scroll_to_top();
+                return Some(None);
+            }
+            KeyCode::Char('t') => {
+                self.toggle_last_tool_card();
+                return Some(None);
+            }
+            // Compact or full, and remember it. The same switch as /view.
+            KeyCode::Char('o') => {
+                self.set_compact_view(None);
+                return Some(None);
+            }
+            // Attach an image from the clipboard, the explicit companion to
+            // the empty-paste path, for terminals (or a tmux passthrough)
+            // that don't forward an image paste at all. Not while collecting
+            // a masked field, where the clipboard would hold a secret.
+            KeyCode::Char('v') if !self.prompt_is_masked() => {
+                if !self.attach_clipboard_image() {
+                    self.notice("no image on the clipboard to attach");
+                }
+                self.sync_input_mode();
+                return Some(None);
+            }
+            KeyCode::Char('p') => {
+                // Shortcut for the interactive model picker; ignored
+                // while a turn runs.
+                if self.status.busy {
+                    return Some(None);
+                }
+                return Some(Some(AppAction::Command(SlashCommand::Model(None))));
+            }
+            KeyCode::Char('f') => {
+                self.open_overlay(OverlayKind::Find);
+                return Some(None);
+            }
+            KeyCode::Char('b') => {
+                self.open_overlay(OverlayKind::Task);
+                return Some(None);
+            }
+            KeyCode::Char('r') => {
+                self.open_overlay(OverlayKind::History);
+                return Some(None);
+            }
+            _ => {}
+        }
+
+        None
+    }
+
+    /// Whether the running turn is waiting on a foreground shell command.
+    fn foreground_command(&self) -> bool {
+        self.status.busy && (self.console.is_some() || self.console_pending.is_some())
+    }
+
+    /// Ctrl-B: the command the turn is waiting on becomes a background task.
+    fn background(&mut self) -> Option<AppAction> {
+        self.notice("moving the running command to the background");
+        Some(AppAction::Background)
+    }
+
+    /// Ctrl-Enter: what is typed goes to the running turn now, and a command it waits on moves to
+    /// the background so the next step comes at once.
+    fn send_now(&mut self) -> Option<AppAction> {
+        let sent = if self.input.is_empty() {
+            None
+        } else {
+            self.submit()
+        };
+        sent.or_else(|| self.foreground_command().then_some(AppAction::Background))
+    }
+
+    /// The dashboard is modal: ↑/↓ move the selection, typing fills the
+    /// dispatch input, Enter dispatches a background session, Ctrl-X stops the
+    /// selected one, Esc clears the input or closes.
+    fn dashboard_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Up | KeyCode::BackTab => self.dashboard_select(-1),
+            KeyCode::Down | KeyCode::Tab => self.dashboard_select(1),
+            KeyCode::Char('x') if ctrl => self.stop_selected_session(),
+            KeyCode::Enter => {
+                let prompt = self.dashboard_input.trim().to_string();
+                if !prompt.is_empty() {
+                    self.dashboard_input.clear();
+                    self.dispatch_session(prompt);
+                }
+            }
+            KeyCode::Backspace => {
+                self.dashboard_input.pop();
+            }
+            KeyCode::Esc => {
+                if self.dashboard_input.is_empty() {
+                    self.show_dashboard = false;
+                } else {
+                    self.dashboard_input.clear();
+                }
+            }
+            KeyCode::Char(c) if !ctrl => self.dashboard_input.push(c),
+            _ => {}
+        }
+    }
+
+    /// Keys inside a subagent's pane: navigation scrolls its transcript. False
+    /// for anything else, which falls through to the composer underneath.
+    fn pane_key(&mut self, index: usize, key: KeyEvent) -> bool {
+        // Every navigation key is captured here. Letting an arrow fall
+        // through to the composer underneath would scroll the *main*
+        // chat's history while the user is plainly looking at a pane,
+        // the keys have to belong to what is on screen.
+        match key.code {
+            KeyCode::Esc => {
+                self.detach_pane();
+                return true;
+            }
+            // Plain ↑/↓ keep doing what they did on the rail: walk the
+            // subagents. Opening one is not supposed to end the browse,
+            // you keep arrowing and each run takes over the screen in
+            // turn, wrapping around, so there is never a reason to back
+            // out to the rail just to see the next one. j/k join in under
+            // vim Normal mode, where letters are motions rather than text.
+            KeyCode::Up if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.step_pane(index, -1);
+                return true;
+            }
+            KeyCode::Down if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.step_pane(index, 1);
+                return true;
+            }
+            KeyCode::Char('k')
+                if self.vim.is_normal()
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.step_pane(index, -1);
+                return true;
+            }
+            KeyCode::Char('j')
+                if self.vim.is_normal()
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.step_pane(index, 1);
+                return true;
+            }
+            // Scrolling the run you are reading moves to Shift+↑/↓ (and
+            // PageUp/PageDown below).
+            KeyCode::Up => {
+                self.scroll_pane(index, 1);
+                return true;
+            }
+            KeyCode::Down => {
+                self.scroll_pane(index, -1);
+                return true;
+            }
+            KeyCode::PageUp | KeyCode::PageDown => {
+                let pages = if key.code == KeyCode::PageUp { 1 } else { -1 };
+                if let Some(pane) = self.panes.get_mut(index) {
+                    pane.transcript.scroll_pages(pages);
+                }
+                return true;
+            }
+            KeyCode::Home => {
+                self.scroll_to_top();
+                return true;
+            }
+            KeyCode::End => {
+                self.scroll_to_bottom();
+                return true;
+            }
+            KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.kill_pane(index);
+                return true;
+            }
+            _ => {}
+        }
+
+        false
+    }
+
+    /// Keys while the rail has focus: ↑/↓ move between subagent dots, Enter
+    /// opens the selected one, Esc drops back to the composer. False for
+    /// anything else.
+    fn rail_key(&mut self, index: usize, key: KeyEvent) -> bool {
+        let plain = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match key.code {
+            // Arrows only, no j/k. The rail is a focus you land in from a
+            // live text composer, so every letter has to fall through and
+            // be typed; binding letters here would eat the first character
+            // of "just do X". Vim Normal mode is the exception: letters
+            // are motions there, not text, so j/k mirror ↑/↓.
+            KeyCode::Up => {
+                self.rail_select(-1);
+                return true;
+            }
+            KeyCode::Down => {
+                self.rail_select(1);
+                return true;
+            }
+            KeyCode::Char('k') if plain && self.vim.is_normal() => {
+                self.rail_select(-1);
+                return true;
+            }
+            KeyCode::Char('j') if plain && self.vim.is_normal() => {
+                self.rail_select(1);
+                return true;
+            }
+            KeyCode::Enter => {
+                self.attach_pane(index);
+                return true;
+            }
+            KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.kill_pane(index);
+                return true;
+            }
+            KeyCode::Esc => {
+                self.rail_focus = None;
+                return true;
+            }
+            // Anything else means the user is done browsing and wants to
+            // type: hand focus back to the composer and let the key land
+            // there, so you never lose a keystroke to the rail.
+            _ => self.rail_focus = None,
+        }
+
+        false
+    }
+
+    /// Keys while a picker is open: navigation, type-to-filter, and Enter to
+    /// choose. [`None`] when no picker is open.
+    fn picker_key(&mut self, key: KeyEvent) -> Option<Option<AppAction>> {
+        let picker = self.picker.as_mut()?;
+        if key.code != KeyCode::Delete && self.remove_armed.take().is_some() {
+            picker.title = " providers ".to_string();
+            // Esc kept the provider; the picker stays.
+            if key.code == KeyCode::Esc {
+                return Some(None);
+            }
+        }
+        let filterable = picker.filterable();
+        let visible_len = picker.visible_items().count();
+        let no_chord = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Up | KeyCode::BackTab if visible_len > 0 => {
+                picker.selected = if picker.selected == 0 {
+                    visible_len - 1
+                } else {
+                    picker.selected - 1
+                };
+            }
+            KeyCode::Home if visible_len > 0 => picker.selected = 0,
+            KeyCode::End if visible_len > 0 => picker.selected = visible_len - 1,
+            KeyCode::Char('k') if !filterable => {
+                picker.selected = if picker.selected == 0 {
+                    visible_len.saturating_sub(1)
+                } else {
+                    picker.selected - 1
+                };
+            }
+            KeyCode::Down | KeyCode::Tab if visible_len > 0 => {
+                picker.selected = if picker.selected + 1 >= visible_len {
+                    0
+                } else {
+                    picker.selected + 1
+                };
+            }
+            KeyCode::Char('j') if !filterable => {
+                picker.selected = if picker.selected + 1 >= visible_len {
+                    0
+                } else {
+                    picker.selected + 1
+                };
+            }
+            KeyCode::Backspace if filterable && !picker.filter.is_empty() => {
+                picker.filter.pop();
+                picker.clamp_selected();
+            }
+            // Space toggles a checkbox row in a multi-select picker.
+            KeyCode::Char(' ')
+                if matches!(
+                    picker.kind,
+                    PickerKind::ClaudeImport | PickerKind::FusionPanel | PickerKind::UltraLenses
+                ) =>
+            {
+                // Multi-select pickers are not filterable, so `selected`
+                // indexes the full items list.
+                if let Some(item) = picker.items.get_mut(picker.selected) {
+                    item.current = !item.current;
+                }
+            }
+            KeyCode::Char(c) if filterable && no_chord => {
+                picker.filter.push(c);
+                picker.selected = 0;
+                picker.clamp_selected();
+            }
+            KeyCode::Esc => {
+                self.picker = None;
+                self.feed = None;
+            }
+            // Del on a configured provider asks once, in the title, and a
+            // second Del removes it.
+            KeyCode::Delete if picker.kind == PickerKind::Provider => {
+                let name = picker
+                    .items
+                    .get(picker.selected)
+                    .map(|item| item.value.clone())
+                    .filter(|name| !name.starts_with(PROVIDER_FOUND_MARK));
+                match name {
+                    Some(name) if self.remove_armed.as_ref() == Some(&name) => {
+                        self.picker = None;
+                        self.remove_armed = None;
+                        self.back_to_providers = true;
+                        return Some(Some(AppAction::Command(SlashCommand::Provider(
+                            ProviderAction::Remove(name),
+                        ))));
+                    }
+                    Some(name) => {
+                        picker.title = format!(" del again removes {name} · esc keeps it ");
+                        self.remove_armed = Some(name);
+                    }
+                    None => {}
+                }
+                return Some(None);
+            }
+            KeyCode::Enter => {
+                let picker = self.picker.take().expect("picker is open");
+                self.feed = None;
+                let Some((_, item)) = picker.visible_items().nth(picker.selected) else {
+                    // Empty filter result: keep the picker open.
+                    self.picker = Some(picker);
+                    return Some(None);
+                };
+                let action = match picker.kind {
+                    PickerKind::Model => {
+                        AppAction::Command(SlashCommand::Model(Some(item.value.clone())))
+                    }
+                    PickerKind::Mode => {
+                        let mode = Mode::parse(&item.value).unwrap_or(Mode::Genie);
+                        AppAction::Command(SlashCommand::Mode(Some(mode)))
+                    }
+                    PickerKind::Effort => {
+                        let effort = match item.value.as_str() {
+                            "low" => Some(ReasoningEffort::Low),
+                            "medium" => Some(ReasoningEffort::Medium),
+                            "high" => Some(ReasoningEffort::High),
+                            "xhigh" => Some(ReasoningEffort::Xhigh),
+                            _ => None,
+                        };
+                        AppAction::Command(SlashCommand::Effort(Some(effort)))
+                    }
+                    PickerKind::Rewind => {
+                        // Item values are always turn ids we formatted.
+                        let Ok(turn) = item.value.parse::<u64>() else {
+                            return Some(None);
+                        };
+                        self.picker = Some(rewind_what_picker(turn));
+                        return Some(None);
+                    }
+                    PickerKind::RewindWhat => {
+                        // Item values are `<what> <turn>`, as formatted above.
+                        let Some((what, turn)) = item.value.split_once(' ') else {
+                            return Some(None);
+                        };
+                        let (Some(what), Ok(turn)) = (RewindWhat::parse(what), turn.parse::<u64>())
+                        else {
+                            return Some(None);
+                        };
+                        AppAction::Command(SlashCommand::Rewind(Some((turn, what))))
+                    }
+                    PickerKind::Resume => match item.value.strip_prefix(CLAUDE_ROW) {
+                        // A row from Claude Code's history: import a copy.
+                        Some(id) => {
+                            AppAction::Command(SlashCommand::ResumeClaude(Some(id.to_string())))
+                        }
+                        // Item values are session ids.
+                        None => AppAction::Command(SlashCommand::Resume(Some(item.value.clone()))),
+                    },
+                    PickerKind::ResumeClaude => {
+                        // Item values are Claude Code session ids, which
+                        // the command handler resolves back to a
+                        // transcript before importing it.
+                        AppAction::Command(SlashCommand::ResumeClaude(Some(item.value.clone())))
+                    }
+                    PickerKind::Subagent => {
+                        // Subagents are spawned by the model, not run as a
+                        // command. Pre-fill a delegation request so the user
+                        // just types the task and submits.
+                        self.set_input(format!("Use the {} subagent to ", item.value));
+                        return Some(None);
+                    }
+                    PickerKind::Settings => {
+                        let selected = picker.selected;
+                        return Some(self.apply_setting(selected));
+                    }
+                    PickerKind::ClaudeImport => {
+                        // Build the selection from the toggled rows (order
+                        // matches `open_claude_import_picker`: mcp, commands,
+                        // verbs) and hand off to the command handler, which
+                        // has the live MCP manager.
+                        let flags: Vec<bool> = picker.items.iter().map(|i| i.current).collect();
+                        let selection = ImportSelection {
+                            mcp: flags.first().copied().unwrap_or(false),
+                            commands: flags.get(1).copied().unwrap_or(false),
+                            verbs: flags.get(2).copied().unwrap_or(false),
+                        };
+                        if selection.is_empty() {
+                            self.notice("nothing selected to import");
+                            return Some(None);
+                        }
+                        AppAction::Command(SlashCommand::ImportClaude(selection))
+                    }
+                    PickerKind::FusionPanel => {
+                        // Panel = toggled rows; the first becomes the
+                        // synthesizer (the sole tool-caller). Persist
+                        // [fusion]; the new config takes effect next time
+                        // /fusion turns on.
+                        let panel: Vec<String> = picker
+                            .items
+                            .iter()
+                            .filter(|i| i.current)
+                            .map(|i| i.value.clone())
+                            .collect();
+                        if panel.is_empty() {
+                            self.notice(
+                                "select at least one provider for the panel (Space toggles)",
+                            );
+                            return Some(None);
+                        }
+                        let synthesizer = panel[0].clone();
+                        let rounds = self.config.fusion.as_ref().map(|f| f.rounds).unwrap_or(1);
+                        self.config.fusion = Some(crate::config::FusionConfig {
+                            panel: panel.clone(),
+                            synthesizer: synthesizer.clone(),
+                            rounds,
+                        });
+                        if let Err(err) = self.save_config() {
+                            self.notice(format!("could not save fusion config: {err:#}"));
+                            return Some(None);
+                        }
+                        let tail = if self.fusion_active {
+                            "; /fusion off then on to apply"
+                        } else {
+                            "; /fusion to turn on"
+                        };
+                        self.notice(format!(
+                            "fusion: {} · synthesizer {synthesizer} · {rounds} round(s){tail}",
+                            panel.join("+")
+                        ));
+                        return Some(None);
+                    }
+                    PickerKind::UltraLenses => {
+                        // The judge row is the tail (open_ultra_picker put it
+                        // there); everything above it is a lens. Saving is
+                        // left to the command handler, which is the only
+                        // place that can both persist [ultra] and re-arm a
+                        // running engine in one step.
+                        let Some((judge, lenses)) = picker.items.split_last() else {
+                            return Some(None);
+                        };
+                        let lenses: Vec<String> = lenses
+                            .iter()
+                            .filter(|item| item.current)
+                            .map(|item| item.value.clone())
+                            .collect();
+                        if lenses.is_empty() {
+                            self.notice(
+                                "select at least one lens (Space toggles): ultra has nothing \
+                                 to fan out over without one",
+                            );
+                            return Some(None);
+                        }
+                        // A checkbox can only say none-or-one, so a count
+                        // above one (which only `config.toml` can set) is
+                        // preserved when the row stays on, exactly as the
+                        // fusion picker preserves `rounds`.
+                        let base = self.config.effective_ultra();
+                        let judges = if judge.current { base.judges.max(1) } else { 0 };
+                        AppAction::Command(SlashCommand::Ultra(UltraAction::Apply(UltraConfig {
+                            lenses,
+                            judges,
+                            ..base
+                        })))
+                    }
+                    PickerKind::PiGallery => {
+                        let spec = item.value.clone();
+                        match plugin_target_picker(&spec, crate::ext::pi::pi_available()) {
+                            Some(next) => {
+                                self.picker = Some(next);
+                                return Some(None);
+                            }
+                            None => {
+                                AppAction::Command(SlashCommand::Plugins(PluginsAction::Install {
+                                    spec,
+                                    target: crate::ext::pi::Target::Wizard,
+                                }))
+                            }
+                        }
+                    }
+                    PickerKind::PiTarget => {
+                        let Some((target, spec)) = split_target(&item.value) else {
+                            return Some(None);
+                        };
+                        AppAction::Command(SlashCommand::Plugins(PluginsAction::Install {
+                            spec,
+                            target,
+                        }))
+                    }
+                    PickerKind::PiInstalled => {
+                        self.picker = Some(plugin_remove_picker(
+                            &item.value,
+                            crate::ext::pi::pi_available(),
+                        ));
+                        return Some(None);
+                    }
+                    PickerKind::PiRemove => {
+                        let Some((target, name)) = split_target(&item.value) else {
+                            return Some(None);
+                        };
+                        AppAction::Command(SlashCommand::Plugins(PluginsAction::Remove {
+                            name,
+                            target,
+                        }))
+                    }
+                    PickerKind::Provider => {
+                        if item.value == PROVIDER_ADD_ROW {
+                            self.open_provider_type_picker();
+                            return Some(None);
+                        }
+                        let action = match item.value.strip_prefix(PROVIDER_FOUND_MARK) {
+                            Some(found) => {
+                                self.back_to_providers = true;
+                                ProviderAction::Connect {
+                                    what: found.to_string(),
+                                    args: Vec::new(),
+                                }
+                            }
+                            None => ProviderAction::Use(item.value.clone()),
+                        };
+                        AppAction::Command(SlashCommand::Provider(action))
+                    }
+                    PickerKind::ProviderType => {
+                        // Rebuilt rather than remembered from the open: the
+                        // rows follow the build and the environment, neither
+                        // of which changes inside one process.
+                        let rows =
+                            provider_types(&self.config, &crate::config::providers::process_env);
+                        let Some(row) = rows.into_iter().nth(picker.selected) else {
+                            return Some(None);
+                        };
+                        match row.row {
+                            // login() adds the provider itself on success.
+                            AddRow::XaiSignIn => {
+                                return Some(Some(AppAction::Command(SlashCommand::Login {
+                                    provider: "xai".to_string(),
+                                    force: false,
+                                })));
+                            }
+                            AddRow::Ask(prompt) => self.begin_provider_prompt(prompt),
+                            AddRow::Add(id) => {
+                                self.back_to_providers = true;
+                                return Some(Some(AppAction::Command(SlashCommand::Provider(
+                                    ProviderAction::Connect {
+                                        what: id.to_string(),
+                                        args: Vec::new(),
+                                    },
+                                ))));
+                            }
+                        }
+                        return Some(None);
+                    }
+                    PickerKind::WebBackend => {
+                        let id = item.value.clone();
+                        self.select_web_backend(&id);
+                        return Some(None);
+                    }
+                };
+                return Some(Some(action));
+            }
+            _ => {}
+        }
+        Some(None)
+    }
+
+    /// Line editing in the composer.
+    fn composer_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        let suggesting = !self.suggestions.is_empty();
+        let at_end = self.cursor >= self.input.chars().count();
+        let breaks_line = key
+            .modifiers
+            .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT);
+        match key.code {
+            // With nothing typed there is no line to move along, so Home and
+            // End go to the top and the bottom of the conversation.
+            KeyCode::Home if self.input.is_empty() && key.modifiers.is_empty() => {
+                self.transcript.scroll_to_top();
+                None
+            }
+            KeyCode::End if self.input.is_empty() && key.modifiers.is_empty() => {
+                self.transcript.scroll_to_bottom();
+                None
+            }
+            // Cursor at the end: → accepts the ghost-text prediction.
+            KeyCode::Right if at_end && suggesting && key.modifiers.is_empty() => {
+                self.accept_suggestion();
+                None
+            }
+            // Shift+Enter and Alt+Enter are line breaks, with the editing keys.
+            // `\` then Enter is one too, as in a shell.
+            KeyCode::Enter
+                if !breaks_line
+                    && self.console.is_none()
+                    && self.input[..self.byte_index()].ends_with('\\') =>
+            {
+                self.edit(Edit::Delete(Motion::Left));
+                self.edit(Edit::Newline);
+                None
+            }
+            KeyCode::Enter if !breaks_line => {
+                // An empty composer with a summary line focused opens that
+                // turn instead of sending nothing.
+                if self.input.is_empty()
+                    && let Some(anchor) = self.transcript.focused_group()
+                {
+                    self.transcript.toggle_group(anchor);
+                    None
+                } else {
+                    self.submit()
+                }
+            }
+            KeyCode::Tab => {
+                if suggesting {
+                    self.accept_suggestion();
+                } else if self.input.is_empty() && self.transcript.focus_next_group() {
+                    // The composer had nothing to complete, so Tab walks the
+                    // summary lines. After the last one it comes back here.
+                } else {
+                    self.complete_at_path();
+                }
+                None
+            }
+            // Shift+Tab cycles genie → ask → plan → omakase. Sovereign and chat
+            // stay put: `/mode` is what leaves them. A picker captures
+            // BackTab before this arm, so it still moves a selection.
+            KeyCode::BackTab => {
+                self.welcome_dismissed = true;
+                if self.mode() == crate::config::Mode::Genie {
+                    Some(AppAction::CycleMode)
+                } else {
+                    None
+                }
+            }
+            KeyCode::Esc => {
+                if self.console.is_some() {
+                    // Topmost thing Esc can close: the composer means something
+                    // different while a console is open, so giving it back
+                    // comes before closing a sidebar the user can still read.
+                    self.detach_console();
+                } else if self.diff.is_some() {
+                    // Esc closes the diff sidebar before touching the input.
+                    self.diff = None;
+                } else if self.show_todos {
+                    // Then the todo band (it auto-opens on the first todo
+                    // update, so it needs a way out that isn't `/todos`).
+                    self.show_todos = false;
+                } else if !self.suggestions.is_empty() {
+                    // The command popup, before anything that touches the
+                    // draft. It was not in this chain at all, so Escape fell
+                    // through to `clear_input` and threw the typed text away
+                    // along with the menu: `/quit` then Esc left an empty
+                    // composer. Every other overlay here closes without
+                    // destroying what is behind it, and the status bar says
+                    // "Esc cancel" while the popup is up, cancelling the
+                    // popup, not the sentence.
+                    self.dismissed_suggestions_for = Some(self.input.clone());
+                    self.suggestions.clear();
+                    self.suggestion_index = 0;
+                } else if self.transcript.focused_group().is_some() {
+                    self.transcript.clear_group_focus();
+                } else if !self.transcript.follow {
+                    self.scroll_to_bottom();
+                } else if self.input.is_empty() && self.cancel_sign_in() {
+                    // A browser sign-in nobody is going to finish.
+                } else if self.status.busy && self.input.is_empty() {
+                    // Nothing is open and the draft is empty, at the live
+                    // tail: Esc interrupts. Ctrl-C still interrupts even when
+                    // a draft or an overlay is up.
+                    return Some(AppAction::Interrupt);
+                } else {
+                    self.clear_input();
+                }
+                None
+            }
+            // While the diff sidebar is open it owns paging: read a long diff
+            // top-to-bottom (offset from the top). Otherwise PgUp/PgDn scroll
+            // the transcript; leaving the bottom freezes the viewport while
+            // output streams, returning to it re-enables stick-to-bottom.
+            KeyCode::PageUp if self.diff.is_some() => {
+                if let Some(diff) = self.diff.as_mut() {
+                    diff.scroll = diff.scroll.saturating_sub(10);
+                }
+                None
+            }
+            KeyCode::PageDown if self.diff.is_some() => {
+                if let Some(diff) = self.diff.as_mut() {
+                    diff.scroll = diff.scroll.saturating_add(10);
+                }
+                None
+            }
+            KeyCode::PageUp => {
+                self.transcript.scroll_pages(1);
+                None
+            }
+            KeyCode::PageDown => {
+                self.transcript.scroll_pages(-1);
+                None
+            }
+            KeyCode::Up => {
+                // While browsing history, ↑/↓ keep navigating history even
+                // when a recalled slash command repopulates suggestions.
+                if suggesting && self.history_browse.is_none() {
+                    self.suggestion_index = if self.suggestion_index == 0 {
+                        self.suggestions.len() - 1
+                    } else {
+                        self.suggestion_index - 1
+                    };
+                } else {
+                    self.history_prev();
+                }
+                None
+            }
+            KeyCode::Down => {
+                if suggesting && self.history_browse.is_none() {
+                    self.suggestion_index = if self.suggestion_index + 1 >= self.suggestions.len() {
+                        0
+                    } else {
+                        self.suggestion_index + 1
+                    };
+                } else if self.history_browse.is_some() {
+                    // Mid-history: ↓ keeps walking forward through it.
+                    self.history_next();
+                } else if !self.focus_rail() {
+                    // Past the end of history with no subagents to drop into:
+                    // ↓ is a no-op, which is what history_next already does.
+                    self.history_next();
+                }
+                None
+            }
+            // Ctrl-G drafts the prompt in an external editor (handled by the
+            // main loop, which owns the terminal). Masked key entry stays
+            // inline, a secret must not land in a temp file.
+            KeyCode::Char('g')
+                if key.modifiers.contains(KeyModifiers::CONTROL) && !self.prompt_is_masked() =>
+            {
+                self.pending_edit_prompt = true;
+                None
+            }
+            KeyCode::Char('?')
+                if self.input.is_empty()
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.open_overlay(OverlayKind::Keys);
+                None
+            }
+            // Ctrl and Alt chords never insert their letter.
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.insert_char(c);
+                None
+            }
+            _ => {
+                if let Some(edit) = editor::edit_for(&key) {
+                    self.transcript.clear_group_focus();
+                    self.edit(edit);
+                }
+                None
+            }
+        }
+    }
+
+    fn overlay_active(&self) -> bool {
+        self.keys_help || self.task_view || self.find.is_some() || self.history_search.is_some()
+    }
+
+    fn close_overlays(&mut self) {
+        self.keys_help = false;
+        self.task_view = false;
+        self.find = None;
+        self.history_search = None;
+        self.overlay_index = 0;
+    }
+
+    fn open_overlay(&mut self, kind: OverlayKind) {
+        let reopen = match kind {
+            OverlayKind::Find => self.find.is_some(),
+            OverlayKind::History => self.history_search.is_some(),
+            OverlayKind::Task => self.task_view,
+            OverlayKind::Keys => self.keys_help,
+        };
+        self.close_overlays();
+        if reopen {
+            return;
+        }
+        self.overlay_index = 0;
+        match kind {
+            OverlayKind::Find => self.find = Some(String::new()),
+            OverlayKind::History => self.history_search = Some(String::new()),
+            OverlayKind::Task => self.task_view = true,
+            OverlayKind::Keys => self.keys_help = true,
+        }
+    }
+
+    fn overlay_key(&mut self, key: KeyEvent) -> Result<Option<AppAction>> {
+        let plain = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        if self.keys_help {
+            match key.code {
+                KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('?') => self.keys_help = false,
+                // Claude Code's panel gives way to typing: the key lands in the composer,
+                // which is empty because `?` only opens this over an empty one.
+                KeyCode::Char(c) if plain => {
+                    self.keys_help = false;
+                    self.insert_char(c);
+                    self.sync_input_mode();
+                }
+                _ => {}
+            }
+            return Ok(None);
+        }
+        if self.task_view {
+            match key.code {
+                KeyCode::Esc => self.task_view = false,
+                KeyCode::Char('x') if plain => self.stop_newest_task(),
+                _ => {}
+            }
+            return Ok(None);
+        }
+        if self.find.is_some() {
+            // The view follows the match as it is typed (`ui::draw_transcript`).
+            // ↑ and ↓ step to older and newer matches, Enter stays there, Esc
+            // goes back to where the search started.
+            let total = self.transcript.found.get().map_or(0, |found| found.total);
+            match key.code {
+                KeyCode::Esc => self.find = None,
+                KeyCode::Enter => {
+                    self.transcript.keep_found();
+                    self.find = None;
+                }
+                KeyCode::Up if self.overlay_index + 1 < total => self.overlay_index += 1,
+                KeyCode::Down => self.overlay_index = self.overlay_index.saturating_sub(1),
+                KeyCode::Backspace => {
+                    if let Some(query) = self.find.as_mut() {
+                        query.pop();
+                    }
+                    self.overlay_index = 0;
+                }
+                KeyCode::Char(c) if plain => {
+                    if let Some(query) = self.find.as_mut() {
+                        query.push(c);
+                    }
+                    self.overlay_index = 0;
+                }
+                _ => {}
+            }
+            return Ok(None);
+        }
+        if self.history_search.is_some() {
+            let matches = self.history_matches();
+            match key.code {
+                KeyCode::Esc => self.history_search = None,
+                KeyCode::Backspace => {
+                    if let Some(query) = self.history_search.as_mut() {
+                        query.pop();
+                    }
+                    self.overlay_index = 0;
+                }
+                KeyCode::Up => self.overlay_index = self.overlay_index.saturating_sub(1),
+                KeyCode::Down if self.overlay_index + 1 < matches.len() => {
+                    self.overlay_index += 1;
+                }
+                KeyCode::Down => {}
+                KeyCode::Enter => {
+                    if let Some(line) = matches.get(self.overlay_index) {
+                        self.set_input(line.clone());
+                    }
+                    self.history_search = None;
+                }
+                KeyCode::Char(c) if plain => {
+                    if let Some(query) = self.history_search.as_mut() {
+                        query.push(c);
+                    }
+                    self.overlay_index = 0;
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    fn history_matches(&self) -> Vec<String> {
+        let query = self
+            .history_search
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        self.history
+            .iter()
+            .rev()
+            .filter(|line| query.is_empty() || line.to_ascii_lowercase().contains(&query))
+            .take(12)
+            .cloned()
+            .collect()
+    }
+
+    fn stop_newest_task(&mut self) {
+        let Some(tasks) = &self.tasks else {
+            return;
+        };
+        let running = tasks
+            .list()
+            .into_iter()
+            .filter(|task| !task.status.is_finished())
+            .max_by_key(|task| task.id);
+        if let Some(task) = running {
+            tasks.kill(task.id);
+        }
+    }
+
+    /// A starter prompt picked from the welcome screen: ↓ then Enter on an
+    /// empty composer. `None` when the key is not that. Digits are never
+    /// claimed: a message can start with one.
+    ///
+    /// ↑ alone keeps recalling history, so ↓ is what enters the list.
+    fn starter_key(&mut self, key: &KeyEvent) -> Option<Option<AppAction>> {
+        let recents = !self.recent_sessions.is_empty();
+        let count = if recents {
+            self.recent_sessions.len().min(3)
+        } else {
+            self.starter_prompts.len()
+        };
+        if count == 0
+            || !self.input.is_empty()
+            || !self.suggestions.is_empty()
+            || self.prompt.is_some()
+            || self.web_key_backend.is_some()
+            || !self.welcome_visible()
+            || key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return None;
+        }
+        match key.code {
+            KeyCode::Down => {
+                self.starter_index = Some(self.starter_index.map_or(0, |i| (i + 1) % count));
+                Some(None)
+            }
+            KeyCode::Up if self.starter_index.is_some() => {
+                self.starter_index = self
+                    .starter_index
+                    .map(|i| if i == 0 { count - 1 } else { i - 1 });
+                Some(None)
+            }
+            KeyCode::Enter => {
+                let index = self.starter_index?;
+                if recents {
+                    let id = self.recent_sessions.get(index)?.0.clone();
+                    self.welcome_dismissed = true;
+                    Some(Some(AppAction::Command(SlashCommand::Resume(Some(id)))))
+                } else {
+                    Some(self.pick_starter(index))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn pick_starter(&mut self, index: usize) -> Option<AppAction> {
+        let text = self.starter_prompts.get(index)?.clone();
+        self.set_input(text);
+        self.submit()
+    }
+
+    /// The card's one line about a provider that failed its probe: the
+    /// remedy, not the URL. `None` while the provider is fine.
+    pub fn provider_health_line(&self) -> Option<String> {
+        self.provider_health_error.as_deref().map(health_line)
+    }
+
+    /// Enter pressed: complete the highlighted suggestion if the command is
+    /// still partial, then parse the input line into an action.
+    fn submit(&mut self) -> Option<AppAction> {
+        // The inline prompts intercept Enter: each submission is an answer to a
+        // field (provider setup) or a pasted web-search key, not a message.
+        if self.web_key_backend.is_some() {
+            return self.submit_web_key();
+        }
+        if self.prompt.is_some() {
+            return self.submit_prompt_field();
+        }
+        // A running command with an open console owns Enter. Checked after the
+        // provider-setup prompts above, which are a half-finished piece of
+        // configuration the user started themselves and should get to finish.
+        if self.console.is_some() {
+            return self.submit_console();
+        }
+        if self.input_mode == InputMode::Command && !self.suggestions.is_empty() {
+            let typed = self
+                .input
+                .trim_start()
+                .strip_prefix('/')
+                .unwrap_or_default()
+                .to_string();
+            let spec =
+                self.suggestions[self.suggestion_index.min(self.suggestions.len() - 1)].clone();
+            // An exactly-typed command always runs as typed; otherwise Enter
+            // completes the highlighted suggestion first.
+            let exact = crate::commands::is_known(&typed)
+                || self.custom_commands.iter().any(|c| c.name == typed);
+            if !exact && typed != spec.name {
+                let takes_args = spec.takes_args;
+                self.accept_suggestion();
+                if takes_args {
+                    // Completed to "/evolve ", wait for the arguments.
+                    return None;
+                }
+            }
+        }
+
+        let input = self.expand_pastes(self.input.trim());
+        if input.is_empty() {
+            return None;
+        }
+        // A submitted prompt leaves the composer in INSERT, as `reset_to_insert`
+        // documents; Enter in NORMAL reaches here without changing the mode.
+        self.vim.reset_to_insert();
+        match SlashCommand::parse(&input) {
+            Some(Ok(command)) => {
+                // A dispatched command counts as activity even though it adds
+                // no transcript entries; drop the welcome screen.
+                self.welcome_dismissed = true;
+                self.push_history(&input);
+                self.clear_input();
+                // What rebuilds the agent cannot happen under a running turn: it runs when the
+                // turn ends, and the screen says so.
+                if self.status.busy
+                    && crate::commands::during_turn(command.name())
+                        == crate::commands::DuringTurn::AtEnd
+                {
+                    self.notice(format!("/{} runs when this turn ends", command.name()));
+                    self.pending_agent_commands.push(input);
+                    return None;
+                }
+                Some(AppAction::Command(command))
+            }
+            Some(Err(message)) => {
+                let word = input
+                    .trim_start()
+                    .strip_prefix('/')
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default();
+                // A known builtin with bad arguments keeps its usage notice;
+                // custom commands go to the model (the custom expansion
+                // happens in `submit_prompt`).
+                if is_builtin_command(word) {
+                    self.welcome_dismissed = true;
+                    self.push_history(&input);
+                    self.clear_input();
+                    self.notice(message);
+                    None
+                } else {
+                    self.submit_unless_unknown(input)
+                }
+            }
+            None => self.submit_unless_unknown(input),
+        }
+    }
+
+    /// A `/name` nothing runs gets `Unknown slash command` here, as it does in every look,
+    /// instead of a model turn; anything else is a prompt.
+    fn submit_unless_unknown(&mut self, input: String) -> Option<AppAction> {
+        let Some(name) = crate::commands::unknown(&input, &self.custom_commands) else {
+            return self.submit_prompt(input);
+        };
+        let said = format!("Unknown slash command: {name}");
+        self.welcome_dismissed = true;
+        self.push_history(&input);
+        self.clear_input();
+        self.notice(said);
+        None
+    }
+
+    /// Enter while a command's console is open: send the line to the child.
+    ///
+    /// The line goes **as typed**, with a newline appended and nothing else
+    /// done to it. No trimming, no `/command` parsing, no `@file` expansion:
+    /// an installer asking for an install prefix wants the characters the user
+    /// typed, `/usr/local` is not a slash command, and a password is not a
+    /// place for a helpful rewrite.
+    ///
+    /// An *empty* line is sent too: pressing Enter at
+    /// `Do you want to continue? [Y/n]` is how a person accepts the default,
+    /// and swallowing it as "nothing to submit" would make the prompt
+    /// unanswerable.
+    fn submit_console(&mut self) -> Option<AppAction> {
+        let line = std::mem::take(&mut self.input);
+        self.clear_input();
+        let console = self.console.as_ref()?;
+        if !console.writer.line(line.clone()) {
+            // Either the command ended between the keystroke and here, or the
+            // queue is full because it is not reading. Say so and hand the
+            // composer back rather than dropping the line in silence.
+            self.console = None;
+            self.notice("that command is no longer reading input: enter goes to the agent again");
+            return None;
+        }
+        // Echo it into the running command's card. Nothing else will: a pipe
+        // does not echo the way a terminal does, so without this the answer the
+        // user gave leaves no trace in the conversation at all.
+        self.transcript.console_echo(&line);
+        self.transcript.scroll_to_bottom();
+        None
+    }
+
+    /// Drop a console whose command is gone without having said so.
+    ///
+    /// The tool announces `ConsoleClosed` on every path it controls; this is
+    /// for the paths it does not, a turn that died on a hard error, or a turn
+    /// task aborted after the cooperative interrupt ran out of patience. Silent
+    /// on the common case, because on the common case there is nothing open.
+    pub(super) fn close_stale_console(&mut self) {
+        // A console still only held has no composer to give back, so it goes
+        // without a notice, but it still has to go, or its writer outlives the
+        // turn and keeps a dead command's clock stopped.
+        self.console_pending = None;
+        if self.console.take().is_some() {
+            self.notice("the command ended: enter goes to the agent again");
+        }
+    }
+
+    /// Let go of a running command's console (Esc).
+    ///
+    /// The command keeps running, this is not a kill, which is Ctrl-C. What it
+    /// gives back is the composer, so the user can talk to the agent about
+    /// something else while a build grinds on. The command's timeout clock,
+    /// stopped while somebody was there to answer it, starts again when the
+    /// writer drops: nobody is attending it any more, so "unattended" is once
+    /// again the truth.
+    fn detach_console(&mut self) {
+        let Some(console) = self.console.take() else {
+            return;
+        };
+        self.notice(format!(
+            "detached from {}: enter goes to the agent again (ctrl-c stops the command)",
+            console.command
+        ));
+    }
+
+    /// Submit `input` as a user prompt: record it verbatim in history and
+    /// the transcript, hand the preprocessed form (custom-command and `@file`
+    /// expansion, plus any staged image attachments) to the agent.
+    ///
+    /// When a turn is already running the prompt is queued instead of rejected:
+    /// it still lands in the transcript (so the user sees their words) and the
+    /// main loop starts it once the current turn finishes. Rebuilds still
+    /// refuse, the agent slot is empty then, and a queued turn would only
+    /// bounce again.
+    fn submit_prompt(&mut self, input: String) -> Option<AppAction> {
+        if self.rebuilding.is_some() {
+            self.notice("the agent is rebuilding: try again in a moment");
+            return None;
+        }
+        // `!cmd` runs `cmd` as a shell command of the user's own, and its
+        // output joins the conversation, as Claude Code's bash mode does.
+        let shell = input
+            .strip_prefix('!')
+            .map(str::trim)
+            .filter(|c| !c.is_empty());
+        let mut prepared = match shell {
+            Some(command) => crate::commands::Preprocessed {
+                shell: true,
+                ..crate::commands::Preprocessed::text_only(command)
+            },
+            None => crate::commands::preprocess(&input, &self.custom_commands, &self.project_root),
+        };
+        // Merge staged paste attachments; prefer absolute unique paths.
+        for path in self.pending_images.drain(..) {
+            if !prepared.shell && !prepared.images.contains(&path) {
+                prepared.images.push(path);
+            }
+        }
+        let steerable = prepared.images.is_empty() && !prepared.shell;
+        if let Some(inbox) = self.steer.as_ref().filter(|_| steerable) {
+            inbox.push(crate::tools::subagent_tasks::FROM_USER, prepared.text);
+            self.push_history(&input);
+            self.clear_input();
+            self.record_prompt(input);
+            self.notice(if self.foreground_command() {
+                "queued: the agent reads it at its next step; ctrl+enter moves the running command to the background now"
+            } else {
+                "queued: the agent reads it at its next step"
+            });
+            return None;
+        }
+        if self.status.busy {
+            if self.message_queue.len() >= MESSAGE_QUEUE_CAP {
+                self.notice(format!(
+                    "message queue is full ({MESSAGE_QUEUE_CAP}): wait for a turn to finish"
+                ));
+                // Put the staged images back so the user doesn't lose them.
+                self.pending_images.append(&mut prepared.images);
+                return None;
+            }
+            self.push_history(&input);
+            self.clear_input();
+            self.record_prompt(input);
+            let position = self.message_queue.len() + 1;
+            self.message_queue.push_back(prepared);
+            self.notice(format!("queued: will send after this turn (#{position})"));
+            return None;
+        }
+        self.push_history(&input);
+        self.clear_input();
+        self.record_prompt(input);
+        Some(AppAction::Submit(prepared))
+    }
+
+    /// Record a prompt in the conversation and jump to it.
+    ///
+    /// Attachments are deliberately not passed along. A staged image is a
+    /// `PathBuf` at this point, not the
+    /// [`ImageRef`](crate::agent::images::ImageRef) a rendered row needs, and the TUI
+    /// has never drawn a thumbnail of what the *user* sent, only of what the
+    /// turn produced. Handing the model half a reference so the renderer could
+    /// ignore it would put a difference between a live turn and its replay
+    /// that no screen shows.
+    fn record_prompt(&mut self, text: String) {
+        self.transcript.user(text, Vec::new());
+        self.scroll_to_bottom();
+    }
+
+    /// Pop the next queued user prompt, if any. Used by the main loop once a
+    /// turn returns the agent and any post-turn agent commands have run.
+    pub fn pop_queued_message(&mut self) -> Option<crate::commands::Preprocessed> {
+        self.message_queue.pop_front()
+    }
+
+    /// Queue one agent turn on `prompt`, with nothing armed on it. Used by the
+    /// completion review's rework. No-op with a warning if the queue is full,
+    /// so the rework is never silently lost.
+    pub fn queue_prompt_turn(&mut self, prompt: String) {
+        if self.message_queue.len() >= MESSAGE_QUEUE_CAP {
+            self.notice(format!(
+                "the message queue is full ({MESSAGE_QUEUE_CAP}): the review's rework will not \
+                 auto-start; send a message once a turn finishes"
+            ));
+            return;
+        }
+        self.record_prompt(prompt.clone());
+        self.message_queue
+            .push_back(crate::commands::Preprocessed::text_only(prompt));
+    }
+
+    /// Handle a bracketed paste: stage image file paths / data-URL images as
+    /// attachments, otherwise insert the text into the composer.
+    /// A paste while a modal is open goes to the modal's own line, or nowhere:
+    /// never into the composer hidden behind it. False when no modal is open.
+    fn paste_into_modal(&mut self, text: &str) -> bool {
+        let line: String = text
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect();
+        if let Some(review) = self.plan_review.as_mut() {
+            if let Some(feedback) = review.feedback.as_mut() {
+                feedback.push_str(&line);
+            }
+        } else if let Some(interview) = self.interview.as_mut() {
+            interview.input.push_str(&line);
+        } else if self.show_dashboard {
+            self.dashboard_input.push_str(&line);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn handle_paste(&mut self, text: &str) {
+        // Terminals send a pasted line break as CR, the Enter key, inside
+        // the paste brackets as well (tmux, xterm and iTerm2 all do).
+        let text = &text.replace("\r\n", "\n").replace('\r', "\n");
+        // data:image/...;base64,... → write under ~/.wizard/attachments and attach.
+        if let Some((mime, b64)) = parse_data_image_url(text.trim()) {
+            match save_pasted_image_bytes(mime, b64) {
+                Ok(path) => {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("image")
+                        .to_string();
+                    self.stage_image(path, &name);
+                }
+                Err(err) => self.notice(format!("could not save pasted image: {err}")),
+            }
+            self.sync_input_mode();
+            return;
+        }
+
+        // One or more existing image paths (whitespace / newline separated).
+        let tokens: Vec<&str> = text.split_whitespace().filter(|t| !t.is_empty()).collect();
+        if !tokens.is_empty() && tokens.iter().all(|t| looks_like_image_path_token(t)) {
+            let mut any = false;
+            for token in tokens {
+                if let Some(path) = resolve_pasted_image_path(token, &self.project_root) {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(token)
+                        .to_string();
+                    self.stage_image(path, &name);
+                    any = true;
+                }
+            }
+            if any {
+                self.sync_input_mode();
+                return;
+            }
+        }
+
+        // An image paste the terminal can't deliver arrives as an empty paste:
+        // bracketed paste only carries text, so the image's bytes are left on
+        // the OS clipboard. Read them there and attach, the same affordance as
+        // Claude Code's `[Image #N]`. A genuinely empty paste finds nothing and
+        // stays silent.
+        if text.trim().is_empty() {
+            self.attach_clipboard_image();
+            self.sync_input_mode();
+            return;
+        }
+
+        // A long paste stands in the composer as one token, so the draft
+        // around it stays readable; it goes to the model whole. A console
+        // line goes to its command as typed, so it never folds.
+        if self.console.is_none()
+            && self.input_mode != InputMode::Prompt
+            && (text.lines().count() > PASTE_FOLD_LINES || text.len() > PASTE_FOLD_BYTES)
+        {
+            self.pending_pastes.push(text.to_string());
+            let token = paste_token(self.pending_pastes.len(), text);
+            self.insert_str(&token);
+        } else {
+            self.insert_str(text);
+        }
+        self.sync_input_mode();
+    }
+
+    /// Attach an image from the OS clipboard, if one is present, staging it for
+    /// the next submit and showing an `[Image #N]` token. Returns whether an
+    /// image was found, so an explicit Ctrl-V can report an empty clipboard
+    /// while an empty paste can stay quiet.
+    fn attach_clipboard_image(&mut self) -> bool {
+        let Some(bytes) = clipboard_image_bytes() else {
+            return false;
+        };
+        let ext = sniff_image_ext(&bytes).unwrap_or("png");
+        match save_image_bytes(&bytes, ext) {
+            Ok(path) => self.stage_image(path, "pasted image"),
+            Err(err) => self.notice(format!("could not attach pasted image: {err}")),
+        }
+        true
+    }
+
+    /// Stage `path` for the next submit and insert a numbered `[Image #N]`
+    /// token, the composer indicator Claude Code shows for a pasted image.
+    /// `label` names the source only for the confirmation notice.
+    fn stage_image(&mut self, path: PathBuf, label: &str) {
+        if self.pending_images.iter().any(|p| p == &path) {
+            self.notice(format!("{label} is already attached"));
+            return;
+        }
+        self.pending_images.push(path);
+        let n = self.pending_images.len();
+        let token = format!("[Image #{n}]");
+        if !self.input.is_empty() && !self.input.chars().last().is_some_and(|c| c.is_whitespace()) {
+            self.insert_char(' ');
+        }
+        self.insert_str(&token);
+        self.notice(format!("attached {label} as Image #{n}"));
+    }
+
+    /// Minimal Tab path-completion for `@path` tokens: complete the token
+    /// under the cursor from its directory listing (longest common prefix;
+    /// a unique directory match gains a trailing `/`).
+    fn complete_at_path(&mut self) {
+        let chars: Vec<char> = self.input.chars().collect();
+        let mut start = self.cursor.min(chars.len());
+        while start > 0 && !chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        let token: String = chars[start..self.cursor.min(chars.len())].iter().collect();
+        let Some(partial) = token.strip_prefix('@') else {
+            return;
+        };
+        if partial.starts_with('@') {
+            return;
+        }
+        // Split the partial path into the directory to list and the name
+        // prefix to match.
+        let (dir_part, prefix) = match partial.rfind('/') {
+            Some(slash) => (&partial[..=slash], &partial[slash + 1..]),
+            None => ("", partial),
+        };
+        let expanded = shellexpand::tilde(dir_part);
+        let dir_path = Path::new(expanded.as_ref());
+        let dir = if dir_path.is_absolute() {
+            dir_path.to_path_buf()
+        } else {
+            self.project_root.join(dir_path)
+        };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        let mut matches: Vec<(String, bool)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_str()?.to_string();
+                let is_dir = entry.file_type().ok()?.is_dir();
+                name.starts_with(prefix).then_some((name, is_dir))
+            })
+            .collect();
+        matches.sort();
+        let completion = match matches.as_slice() {
+            [] => return,
+            [(name, is_dir)] => {
+                let mut full = name.clone();
+                if *is_dir {
+                    full.push('/');
+                }
+                full
+            }
+            many => {
+                let mut common = many[0].0.clone();
+                for (name, _) in &many[1..] {
+                    let shared = common
+                        .char_indices()
+                        .zip(name.chars())
+                        .take_while(|((_, a), b)| a == b)
+                        .count();
+                    common = common.chars().take(shared).collect();
+                }
+                common
+            }
+        };
+        if completion.len() <= prefix.len() {
+            return;
+        }
+        self.insert_str(&completion[prefix.len()..]);
+    }
+
+    /// Keys while the plan-review modal is open. Review state: `y`/Enter
+    /// approves, `n` opens a feedback line, ↑/↓/PgUp/PgDn scroll the plan.
+    /// Feedback state: typing edits, Enter sends the rejection, Esc returns
+    /// to the review.
+    fn handle_plan_review_key(&mut self, key: KeyEvent) {
+        let Some(review) = self.plan_review.as_mut() else {
+            return;
+        };
+        if let Some(feedback) = review.feedback.as_mut() {
+            match key.code {
+                KeyCode::Enter => {
+                    let feedback = review.feedback.take().unwrap_or_default();
+                    self.finish_plan_review(PlanVerdict::reject(feedback));
+                }
+                KeyCode::Esc => review.feedback = None,
+                KeyCode::Backspace => {
+                    feedback.pop();
+                }
+                KeyCode::Char(c)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    feedback.push(c);
+                }
+                _ => {}
+            }
+            return;
+        }
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Enter => {
+                self.finish_plan_review(PlanVerdict::approve());
+            }
+            KeyCode::Char('n') => review.feedback = Some(String::new()),
+            KeyCode::Up | KeyCode::Char('k') => review.scroll = review.scroll.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => review.scroll = review.scroll.saturating_add(1),
+            KeyCode::PageUp => review.scroll = review.scroll.saturating_sub(10),
+            KeyCode::PageDown => review.scroll = review.scroll.saturating_add(10),
+            _ => {}
+        }
+    }
+
+    /// Close the plan review and send `verdict` back into the paused
+    /// `exit_plan` call. Approval mirrors the agent clearing its plan-mode
+    /// flag; rejection stays in plan mode.
+    fn finish_plan_review(&mut self, verdict: PlanVerdict) {
+        let Some(mut review) = self.plan_review.take() else {
+            return;
+        };
+        let approved = verdict.approved;
+        if let Some(respond) = review.respond.take() {
+            let _ = respond.send(verdict);
+        }
+        if approved {
+            self.plan_mode = false;
+            self.notice("plan approved: executing it");
+        } else {
+            self.notice("plan rejected: still in plan mode");
+        }
+    }
+
+    /// Drive the interview modal: number keys pick a suggested option, typing
+    /// composes a free-text answer, Enter commits the current question and
+    /// advances (committing the last one sends every answer back), and Esc
+    /// dismisses the whole interview (the model proceeds on its own judgment).
+    fn handle_interview_key(&mut self, key: KeyEvent) {
+        let Some(interview) = self.interview.as_mut() else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => {
+                self.finish_interview(None);
+            }
+            KeyCode::Enter => {
+                // Commit the current answer (the typed text wins; empty means
+                // "skip this one") and advance.
+                let answer = interview.input.trim().to_string();
+                interview.answers.push(answer);
+                interview.input.clear();
+                interview.current += 1;
+                if interview.current >= interview.questions.len() {
+                    let answers = std::mem::take(&mut interview.answers);
+                    self.finish_interview(Some(answers));
+                }
+            }
+            KeyCode::Backspace => {
+                interview.input.pop();
+            }
+            // 1-9 fill the input with the matching suggested option, so the
+            // user can accept it with Enter or edit it first.
+            KeyCode::Char(c)
+                if c.is_ascii_digit()
+                    && c != '0'
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                let idx = (c as u8 - b'1') as usize;
+                if let Some(option) = interview
+                    .current_question()
+                    .and_then(|q| q.options.get(idx))
+                {
+                    interview.input = option.clone();
+                } else {
+                    interview.input.push(c);
+                }
+            }
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                interview.input.push(c);
+            }
+            _ => {}
+        }
+    }
+
+    /// Close the interview and send `answers` back into the paused
+    /// `interview` call: `Some(answers)` aligned with the questions, or `None`
+    /// when the user dismissed it (the model then uses its best judgment).
+    fn finish_interview(&mut self, answers: Option<Vec<String>>) {
+        let Some(mut interview) = self.interview.take() else {
+            return;
+        };
+        let answered = answers.is_some();
+        if let Some(respond) = interview.respond.take() {
+            let _ = respond.send(answers);
+        }
+        self.notice(if answered {
+            "answers sent: the agent is finishing its plan"
+        } else {
+            "interview dismissed: the agent will use its best judgment"
+        });
+    }
+
+    /// Record a submitted input for ↑/↓ recall (skipping immediate repeats).
+    fn push_history(&mut self, input: &str) {
+        if self.history.last().map(String::as_str) != Some(input) {
+            self.history.push(input.to_string());
+        }
+    }
+
+    /// Fold an agent event into the conversation, and into whatever else on
+    /// this screen the same event drives.
+    ///
+    /// The conversation half is one line: the model reads the event, exactly
+    /// as the GUI's does. Everything below is what is *not* conversation, the
+    /// status bar's counters, the modal a gate opens, the subagent rail, and
+    /// none of it touches the transcript, which is what keeps the two surfaces
+    /// from drifting again.
+    pub fn handle_agent_event(&mut self, event: AgentEvent) {
+        self.stale = true;
+        self.transcript.apply(&event);
+        match event {
+            // Already folded above; there is nothing else on screen these
+            // drive. (`ToolFinished`'s pairing, the orphan row it falls back
+            // to, and the notice wording for a finished task or subagent all
+            // live in the model, so a second phrasing of any of them cannot
+            // appear here.)
+            AgentEvent::TextDelta(_)
+            | AgentEvent::ThinkingDelta(_)
+            | AgentEvent::ToolStarted { .. }
+            | AgentEvent::ToolFinished { .. }
+            | AgentEvent::ToolDenied { .. }
+            | AgentEvent::Images { .. }
+            | AgentEvent::Error(_)
+            | AgentEvent::Notice(_)
+            | AgentEvent::StreamRetrying
+            | AgentEvent::HookFired { .. } => {}
+            // The pre-phase's drafts and verdict, as a card that is always
+            // folded: it is tens of KB, and the point of the turn is the
+            // answer below it.
+            AgentEvent::UltraGuidance { .. } => self.transcript.set_last_tool_folded(true),
+            AgentEvent::CommandRequested(line) => {
+                // A turn in flight can't be reconfigured, so queue the command;
+                // the main loop drains it once the agent is back in its slot.
+                // The notice the user sees was written by the model above.
+                self.pending_agent_commands.push(line);
+            }
+            AgentEvent::StepCompleted { step } => {
+                self.status.step = step;
+            }
+            AgentEvent::PlanReady { plan, gate } => {
+                // Claim the verdict channel before anything else can: the modal
+                // below is what answers this gate, and the turn stays parked
+                // inside `exit_plan` until it does. A gate already claimed
+                // (a duplicate event, or a second consumer on a teed stream) is
+                // not ours to review.
+                let Some(respond) = gate.claim() else {
+                    return;
+                };
+                // A plan awaiting review implies plan mode is on, however
+                // the turn was started (e.g. `--plan`).
+                self.plan_mode = true;
+                self.plan_review = Some(PlanReview {
+                    plan,
+                    respond: Some(respond),
+                    feedback: None,
+                    scroll: 0,
+                });
+            }
+            AgentEvent::PermissionRequest {
+                tool,
+                args,
+                reason,
+                offer,
+                gate,
+            } => {
+                let Some(respond) = gate.claim() else {
+                    return;
+                };
+                self.permission_prompts.push(
+                    crate::tui::ui::permission_prompt::PermissionPrompt::new(
+                        tool, args, reason, offer, respond,
+                    ),
+                );
+            }
+            AgentEvent::Interview { questions, gate } => {
+                let Some(respond) = gate.claim() else {
+                    return;
+                };
+                // Defensive: an empty set would leave the modal with nothing
+                // to answer and the turn wedged, decline immediately.
+                if questions.is_empty() {
+                    let _ = respond.send(None);
+                } else {
+                    self.interview = Some(Interview {
+                        questions,
+                        answers: Vec::new(),
+                        current: 0,
+                        input: String::new(),
+                        respond: Some(respond),
+                    });
+                }
+            }
+            // A foreground command opened its stdin to a human. Claim the
+            // writer before anything else can, the same rule, and the same
+            // reason, as `PlanReady` above: the composer below is what types
+            // into this child, and a gate somebody else already claimed is not
+            // ours to drive.
+            AgentEvent::ConsoleOpened { command, gate } => {
+                let Some(writer) = gate.claim() else {
+                    return;
+                };
+                // Held, not driven. Claiming has to happen now, the writer
+                // must be ours before any question can appear, but the
+                // composer stays the agent's until the command actually asks
+                // something, which is `ConsoleWaiting` below. Most commands
+                // never get there.
+                self.console_pending = Some(Console {
+                    command,
+                    gate,
+                    writer,
+                });
+            }
+            // The command asked something. Now the composer changes hands, and
+            // says so: a composer that quietly meant something else would be a
+            // worse bug than the one consoles fix.
+            AgentEvent::ConsoleWaiting { gate } => {
+                if self
+                    .console_pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.gate == gate)
+                    && let Some(console) = self.console_pending.take()
+                {
+                    self.notice(format!(
+                        "▶ {}: enter now types into this command \
+                         (Esc detaches · Ctrl-D ends input · Ctrl-C stops it)",
+                        console.command
+                    ));
+                    self.console = Some(console);
+                    // The question is the last line of the card, and a long
+                    // stream has folded it. Nobody can answer what they cannot
+                    // see.
+                    self.transcript.set_last_tool_folded(false);
+                }
+            }
+            // Already folded into the running tool's card by the model above;
+            // there is nothing else on screen it drives.
+            AgentEvent::ConsoleOutput { .. } => {}
+            AgentEvent::ConsoleClosed { gate } => {
+                // A console that was only ever held goes quietly: the composer
+                // never changed, so there is nothing to hand back and nothing
+                // worth a line in the transcript.
+                if self
+                    .console_pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.gate == gate)
+                {
+                    self.console_pending = None;
+                }
+                // Only if it is *this* console. A close for a command we never
+                // attached to (or already detached from) must not silently
+                // take the composer back from one we did.
+                if self.console.as_ref().is_some_and(|open| open.gate == gate) {
+                    self.console = None;
+                    self.notice("command finished: enter goes to the agent again");
+                }
+            }
+            AgentEvent::OmakaseProceeding { .. } => {
+                // Chef's choice: no review gate. Mirror the agent clearing its
+                // flags, and open the card the model just laid down, it is
+                // the only record of a decision the user never got to review,
+                // so folding it by length would hide the whole point of it.
+                self.plan_mode = false;
+                self.omakase = false;
+                self.transcript.set_last_tool_folded(false);
+                self.notice("omakase, chef's choice: proceeding with the agent's own plan");
+            }
+            AgentEvent::Usage {
+                prompt_tokens,
+                completion_tokens,
+                ..
+            } => {
+                // Session lifetime totals (for /cost).
+                self.status.prompt_tokens += prompt_tokens;
+                self.status.completion_tokens += completion_tokens;
+                // Context meter: the most recent prompt size *is* what the
+                // next turn will load (history grows by completion tokens
+                // too, but the next call's reported prompt will supersede
+                // this; until then the last prompt is the best known figure).
+                if prompt_tokens > 0 {
+                    self.status.context_tokens = prompt_tokens;
+                }
+            }
+            AgentEvent::ContextSize { tokens } => {
+                // History just shrank (auto-compaction): replace the meter
+                // with the post-compact estimate without touching /cost totals.
+                self.status.context_tokens = tokens;
+            }
+            // TaskStarted is also mirrored to the gateway's JSON stream (see
+            // output.rs); the TUI additionally bumps the live status-bar
+            // counter (see draw_status_bar) so a running task stays visible
+            // without waiting for the finish notice.
+            AgentEvent::TaskStarted { .. } => {
+                self.status.background_tasks += 1;
+            }
+            AgentEvent::TaskFinished { .. } => {
+                self.status.background_tasks = self.status.background_tasks.saturating_sub(1);
+            }
+            // Same pattern as TaskStarted/TaskFinished above, for subagents
+            // delegated with `background: true`.
+            AgentEvent::SubagentStarted { .. } => {
+                self.status.background_subagents += 1;
+            }
+            AgentEvent::SubagentFinished { .. } => {
+                self.status.background_subagents =
+                    self.status.background_subagents.saturating_sub(1);
+            }
+            // ---- The subagent rail --------------------------------------
+            //
+            // These carry a `run` id, so concurrent runs (even two of the same
+            // subagent) each land in their own pane instead of interleaving
+            // into the parent transcript. Their conversation content is
+            // translated back into ordinary events and folded by the same
+            // model, see [`App::pane_event`].
+            AgentEvent::SubagentRunStarted {
+                run,
+                bg,
+                name,
+                task,
+            } => {
+                self.panes.push(SubagentPane::new(run, bg, name, task));
+            }
+            AgentEvent::SubagentRunText { run, text } => {
+                self.pane_write(run, true, |view| view.assistant(text));
+            }
+            AgentEvent::SubagentRunToolStarted { run, name, args } => {
+                self.pane_event(run, AgentEvent::ToolStarted { name, args });
+            }
+            AgentEvent::SubagentRunToolFinished { run, name, output } => {
+                // No unread bump: a result landing on a card the badge
+                // already counted is not a second thing to go and look at.
+                let event = AgentEvent::ToolFinished { name, output };
+                self.pane_write(run, false, |view| view.apply(&event));
+            }
+            AgentEvent::SubagentRunImages {
+                run,
+                source,
+                images,
+            } => {
+                self.pane_event(run, AgentEvent::Images { source, images });
+            }
+            AgentEvent::SubagentRunStep { run, step } => {
+                if let Some(index) = self.pane_index(run) {
+                    self.panes[index].steps = step;
+                }
+            }
+            AgentEvent::SubagentRunDone {
+                run,
+                completed,
+                output,
+                error,
+                ..
+            } => self.finish_pane(run, completed, output, error),
+            AgentEvent::UserMessageRead(text) => {
+                let line = text.lines().next().unwrap_or_default();
+                self.notice(format!("read: {line}"));
+            }
+            AgentEvent::TodoUpdated(items) => {
+                self.todos = items;
+                // Auto-show the overlay the first time the agent starts a
+                // list; afterwards /todos controls visibility.
+                if !self.todos_seen && !self.todos.is_empty() {
+                    self.todos_seen = true;
+                    self.show_todos = true;
+                }
+            }
+            AgentEvent::Done { reason } => {
+                self.status.busy = false;
+                self.turn_took = self
+                    .turn_started
+                    .take()
+                    .map_or(Duration::ZERO, |t| t.elapsed());
+                // A console cannot outlive the turn that opened it. The tool
+                // closes its own on the way out, but a turn that died on a hard
+                // error never reached that line, and a composer left pointing
+                // at a dead child is a composer whose Enter key does nothing,
+                // which is the bug, not the fix.
+                self.close_stale_console();
+                self.drop_modals();
+                match reason {
+                    DoneReason::Completed => {}
+                    DoneReason::MaxSteps => self.notice(format!(
+                        "step budget reached ({}): send another message to continue",
+                        self.status.max_steps
+                    )),
+                    DoneReason::TimeLimit => self.notice("time limit reached"),
+                    DoneReason::Stopped => self.notice("turn stopped"),
+                    DoneReason::CircuitBreaker => {
+                        self.notice("circuit breaker tripped: repeated identical failures");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Close a subagent run's pane out: its report, its verdict, and the
+    /// write-back into the `spawn_subagent` card that launched it.
+    fn finish_pane(&mut self, run: u64, completed: bool, output: String, error: Option<String>) {
+        let Some(index) = self.pane_index(run) else {
+            return;
+        };
+        let attached = self.attached == Some(index);
+        let pane = &mut self.panes[index];
+        pane.status = if completed {
+            PaneStatus::Done
+        } else {
+            PaneStatus::Failed
+        };
+        pane.finished = Some(Instant::now());
+        // The subagent's final message is the step that made no tool call, so
+        // the sub-loop ends on it without streaming it, it arrives here, as
+        // the report. Without this the pane would show all of the work and
+        // none of the conclusion.
+        let already_last = matches!(
+            pane.transcript.last(),
+            Some(TranscriptItem::Text(text)) if text == &output
+        );
+        if !already_last {
+            pane.transcript.assistant(output.clone());
+        }
+        match &error {
+            Some(error) => pane.transcript.notice(format!("failed: {error}")),
+            None if !completed => pane.transcript.notice("hit its step budget".to_string()),
+            None => {}
+        }
+        if !attached {
+            pane.unread += 1;
+        }
+
+        // The pane retires off the rail shortly; fold its report back into the
+        // `spawn_subagent` card in the main chat so the run is still there to
+        // read afterwards. A foreground run's card already carries the report
+        // (it is the tool's own result), so only a detached one needs writing
+        // back.
+        let (name, task, steps, bg) = (pane.name.clone(), pane.task.clone(), pane.steps, pane.bg);
+        if bg.is_none() {
+            return;
+        }
+        let report = match &error {
+            Some(error) => format!("failed: {error}"),
+            None if !completed => {
+                format!("hit its step budget after {steps} step(s).\n\n{output}")
+            }
+            None => output,
+        };
+        self.record_subagent_report(&name, &task, &report, !completed);
+    }
+}
+
+/// The `[Image #N]` and `[Pasted text #N +L lines]` tokens in `input`, as character spans
+/// `(start, end)` (end exclusive) with the image's `N`, or 0 for a paste.
+fn tokens(input: &str) -> Vec<(usize, usize, usize)> {
+    let chars: Vec<char> = input.chars().collect();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        // A token is one line: a newline before the `]` means this `[` is not one.
+        let close = (chars[i] == '[')
+            .then(|| chars[i..].iter().position(|c| *c == ']' || *c == '\n'))
+            .flatten()
+            .filter(|at| chars[i + at] == ']');
+        let Some(close) = close else {
+            i += 1;
+            continue;
+        };
+        let end = i + close + 1;
+        let token: String = chars[i..end].iter().collect();
+        let n = parse_image_token_number(&token).or_else(|| is_paste_token(&token).then_some(0));
+        match n {
+            Some(n) => {
+                found.push((i, end, n));
+                i = end;
+            }
+            None => i += 1,
+        }
+    }
+    found
+}
+
+/// The token covering character `char_pos`, as [`tokens`] gives it.
+fn token_at(input: &str, char_pos: usize) -> Option<(usize, usize, usize)> {
+    tokens(input)
+        .into_iter()
+        .find(|(start, end, _)| (*start..*end).contains(&char_pos))
+}
+
+/// Parse `N` from a full `[Image #N]` token, or `None` if the shape differs.
+fn parse_image_token_number(token: &str) -> Option<usize> {
+    let rest = token.strip_prefix("[Image #")?.strip_suffix(']')?;
+    if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse().ok()
+}
+
+/// What a long paste shows as in the composer, the way Claude Code shows it.
+fn paste_token(n: usize, text: &str) -> String {
+    match text.lines().count() {
+        0 | 1 => format!("[Pasted text #{n}]"),
+        lines => format!("[Pasted text #{n} +{lines} lines]"),
+    }
+}
+
+fn is_paste_token(token: &str) -> bool {
+    let Some(rest) = token.strip_prefix("[Pasted text #") else {
+        return false;
+    };
+    let (n, lines) = match rest.split_once(" +") {
+        Some((n, lines)) => (n, lines.strip_suffix(" lines]")),
+        None => (rest.strip_suffix(']').unwrap_or_default(), Some("1")),
+    };
+    n.parse::<usize>().is_ok() && lines.is_some_and(|l| l.parse::<usize>().is_ok())
+}
+
+/// After removing image `n`, rewrite every `[Image #k]` with `k > n` down by
+/// one so token numbers stay packed and match `pending_images` indices.
+fn renumber_image_tokens_after(input: &mut String, removed_n: usize) {
+    // From the right, so the spans to the left stay valid.
+    for (start, end, k) in tokens(input).into_iter().rev() {
+        if k > removed_n {
+            let byte = |at: usize| input.char_indices().nth(at).map_or(input.len(), |(b, _)| b);
+            let range = byte(start)..byte(end);
+            input.replace_range(range, &format!("[Image #{}]", k - 1));
+        }
+    }
+}
+
+/// Which house overlay a chord just opened. A second press of the same chord
+/// closes it; opening one closes the others.
+enum OverlayKind {
+    Find,
+    History,
+    Task,
+    Keys,
+}
+
+/// Side effects the main loop performs on behalf of [`App`] (the app itself
+/// stays synchronous and side-effect free).
+#[derive(Debug)]
+pub enum AppAction {
+    /// Start an agent turn with this user message (text + optional image paths).
+    Submit(crate::commands::Preprocessed),
+    /// Execute a parsed slash command.
+    Command(SlashCommand),
+    /// Interrupt the running turn (Ctrl-C): ask it to stop cooperatively, and
+    /// abort its task if it does not (see [`INTERRUPT_GRACE`]).
+    Interrupt,
+    /// Ctrl-B: move the foreground command the turn waits on to a background task.
+    Background,
+    /// Shift+Tab: genie → ask → plan → omakase → genie. Applied by the main loop,
+    /// which owns the agent the flags have to be mirrored onto.
+    CycleMode,
+    /// Copy the current mouse selection to the clipboard. Handled in the main
+    /// loop because it owns the terminal (and thus the rendered cell buffer).
+    CopySelection,
+    SelectWord {
+        x: u16,
+        y: u16,
+    },
+    SelectLine {
+        y: u16,
+    },
+}

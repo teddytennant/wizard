@@ -243,11 +243,13 @@ fn the_menu_is_wizards_commands_and_the_shared_set() {
         name: "deploy".into(),
         description: "Deploy the project".into(),
         input_hint: String::new(),
+        ..Default::default()
     });
     let advertised = ["model", "compact", "status", "btw"].map(|name| agent_core::SlashCommand {
         name: name.into(),
         description: format!("wizard's {name}"),
         input_hint: String::new(),
+        ..Default::default()
     });
     hn.event(Event::Commands(advertised.to_vec()));
     let names: Vec<&str> = hn.app.commands.iter().map(|c| c.name.as_str()).collect();
@@ -283,6 +285,7 @@ fn help_opens_the_help_panel_listing_the_menu() {
         name: "compact".into(),
         description: "summarize the conversation".into(),
         input_hint: String::new(),
+        ..Default::default()
     }]));
     hn.app.submit("/help".into());
     assert!(hn.sent().is_empty());
@@ -293,6 +296,38 @@ fn help_opens_the_help_panel_listing_the_menu() {
         assert!(screen.contains(name), "{screen}");
     }
     assert!(!screen.contains("/add-dir"), "{screen}");
+}
+
+/// A permission prompt can open under the user's hands. What they were typing must not answer
+/// it: its keys count only once it has been on screen for a quiet moment. Esc refuses at once.
+#[test]
+fn keys_typed_as_a_permission_prompt_opens_do_not_answer_it() {
+    let mut hn = Harness::new("turn2-120x40.jsonl", 120, 40);
+    hn.app.quiet = agent_core::quiet::Quiet::new(std::time::Duration::from_secs(60));
+    hn.type_str("md");
+    hn.press(KeyCode::Enter);
+    hn.play();
+    hn.type_str("git");
+    hn.press(KeyCode::Enter);
+    hn.play();
+    assert!(matches!(hn.app.dialog, Some(Dialog::Permission { .. })));
+    hn.sent();
+    for code in [KeyCode::Char('1'), KeyCode::Char('2'), KeyCode::Enter] {
+        hn.press(code);
+    }
+    hn.app.on_paste("1\n");
+    assert!(
+        hn.sent().is_empty(),
+        "nothing typed in that moment is an answer"
+    );
+    assert!(matches!(hn.app.dialog, Some(Dialog::Permission { .. })));
+
+    hn.press(KeyCode::Esc);
+    let sent = hn.sent();
+    assert!(
+        matches!(sent.first(), Some(Request::Decide { allow: false, .. })),
+        "{sent:?}"
+    );
 }
 
 #[test]
@@ -475,6 +510,63 @@ fn exit_is_not_queued_behind_a_turn() {
     hn.type_str("/exit");
     hn.press(KeyCode::Enter);
     assert!(hn.app.quit);
+}
+
+/// What wizard says runs beside a turn is sent at once and owns no turn; a command that changes
+/// the conversation waits in the queue like a message.
+#[test]
+fn a_command_wizard_runs_beside_a_turn_is_not_queued() {
+    let mut hn = harness();
+    for (name, during) in [
+        ("usage", agent_core::DuringTurn::Now),
+        ("compact", agent_core::DuringTurn::Wait),
+    ] {
+        hn.app.commands.push(agent_core::SlashCommand {
+            name: name.into(),
+            during_turn: during,
+            ..Default::default()
+        });
+    }
+    hn.type_str("hello");
+    hn.press(KeyCode::Enter);
+    hn.event(Event::TurnStart);
+    hn.sent();
+    hn.type_str("/usage");
+    hn.press(KeyCode::Enter);
+    assert_eq!(hn.sent(), [Request::Prompt("/usage".into())]);
+    assert!(hn.app.queued.is_empty());
+    assert!(hn.app.busy.is_some(), "the turn is still the turn");
+    hn.type_str("/compact");
+    hn.press(KeyCode::Enter);
+    assert!(hn.sent().is_empty());
+    assert_eq!(hn.app.queued, ["/compact"]);
+}
+
+/// Ctrl+Enter reaches the running turn at its next step and moves its command to the background,
+/// where it used to stop the turn and send the queue after.
+#[test]
+fn send_now_steers_the_turn_instead_of_stopping_it() {
+    let mut hn = harness();
+    hn.type_str("hello");
+    hn.press(KeyCode::Enter);
+    hn.event(Event::TurnStart);
+    hn.sent();
+    wizard_command(&mut hn, "compact");
+    hn.type_str("/compact");
+    hn.press(KeyCode::Enter);
+    hn.type_str("also this");
+    hn.press(KeyCode::Enter);
+    assert_eq!(hn.app.queued, ["/compact", "also this"]);
+    hn.key(KeyCode::Enter, crossterm::event::KeyModifiers::CONTROL);
+    assert_eq!(
+        hn.sent(),
+        [Request::Steer("also this".into()), Request::Background]
+    );
+    assert_eq!(
+        hn.app.queued,
+        ["/compact"],
+        "a command is not for the model to read"
+    );
 }
 
 #[test]
@@ -747,7 +839,7 @@ fn an_edit_snippet_is_placed_in_its_file() {
         "fn main() {\n    println!(\"hi\");\n}\n",
     )
     .unwrap();
-    let placed = claudew::app::place_diff(
+    let placed = agent_core::place_diff(
         &dir,
         agent_core::FileDiff {
             path: "main.rs".into(),
@@ -1149,6 +1241,7 @@ fn wizard_command(hn: &mut Harness, name: &str) {
         name: name.into(),
         description: String::new(),
         input_hint: String::new(),
+        ..Default::default()
     });
 }
 
@@ -1300,4 +1393,54 @@ fn config_is_answered_here_like_settings() {
     hn.app.submit("/config".into());
     assert!(hn.sent().is_empty());
     assert!(hn.render().plain().contains("no settings view"));
+}
+
+/// Each subagent run has a live row above the prompt: its name, what it is doing and for how
+/// long, then how it ended. The rows go when the runs do.
+#[test]
+fn subagents_have_live_rows_above_the_prompt() {
+    let mut hn = Harness::new("turn-120x40.jsonl", 120, 40);
+    hn.event(Event::Subagents(agent_core::subagents::sample()));
+    let text = hn.render().plain();
+    for row in agent_core::subagents::SAMPLE_ROWS {
+        assert!(text.contains(row), "{row} is missing from:\n{text}");
+    }
+    hn.event(Event::Subagents(Vec::new()));
+    assert!(!hn.render().plain().contains("worker ·"));
+}
+
+/// A reply that comes during a turn is a block like any other: what the turn writes next goes
+/// under it, so it is buried and Esc, which has no panel to close, still interrupts.
+#[test]
+fn a_reply_during_a_turn_is_buried_by_what_follows() {
+    let mut hn = harness();
+    hn.app.commands.push(agent_core::SlashCommand {
+        name: "usage".into(),
+        during_turn: agent_core::DuringTurn::Now,
+        ..Default::default()
+    });
+    hn.type_str("hello");
+    hn.press(KeyCode::Enter);
+    hn.event(Event::TurnStart);
+    hn.event(Event::TextDelta("streaming".into()));
+    hn.type_str("/usage");
+    hn.press(KeyCode::Enter);
+    hn.event(Event::Notice {
+        level: NoticeLevel::Info,
+        text: "plan limits\nweek 40%".into(),
+    });
+    hn.event(Event::TextDelta("and more".into()));
+    let at = |hn: &Harness, f: fn(&Block) -> bool| hn.app.blocks.iter().rposition(f).unwrap();
+    let reply = at(
+        &hn,
+        |b| matches!(b, Block::Output { text, .. } if text.contains("week 40%")),
+    );
+    let after = at(
+        &hn,
+        |b| matches!(b, Block::Assistant { text, .. } if text == "and more"),
+    );
+    assert!(reply < after);
+    hn.sent();
+    hn.press(KeyCode::Esc);
+    assert!(hn.sent().contains(&Request::Cancel));
 }

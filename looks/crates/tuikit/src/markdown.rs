@@ -24,9 +24,6 @@ pub struct MarkdownOptions {
     /// opencode's `grid` tables: no cell padding, columns stretched to fill the whole width,
     /// a rule between every row and bold heading-colored header cells.
     pub grid_tables: bool,
-    /// Keep a single newline inside a paragraph as a line break instead of a space, as
-    /// opencode's renderer does (models separate lines with plain newlines).
-    pub soft_break_newline: bool,
     /// opencode's inline quirks: `~~strike~~` is just muted text, and a task list item shows as
     /// a plain bullet with no checkbox.
     pub opencode_inline: bool,
@@ -51,7 +48,6 @@ impl Default for MarkdownOptions {
             code_bg: false,
             wrap_code: true,
             grid_tables: false,
-            soft_break_newline: false,
             opencode_inline: false,
             punct_wrap: false,
             opencode_blocks: false,
@@ -401,7 +397,8 @@ impl<'t> Renderer<'t> {
         if self.inline.is_empty() {
             return;
         }
-        let spans = std::mem::take(&mut self.inline);
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let spans = crate::link::tag_spans(std::mem::take(&mut self.inline), &cwd);
         // Only whitespace between block elements, nothing to draw.
         if spans.iter().all(|s| s.content.trim().is_empty()) {
             return;
@@ -460,11 +457,12 @@ impl<'t> Renderer<'t> {
                 self.inline.push(Span::styled(s, style));
             }
             Event::Html(s) | Event::InlineHtml(s) => self.text(&s),
-            Event::SoftBreak if self.opts.soft_break_newline && self.table.is_none() => {
+            // Models separate lines with a plain newline, and so do Claude Code and pi.
+            Event::SoftBreak if self.table.is_some() => self.text(" "),
+            Event::SoftBreak => {
                 let style = self.style();
                 self.inline.push(Span::styled("\n", style));
             }
-            Event::SoftBreak => self.text(" "),
             Event::HardBreak => {
                 let style = self.style();
                 self.inline.push(Span::styled("\n", style));
@@ -795,6 +793,16 @@ impl<'t> Renderer<'t> {
                     .into_iter()
                     .rev()
                     .collect();
+                let cwd = std::env::current_dir().unwrap_or_default();
+                if let Some(target) = crate::link::markdown(label.trim(), &url, &cwd) {
+                    let tag = crate::link::tag(&target);
+                    for s in self.inline.iter_mut().rev() {
+                        if !s.style.add_modifier.contains(Modifier::UNDERLINED) {
+                            break;
+                        }
+                        s.style = s.style.underline_color(tag);
+                    }
+                }
                 if !url.is_empty() && label.trim() != url && !url.starts_with('#') {
                     let style = Style::new().fg(self.t.markdown_link);
                     self.inline
@@ -1514,7 +1522,15 @@ mod tests {
             find_span(&lines, "docs").style.fg,
             Some(t.markdown_link_text)
         );
-        assert_eq!(find_span(&lines, "(https").style.fg, Some(t.markdown_link));
+        // the address is its own span, linked to itself, and so is the label
+        let url = find_span(&lines, "https://x.dev");
+        assert_eq!(url.style.fg, Some(t.markdown_link));
+        let link = |s: &Span<'_>| s.style.underline_color.and_then(crate::link::url_of);
+        assert_eq!(link(url).as_deref(), Some("https://x.dev"));
+        assert_eq!(
+            link(find_span(&lines, "docs")).as_deref(),
+            Some("https://x.dev")
+        );
     }
 
     #[test]
@@ -1640,7 +1656,6 @@ mod tests {
         let opts = MarkdownOptions {
             opencode_blocks: true,
             opencode_inline: true,
-            soft_break_newline: true,
             ..Default::default()
         };
         text(&render(src, 80, &theme(), &opts))
@@ -1765,18 +1780,12 @@ mod tests {
     }
 
     #[test]
-    fn soft_breaks_can_stay_line_breaks() {
-        let opts = MarkdownOptions {
-            soft_break_newline: true,
-            ..Default::default()
-        };
-        let out = text(&render("line 1\nline 2\n\n- a\n  b", 30, &theme(), &opts));
-        assert_eq!(out, vec!["line 1", "line 2", "", "- a", "  b"]);
-    }
-
-    #[test]
-    fn hard_and_soft_breaks() {
-        assert_eq!(md("a\nb", 20), vec!["a b"]);
+    fn soft_breaks_are_line_breaks_outside_tables() {
+        let out = md("line 1\nline 2\n\n- a\n  b\n- c\nd\n\n> q1\n> q2", 30);
+        assert_eq!(
+            out,
+            ["line 1", "line 2", "", "- a", "  b", "- c", "  d", "", "│ q1", "│ q2"]
+        );
         assert_eq!(md("a  \nb", 20), vec!["a", "b"]);
     }
 
@@ -1793,7 +1802,7 @@ mod tests {
     fn ansi_and_control_bytes_in_source_are_dropped() {
         assert_eq!(
             md("\x1b[31mred\x1b[0m\tx\r\nnext\x07", 40),
-            vec!["red    x next"]
+            vec!["red    x", "next"]
         );
     }
 
@@ -1826,7 +1835,6 @@ mod tests {
         let o = MarkdownOptions {
             opencode_blocks: true,
             opencode_inline: true,
-            soft_break_newline: true,
             ..Default::default()
         };
         let src = "- [ ] a\n- [x] b\n\n- [ ] c\n\n- [ ] d\n";

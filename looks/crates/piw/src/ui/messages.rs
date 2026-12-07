@@ -11,7 +11,7 @@ use ratatui::text::Line;
 use super::markdown_theme;
 use super::tools::{self, ToolCx, ToolTime};
 use super::{blank, boxed, indent, span, wrap_text, Cx, Lines};
-use crate::theme::Tok;
+use crate::theme::{PiTheme, Tok};
 
 fn pad_lines(lines: Lines, n: u16) -> Lines {
     lines.into_iter().map(|l| indent(l, n)).collect()
@@ -157,10 +157,14 @@ pub fn assistant_with(
                                 .and_then(|m| m.get(&n))
                                 .copied()
                                 .unwrap_or(cx.hide_thinking);
-                            let lines = if hidden {
+                            let full =
+                                || super::stream::render_md(&blocks.join("\n\n"), w, th, base);
+                            let lines = if !hidden {
+                                full()
+                            } else if cx.think_preview == 0 {
                                 vec![Line::from(span("Thinking...", base))]
                             } else {
-                                super::stream::render_md(&blocks.join("\n\n"), w, th, base)
+                                collapsed_thinking(full(), cx.think_preview, th)
                             };
                             regions.push(Region {
                                 rows: out.len()..out.len() + lines.len(),
@@ -182,6 +186,23 @@ pub fn assistant_with(
         out.extend(error_line("Operation aborted", cx));
     }
     (out, regions)
+}
+
+/// A collapsed thinking block: its last `keep` rows, under a dim line saying how many are hidden.
+/// While the model is still thinking those are the newest rows, so the preview moves with it.
+fn collapsed_thinking(mut lines: Lines, keep: usize, th: &PiTheme) -> Lines {
+    let hidden = lines.len().saturating_sub(keep);
+    if hidden == 0 {
+        return lines;
+    }
+    let tail = lines.split_off(hidden);
+    let s = if hidden == 1 { "" } else { "s" };
+    let mut out = vec![Line::from(span(
+        format!("Thinking... {hidden} earlier line{s}, click to expand"),
+        th.fg(Tok::Dim).add_modifier(Modifier::ITALIC),
+    ))];
+    out.extend(tail);
+    out
 }
 
 /// A dim status line: blank row, one row, padding 1.
@@ -293,7 +314,6 @@ pub fn group_digits(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::PiTheme;
     use agent_core::transcript::Role;
     use std::time::{Duration, Instant};
 
@@ -303,6 +323,7 @@ mod tests {
             width: 40,
             expanded: false,
             hide_thinking: false,
+            think_preview: 3,
             out_pad: 1,
             cwd: String::new(),
             home: String::new(),

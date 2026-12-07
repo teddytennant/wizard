@@ -1,88 +1,47 @@
-//! Wizard — a single-binary agent.
+//! Wizard, a single-binary agent.
 //!
 //! A Ratatui front end on top of a multi-provider agent loop (local
 //! llama.cpp/Ollama or remote APIs) with an extensible tool set
 //! (native + LuaJIT-scripted + MCP) and tiered self-extension.
 //! See `docs/architecture.md` for the full design.
+//!
+//! # Layers
+//!
+//! Dependencies point down. A module may name its own layer and the ones
+//! below it, never one above:
+//!
+//! ```text
+//! tui  headless                                          front ends
+//! tools  agent  ext  claude  cli  commands  services     the loop and what drives it
+//! config  llm                                            settings, the providers
+//! platform                                               files, processes, secrets
+//! ```
+//!
+//! Rungs hold more than one module where the edges between them run both
+//! ways and are not accidents. `config` holds provider settings that
+//! `llm` builds from, and `llm` reads `config` back. `agent` runs `tools`,
+//! and `tools` such as `task`, `plan` and `workflow` start agents; the slash
+//! commands, the scheduler and the `claude` compat layer read and drive the
+//! same session state. `ext` plugs into all of them. Splitting those apart
+//! would put a trait at every crossing for the sake of a cleaner diagram.
+//!
+//! A front end hands the layers below it values (a theme name, a progress
+//! sink); a lower layer never reaches up to ask. `tests/integration/layers.rs`
+//! scans the source and fails on a new upward `crate::` path; its `KNOWN` list
+//! holds the few that remain, each with the reason.
 
-pub mod advisor;
 pub mod agent;
-pub mod app;
-pub mod artifact;
-pub mod checkpoint;
-pub mod claude_dir;
-pub mod claude_resume;
-pub mod claude_session;
-pub mod claude_stream;
+pub mod claude;
 pub mod cli;
-pub mod cli_claude;
-pub mod cli_compat;
-pub mod cloudroute;
 pub mod commands;
 pub mod config;
-pub mod credentials;
-pub mod decisions;
-pub mod desktop_app;
-pub mod dispatch;
-pub mod doctor;
-pub mod entrypoint;
-pub mod event;
-pub mod evolve;
-pub mod fuse;
-pub mod gates;
-pub mod git_util;
-pub mod hardware;
-pub mod harness;
+pub mod ext;
 pub mod headless;
-pub mod hooks;
-pub mod image_view;
-pub mod images;
-pub mod import_claude;
-pub mod instructions;
-pub mod kernel;
 pub mod llm;
-pub mod logging;
-pub mod mcp;
-pub mod memory;
-pub mod minihttp;
-pub mod mux;
-pub mod onboarding;
-pub mod output;
-pub mod permissions;
-pub mod pi_plugins;
 pub mod platform;
-pub mod starter;
-pub mod statusline_run;
-pub mod turing;
-// Compiled-in plugins and the process kernel they load into. The one module
-// core is allowed to name, because it is the table rather than a plugin.
-pub mod keybindings;
-pub mod plugins;
-pub mod progress;
-pub mod registry_client;
-pub mod schedule;
-pub mod server;
-pub mod session_flags;
-pub mod session_registry;
-pub mod skills;
-pub mod skin;
-pub mod subscription_usage;
-pub mod sync;
-pub mod teleport;
-pub(crate) mod text;
-pub mod theme;
-pub mod token_profile;
+pub mod services;
 pub mod tools;
-pub mod transcript;
-pub mod trigger;
-pub mod trust;
-pub mod ui;
-pub mod update;
-pub mod usage;
-pub mod usersettings;
-pub mod vim;
-pub mod voice;
-pub mod workflow;
+pub mod tui;
 
 use std::io::IsTerminal;
 
@@ -94,29 +53,32 @@ use crate::config::{Config, Mode};
 /// the selected run mode (genie TUI, sovereign headless loop, or `--evolve`).
 ///
 /// Returns the process exit code: headless runs map their outcome through
-/// [`output::exit_code`] (0 completed, 2 max-steps, 3 circuit breaker, 4 time
+/// [`headless::output::exit_code`] (0 completed, 2 max-steps, 3 circuit breaker, 4 time
 /// limit); every other mode exits 0 on success. Hard errors surface as `Err`
 /// and exit 1 from `main`.
 pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // Claude Code's flags settle first: the words after the flags become the
     // prompt, `--print` reads stdin, `--worktree` picks the project root.
-    cli_claude::prepare(&mut cli)?;
+    claude::flags::prepare(&mut cli)?;
     prune_old_sessions(cli.claude.resume_id.as_deref());
 
     // Bring the plugin kernel up before anything can dispatch. It is here,
-    // above the chain rather than inside a surface, because the seventeen arms
-    // below are every way into Wizard there is — the TUI, `wizard -p`, the
-    // gateway, ACP, `mcp serve`, fleet, doctor, the scheduler — and they must
+    // above the chain rather than inside a surface, because the arms
+    // below are every way into Wizard there is, the TUI, `wizard -p`, the
+    // gateway, ACP, `mcp serve`, fleet, doctor, the scheduler, and they must
     // all get the same plugin set. Wiring each one separately would be
-    // seventeen places to forget, and the forgotten ones are the headless
+    // a place to forget per arm, and the forgotten ones are the headless
     // surfaces nobody watches.
     //
     // `--cwd` is passed rather than applied: each arm does its own chdir
-    // further down, and the kernel needs the project root now, to confine a
+    // further down, and the kernel needs the project root up front, to confine a
     // sandboxed plugin's file helpers to the directory the user actually
-    // meant. Nothing here can fail — a plugin that will not load is a warning
-    // in the log; see `plugins::boot`.
-    plugins::boot(cli.cwd.as_deref()).await;
+    // meant. Nothing here can fail, a plugin that will not load is a warning
+    // in the log; see `ext::plugins::boot`.
+    let boot =
+        platform::logging::timing::scope(platform::logging::timing::Kind::Startup, "plugins");
+    ext::plugins::boot(cli.cwd.as_deref()).await;
+    drop(boot);
 
     // Top-level flags are not global: the self-contained subcommands below
     // read none of them (only --cwd). Reject the combination loudly instead
@@ -147,340 +109,30 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // Claude Code's subcommands (`mcp`, `plugin`, `auth`, `install`, `purge`,
     // ...). The ones that are a spelling of something below rewrite `cli` and
     // fall through; the rest finish here, before any config load.
-    if let Some(code) = cli_compat::dispatch(&mut cli).await? {
+    if let Some(code) = claude::subcommands::dispatch(&mut cli).await? {
         return Ok(code);
     }
 
-    // Harness bundle tooling is self-contained: no config, no LLM.
-    // (`--harness-dir` itself is published as `$WIZARD_HARNESS_DIR` in
-    // `main`, pre-runtime.)
-    if let Some(cli::Command::Harness { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return harness::run(cmd.clone()).map(|()| 0);
-    }
-
-    // `wizard builtins`: the report on this binary's own plugin set. Self-
-    // contained — no config, no onboarding, no LLM — and dispatched here rather
-    // than further down for a reason specific to it: the whole point of the
-    // surface is that it works on a build where nothing else does. A
-    // `--no-default-features` binary has no provider to load a config against,
-    // so a `wizard builtins list` placed after the config load would fail on the
-    // one build somebody most needs to inspect.
-    //
-    // `plugins::boot` has already run at the top of this function, so the
-    // kernel holds the Rust plugins, the bundled scripted ones and anything in
-    // ~/.wizard/plugins. That is what makes this a report on the *process*
-    // rather than on the feature flags.
-    if let Some(cli::Command::Plugin { cmd }) = &cli.command {
-        let cmd = cmd
-            .clone()
-            // A bare `wizard builtins` is the listing. Every other verb has to be
-            // typed, and the one people will type most is the one they should
-            // not have to.
-            .unwrap_or(cli::PluginCmd::List { json: false });
-        return plugins::inventory::run(cmd).await;
-    }
-
-    // `desktop-setup` is system provisioning for the `computer` tool: it
-    // installs OS packages and reports permissions, so it wants no config, no
-    // onboarding and no LLM.
-    if let Some(cli::Command::DesktopSetup) = &cli.command {
-        return tools::computer::setup::run().map(|()| 0);
-    }
-
-    // `wizard computer`: detection, the VM and the setup flow. Like
-    // `desktop-setup` it starts no agent itself; the one step that needs a
-    // model (writing a driver) runs a child `wizard -p`.
-    if let Some(cli::Command::Computer { cmd }) = &cli.command {
-        let cmd = cmd.clone().unwrap_or(cli::ComputerCmd::Status);
-        return tools::computer::command::run(cmd);
-    }
-
-    // MCP server: expose Wizard's tools over stdio to another MCP client.
-    // Self-contained — no config, no onboarding, no LLM — so it dispatches
-    // before the config load like the other tooling subcommands.
-    //
-    // A plugin, and looked up the way the window, the ACP server, the fleet
-    // and the gateway are: `plugins::boot` above has already loaded whatever
-    // this build compiled in, and there is no `#[cfg]` in this arm. The `None`
-    // arm is `entrypoint::absent` rather than a longer message, for the reason
-    // `acp`'s is: `mcp` is on by default and in every published binary, so the
-    // only way to be reading it is to have built the tree without the flag.
-    if let Some(cli::Command::McpServe(cmd)) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        let Some(server) = entrypoint::installed(entrypoint::MCP_SERVE) else {
-            return Err(entrypoint::absent(
-                entrypoint::MCP_SERVE,
-                "mcp",
-                "It serves this Wizard's own tools over stdio to another MCP client — Claude \
-                 Code, Cursor, another Wizard.",
-            ));
-        };
-        return server.run(*cmd).await;
-    }
-
-    // Usage rollup: reads ~/.wizard/usage.jsonl only. `--subscriptions` asks
-    // the signed-in accounts instead: it reads their token files, and the
-    // config file only for the list of provider kinds, which says whether
-    // Claude and Cursor were added. It never loads a session's config, which
-    // is what lets the desktop app run it beside a live one.
-    if let Some(cli::Command::Usage {
-        since,
-        subscriptions,
-        json,
-    }) = &cli.command
-    {
-        if *subscriptions {
-            return subscription_usage::run_cli(*json).await;
-        }
-        return usage::run_cli(since.as_deref());
-    }
-
-    // A fresh xAI bearer for Wizard GUI's voice mode. Reads and refreshes
-    // ~/.wizard/xai_oauth.json under its lock; never loads config.
-    if let Some(cli::Command::XaiToken) = &cli.command {
-        return llm::xai_oauth::print_access_token().await;
-    }
-
-    // The desktop app is Wizard GUI, built from gui/ and carried inside
-    // release binaries; this unpacks it if needed and starts it.
-    if let Some(cli::Command::Gui { path, native: _ }) = &cli.command {
-        if *path {
-            return desktop_app::print_path().map(|()| 0);
-        }
-        return desktop_app::open(cli.cwd.as_deref()).map(|()| 0);
-    }
-
-    // ACP server: an editor drives Wizard over stdin/stdout, so it must not
-    // onboard or open a TUI. Loads config directly (defaults on a fresh
-    // install) like the window, then serves until the client closes the pipe.
-    //
-    // A plugin too, and looked up the same way — the difference from the
-    // window above is only in the `None` arm, because `acp` is on by default
-    // and needs no install advice beyond the flag.
-    if let Some(cli::Command::Acp) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        let Some(server) = entrypoint::installed(entrypoint::ACP) else {
-            return Err(entrypoint::absent(
-                entrypoint::ACP,
-                "acp",
-                "It is the Agent Client Protocol server: an editor (Zed, Neovim, Emacs) \
-                 drives Wizard over stdio and gets the same agent the TUI does.",
-            ));
-        };
-        let mut config = config::Config::load()?;
-        if let Some(name) = std::env::var(skin::ENV_PROVIDER)
-            .ok()
-            .filter(|name| !name.is_empty())
-        {
-            config = apply_provider_name(config, name, false).await?;
-        }
-        // Same resolution as the TUI path below: an editor session should not
-        // keep running a stamped Grok the account has moved past.
-        llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
-        return server.run(config).await;
-    }
-
-    // Evolution history: reads ~/.wizard/evolution.jsonl and touches the
-    // recorded artifacts directly (list / undo) — no config, no LLM.
-    if let Some(cli::Command::Evolve { cmd }) = &cli.command {
-        return evolve::run_history_cli(cmd.clone());
-    }
-
-    // Self-update: `wizard update` downloads a release binary from GitHub,
-    // verifies its checksum, and swaps it in. Self-contained — no config, no
-    // onboarding, no LLM — so it dispatches before the config load too.
-    if let Some(cli::Command::Update {
-        check,
-        to,
-        force,
-        rollback,
-    }) = &cli.command
-    {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return update::run(*check, to.clone(), *force, *rollback).await;
-    }
-
-    // Config/skills sync: `wizard sync` packs and pulls signed bundles of
-    // portable ~/.wizard state. Self-contained — no config load (pull reads
-    // `[sync].source` from config.toml directly), no onboarding, no LLM — so
-    // it dispatches before the config load like `update`.
-    if let Some(cli::Command::Sync { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return sync::run(cmd.clone()).await;
-    }
-
-    // Doctor diagnoses the environment, starting with "does the config
-    // parse?", so it too dispatches before the config load and can never
-    // trigger onboarding. Exits 0 when no check failed, 1 otherwise; with
-    // `--bundle` it also writes the redacted bug-report bundle.
-    if let Some(bundle) = doctor_request(&cli) {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return doctor::run(bundle).await;
-    }
-
-    // Schedule CRUD and the scheduler daemon are config-independent too:
-    // they only touch ~/.wizard/schedule.toml, and the jobs they spawn are
-    // wizard child processes that load config themselves. `schedule run`
-    // propagates the child's exit code.
-    if let Some(cli::Command::Schedule { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return schedule::run(cmd.clone()).await;
-    }
-    // Local artifacts read and serve ~/.wizard/artifacts and need no model.
-    if let Some(cli::Command::Artifact { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return artifact::serve::run(cmd.clone()).await;
-    }
-    // Teleport copies a session file between machines; no model.
-    if let Some(cli::Command::Teleport { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return teleport::run(cmd.clone()).await;
-    }
-    // Triggers are schedule entries and a token-guarded listener; no model.
-    if let Some(cli::Command::Trigger { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return trigger::serve::run(cmd.clone()).await;
-    }
-    // `wizard scheduler` bare is still the foreground daemon; with a
-    // subcommand it manages that daemon as a background service. Both are
-    // config-independent, so both dispatch here.
-    if let Some(cli::Command::Scheduler { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return match cmd {
-            Some(cmd) => schedule::run_service(*cmd),
-            None => schedule::run_daemon().await,
-        };
-    }
-
-    // Gateway service management writes a unit under ~/.config/systemd/user
-    // (or ~/Library/LaunchAgents) and talks to the supervisor. The chdir here
-    // is load-bearing: `install` captures the current directory as the
-    // gateway's project root, and a gateway turn runs in a project. It happens
-    // on this side of the lookup because the plugin is handed a parsed verb
-    // and nothing else — the working directory it should capture is the one
-    // the user typed the command in, not the one the plugin can reconstruct.
-    //
-    // The second of the gateway's two names; see `entrypoint::GATEWAY_SERVICE`
-    // for why one name could not carry both. This is `wizard fleet`'s shape —
-    // core parses the tree because `--help` has to keep listing the verbs on a
-    // build with no gateway in it, and the parsed `GatewayCmd` is what crosses.
-    if let Some(cli::Command::Gateway { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        let Some(admin) = entrypoint::installed(entrypoint::GATEWAY_SERVICE) else {
-            return Err(entrypoint::absent(
-                "gateway",
-                "gateway",
-                "It sets a chat bot up and installs the long-running `wizard --gateway` \
-                 process as a systemd user unit or a launchd agent.",
-            ));
-        };
-        return admin.run(*cmd).await;
-    }
-
-    // Fleet dispatches before the normal flow too, but it loads no config
-    // here: `fleet run` loads its own (its planning and synthesis turns drive
-    // a real in-process agent), and `fleet status` / `fleet stop` only touch
-    // the project's `.wizard/fleet/` directory. So this is the one entrypoint
-    // whose argument is the parsed subcommand rather than a `Config` — the
-    // lookup below is `Entrypoint<FleetCmd>` and reads identically only
-    // because inference takes the type from the `.run(cmd)` two lines down.
-    // See `entrypoint::Entrypoint` for why the argument is a type parameter.
-    //
-    // It also keeps its own exit code: `fleet stop` with nothing running says
-    // so in one line and exits 1, which is neither an error nor a success.
-    if let Some(cli::Command::Fleet { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        let Some(fleet) = entrypoint::installed(entrypoint::FLEET) else {
-            return Err(entrypoint::absent(
-                entrypoint::FLEET,
-                "fleet",
-                "It decomposes a mission into independent tasks and runs them as parallel \
-                 headless workers, each on its own branch in its own git worktree, then \
-                 merges the branches back.",
-            ));
-        };
-        return fleet.run(cmd.clone()).await;
-    }
-
-    // The registry client, Pi plugins and the mesh peer store are self-contained in the
-    // way `sync` is: no config, no onboarding, no LLM. Neither one reads the
-    // working directory (both work entirely under ~/.wizard), which is why
-    // they are the only arms in this chain without a chdir.
-    if let Some(cli::Command::Skills { cmd }) = &cli.command {
-        return registry_client::run_cli(cmd.clone()).await;
-    }
-    if let Some(cli::Command::Plugins { cmd }) = &cli.command {
-        return pi_plugins::run_cli(cmd.clone()).await;
-    }
-    // `wizard peers` is the second CLI subcommand whose body ships in a
-    // plugin, and the first that carries arguments. Core parsed `peers` and
-    // nothing after it; the vector goes to whoever registered the tree. Same
-    // shape as `wizard gui` above: a string, a lookup, and a sentence when
-    // nothing answers.
-    if let Some(cli::Command::Peers { args }) = &cli.command {
-        if let Some(peers) = entrypoint::installed_subcommand(entrypoint::PEERS) {
-            return peers.run(args.clone()).await;
-        }
-        anyhow::bail!(
-            "this build has no mesh — it was built without the `mesh` feature.\n\
-             \n\
-             The mesh is what `wizard peers` administers: peer identity, the QUIC\n\
-             transport under it, and the trust decisions that let another machine watch\n\
-             a session here. Without it there are no peers to list, nothing to bind, and\n\
-             `[mesh]` in config.toml does nothing.\n\
-             \n\
-             Rebuild with it:\n\
-             \n\
-                 cargo install --path . --features mesh\n\
-             \n\
-             It is on by default, so a stock `cargo install --path .` has it. See\n\
-             docs/mesh.md."
-        );
+    if let Some(code) = run_standalone(&cli).await? {
+        return Ok(code);
     }
 
     // `wizard resume` is the subcommand spelling of `--resume`, so unlike
     // every arm above it does not return: it rewrites this invocation into the
     // equivalent `--resume` one and falls through into the normal flow below.
     // With `--claude` the rewrite converts a Claude Code conversation into a
-    // Wizard session first (see [`claude_resume`]), which is why it runs ahead
+    // Wizard session first (see [`claude::resume`]), which is why it runs ahead
     // of the config load rather than inside the resume path proper: it decides
     // *which* session the `--resume` below will then find. It also applies
     // `--cwd` itself, before the chdir further down, because Claude Code files
     // its sessions under a slug of the working directory and a listing taken
     // from the wrong directory is a different project's.
-    if let Some(request) = claude_resume::Request::from_cli(&cli) {
+    if let Some(request) = claude::resume::Request::from_cli(&cli) {
         // Detached before the rewrite: what comes back is a plain `--resume`
         // invocation, and leaving the subcommand attached would send it
         // straight back into this arm.
         cli.command = None;
-        match claude_resume::prepare(cli, request)? {
+        match claude::resume::prepare(cli, request)? {
             Some(rewritten) => cli = rewritten,
             // `--list` printed what it was asked for, or the picker was
             // cancelled. Either way there is nothing left to resume, and
@@ -493,7 +145,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // no TUI. Tokens land in a dedicated file under ~/.wizard/.
     if let Some(provider) = &cli.login {
         // This flow owns the terminal, so a session whose browser cannot reach
-        // our loopback listener — an SSH login without a forwarded port — can
+        // our loopback listener, an SSH login without a forwarded port, can
         // still carry the redirect back by hand. Piped stdin has no human to
         // prompt, and its EOF would only close the channel again.
         let paste = if std::io::stdin().is_terminal() {
@@ -501,28 +153,24 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         } else {
             llm::oauth_callback::PasteChannel::Disabled
         };
-        // `chatgpt` is gated because its whole sign-in lives in the plugin
-        // (`crate::plugins::chatgpt::oauth`) and a build without that feature
-        // has nothing to sign into. `xai` is not, because its token store is
-        // core: `web_search` and `generate_image` authenticate with it whatever
-        // chat backend is configured, so signing in stays useful even where
-        // `kind = "xai"` resolves to nothing. See `src/plugins/xai.rs`.
+        // `xai`'s token store is core: `web_search` and `generate_image`
+        // authenticate with it whatever chat backend is configured. See
+        // `src/llm/providers/xai.rs`.
         return match provider.as_str() {
             "xai" => llm::xai_oauth::login(|line: &str| println!("{line}"), paste, false)
                 .await
                 .map(|()| 0),
-            #[cfg(feature = "provider-chatgpt")]
             "chatgpt" => {
-                crate::plugins::chatgpt::oauth::login(|line: &str| println!("{line}"), paste)
+                crate::llm::providers::chatgpt::oauth::login(|line: &str| println!("{line}"), paste)
                     .await
                     .map(|()| 0)
             }
-            #[cfg(feature = "provider-claude-code")]
-            "claude" => tokio::task::spawn_blocking(plugins::claude_code::setup::ensure_ready)
-                .await?
-                .map(|_| 0),
-            #[cfg(feature = "provider-cursor")]
-            "cursor" => tokio::task::spawn_blocking(plugins::cursor::setup::ensure_ready)
+            "claude" => {
+                tokio::task::spawn_blocking(llm::providers::claude_code::setup::ensure_ready)
+                    .await?
+                    .map(|_| 0)
+            }
+            "cursor" => tokio::task::spawn_blocking(llm::providers::cursor::setup::ensure_ready)
                 .await?
                 .map(|_| 0),
             other => {
@@ -536,12 +184,12 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // First-run onboarding: one screen on a fresh install in an interactive
     // terminal; the full wizard when `--onboard` (or `wizard setup`) asked
     // for it. A cancelled wizard exits gracefully without touching anything.
-    let mut first_run: Option<onboarding::FirstRun> = None;
+    let mut first_run: Option<tui::onboarding::FirstRun> = None;
     let mut config = if should_onboard(&cli)? {
         let outcome = if cli.onboard {
-            onboarding::run_full().await?
+            tui::onboarding::run_full().await?
         } else {
-            match onboarding::run().await? {
+            match tui::onboarding::run().await? {
                 Some((config, card)) => {
                     first_run = Some(card);
                     Some(config)
@@ -568,28 +216,30 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // An unpinned xAI provider follows the newest flagship. Resolve it before
     // the session is built so the first turn already uses it, and persist the
     // resolved id so a later offline start does not fall back to a stale stamp.
+    let boot =
+        platform::logging::timing::scope(platform::logging::timing::Kind::Startup, "provider");
     llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
     config = apply_provider_flag(config, &cli).await?;
+    drop(boot);
     config.apply_cli(&cli);
-    crate::token_profile::init(config.token_profile.as_deref());
+    crate::agent::token_profile::init(config.token_profile.as_deref());
+    platform::logging::timing::decide(config.timing);
 
     if let Some(dir) = &cli.cwd {
         std::env::set_current_dir(dir)?;
     }
 
     if cli.publish {
-        // `--publish` prints what the tool says, because the tool is where the
-        // wording lives now: the plugin composes one summary and the TUI, the
-        // window, the gateway and this arm all print it. The CLI used to lay
-        // the same four facts out as its own labelled block, which was a fifth
-        // spelling of one answer.
+        // `--publish` prints what the tool says: the plugin composes one
+        // summary and the TUI, the window, the gateway and this arm all print
+        // it, so the wording lives in one place.
         let branch = cli
             .prompt
             .as_deref()
             .map(str::trim)
             .filter(|p| !p.is_empty());
         let args = serde_json::json!({ "branch": branch });
-        return match plugins::run_tool("publish", "tool-publish", args).await {
+        return match ext::plugins::run_tool("publish", args).await {
             Ok(summary) => {
                 println!("{summary}");
                 Ok(0)
@@ -599,25 +249,15 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     }
 
     if cli.evolve {
-        return evolve::run_cli(config, cli).await.map(|()| 0);
+        return ext::evolve::run_cli(config, cli.prompt.as_deref(), cli.deep)
+            .await
+            .map(|()| 0);
     }
 
     // `wizard --gateway` is a flag rather than a subcommand for historical
-    // reasons, and it reaches the same door everything else does. The absent
-    // message names `gateway` (the flag the user typed is `--gateway`, and the
-    // feature is spelled without the dashes) and says what the surface would
-    // have done, because a build that dropped it is one somebody assembled on
-    // purpose and the only useful thing to say is which flag puts it back.
+    // reasons.
     if cli.gateway {
-        let Some(serve) = entrypoint::installed(entrypoint::GATEWAY) else {
-            return Err(entrypoint::absent(
-                "--gateway",
-                "gateway",
-                "It runs a long-lived headless process that turns each inbound chat message \
-                 into one autonomous agent turn and sends the reply back.",
-            ));
-        };
-        return serve.run(config).await;
+        return gateway(config).await;
     }
 
     // `wizard agents` always opens the TUI dashboard, regardless of the
@@ -627,8 +267,8 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         // before the TUI takes the alternate screen, then refresh the cache in
         // the background (fire-and-forget, so it never delays the TUI).
         // Sovereign is headless and skips both (handled in the match below).
-        update::print_startup_notice(&config.update);
-        update::maybe_check_on_startup(&config.update).await;
+        platform::update::print_startup_notice(&config.update);
+        platform::update::maybe_check_on_startup(&config.update).await;
         return run_interactive(config, cli, first_run).await;
     }
 
@@ -640,8 +280,8 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
 
     match config.mode {
         Mode::Genie => {
-            update::print_startup_notice(&config.update);
-            update::maybe_check_on_startup(&config.update).await;
+            platform::update::print_startup_notice(&config.update);
+            platform::update::maybe_check_on_startup(&config.update).await;
             run_interactive(config, cli, first_run).await
         }
         // `/sovereign` in the TUI saves the mode, so a saved sovereign is not a
@@ -655,8 +295,8 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
                 std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
             ) =>
         {
-            update::print_startup_notice(&config.update);
-            update::maybe_check_on_startup(&config.update).await;
+            platform::update::print_startup_notice(&config.update);
+            platform::update::maybe_check_on_startup(&config.update).await;
             run_interactive(config, cli, first_run).await
         }
         Mode::Sovereign => headless::run(config, cli).await,
@@ -665,11 +305,187 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         // it is the TUI, in chat mode.
         Mode::Chat if cli.prompt.is_some() => headless::run(config, cli).await,
         Mode::Chat => {
-            update::print_startup_notice(&config.update);
-            update::maybe_check_on_startup(&config.update).await;
+            platform::update::print_startup_notice(&config.update);
+            platform::update::maybe_check_on_startup(&config.update).await;
             run_interactive(config, cli, first_run).await
         }
     }
+}
+
+/// The subcommands that load no config, start no onboarding and finish here,
+/// with the exit code each returns. [`None`] for everything that goes on to
+/// load config and open a session.
+///
+/// The ones that act on a project change into `--cwd` first. `gateway install`
+/// records the working directory as the gateway's project root, so its chdir is
+/// load-bearing. The rest work under `~/.wizard` and ignore it.
+async fn run_standalone(cli: &cli::Cli) -> Result<Option<i32>> {
+    use cli::Command as C;
+
+    let Some(command) = &cli.command else {
+        return Ok(None);
+    };
+    let chdir = || -> Result<()> {
+        if let Some(dir) = &cli.cwd {
+            std::env::set_current_dir(dir)?;
+        }
+        Ok(())
+    };
+    let code = match command {
+        C::Harness { cmd } => {
+            chdir()?;
+            ext::harness::run(cmd.clone()).map(|()| 0)?
+        }
+        // Before the config load, so it works on a build with no provider to
+        // load a config against, which is the build somebody most needs to
+        // inspect. A bare `wizard plugin` is the listing.
+        C::Plugin { cmd } => {
+            let cmd = cmd.clone().unwrap_or(cli::PluginCmd::List { json: false });
+            ext::plugins::inventory::run(cmd).await?
+        }
+        C::DesktopSetup => tools::computer::setup::run().map(|()| 0)?,
+        C::Computer { cmd } => {
+            tools::computer::command::run(cmd.clone().unwrap_or(cli::ComputerCmd::Status))?
+        }
+        C::McpServe(cmd) => {
+            chdir()?;
+            mcp_serve(*cmd).await?
+        }
+        // `--subscriptions` reads the signed-in accounts' token files and the
+        // config only for its provider kinds, so the desktop app can run it
+        // beside a live session.
+        C::Usage {
+            since,
+            subscriptions,
+            json,
+        } => {
+            if *subscriptions {
+                llm::subscription_usage::run_cli(*json).await?
+            } else {
+                llm::usage::run_cli(since.as_deref())?
+            }
+        }
+        // A fresh xAI bearer for Wizard GUI's voice mode.
+        C::XaiToken => llm::xai_oauth::print_access_token().await?,
+        C::Gui { path, native: _ } => {
+            if *path {
+                platform::desktop_app::print_path()?;
+            } else {
+                platform::desktop_app::open(cli.cwd.as_deref())?;
+            }
+            0
+        }
+        C::Acp => {
+            chdir()?;
+            acp().await?
+        }
+        C::Evolve { cmd } => ext::evolve::run_history_cli(cmd.clone())?,
+        C::Update {
+            check,
+            to,
+            force,
+            rollback,
+        } => {
+            chdir()?;
+            platform::update::run(*check, to.clone(), *force, *rollback).await?
+        }
+        C::Sync { cmd } => {
+            chdir()?;
+            services::sync::run(cmd.clone()).await?
+        }
+        // Doctor starts with "does the config parse?", so it can never trigger
+        // onboarding. Exits 0 when no check failed, 1 otherwise.
+        C::Doctor {
+            timing: Some(run),
+            json,
+            ..
+        } => commands::doctor::run_timing(run.as_deref(), *json)?,
+        C::Doctor { bundle, .. } => {
+            chdir()?;
+            commands::doctor::run(*bundle).await?
+        }
+        // `schedule run` propagates the child's exit code.
+        C::Schedule { cmd } => {
+            chdir()?;
+            services::schedule::run(cmd.clone()).await?
+        }
+        C::Artifact { cmd } => {
+            chdir()?;
+            claude::artifact::serve::run(cmd.clone()).await?
+        }
+        C::Teleport { cmd } => {
+            chdir()?;
+            services::teleport::run(cmd.clone()).await?
+        }
+        C::Trigger { cmd } => {
+            chdir()?;
+            services::trigger::serve::run(cmd.clone()).await?
+        }
+        // Bare, the foreground daemon; with a verb, the background service.
+        C::Scheduler { cmd } => {
+            chdir()?;
+            match cmd {
+                Some(cmd) => services::schedule::run_service(*cmd)?,
+                None => services::schedule::run_daemon().await?,
+            }
+        }
+        C::Gateway { cmd } => {
+            chdir()?;
+            gateway_service(*cmd).await?
+        }
+        // `fleet stop` with nothing running says so and exits 1.
+        C::Fleet { cmd } => {
+            chdir()?;
+            fleet(cmd.clone()).await?
+        }
+        C::Skills { cmd } => ext::registry::run_cli(cmd.clone()).await?,
+        C::Plugins { cmd } => ext::pi::run_cli(cmd.clone()).await?,
+        _ => return Ok(None),
+    };
+    Ok(Some(code))
+}
+
+async fn mcp_serve(cmd: cli::McpServeCmd) -> Result<i32> {
+    ext::mcp::protocol::serve::run(cmd.scripted)
+        .await
+        .map(|()| 0)
+}
+
+/// An editor drives Wizard over stdin/stdout, so it must not onboard or open
+/// a TUI. Config defaults on a fresh install, like the window.
+async fn acp() -> Result<i32> {
+    let mut config = config::Config::load()?;
+    if let Some(name) = std::env::var(tui::skin::ENV_PROVIDER)
+        .ok()
+        .filter(|name| !name.is_empty())
+    {
+        config = apply_provider_name(config, name, false).await?;
+    }
+    // `--permission-mode` of the `wizard` that started this look.
+    if let Some(mode) = std::env::var(tui::skin::ENV_PERMISSION_MODE)
+        .ok()
+        .and_then(|mode| mode.parse().ok())
+    {
+        config.run_permissions.mode = Some(mode);
+    }
+    // Same resolution as the TUI: an editor session should not keep running a
+    // stamped Grok the account has moved past.
+    llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
+    agent::token_profile::init(config.token_profile.as_deref());
+    platform::logging::timing::decide(config.timing);
+    services::acp::run(config).await.map(|()| 0)
+}
+
+async fn gateway(config: Config) -> Result<i32> {
+    services::gateway::run(config).await.map(|()| 0)
+}
+
+async fn gateway_service(cmd: cli::GatewayCmd) -> Result<i32> {
+    services::gateway::run_service(cmd).await
+}
+
+async fn fleet(cmd: cli::FleetCmd) -> Result<i32> {
+    services::fleet::run(cmd).await
 }
 
 /// `--provider NAME` for this run. `claude` installs and signs in Claude Code
@@ -684,19 +500,14 @@ async fn apply_provider_flag(config: Config, cli: &cli::Cli) -> Result<Config> {
 
 /// `--provider NAME`, by name. A full look runs `wizard acp` as a child that
 /// never sees the flag, so the launcher hands the name down in
-/// [`skin::ENV_PROVIDER`] and that child applies it here.
+/// [`tui::skin::ENV_PROVIDER`] and that child applies it here.
 async fn apply_provider_name(mut config: Config, name: String, assume_yes: bool) -> Result<Config> {
     if matches!(name.as_str(), "claude" | "claude-code" | "claudecode") {
-        #[cfg(feature = "provider-claude-code")]
-        {
-            return tokio::task::spawn_blocking(move || {
-                plugins::claude_code::setup::select_for_run(&mut config, assume_yes)?;
-                Ok(config)
-            })
-            .await?;
-        }
-        #[cfg(not(feature = "provider-claude-code"))]
-        anyhow::bail!("this build has no Claude Code provider (feature `provider-claude-code`)");
+        return tokio::task::spawn_blocking(move || {
+            llm::providers::claude_code::setup::select_for_run(&mut config, assume_yes)?;
+            Ok(config)
+        })
+        .await?;
     }
     if !config.providers.iter().any(|p| p.name == name) {
         let known: Vec<_> = config.providers.iter().map(|p| p.name.as_str()).collect();
@@ -715,45 +526,56 @@ fn saved_sovereign_opens_the_tui(config: &Config, cli: &cli::Cli, terminal: bool
     terminal && cli.mode.is_none() && cli.prompt.is_none() && !cli.continuous && !config.continuous
 }
 
-/// The house TUI, or the full look `[ui] skin` names, until one of them quits
+/// The look `[ui] skin` names, or the in-process TUI, until one of them quits
 /// for good. `/ui` in the TUI quits into a look. A look that changed
 /// `[ui] skin` while it ran (`/ui` over its `wizard acp`) hands over to what
 /// that now names when it exits; otherwise its exit code is this process's.
 async fn run_interactive(
     mut config: Config,
     mut cli: cli::Cli,
-    mut first_run: Option<onboarding::FirstRun>,
+    mut first_run: Option<tui::onboarding::FirstRun>,
 ) -> Result<i32> {
     print_company_announcement();
-    let mut look = startup_look(&config, &cli);
-    let mut handoff = None;
+    let env = std::env::var(tui::skin::ENV_SKIN).ok();
+    let saved = tui::skin::resolve_name(config.ui.skin.as_deref(), env.as_deref());
+    if let Some(gone) = tui::skin::retired(&saved) {
+        eprintln!("the {gone} look is gone; starting the Wizard TUI");
+    }
+    let (mut look, mut args) = startup_look(&config, &cli).unzip();
+    let mut handoff = look.and_then(|_| start_handoff(&config, &cli));
     loop {
         if let Some(skin) = look.take() {
             let saved = config.ui.skin.clone();
             // Only what this look leaves on its way out counts.
-            let _ = skin::handoff::Handoff::take();
-            match skin::launch::run(skin, handoff.take().as_ref(), cli.provider.as_deref()).await {
+            let _ = tui::skin::handoff::Handoff::take();
+            let args = args.take().unwrap_or_default();
+            match tui::skin::launch::run(
+                skin,
+                &args,
+                handoff.take().as_ref(),
+                cli.provider.as_deref(),
+                cli.permission_mode,
+            )
+            .await
+            {
                 Ok(code) => {
                     config = apply_provider_flag(Config::load()?, &cli).await?;
                     config.apply_cli(&cli);
                     if config.ui.skin == saved {
                         return Ok(code);
                     }
-                    handoff = skin::handoff::Handoff::take();
+                    handoff = tui::skin::handoff::Handoff::take();
                     look = full_look(config_skin(&config));
                     if look.is_some() {
                         continue;
                     }
                 }
                 Err(err) => {
-                    eprintln!("warning: {err:#}");
-                    eprintln!(
-                        "starting the house UI instead. /ui switches once that look is installed."
-                    );
+                    eprintln!("warning: {err:#}; drawing the codex look instead");
                 }
             }
         }
-        match app::run_tui(
+        match tui::app::run_tui(
             config.clone(),
             cli.clone(),
             first_run.take(),
@@ -761,9 +583,9 @@ async fn run_interactive(
         )
         .await?
         {
-            app::TuiExit::Quit(code) => return Ok(code),
-            app::TuiExit::Look(skin, from_tui) => {
-                // The prompt was this TUI's first message; the next house TUI
+            tui::app::TuiExit::Quit(code) => return Ok(code),
+            tui::app::TuiExit::Look(skin, from_tui) => {
+                // The prompt was this TUI's first message; the next TUI
                 // starts clean rather than sending it again.
                 cli.prompt = None;
                 config = apply_provider_flag(Config::load()?, &cli).await?;
@@ -775,54 +597,72 @@ async fn run_interactive(
     }
 }
 
-/// The full look to start in, if any. A look is started with no arguments,
-/// so a subcommand (`wizard agents`), a prompt, `--resume` or a mode flag
-/// keeps the house TUI that knows what to do with them.
-fn startup_look(config: &Config, cli: &cli::Cli) -> Option<skin::Skin> {
-    let asks_the_house = cli.command.is_some()
-        || cli.prompt.is_some()
-        || cli.resume
-        || cli.mode.is_some()
-        || cli.plan
-        || cli.omakase
-        || cli.completion_review
-        || cli.no_completion_review;
-    if asks_the_house {
+/// The look to start in, and the arguments it gets. A subcommand
+/// (`wizard agents`) or a completion-review flag keeps the in-process TUI,
+/// which knows what to do with them, and so does a prompt for any look but
+/// the Wizard TUI, the one that takes `--prompt`.
+fn startup_look(config: &Config, cli: &cli::Cli) -> Option<(tui::skin::Skin, Vec<String>)> {
+    if cli.command.is_some() || cli.completion_review || cli.no_completion_review {
         return None;
     }
-    let env = std::env::var(skin::ENV_SKIN)
-        .ok()
-        .and_then(|value| skin::Skin::from_key(&value));
-    full_look(env.or_else(|| config_skin(config)))
+    let env = std::env::var(tui::skin::ENV_SKIN).ok();
+    let skin = full_look(chosen_skin(config, env.as_deref()))?;
+    let args = match &cli.prompt {
+        Some(prompt) if skin == tui::skin::Skin::Wizard => vec!["--prompt".into(), prompt.clone()],
+        Some(_) => return None,
+        None => Vec::new(),
+    };
+    Some((skin, args))
 }
 
-fn config_skin(config: &Config) -> Option<skin::Skin> {
-    config.ui.skin.as_deref().and_then(skin::Skin::from_key)
-}
-
-/// `skin` when it starts another process. Codex and Grok do only when their
-/// binary is installed; otherwise this process draws them. Opencode, Pi,
-/// Jcode, Claude and Rune always do, and a missing binary is the warning in [`run_interactive`].
-fn full_look(skin: Option<skin::Skin>) -> Option<skin::Skin> {
-    let skin = skin?;
-    let bin = skin.companion_bin()?;
-    (!skin.in_process() || skin::launch::companion_installed(bin)).then_some(skin)
-}
-
-/// `Some(bundle)` when this invocation is a doctor run, where `bundle` is the
-/// `--bundle` flag; `None` otherwise.
-///
-/// Split out of [`run`] so the wiring from the parsed flag to
-/// [`doctor::run_bundle`] is unit-testable: [`run`] itself probes every
-/// configured provider over the network and writes under `~/.wizard`, so no
-/// test can call it. `wizard doctor --bundle` shipped dead once already
-/// (the subcommand was a unit variant and clap rejected the flag), and the
-/// only reason nothing caught it was that this decision had no name.
-fn doctor_request(cli: &cli::Cli) -> Option<bool> {
-    match &cli.command {
-        Some(cli::Command::Doctor { bundle }) => Some(*bundle),
-        _ => None,
+/// What the look started from this command line resumes and runs in: the
+/// session `--resume` or `-c` names (the newest one here when it names none),
+/// plan mode and the mode. `None` when the command line asks for none of it.
+fn start_handoff(config: &Config, cli: &cli::Cli) -> Option<tui::skin::handoff::Handoff> {
+    if !(cli.resume || cli.plan || cli.omakase || cli.mode.is_some()) {
+        return None;
     }
+    let session = match &cli.claude.resume_id {
+        Some(id) => Some(id.clone()),
+        None if cli.resume => Config::sessions_dir()
+            .ok()
+            .and_then(|dir| agent::session::Session::open_latest(&dir).ok().flatten())
+            .map(|session| session.id),
+        None => None,
+    };
+    let active = config.active();
+    Some(tui::skin::handoff::Handoff {
+        session,
+        provider: active.name,
+        model: active.model,
+        mode: config.mode,
+        effort: config.reasoning_effort,
+        plan: cli.plan || cli.omakase,
+        omakase: cli.omakase,
+    })
+}
+
+/// The skin `[ui] skin` and `WIZARD_SKIN` pick between them, in the order
+/// [`tui::skin::resolve_name`] documents: the config key (what `/ui` saves) first.
+fn chosen_skin(config: &Config, env: Option<&str>) -> Option<tui::skin::Skin> {
+    tui::skin::Skin::from_key(&tui::skin::resolve_name(config.ui.skin.as_deref(), env))
+}
+
+fn config_skin(config: &Config) -> Option<tui::skin::Skin> {
+    config
+        .ui
+        .skin
+        .as_deref()
+        .and_then(tui::skin::Skin::from_key)
+}
+
+/// `skin` when it starts another process. Codex does only when its binary is
+/// installed; otherwise this process draws it. The others always do, and a
+/// missing binary is the warning in [`run_interactive`].
+fn full_look(skin: Option<tui::skin::Skin>) -> Option<tui::skin::Skin> {
+    let skin = skin?;
+    (!skin.in_process() || tui::skin::launch::companion_installed(skin.companion_bin()))
+        .then_some(skin)
 }
 
 /// A prompt run with no human at it: sovereign, chat or continuous with `-p`.
@@ -893,7 +733,7 @@ fn print_company_announcement() {
     let Ok(root) = std::env::current_dir() else {
         return;
     };
-    let settings = config::claude::load(&root, config::claude::Trust::Refused);
+    let settings = claude::settings::load(&root, claude::settings::Trust::Refused);
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos() as usize);
@@ -908,9 +748,9 @@ fn prune_old_sessions(keep: Option<&str>) {
     let Ok(root) = std::env::current_dir() else {
         return;
     };
-    let settings = config::claude::load(&root, config::claude::Trust::Refused);
+    let settings = claude::settings::load(&root, claude::settings::Trust::Refused);
     if let (Some(days), Ok(dir)) = (settings.cleanup_period_days, config::Config::sessions_dir()) {
-        let removed = session_flags::prune(&dir, days, keep);
+        let removed = claude::session_flags::prune(&dir, days, keep);
         if removed > 0 {
             tracing::info!("cleanupPeriodDays: removed {removed} old sessions");
         }
@@ -925,6 +765,60 @@ mod tests {
 
     fn parse(args: &[&str]) -> cli::Cli {
         cli::Cli::try_parse_from(args).expect("cli parses")
+    }
+
+    /// Every `.rs` file under `dir`.
+    fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                found.push(path);
+            }
+        }
+    }
+
+    /// The looks compile a few of this crate's files into their own crates with `#[path]`.
+    /// Such a file can name nothing else of this crate: a look has no `crate::claude`, and only
+    /// the looks' own build would say so. This says so in this crate's tests.
+    #[test]
+    fn files_the_looks_compile_name_nothing_else_of_this_crate() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut looks = Vec::new();
+        sources(&root.join("looks/crates"), &mut looks);
+        let mut shared = std::collections::BTreeSet::new();
+        for file in &looks {
+            let text = std::fs::read_to_string(file).expect("a look's source");
+            for line in text.lines() {
+                let Some(path) = line.trim().strip_prefix("#[path = \"") else {
+                    continue;
+                };
+                let path = path.trim_end_matches("\"]");
+                let target = file.parent().expect("in a directory").join(path);
+                if let Ok(target) = target.canonicalize()
+                    && target.starts_with(root.join("src"))
+                {
+                    shared.insert(target);
+                }
+            }
+        }
+        assert!(
+            shared.iter().any(|file| file.ends_with("src/tui/vim.rs")),
+            "the scan found no shared files: {shared:?}"
+        );
+        for file in shared {
+            let text = std::fs::read_to_string(&file).expect("a shared source");
+            for (number, line) in text.lines().enumerate() {
+                assert!(
+                    !line.contains("crate::") && !line.starts_with("use super::"),
+                    "{}:{} is compiled into a look, which has no such module: {}",
+                    file.display(),
+                    number + 1,
+                    line.trim()
+                );
+            }
+        }
     }
 
     #[test]
@@ -957,18 +851,59 @@ mod tests {
     }
 
     #[test]
-    fn arguments_a_look_would_drop_keep_the_house_tui() {
+    fn arguments_a_look_would_drop_keep_the_tui() {
         let mut config = Config::default();
         config.ui.skin = Some("pi".to_string());
         for args in [
             &["wizard", "agents"][..],
             &["wizard", "-p", "fix the build"],
-            &["wizard", "--resume"],
-            &["wizard", "--plan"],
-            &["wizard", "--mode", "chat"],
+            &["wizard", "--completion-review"],
         ] {
             assert_eq!(startup_look(&config, &parse(args)), None, "{args:?}");
         }
+        let pi = Some((tui::skin::Skin::Pi, Vec::new()));
+        assert_eq!(startup_look(&config, &parse(&["wizard", "--plan"])), pi);
+    }
+
+    #[test]
+    fn the_wizard_tui_opens_by_default_and_takes_the_prompt() {
+        let config = Config::default();
+        let wizard = |args: &[&str]| {
+            Some((
+                tui::skin::Skin::Wizard,
+                args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+            ))
+        };
+        assert_eq!(startup_look(&config, &parse(&["wizard"])), wizard(&[]));
+        assert_eq!(
+            startup_look(&config, &parse(&["wizard", "--prompt", "fix it"])),
+            wizard(&["--prompt", "fix it"])
+        );
+    }
+
+    #[test]
+    fn resume_plan_and_mode_reach_the_look_in_its_handoff() {
+        let config = Config::default();
+        assert_eq!(start_handoff(&config, &parse(&["wizard"])), None);
+        let mut cli = parse(&["wizard", "--plan"]);
+        cli.claude.resume_id = Some("s1".into());
+        cli.resume = true;
+        let handoff = start_handoff(&config, &cli).expect("a handoff");
+        assert_eq!(handoff.session.as_deref(), Some("s1"));
+        assert!(handoff.plan && !handoff.omakase);
+    }
+
+    #[test]
+    fn the_saved_skin_beats_the_environment() {
+        let mut config = Config::default();
+        assert_eq!(chosen_skin(&config, Some("pi")), Some(tui::skin::Skin::Pi));
+        config.ui.skin = Some("codex".to_string());
+        assert_eq!(
+            chosen_skin(&config, Some("pi")),
+            Some(tui::skin::Skin::Codex)
+        );
+        config.ui.skin = Some("  ".to_string());
+        assert_eq!(chosen_skin(&config, Some("pi")), Some(tui::skin::Skin::Pi));
     }
 
     #[test]
@@ -1029,17 +964,16 @@ mod tests {
     #[test]
     fn doctor_subcommand_routes_bundle_to_the_bundle_run() {
         // `wizard doctor` prints the report; `wizard doctor --bundle` must
-        // reach doctor::run_bundle. The flag used to be invisible to clap, so
-        // the bundle was only reachable through an undocumented env var.
-        assert_eq!(doctor_request(&parse(&["wizard", "doctor"])), Some(false));
-        assert_eq!(
-            doctor_request(&parse(&["wizard", "doctor", "--bundle"])),
-            Some(true)
-        );
-        assert!(doctor::bundle_requested(true));
-        // Any other invocation is not a doctor run at all.
-        assert_eq!(doctor_request(&parse(&["wizard", "agents"])), None);
-        assert_eq!(doctor_request(&parse(&["wizard"])), None);
+        // reach commands::doctor::run_bundle.
+        assert!(matches!(
+            parse(&["wizard", "doctor"]).command,
+            Some(cli::Command::Doctor { bundle: false, .. })
+        ));
+        assert!(matches!(
+            parse(&["wizard", "doctor", "--bundle"]).command,
+            Some(cli::Command::Doctor { bundle: true, .. })
+        ));
+        assert!(commands::doctor::bundle_requested(true));
     }
 
     #[test]

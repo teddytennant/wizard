@@ -1,6 +1,6 @@
 //! `Workflow`: Claude Code's tool for running a JavaScript script that fans
 //! subagents out. The input schema is Claude's; the runtime is
-//! [`crate::workflow`]. Registered only when the `plugin-js` feature is on,
+//! [`crate::agent::workflow`]. Registered only when the `plugin-js` feature is on,
 //! because the script runs in the QuickJS kernel.
 
 use std::sync::Arc;
@@ -11,12 +11,12 @@ use serde_json::{Value, json};
 use super::registry::ToolRegistry;
 use super::{CommandDispatch, Tool, ToolContext, ToolError, ToolOutput};
 use crate::agent::subagent::{SharedActiveModel, SubagentConfig};
-use crate::hooks::HookEngine;
+use crate::agent::workflow::engine::Limits;
+use crate::agent::workflow::launch::{self, Deps, Input};
+use crate::agent::workflow::runner::SubagentRunner;
+use crate::agent::workflow::store::Status;
+use crate::ext::hooks::HookEngine;
 use crate::llm::provider::LlmProvider;
-use crate::workflow::engine::Limits;
-use crate::workflow::launch::{self, Deps, Input};
-use crate::workflow::runner::SubagentRunner;
-use crate::workflow::store::Status;
 
 pub const NAME: &str = "Workflow";
 

@@ -10,7 +10,10 @@ use serde_json::{Map, Value};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub theme: Option<String>,
+    /// Thinking starts collapsed to its last `thinking_preview_lines` rows.
     pub hide_thinking_block: bool,
+    /// Rows a collapsed thinking block keeps, 0 to show only "Thinking...".
+    pub thinking_preview_lines: usize,
     pub output_padding: u16,
     pub editor_padding_x: u16,
     pub autocomplete_max_visible: usize,
@@ -42,7 +45,8 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             theme: None,
-            hide_thinking_block: false,
+            hide_thinking_block: true,
+            thinking_preview_lines: 3,
             output_padding: 1,
             editor_padding_x: 0,
             autocomplete_max_visible: 5,
@@ -70,6 +74,9 @@ impl Settings {
         s.theme = get("theme").and_then(Value::as_str).map(String::from);
         if let Some(b) = get("hideThinkingBlock").and_then(Value::as_bool) {
             s.hide_thinking_block = b;
+        }
+        if let Some(n) = get("thinkingPreviewLines").and_then(Value::as_u64) {
+            s.thinking_preview_lines = n.min(20) as usize;
         }
         if let Some(n) = get("outputPadding").and_then(Value::as_u64) {
             s.output_padding = n.min(1) as u16;
@@ -145,6 +152,7 @@ impl Settings {
             m.insert(k.to_string(), v);
         };
         put("hideThinkingBlock", self.hide_thinking_block.into());
+        put("thinkingPreviewLines", self.thinking_preview_lines.into());
         put("outputPadding", self.output_padding.into());
         put("editorPaddingX", self.editor_padding_x.into());
         put(
@@ -199,7 +207,8 @@ mod tests {
         let d = std::env::temp_dir().join(format!("piw-settings-{}", std::process::id()));
         let mut s = Settings::default();
         assert_eq!(Settings::load(&d), s);
-        s.hide_thinking_block = true;
+        s.hide_thinking_block = false;
+        s.thinking_preview_lines = 5;
         s.quiet_startup = Quiet::Header;
         s.enabled_models = vec!["a/b".into()];
         s.save(&d);

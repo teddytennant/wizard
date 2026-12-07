@@ -4,9 +4,7 @@
 //! everywhere: the `execute` tool, background tasks, hooks, MCP stdio servers,
 //! scripted tools, and the TUI's external editor (`"code --wait"` has to work
 //! as a setting, so it cannot be `Command::new(editor)`). On Unix that means
-//! `sh -c`, which was written out by hand in five files
-//! (`tools/shell.rs`, `tools/tasks.rs`, `app/term.rs`, `evolve/mod.rs`,
-//! `hooks/mod.rs`) and is now written here once.
+//! `sh -c`, which is written here once for all of those callers.
 //!
 //! Windows has no `sh`. `cmd.exe /C` and `powershell -Command` take different
 //! flags, quote differently, and are different languages; picking one is a
@@ -22,24 +20,33 @@ pub fn command(command_line: &str) -> std::process::Command {
     let (program, flag) = invocation();
     let mut command = std::process::Command::new(program);
     command.arg(flag).arg(command_line);
-    command.envs(session_env().iter().map(|(k, v)| (k, v)));
+    for name in hidden_env() {
+        command.env_remove(name);
+    }
     command
 }
 
-/// Variables every command line inherits on top of the process environment:
-/// the `env` map from Claude-format `settings.json` files. Set once per
-/// agent build; empty unless a settings file asks for some.
-static SESSION_ENV: std::sync::RwLock<Vec<(String, String)>> = std::sync::RwLock::new(Vec::new());
+/// Variables the command lines do not inherit from the process environment:
+/// the ones this run set for itself (`ClaudeFlags::publish`), its flags and
+/// the key an `apiKeyHelper` printed. Set once, before the first command.
+static HIDDEN_ENV: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
-/// Replace the session environment (see [`SESSION_ENV`]).
-pub fn set_session_env(vars: Vec<(String, String)>) {
-    if let Ok(mut current) = SESSION_ENV.write() {
-        *current = vars;
-    }
+/// Signs in the harness, not anything a command runs, so like Claude Code
+/// the commands never get it even when the user exported it.
+const HARNESS_CREDENTIALS: [&str; 1] = ["CLAUDE_CODE_OAUTH_TOKEN"];
+
+/// Keep `names` out of every command line's environment (see [`HIDDEN_ENV`]).
+pub fn hide_env(names: Vec<String>) {
+    let _ = HIDDEN_ENV.set(names);
 }
 
-fn session_env() -> Vec<(String, String)> {
-    SESSION_ENV.read().map(|v| v.clone()).unwrap_or_default()
+fn hidden_env() -> impl Iterator<Item = &'static str> {
+    HIDDEN_ENV
+        .get()
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .chain(HARNESS_CREDENTIALS)
 }
 
 /// [`command`], for the async half of the codebase. Same shell, same flag: the
@@ -48,7 +55,9 @@ pub fn tokio_command(command_line: &str) -> tokio::process::Command {
     let (program, flag) = invocation();
     let mut command = tokio::process::Command::new(program);
     command.arg(flag).arg(command_line);
-    command.envs(session_env().iter().map(|(k, v)| (k, v)));
+    for name in hidden_env() {
+        command.env_remove(name);
+    }
     command
 }
 
@@ -62,7 +71,7 @@ pub fn tokio_command(command_line: &str) -> tokio::process::Command {
 /// last failing stage's instead.
 ///
 /// Which shell provides it is [`pipefail`]'s problem. When nothing here does,
-/// the line runs exactly as it used to: a wrong exit code beats no command.
+/// the line runs unwrapped: a wrong exit code beats no command.
 pub fn tokio_command_pipefail(command_line: &str) -> tokio::process::Command {
     match pipefail() {
         // Same shell, same language, one option set first. The prelude is on
@@ -76,7 +85,9 @@ pub fn tokio_command_pipefail(command_line: &str) -> tokio::process::Command {
                 .arg("pipefail")
                 .arg("-c")
                 .arg(command_line);
-            command.envs(session_env().iter().map(|(k, v)| (k, v)));
+            for name in hidden_env() {
+                command.env_remove(name);
+            }
             command
         }
         Pipefail::Unsupported => tokio_command(command_line),
@@ -212,9 +223,9 @@ fn display_name(program: &str) -> String {
 ///
 /// Test-only, and public because three modules' tests write executable shell
 /// scripts (the fake `cargo` the deep-evolve kill probe drives, the running
-/// binary [`super::exe_swap`] replaces underneath itself). They all used to
-/// hard-code `#!/bin/sh`, which is the one spelling [`invocation`] documents as
-/// wrong: Termux has no `/bin` at all, and its `sh` lives at `$PREFIX/bin/sh`.
+/// binary [`super::exe_swap`] replaces underneath itself). Hard-coding
+/// `#!/bin/sh` is the one spelling [`invocation`] documents as wrong: Termux
+/// has no `/bin` at all, and its `sh` lives at `$PREFIX/bin/sh`.
 /// A shebang cannot ask `PATH` the way `Command::new("sh")` does, so ask the
 /// shell where it lives and write the absolute answer.
 #[cfg(test)]
@@ -366,7 +377,7 @@ mod tests {
         let path = std::path::Path::new(path);
         assert!(path.is_absolute(), "{shebang}");
         assert!(
-            crate::platform::exe_swap::is_executable(path),
+            crate::platform::host::is_executable(path),
             "{shebang} is not an executable file on this host"
         );
         assert_eq!(

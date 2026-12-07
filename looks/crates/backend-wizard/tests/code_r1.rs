@@ -1,4 +1,4 @@
-//! Regression tests for docs/critics/openw-code-r1.md findings that live in the core.
+//! Regression tests for review findings that live in the core.
 
 use agent_core::{Event, NoticeLevel, Request, StopReason};
 use backend_wizard::core::{Action, Core};

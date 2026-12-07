@@ -7,7 +7,7 @@
 //! short list of a look's own visual extras (`/theme`). Anything else typed as `/name` goes to
 //! wizard as typed, which runs it or says it does not know it.
 
-use crate::SlashCommand;
+use crate::{DuringTurn, SlashCommand};
 
 /// Answered by the look, the same way in every look: name, argument hint, description. The
 /// descriptions are wizard's own.
@@ -25,6 +25,22 @@ pub const SHARED: &[(&str, &str, &str)] = &[
     ("resume", "[id]", "reopen and continue a past session"),
     ("settings", "", "open this look's settings"),
 ];
+
+/// A typed line as a look's history keeps it. A `/provider ... add <name> <key>` line is cut
+/// after the name: what follows is a key, and history is a file.
+pub fn for_history(text: &str) -> &str {
+    let line = text.trim_start();
+    if !line.starts_with("/provider ") && !line.starts_with("/providers ") {
+        return text;
+    }
+    let Some(add) = text.find(" add ") else {
+        return text;
+    };
+    let rest = &text[add + " add ".len()..];
+    let name = rest.trim_start();
+    let name_end = name.find(char::is_whitespace).unwrap_or(name.len());
+    &text[..text.len() - name.len() + name_end]
+}
 
 /// What `/settings` says in a look that has no settings view.
 pub const NO_SETTINGS: &str =
@@ -87,6 +103,40 @@ pub fn resolve<'a>(name: &'a str, extras: &[SlashCommand]) -> Command<'a> {
     }
 }
 
+/// What typing `text` while a turn runs does, as the commands wizard advertised say. A message,
+/// a command wizard did not list (the user's own, a skill) and every command wizard keeps for
+/// the queue are [`DuringTurn::Wait`]. The look's own words (`/help`, `/exit`) are the look's.
+pub fn during_turn(advertised: &[SlashCommand], text: &str) -> DuringTurn {
+    let Some(word) = text
+        .trim_start()
+        .strip_prefix('/')
+        .and_then(|rest| rest.split_whitespace().next())
+    else {
+        return DuringTurn::Wait;
+    };
+    advertised
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(word))
+        .map_or(DuringTurn::Wait, |c| c.during_turn)
+}
+
+/// Take the messages out of a look's `queue` for a steer, and leave the commands in it. Wizard
+/// runs a line that starts with one of its commands as a command, which it does at the turn's
+/// end or beside the turn and never as something for the model to read. `text` is how a queued
+/// item reads.
+pub fn take_messages<T>(
+    advertised: &[SlashCommand],
+    queue: &mut Vec<T>,
+    text: impl Fn(&T) -> &str,
+) -> Vec<T> {
+    let (commands, messages) = std::mem::take(queue).into_iter().partition(|item| {
+        let line = text(item);
+        split(line).is_some_and(|(name, _)| advertised.iter().any(|c| c.name == name))
+    });
+    *queue = commands;
+    messages
+}
+
 /// A look's extras from `(name, hint, description)` rows.
 pub fn extras(rows: &[(&str, &str, &str)]) -> Vec<SlashCommand> {
     rows.iter()
@@ -94,6 +144,7 @@ pub fn extras(rows: &[(&str, &str, &str)]) -> Vec<SlashCommand> {
             name: (*name).into(),
             description: (*description).into(),
             input_hint: (*hint).into(),
+            ..SlashCommand::default()
         })
         .collect()
 }
@@ -135,11 +186,36 @@ fn usage(c: &SlashCommand) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_key_typed_into_provider_add_stays_out_of_history() {
+        assert_eq!(
+            for_history("/provider add openai sk-secret gpt-x"),
+            "/provider add openai"
+        );
+        assert_eq!(
+            for_history("  /providers add http://127.0.0.1:8080/v1 key"),
+            "  /providers add http://127.0.0.1:8080/v1"
+        );
+        // a doubled command word, as a look's completion can leave it
+        assert_eq!(
+            for_history("/provider /provider add openai sk-secret"),
+            "/provider /provider add openai"
+        );
+        assert_eq!(
+            for_history("/provider add  openai  sk-secret"),
+            "/provider add  openai"
+        );
+        assert_eq!(for_history("/provider add"), "/provider add");
+        assert_eq!(for_history("/provider use openai"), "/provider use openai");
+        assert_eq!(for_history("add openai sk-secret"), "add openai sk-secret");
+    }
+
     fn cmd(name: &str, description: &str) -> SlashCommand {
         SlashCommand {
             name: name.into(),
             description: description.into(),
             input_hint: String::new(),
+            ..Default::default()
         }
     }
 
@@ -187,5 +263,33 @@ mod tests {
             text,
             "/model [tag]  pick or switch the model\n/clear        clear the conversation"
         );
+    }
+
+    #[test]
+    fn a_typed_line_waits_unless_wizard_said_it_runs_beside_a_turn() {
+        let mut usage = cmd("usage", "");
+        usage.during_turn = DuringTurn::Now;
+        let mut effort = cmd("effort", "");
+        effort.during_turn = DuringTurn::AtEnd;
+        let advertised = [usage, effort, cmd("compact", "")];
+        let of = |text: &str| during_turn(&advertised, text);
+        assert_eq!(of("/usage"), DuringTurn::Now);
+        assert_eq!(of("  /Effort high"), DuringTurn::AtEnd);
+        assert_eq!(of("/compact"), DuringTurn::Wait);
+        assert_eq!(of("/deploy now"), DuringTurn::Wait);
+        assert_eq!(of("usage"), DuringTurn::Wait);
+    }
+
+    #[test]
+    fn a_steer_takes_the_messages_and_leaves_the_commands() {
+        let advertised = [cmd("compact", "")];
+        let mut queue = vec![
+            "/compact".to_string(),
+            "also this".into(),
+            "/etc/hosts is wrong".into(),
+        ];
+        let taken = take_messages(&advertised, &mut queue, |q| q);
+        assert_eq!(taken, ["also this", "/etc/hosts is wrong"]);
+        assert_eq!(queue, ["/compact"]);
     }
 }

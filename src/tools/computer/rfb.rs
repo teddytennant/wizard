@@ -287,12 +287,6 @@ impl Client {
         }
     }
 
-    /// Change how long a read may block before it fails with `WouldBlock` or
-    /// `TimedOut`.
-    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        self.reader.get_ref().set_read_timeout(timeout)
-    }
-
     /// Fetch the whole desktop: a non-incremental request, then messages until
     /// the update that answers it.
     pub fn refresh(&mut self) -> io::Result<()> {

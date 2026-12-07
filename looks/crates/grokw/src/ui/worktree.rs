@@ -261,7 +261,7 @@ impl App {
         }
         self.opts.cwd = dir.clone();
         self.config.cwd = dir.display().to_string();
-        self.branch = crate::app::git_branch(&dir);
+        self.branch = tuikit::git::head(&dir).map(|h| h.name().to_string());
         self.files.clear();
         self.tr = agent_core::transcript::Transcript::new();
         self.view.reset();

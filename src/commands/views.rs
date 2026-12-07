@@ -7,15 +7,15 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::surface::SessionSnapshot;
+use crate::agent::permissions::{PermissionMode, Policy, Rule};
 use crate::config::Config;
-use crate::hooks::{Handler, HookSpec};
-use crate::permissions::{PermissionMode, Policy, Rule};
+use crate::ext::hooks::{Handler, HookSpec};
 
 fn trust_line(root: &Path) -> &'static str {
-    match crate::trust::status(root) {
-        crate::trust::Status::Trusted => "trusted",
-        crate::trust::Status::Denied => "denied",
-        crate::trust::Status::Unknown => "no decision",
+    match crate::claude::trust::status(root) {
+        crate::claude::trust::Status::Trusted => "trusted",
+        crate::claude::trust::Status::Denied => "denied",
+        crate::claude::trust::Status::Unknown => "no decision",
     }
 }
 
@@ -55,8 +55,8 @@ fn current_policy(root: &Path) -> (Policy, Vec<PathBuf>, Vec<String>) {
     let config = Config::load().unwrap_or_default();
     // The same loader a session uses, so a project's rules count once it is
     // trusted and not before.
-    let (_, settings) = crate::hooks::load_specs(root);
-    let policy = crate::permissions::build(&config, &settings, root);
+    let (_, settings) = crate::ext::hooks::load_specs(root);
+    let policy = crate::agent::permissions::build(&config, &settings, root);
     (policy, settings.sources, settings.warnings)
 }
 
@@ -181,6 +181,7 @@ fn handler_label(handler: &Handler) -> &'static str {
         Handler::Prompt { .. } => "prompt",
         Handler::Agent { .. } => "agent",
         Handler::McpTool { .. } => "mcp_tool",
+        Handler::Pi { .. } => "pi",
     }
 }
 
@@ -209,7 +210,7 @@ fn hook_line(spec: &HookSpec) -> String {
 }
 
 pub fn hooks(root: &Path) -> String {
-    let (specs, settings) = crate::hooks::load_specs(root);
+    let (specs, settings) = crate::ext::hooks::load_specs(root);
     let mut out = String::from("hooks\n");
     if specs.is_empty() {
         out.push_str("  none configured\n");
@@ -269,7 +270,7 @@ mod tests {
     #[test]
     fn a_hook_line_names_its_matcher_handler_and_source() {
         let spec = HookSpec {
-            event: crate::hooks::HookEvent::PreToolUse,
+            event: crate::ext::hooks::HookEvent::PreToolUse,
             matcher: Some("Bash".into()),
             handler: Handler::Http {
                 url: "https://example.test/h".into(),
@@ -277,7 +278,7 @@ mod tests {
                 allowed_env_vars: Vec::new(),
             },
             timeout_secs: Some(5),
-            origin: crate::hooks::Origin::Claude,
+            origin: crate::ext::hooks::Origin::Claude,
             json: true,
             condition: Some("Bash(git *)".into()),
             is_async: true,

@@ -53,16 +53,45 @@ fn prompt_during_a_turn_waits_for_it() {
     assert_eq!((starts, ends), (2, 1));
 }
 
+/// A command wizard says runs beside a turn goes out at once and gets no turn of its own; what it
+/// says arrives as a notice and not as the running turn's text. A command it does not say that of
+/// waits like a message.
 #[test]
-fn steer_stops_the_turn_and_sends_the_text_next() {
+fn a_command_that_runs_beside_a_turn_is_sent_at_once() {
     let mut run = ready();
-    run.request(Request::Prompt("first".into()));
-    run.request(Request::Steer("also this".into()));
-    assert!(run.sent.iter().any(|m| m["method"] == "session/cancel"));
+    run.inbound(
+        &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
+        "sessionUpdate":"available_commands_update","availableCommands":[
+            {"name":"usage","description":"d","_meta":{"duringTurn":"now"}},
+            {"name":"compact","description":"d","_meta":{"duringTurn":"wait"}}]}}}),
+    );
+    run.request(Request::Prompt("work".into()));
+    drain(&mut run);
+    run.request(Request::Prompt("/usage".into()));
+    run.request(Request::Prompt("/compact".into()));
+    assert_eq!(prompt_texts(&run), ["work", "/usage"]);
     let id = last_id(&run, "session/prompt");
-    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"cancelled"}}));
-    let texts: Vec<_> = run
-        .sent
+    run.line(
+        &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
+        "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"5 tokens"},
+        "_meta":{"wizard":{"command":true}}}}}),
+    );
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+    let evs = drain(&mut run);
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, Event::Notice { text, .. } if text == "5 tokens")),
+        "{evs:?}"
+    );
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, Event::TextDelta(_) | Event::TurnEnd(_))),
+        "{evs:?}"
+    );
+}
+
+fn prompt_texts(run: &common::Run) -> Vec<String> {
+    run.sent
         .iter()
         .filter(|m| m["method"] == "session/prompt")
         .map(|m| {
@@ -71,8 +100,164 @@ fn steer_stops_the_turn_and_sends_the_text_next() {
                 .unwrap()
                 .to_string()
         })
+        .collect()
+}
+
+fn steered(run: &common::Run) -> Vec<(String, bool)> {
+    let events = run.events.iter();
+    events
+        .filter_map(|e| match e {
+            Event::Steered { text, read } => Some((text.clone(), *read)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_steer_goes_to_the_running_turn_and_is_read_without_stopping_it() {
+    let mut run = ready();
+    run.request(Request::Prompt("first".into()));
+    drain(&mut run);
+    run.request(Request::Steer("also this".into()));
+    let steer = run.sent.last().unwrap();
+    assert_eq!(steer["method"], "_wizard/steer");
+    assert_eq!(
+        steer["params"],
+        json!({"sessionId": "s1", "text": "also this"})
+    );
+    assert!(!run.sent.iter().any(|m| m["method"] == "session/cancel"));
+    assert_eq!(steered(&run), [("also this".to_string(), false)]);
+
+    // wizard read it: the text comes back at that point in the turn, which goes on
+    run.line(&chunk("s1", "user_message_chunk", "also this"));
+    run.line(&chunk("s1", "agent_message_chunk", "doing both"));
+    assert_eq!(steered(&run).last(), Some(&("also this".to_string(), true)));
+    assert!(!run.events.iter().any(|e| matches!(e, Event::TurnEnd(_))));
+    let id = last_id(&run, "session/prompt");
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+    assert_eq!(
+        prompt_texts(&run),
+        ["first", "/status"],
+        "read once, sent once"
+    );
+}
+
+#[test]
+fn a_steer_the_turn_never_read_is_the_next_prompt_even_after_a_cancel() {
+    for stop in ["end_turn", "cancelled"] {
+        let mut run = ready();
+        run.request(Request::Prompt("first".into()));
+        run.request(Request::Prompt("queued".into()));
+        run.request(Request::Steer("read this now".into()));
+        if stop == "cancelled" {
+            run.request(Request::Cancel);
+        }
+        drain(&mut run);
+        let asked = |run: &common::Run| -> Vec<String> {
+            let texts = prompt_texts(run).into_iter();
+            texts.filter(|t| t != "/status").collect()
+        };
+        let id = last_id(&run, "session/prompt");
+        run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":stop}}));
+        assert_eq!(asked(&run), ["first", "read this now"], "{stop}");
+        assert_eq!(steered(&run), [("read this now".to_string(), true)]);
+
+        // a cancel drops what was queued for later, not what was meant for now
+        let id = last_id(&run, "session/prompt");
+        run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+        assert_eq!(
+            asked(&run).contains(&"queued".to_string()),
+            stop == "end_turn"
+        );
+    }
+}
+
+#[test]
+fn a_steer_with_no_model_turn_to_read_it_is_a_prompt() {
+    let mut run = ready();
+    run.request(Request::Steer("hello".into()));
+    assert_eq!(prompt_texts(&run), ["hello"]);
+    // a command is never handed to the model's turn
+    run.request(Request::Steer("/model".into()));
+    assert!(!run.sent.iter().any(|m| m["method"] == "_wizard/steer"));
+    assert!(steered(&run).is_empty());
+}
+
+fn rows(session: &str, rows: serde_json::Value) -> serde_json::Value {
+    json!({"jsonrpc":"2.0","method":"_wizard/subagents","params":{"sessionId":session,"subagents":rows}})
+}
+
+#[test]
+fn subagent_rows_are_asked_for_and_passed_on() {
+    let mut run = ready();
+    let init = run.sent.iter().find(|m| m["method"] == "initialize");
+    assert_eq!(
+        init.unwrap()["params"]["_meta"]["wizard"]["subagents"],
+        true
+    );
+    drain(&mut run);
+
+    // two at once, one of them detached, then one fails
+    run.line(&rows(
+        "s1",
+        json!([
+            {"run":1,"name":"worker","task":"t","background":false,"activity":"thinking","started":100,"ended":null,"failed":null},
+            {"run":2,"name":"reviewer","task":"t","background":true,"activity":"execute: cargo test","started":101,"ended":null,"failed":null},
+        ]),
+    ));
+    run.line(&rows(
+        "s1",
+        json!([
+            {"run":1,"name":"worker","task":"t","background":false,"activity":"thinking","started":100,"ended":104,"failed":"401 Unauthorized"},
+            {"run":2,"name":"reviewer","task":"t","background":true,"activity":"thinking","started":101,"ended":null,"failed":null},
+        ]),
+    ));
+    run.line(&rows(
+        "other",
+        json!([{"run":9,"name":"stranger","started":1}]),
+    ));
+    let lists: Vec<&Vec<Subagent>> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Subagents(runs) => Some(runs),
+            _ => None,
+        })
         .collect();
-    assert_eq!(texts, ["first", "/status", "also this"]);
+    assert_eq!(lists.len(), 2, "another session's rows are not ours");
+    assert_eq!(lists[0][1].activity, "execute: cargo test");
+    assert!(lists[0][1].background && !lists[0][0].background);
+    assert_eq!(lists[1][0].failed.as_deref(), Some("401 Unauthorized"));
+    assert_eq!((lists[1][0].started, lists[1][0].ended), (100, Some(104)));
+    assert_eq!(lists[1][1].ended, None);
+
+    // the clock in a look's row is the backend's to keep moving
+    assert!(run.core.subagents_live(), "one is still running");
+    run.line(&rows("s1", json!([])));
+    assert!(!run.core.subagents_live());
+}
+
+#[test]
+fn a_new_or_resumed_session_starts_with_no_subagent_rows() {
+    let mut run = ready();
+    run.line(&rows(
+        "s1",
+        json!([{"run":1,"name":"worker","background":true,"activity":"thinking","started":100}]),
+    ));
+    drain(&mut run);
+    run.request(Request::LoadSession("s2".into()));
+    let id = last_id(&run, "session/load");
+    // the replayed transcript holds a message that was once a steer: it is history now
+    let mut replayed = chunk("s2", "user_message_chunk", "an old steer");
+    replayed["params"]["update"]["_meta"] = json!({"isReplay": true});
+    run.line(&replayed);
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{}}));
+    assert!(run.events.contains(&Event::Subagents(Vec::new())));
+    assert!(steered(&run).is_empty());
+    assert!(run
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::History { items, .. } if items == &[HistoryItem::User("an old steer".into())])));
 }
 
 #[test]
@@ -127,6 +312,74 @@ fn prompt_error_becomes_notice_and_error_turn_end() {
                 text: "Internal error: 403 spending-limit".into()
             },
             Event::TurnEnd(StopReason::Error),
+        ]
+    );
+}
+
+#[test]
+fn a_turn_error_that_repeats_what_was_said_is_only_the_label() {
+    let mut run = ready();
+    drain(&mut run);
+    run.request(Request::Prompt("hi".into()));
+    let id = last_id(&run, "session/prompt");
+    run.line(&chunk(
+        "s1",
+        "agent_message_chunk",
+        "[wizard] 401 bad key\nReplace it.",
+    ));
+    run.line(&json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Authentication required","data":"401 bad key\nReplace it."}}));
+    let notices: Vec<_> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Notice { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        ["401 bad key\nReplace it.", "Authentication required"]
+    );
+}
+
+/// An elision line is a notice, an error is a warning: the chunk's `_meta.wizard.level` says which,
+/// and an older wizard that sends neither field still gets a warning.
+#[test]
+fn a_notice_is_info_and_an_error_is_a_warning() {
+    let mut run = ready();
+    drain(&mut run);
+    run.request(Request::Prompt("hi".into()));
+    let say = |run: &mut common::Run, text: &str, level: Option<&str>| {
+        let mut line = chunk("s1", "agent_message_chunk", text);
+        if let Some(level) = level {
+            line["params"]["update"]["_meta"] = json!({"wizard": {"level": level}});
+        }
+        run.line(&line);
+    };
+    say(
+        &mut run,
+        "[wizard] elided 2 oversized or stale tool results; no summarization call needed",
+        Some("info"),
+    );
+    say(&mut run, "[wizard] 401 bad key", Some("error"));
+    say(&mut run, "[wizard] from an older wizard", None);
+    let levels: Vec<_> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Notice { level, text } => Some((*level, text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        levels,
+        [
+            (
+                NoticeLevel::Info,
+                "elided 2 oversized or stale tool results; no summarization call needed"
+            ),
+            (NoticeLevel::Warn, "401 bad key"),
+            (NoticeLevel::Warn, "from an older wizard"),
         ]
     );
 }
@@ -329,10 +582,41 @@ fn agent_requests_get_answers() {
         (r["id"].as_u64(), r["error"]["code"].as_i64()),
         (Some(77), Some(-32601))
     );
-    run.line(&json!({"jsonrpc":"2.0","id":78,"method":"session/request_permission","params":{"options":[{"optionId":"no","kind":"reject_once"},{"optionId":"yes","kind":"allow_once"}]}}));
+}
+
+/// A look does not answer for the person: a call to approve goes to the frontend, and "always"
+/// takes the rule wizard offered.
+#[test]
+fn a_permission_request_waits_for_the_frontend_and_always_takes_the_offered_rule() {
+    let mut run = ready();
+    let before = run.sent.len();
+    run.line(&json!({"jsonrpc":"2.0","id":78,"method":"session/request_permission","params":{"sessionId":"s1",
+        "toolCall":{"toolCallId":"c9","title":"execute: rm -rf build","kind":"execute","rawInput":{"command":"rm -rf build"}},
+        "options":[{"optionId":"allow","name":"Yes","kind":"allow_once"},
+            {"optionId":"allow-always","name":"Yes, and don't ask again for rm -rf build commands during this session","kind":"allow_always"},
+            {"optionId":"reject","name":"No","kind":"reject_once"}]}}));
+    assert_eq!(
+        run.sent.len(),
+        before,
+        "nothing answers it but the frontend"
+    );
+    let Some(Event::Permission(req)) = run.events.last() else {
+        panic!("{:?}", run.events)
+    };
+    assert_eq!(
+        (req.tool.as_str(), req.title.as_str()),
+        ("execute", "rm -rf build")
+    );
+    assert_eq!(req.rule, "rm -rf build");
+    run.request(Request::Decide {
+        id: "78".into(),
+        allow: true,
+        scope: DecideScope::Always,
+        note: String::new(),
+    });
     assert_eq!(
         run.sent.last().unwrap()["result"]["outcome"]["optionId"],
-        "yes"
+        "allow-always"
     );
 }
 
@@ -422,6 +706,13 @@ fn usage_parser_reads_status_and_cost_text() {
 }
 
 #[test]
+fn usage_parser_counts_the_background_shells() {
+    let u = wire::parse_usage("usage: 1 prompt + 2 completion tokens\nbackground tasks: 3 running")
+        .unwrap();
+    assert_eq!(u.background_tasks, 3);
+}
+
+#[test]
 fn frontend_only_list_matches_the_server_doc() {
     for c in [
         "clear",
@@ -468,7 +759,6 @@ fn command_turn_is_recognized_even_when_the_prompt_beat_the_commands_list() {
 #[test]
 fn an_asking_core_puts_a_finished_plan_to_the_frontend() {
     let mut run = ready();
-    run.core.set_asking(true);
     run.events.clear();
     run.line(&json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
         "sessionUpdate":"tool_call","toolCallId":"call-3","title":"exit_plan","kind":"other","status":"in_progress","rawInput":{"plan":"1. edit"}}}}));
@@ -507,7 +797,6 @@ fn an_asking_core_puts_a_finished_plan_to_the_frontend() {
 #[test]
 fn a_request_for_a_call_that_has_not_started_says_which_tool_it_is() {
     let mut run = ready();
-    run.core.set_asking(true);
     let mut ask = |id: &str, title: &str, input: serde_json::Value| {
         run.line(&json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{"sessionId":"s1",
             "toolCall":{"toolCallId":id,"title":title,"kind":"edit","rawInput":input},
@@ -536,7 +825,6 @@ fn a_request_for_a_call_that_has_not_started_says_which_tool_it_is() {
 #[test]
 fn a_cancel_answers_an_open_question() {
     let mut run = ready();
-    run.core.set_asking(true);
     run.line(&json!({"jsonrpc":"2.0","id":10,"method":"session/request_permission","params":{"sessionId":"s1",
         "toolCall":{"toolCallId":"x"},"options":[{"optionId":"approve","kind":"allow_once"}]}}));
     run.request(Request::Cancel);
@@ -630,7 +918,7 @@ fn rewind_maps_a_user_message_to_wizards_turn_and_reloads_the_session() {
         .expect("a preview");
     assert_eq!(
         (p.turn, p.files.clone(), p.together),
-        (1, vec!["lib.rs".to_string()], true)
+        (1, vec!["lib.rs".to_string()], false)
     );
     assert!(p.can_rewind_conversation && p.can_rewind_files);
     assert!(
@@ -645,8 +933,9 @@ fn rewind_maps_a_user_message_to_wizards_turn_and_reloads_the_session() {
         turn: 1,
         conversation: true,
         files: true,
+        summarize: false,
     });
-    assert_eq!(sent_text(&run), "/rewind 8");
+    assert_eq!(sent_text(&run), "/rewind 8 both");
     let id = run.core.rewind_request_id().unwrap();
     run.line(&chunk(
         "s1",
@@ -709,6 +998,7 @@ fn a_rewind_preview_names_the_files_of_every_later_message() {
         turn: 0,
         conversation: true,
         files: true,
+        summarize: false,
     });
     let id = run.core.rewind_request_id().unwrap();
     run.line(&chunk(
@@ -786,4 +1076,42 @@ fn a_setting_changed_mid_turn_is_made_before_the_next_message() {
     let refused =
         |e: &Event| matches!(e, Event::Notice { text, .. } if text.contains("no such mode"));
     assert!(evs.iter().any(refused), "{evs:?}");
+}
+
+#[test]
+fn interview_questions_are_answered_with_the_answers() {
+    let mut run = ready();
+    run.line(&json!({"jsonrpc":"2.0","id":31,"method":"session/request_permission","params":{"sessionId":"s1",
+        "toolCall":{"toolCallId":"call-7","title":"interview","kind":"other",
+            "rawInput":{"questions":[{"question":"Which database?","options":["sqlite","postgres"]}]}},
+        "options":[{"optionId":"answer","name":"Answer","kind":"allow_once"},{"optionId":"skip","name":"Skip","kind":"reject_once"}]}}));
+    let Some(Event::Permission(req)) = run.events.last() else {
+        panic!("{:?}", run.events)
+    };
+    assert_eq!((req.id.as_str(), req.tool.as_str()), ("31", "interview"));
+    run.request(Request::Answer {
+        id: "31".into(),
+        answers: vec![("Which database?".into(), "postgres".into())],
+    });
+    let r = run.sent.last().unwrap();
+    assert_eq!(r["id"], 31);
+    assert_eq!(r["result"]["outcome"]["optionId"], "answer");
+    assert_eq!(r["result"]["_meta"]["answers"], json!(["postgres"]));
+}
+
+#[test]
+fn an_extensions_message_reaches_the_frontend_as_a_message() {
+    let mut run = ready();
+    let message = |session: &str, text: &str| json!({"jsonrpc":"2.0","method":"_wizard/message","params":{"sessionId":session,"text":text}});
+    run.line(&message("s1", "run the tests again"));
+    run.line(&message("other", "not this session's"));
+    let said: Vec<_> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::UserMessage(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, ["run the tests again"]);
 }

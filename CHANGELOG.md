@@ -8,17 +8,66 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ## [Unreleased]
 
+### Added
+
+- `/provider` is one list in Wizard's own screen and in every look (opencode's Connect provider row opens it too): every provider with its state (ready, needs key, signed out, not installed, not running), Enter to switch, Del twice to remove it and its stored key. Its last row lists what can be added, with exported keys, a running Ollama and an installed `claude` or `cursor-agent` first; a row asks only for what it needs (a key typed hidden, a URL for a server), Wizard checks it with one request before storing anything, and the list comes back on the new provider ([docs/getting-started.md](docs/getting-started.md#providers)).
+- `/provider add <name|url> [key]` does the same from a script and in every look. A key typed this way is left out of a look's history.
+- The first run offers a key that is already exported as its first row.
+- In the Wizard TUI, a pi extension's `sendUserMessage` shows as a message and starts a turn, as in the terminal, through a `_wizard/message` notification ([docs/acp.md](docs/acp.md#questions-and--commands)).
+- Ctrl-F in the grok frame scrolls to the match and marks it, as in the codex frame.
+
+### Changed
+
+- Over ACP, a provider that refuses the key ends the turn as `Authentication required` with the provider's message and what to do next, not `Internal error`. The Wizard TUI no longer prints the turn's error twice.
+- A retried answer replaces the partial one in the Wizard TUI instead of being written after it, and a turn that gives up no longer prints a stale "retrying" line after the give-up.
+- A plain `wizard -p` leaves stderr empty unless something went wrong. The banner, tool lines and `[turn done]` and `[run finished]` lines come with `--verbose`, and in sovereign, `--continuous`, `--loop` and `--max-hours` runs, which nobody is watching. A run that ends any way but finishing still prints its `[run finished]` line.
+- `total_cost_usd` and `modelUsage.costUSD` are `null` for a model with no known price, where they carried the fallback guess. `--max-budget-usd` still counts that guess.
+- `wizard -p` gives up on a dead server after about 30 seconds of backoff, where it took four minutes. A `429` with a `Retry-After` is still waited out.
+- The look called rune is now the Wizard TUI: the skin is `wizard` and the program is `wizard-tui`. `skin = "rune"`, `/ui rune`, `WIZARD_SKIN=rune`, `RUNEW_*` settings and an installed `wizard-ui-rune` keep working, and its saved state moves to `~/.local/state/wizard-tui`.
+- `wizard` opens the Wizard TUI (`wizard-tui`), Wizard's own look. The house look is gone: `[ui] skin = "wizard"` and `WIZARD_SKIN=wizard` mean the Wizard TUI. `wizard --prompt "task"` opens it with that first message, and `--resume`, `-c`, `--plan` and `--mode` reach it. When `wizard-tui` is missing, `wizard` says how to install it and draws the codex look. A minimal install and the nix package include it.
+- `!cmd` in the Wizard TUI runs through Wizard, under the same permission rules and hooks as the model's commands, and the command and its output stay in the conversation. In the Wizard TUI Ctrl-Y puts back what Ctrl-W, Ctrl-K or Ctrl-U cut (with nothing cut it still copies the last reply), Ctrl-C keeps the draft it clears for `↑`, Ctrl-F searches the session, and a command keeps its row with the first lines of its output.
+- The Wizard TUI asks Wizard's `interview` questions and pi extensions' dialogs, and draws Claude Code's `statusLine`. Over ACP a client gets the questions as a permission request on an `interview` call when it asks for them (`"_meta": {"wizard": {"questions": true}}` in `initialize`), with the answers back in `_meta.answers`; other clients have them declined as before.
+- The codex and grok looks `wizard` draws itself show the `?` keys, Ctrl-R, Ctrl-F, Ctrl-B and the workflow panel. They opened and drew nothing. Ctrl-F in codex scrolls to the match and marks it.
+- A destructive command asks before it runs: `rm -r` or `rm -f`, `git reset --hard`, `git clean -f`, `git push --force`, `find -delete`, `dd`, `shred`, `wipefs`, `mkfs`. Before, a bare `wizard` ran `rm -rf` without a word. Only a person at the screen is asked. Sovereign and headless runs, subagents, fleet runs and the gateway run the command as before, and so does a session with `--dangerously-skip-permissions`, `bypassPermissions` or an allow rule for it ([docs/permissions.md](docs/permissions.md#destructive-commands)).
+- Every look shows Wizard's permission prompts once you turn them on (`--permission-mode default`, `[permissions]`, Shift+Tab). The codex, opencode, pi, grok and jcode looks answered yes for you without showing them, a finished plan included. The pi, grok and jcode looks draw one line, `? run rm -rf build  y yes · n no`. Wizard still runs every tool call without asking by default ([docs/permissions.md](docs/permissions.md)).
+- The transcript shows what the agent did. Each command stays on screen with the first lines of its output, and each edit with a line diff of the whole lines it changed. Reads and searches still fold into one line, and so do a turn's older commands once it has more than five. Before, the default view said `ran 1 command` and `edited main.rs` and showed neither.
+- Saying no at a permission prompt without typing anything ends the turn. Before, the model was called again at once. Type what to do instead and it reads that and carries on.
+- "Don't ask again" for a destructive command allows that command, for the session, and not every `rm`.
+- Shift+Tab has an ask stop before plan mode: edits and commands ask first, as with `--permission-mode default`. The status line says `ASK`.
+- Code blocks are colored from the theme. They were all gray.
+- `wizard plugin` holds Pi packages (`plugin pi`) and the report on what this binary was built with (`plugin builtins`). `wizard plugins` and `wizard builtins` still work, and are no longer listed.
+- `wizard schedule` holds the daemon (`schedule daemon`), its background service (`schedule service`) and webhook triggers (`schedule trigger`). `wizard scheduler` and `wizard trigger` still work, and are no longer listed.
+- `wizard --help` wraps to the terminal's width, and each command gets one line.
+- `wizard doctor` checks every MCP server `wizard mcp list` shows, and counts the hooks `/hooks` lists, instead of reading `mcp.toml` and two `hooks.toml` files alone.
+- `/help` lists the commands. `?` lists the keys, in as many columns as fit without cutting any.
+- Every look takes Wizard's flags (`--model`, `--continue`, `--resume`, `--cwd`, `--print`), answers `--version` as `wizard-ui-<look>` with Wizard's version, and writes the same `--help`. The flags each look copied from the program it imitates still work.
+
+### Fixed
+
+- The `compact` tool does nothing below 60% of the window (it says how full the context is), so a model that called it at 15% no longer rewrites history and loses the prompt cache for a couple of results. The pressure line no longer suggests compacting at `elevated`.
+- With the claude-code provider, a history edited behind the running child process (an old tool result elided or cut) now starts a new child. The old one kept the full result, so its prompt count stayed high and a nearly empty window could read as full and be summarized.
+- Wizard's notices (an elision line, a compaction note) show as notices in the looks, not as warnings; errors stay warnings. In pi, a notice that arrives mid-turn sits where it happened instead of after the final reply.
+- A dialog title in the Wizard TUI wraps at the width of the window and keeps its line breaks (pi's `ctx.ui.confirm` joins title and message), and a long header wraps too.
+- A look whose provider was down, signed out or missing got no session at all, so nothing typed could switch away from it. The session starts, and a prompt is answered with what is wrong and what to do.
+- `/model` lists the models of every ready provider, the one in use first, and a pick on another provider switches to it. A provider with no key or no server is left out.
+- Esc cancels a waiting xAI sign-in and frees its callback port.
+- The first run finds a running Ollama through its HTTP API and `$OLLAMA_HOST`; it used to run `ollama list`.
+- Removing a provider also removes its stored key, and the active provider can be removed.
+- A turn that fails on a refused key says how to replace it.
+- An edit that cannot apply is no longer put to you for approval. The model gets the tool's error and the transcript does not call it an edit.
+- The codex look drew the rows after a table a second time when the answer ended.
+
 ## [2026.12.2] - 2026-12-02
 
 ### Added
 
-- `/vim` in rune, with the same keys as the house UI and the `claude` look. It is kept in `[ui] vim`, and `editorMode: "vim"` in Claude's settings turns it on too ([docs/usage.md](docs/usage.md#rune)).
+- `/vim` in rune, with the same keys as the house UI and the `claude` look. It is kept in `[ui] vim`, and `editorMode: "vim"` in Claude's settings turns it on too ([docs/usage.md](docs/usage.md#the-wizard-tui)).
 
 ### Changed
 
+- `wizard -p` with `--output-format text` writes only the answer to stdout, once, when the run ends, like `claude -p`. The banner, tool lines, what the model said before a tool call, notices, retries and the `[turn done]` and `[run finished]` lines go to stderr as they happen. A script that read those lines from stdout must read stderr now. A stream that is cut with unreadable data in it is tried three times, not the whole retry ladder, and a retry never repeats the partial text. `permission_denials` is filled in, `mcp_servers` in the stream-json `init` line lists the servers that really connected, and print mode says on stderr when it skipped a project's `.mcp.json` servers.
 - The Claude subscription provider lists the models your `claude` offers, by full id and with their versions (`Opus 5.5`, `Fable 5.2`), instead of `sonnet`, `opus` and `haiku`. Those aliases still work, and `fable` does too. Rune's footer shows the name.
 - Rune has no accent color. Text, bold and dim carry the screen, and color is for status, diffs, links and code.
-
 - A provider, model or effort picked in any full look is your default for new sessions, as it already was in the house UI. Before, only rune's `/provider` kept its pick, and the rest lasted for one session. A look's `--model` and `--effort` flags are not saved. The `opencode` look starts on that default instead of the last model picked in it, and Ctrl+S in `pi`'s model and thinking lists picks the way Enter does. ACP clients can ask for the same with `_meta.wizard.saveDefault` ([docs/acp.md](docs/acp.md)).
 - `/usage` and `wizard usage --subscriptions` get Claude's plan limits from `claude` itself. Wizard no longer reads Claude Code's credentials. The request runs no turn and costs no tokens, and it also works when macOS keeps the sign-in in the Keychain. An old Claude Code that cannot answer says to run `claude update`.
 - With `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` exported, the Claude subscription provider asks you to choose instead of always dropping the key. Set `api_key_env` on the `claude-code` provider: `""` uses the subscription, and the variable's name uses the key ([docs/getting-started.md](docs/getting-started.md#using-a-claude-subscription)).
@@ -28,11 +77,31 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 ### Removed
 
 - Wizard GUI deletes the Claude logins it saved before, Pi's included, the first time it starts. The logins Claude Code and Pi are using now are not touched. An account that was saved but not in use needs `claude auth login` again.
+- The cargo features and the install profiles are gone: one build has every provider, tool and surface. `WIZARD_PROFILE` is ignored with a warning, `wizard plugin builtins missing` and `profiles` are removed, and a plugin manifest's `profiles` key is read and ignored.
+- The peer mesh is gone: `wizard peers`, the session tee, and quinn, rustls and mdns-sd with them. A `[mesh]` section in `config.toml` is ignored.
 
 ### Fixed
 
+- A full context no longer ends a run. When the provider refuses a prompt as too long, Wizard compacts and sends the step again, up to three times, and stops with a clear error only if compaction cannot make the prompt smaller. Before, the run died on the HTTP 400, `--resume` hit the same error, and `--continuous` gave up after five failed cycles. Overflows reported inside a response stream are recognized too, where they used to be retried six times as server errors.
+- Compaction keeps what you asked for. Your messages are repeated word for word in the note (within a size limit, with a mark where something was cut), the todo list is restated, and a summary call that fails is retried and then replaced by a line saying how many messages were dropped. Before, one 429 on the summary call silently erased the task and the todo list.
+- `--resume` continues from the last compaction instead of loading everything compaction had removed. The session file still holds every message; compaction notes gain a `keeps` count that older versions ignore.
+- A model with an unknown context window no longer compacts on every step: the byte threshold stopped counting the system prompt, which was larger than the threshold by itself.
+- One compaction pass is one summary call when the span fits half the window, where it took a call per 20,000 characters.
 - A signed-out Claude Code or a rejected key ends the run with the reason. Before, Wizard kept retrying it like an outage.
 - `--provider claude` uses the model saved on your `claude-code` provider. Before, it always ran `sonnet`.
+- Ctrl-C and SIGTERM stop a headless run within a few seconds whatever it is doing. With a request pending they did nothing for as long as the provider stayed silent. The command in flight is killed with everything it started, its call is saved with a result, and a one-shot run exits 130 or 143. A second Ctrl-C exits at once.
+- `--max-hours` is enforced inside a command, a subagent and a retry wait, not only between steps. A subagent stopped by a deadline hands back the last thing it reported.
+- A headless sovereign run, or any headless run given `--max-hours`, waits out a provider outage or a rate limit, up to the deadline or 12 hours, instead of ending after six retries. A bad key, an unknown model and a bad request still fail at once. A plain `--print` and a chat give up as before.
+- A tripped tool breaker no longer ends every later cycle of a `--continuous` run on its first failing command.
+- A model that returns nothing is an error (exit 1), not a completed run.
+- A completion review that said `FAIL` is looked at once more after the rework. If it still fails, or the rework changed nothing, a one-shot run exits 6 instead of 0.
+- Background commands a headless run started are killed, and waited for, before it exits, and the model is told once if it finishes while one is still running. A service started with `nohup ... &` is left alone.
+- A tool call that kept returning the same result was never noticed unless it failed. The model is now told, and further identical calls are slowed down. The run is never ended for it.
+- A failed tool call tells the model why. A subagent that died on a 401 used to report only `tool 'spawn_subagent' failed`.
+- After a kill, a resumed session no longer tells the model the interrupted command "was not executed", and it gets its todo list back.
+- The scheduler does not start an entry while its previous run is still going.
+- The tool breaker no longer ends a run that keeps trying new things. Eight failures in a row with a new command and a new error each time, like a proof or compile loop, used to end it; now only a repeated command or a repeated error counts. A run about to be stopped is warned first and asked to save its notes.
+- The time budget's late note no longer names an output path that cannot be created here, such as `/code/train.py` from an example on a host whose root is read-only.
 
 ## [2026.11.27] - 2026-11-27
 

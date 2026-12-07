@@ -29,12 +29,19 @@
 //!   leaves a prompt that arrives mid-turn unanswered forever. `Cancel` drops
 //!   the queue. Session switches and option changes mid-turn give a
 //!   `Notice(Warn)` and do nothing.
+//! * **Steers** go to the running turn as a `_wizard/steer` notification. wizard reads one
+//!   at the top of its next step and says so by sending the text back as a
+//!   `user_message_chunk`, which becomes `Steered { read: true }`. One the turn ended
+//!   without reading is sent as the next prompt, ahead of the queue, and a `Cancel` keeps
+//!   it: stopping a turn after steering it means "read this now".
+//! * **Subagents.** The backend asks wizard for `_wizard/subagents` in `initialize` and
+//!   passes each one on as `Subagents`, again every second while a row's clock runs.
 //! * **Interrupts.** `session/cancel` only lands at the next stream or tool
 //!   boundary, so a running `sleep 40` would go on for 40 seconds. 300 ms after
 //!   a `Cancel` the backend kills the process groups of the `execute` tools that
 //!   are still running (wizard starts each as `sh -c <command>` in a group of
 //!   its own; MCP servers are not touched), which makes the tool fail and the
-//!   turn end. If the turn is still open `OPENW_CANCEL_GRACE_MS` (10 s) after
+//!   turn end. If the turn is still open `WIZARD_CANCEL_GRACE_MS` (10 s) after
 //!   the cancel, or a second `Cancel` comes three seconds after the first, wizard
 //!   is killed and started again on the same session (`History`, `Ready`, then a
 //!   `Notice(Warn)` saying so).
@@ -43,8 +50,9 @@
 //! * **Edits.** wizard sends no diff blocks, so `ToolCall::diff` is rebuilt from
 //!   the arguments: `edit_file` gives the replaced snippet (`old_string` to
 //!   `new_string`), `write_file` gives the new content with `old: None`.
-//! * **`[wizard] ...` chunks** (wizard's own retry and error lines, which it
-//!   injects into the message stream) become `Notice(Warn)`.
+//! * **`[wizard] ...` chunks** (wizard's own notices and error lines, which it
+//!   injects into the message stream) become `Notice(Info)` when the chunk's
+//!   `_meta.wizard.level` is `info`, and `Notice(Warn)` otherwise.
 
 pub mod core;
 pub mod tools;
@@ -161,11 +169,14 @@ fn handoff_session(value: Option<&str>) -> Option<String> {
     handoff["session"].as_str().map(str::to_string)
 }
 
+/// `WIZARD_BIN`, or its old name `OPENW_WIZARD_BIN`, which the looks still set from their own
+/// `*_WIZARD_BIN`.
 fn wizard_bin() -> OsString {
-    match std::env::var_os("OPENW_WIZARD_BIN") {
-        Some(v) if !v.is_empty() => v,
-        _ => OsString::from("wizard"),
-    }
+    ["WIZARD_BIN", "OPENW_WIZARD_BIN"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .find(|v| !v.is_empty())
+        .unwrap_or_else(|| OsString::from("wizard"))
 }
 
 /// `wizard --version` prints `wizard 3.7.1`. Empty when it fails or takes longer than two
@@ -195,10 +206,11 @@ async fn wizard_version(bin: &OsString) -> String {
 /// How long an interrupted turn may keep running before wizard is restarted. A cooperative
 /// cancel only lands at the next stream or tool boundary, so a stalled provider stream or a
 /// tool that ignores its group being killed would otherwise leave the turn open forever.
-/// `OPENW_CANCEL_GRACE_MS` overrides it (tests).
+/// `WIZARD_CANCEL_GRACE_MS` (or its old name `OPENW_CANCEL_GRACE_MS`) overrides it (tests).
 fn cancel_grace() -> Duration {
-    std::env::var("OPENW_CANCEL_GRACE_MS")
-        .ok()
+    ["WIZARD_CANCEL_GRACE_MS", "OPENW_CANCEL_GRACE_MS"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
         .and_then(|v| v.parse().ok())
         .map_or(Duration::from_secs(10), Duration::from_millis)
 }
@@ -242,7 +254,7 @@ fn launch(bin: &OsString, cwd: &std::path::Path) -> anyhow::Result<Proc> {
         .spawn()
         .with_context(|| {
             format!(
-                "could not start `{} acp` (set OPENW_WIZARD_BIN to the wizard binary)",
+                "could not start `{} acp` (set WIZARD_BIN to the wizard binary)",
                 bin.to_string_lossy()
             )
         })?;
@@ -307,21 +319,16 @@ fn launch(bin: &OsString, cwd: &std::path::Path) -> anyhow::Result<Proc> {
 
 impl Backend for WizardBackend {
     fn spawn(cwd: PathBuf, resume: Option<String>) -> anyhow::Result<BackendHandle> {
-        Self::spawn_with(cwd, resume, false, true)
+        Self::spawn_with(cwd, resume, true)
     }
 }
 
 impl WizardBackend {
-    /// [`Backend::spawn`], with wizard's questions (a finished plan) shown to the frontend as
-    /// [`Event::Permission`] when `ask` is set. Without it they are answered "allow" here, so a
-    /// frontend with no prompt to show never leaves a turn waiting.
-    ///
-    /// With `answer_unknown`, wizard answers a `/name` nothing runs as unknown rather than
-    /// sending it to the model.
+    /// [`Backend::spawn`]. With `answer_unknown`, wizard answers a `/name` nothing runs as
+    /// unknown rather than sending it to the model.
     pub fn spawn_with(
         cwd: PathBuf,
         resume: Option<String>,
-        ask: bool,
         answer_unknown: bool,
     ) -> anyhow::Result<BackendHandle> {
         let cwd = std::path::absolute(&cwd).unwrap_or(cwd);
@@ -334,7 +341,7 @@ impl WizardBackend {
         agent_core::spawn_supervised(
             "the wizard driver",
             ev_tx.clone(),
-            run(proc, bin, cwd, resume, req_rx, ev_tx, (ask, answer_unknown)),
+            run(proc, bin, cwd, resume, req_rx, ev_tx, answer_unknown),
         );
         Ok(BackendHandle {
             tx: req_tx,
@@ -708,6 +715,13 @@ async fn serve(
                 }
                 continue;
             }
+            () = tokio::time::sleep(Duration::from_secs(1)), if core.subagents_live() => {
+                let acts = core.tick_subagents();
+                if !link.dispatch(p, acts) {
+                    return End::Dead;
+                }
+                continue;
+            }
             _ = sleep_until_opt(look) => {
                 look = None;
                 if let Some(w) = p.child.id().filter(|_| link.running.is_empty()) {
@@ -750,7 +764,7 @@ async fn run(
     resume: Option<String>,
     mut req_rx: UnboundedReceiver<Request>,
     ev_tx: UnboundedSender<Event>,
-    (ask, answer_unknown): (bool, bool),
+    answer_unknown: bool,
 ) {
     let version = wizard_version(&bin).await;
     let grace = cancel_grace();
@@ -765,7 +779,6 @@ async fn run(
     };
     let cwd_s = cwd.to_string_lossy().into_owned();
     let mut core = Core::new(cwd_s.clone(), resume, version.clone());
-    core.set_asking(ask);
     core.set_answer_unknown(answer_unknown);
     let mut lister: Option<Lister> = None;
     let graceful = loop {
@@ -802,7 +815,6 @@ async fn run(
                                 .to_string(),
                         );
                         core = Core::new(cwd_s.clone(), session, version.clone());
-                        core.set_asking(ask);
                         core.set_answer_unknown(answer_unknown);
                     }
                     Err(e) => {

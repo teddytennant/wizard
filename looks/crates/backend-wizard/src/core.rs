@@ -5,10 +5,11 @@
 //! `lib.rs` wires it to a child process; the fixture tests drive it directly.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 
 use agent_core::{
-    Config, Event, HistoryItem, NoticeLevel, PermissionRequest, Request, RewindPreview,
-    SessionInfo, SlashCommand, StopReason, Todo, ToolCall,
+    Config, DecideScope, DuringTurn, Event, HistoryItem, NoticeLevel, PermissionRequest, Request,
+    RewindPreview, SessionInfo, SlashCommand, StopReason, Subagent, Todo, ToolCall,
 };
 use serde_json::{json, Value};
 
@@ -54,6 +55,8 @@ enum Pending {
     },
     SetConfig,
     Prompt,
+    /// A command that runs while a turn does; see [`Core::request_during_turn`].
+    Command,
     /// Hidden `/status` run after a turn, only to read the usage lines.
     Probe,
     /// Hidden `/rewind`, for a rewind the frontend asked for.
@@ -65,8 +68,9 @@ enum Pending {
 enum RewindJob {
     /// Bare `/rewind`, to answer [`Request::RewindPreview`] for this user message.
     Preview { turn: usize },
-    /// `/rewind <n>`: going back to before this user message.
-    Run { turn: usize },
+    /// `/rewind <n> [what]`: going back to before this user message. `reload` when the
+    /// conversation changed, so the frontend gets it again.
+    Run { turn: usize, reload: bool },
 }
 
 struct Turn {
@@ -77,6 +81,9 @@ struct Turn {
     text: String,
     /// Held-back message text of a command turn.
     buf: String,
+    /// What wizard already said as notices this turn: when the turn's error repeats
+    /// it, the error is only the label.
+    said: Vec<String>,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -145,12 +152,15 @@ pub struct Core {
     /// A session was loaded and its context size has not been read yet.
     probe_after_load: bool,
     replay: Option<Replay>,
-    queue: VecDeque<String>,
+    /// Prompts held until the turn is over, and whether each is a `!` command.
+    queue: VecDeque<(String, bool)>,
+    /// Texts handed to the running turn (`_wizard/steer`) that it has not read yet. The
+    /// ones still here when it ends are sent as prompts, before the queue.
+    steers: VecDeque<String>,
+    subagents: Vec<Subagent>,
     session_cwds: HashMap<String, String>,
     /// This one only lists the sessions, and opens none.
     lists: bool,
-    /// Put wizard's questions to the frontend instead of answering them here.
-    ask: bool,
     /// Questions waiting on the frontend: our id, then wizard's request id and its options.
     asks: HashMap<String, (Value, Vec<Value>)>,
     /// The user's messages in this session, in order: what a rewind's `turn` counts.
@@ -188,9 +198,10 @@ impl Core {
             probe_after_load: false,
             replay: None,
             queue: VecDeque::new(),
+            steers: VecDeque::new(),
+            subagents: Vec::new(),
             session_cwds: HashMap::new(),
             lists: false,
-            ask: false,
             asks: HashMap::new(),
             prompts: Vec::new(),
             rewind: None,
@@ -225,13 +236,6 @@ impl Core {
             .iter()
             .find(|(_, p)| matches!(p, Pending::Probe))
             .map(|(id, _)| *id)
-    }
-
-    /// Show wizard's `session/request_permission` (a finished plan) to the frontend as
-    /// [`Event::Permission`] and answer with its [`Request::Decide`]. Off, the core answers
-    /// with the first allow option, for frontends that have no prompt to show.
-    pub fn set_asking(&mut self, ask: bool) {
-        self.ask = ask;
     }
 
     /// Ask wizard to answer a `/name` nothing runs as unknown, instead of sending it to the
@@ -287,8 +291,8 @@ impl Core {
             json!({
                 "protocolVersion": 1,
                 "clientCapabilities": {},
-                "clientInfo": {"name": "openw", "version": env!("CARGO_PKG_VERSION")},
-                "_meta": {"wizard": {"unknownCommands": self.answer_unknown}},
+                "clientInfo": {"name": "wizard", "version": env!("CARGO_PKG_VERSION")},
+                "_meta": {"wizard": {"unknownCommands": self.answer_unknown, "subagents": true, "questions": true}},
             }),
             Pending::Initialize,
         );
@@ -378,10 +382,18 @@ impl Core {
     pub fn on_request(&mut self, r: Request) -> Vec<Action> {
         match r {
             Request::Prompt(text) | Request::PromptWith { text, .. } => {
-                if !text.trim().is_empty() {
+                if self.turn.is_some() && self.runs_during_turn(&text) {
+                    self.request_during_turn(text);
+                } else if !text.trim().is_empty() {
                     // `wizard acp` never answers a prompt sent while a turn runs,
                     // so hold it until the turn is over.
-                    self.queue.push_back(text);
+                    self.queue.push_back((text, false));
+                    self.pump();
+                }
+            }
+            Request::Shell(cmd) => {
+                if !cmd.trim().is_empty() {
+                    self.queue.push_back((cmd, true));
                     self.pump();
                 }
             }
@@ -449,35 +461,77 @@ impl Core {
             }
             Request::Shutdown => self.out.push(Action::CloseStdin),
             Request::Decide {
-                id, allow, note, ..
+                id,
+                allow,
+                scope,
+                note,
             } => {
                 if let Some((rpc, options)) = self.asks.remove(&id) {
-                    let want = if allow { "allow" } else { "reject" };
-                    let pick = options
-                        .iter()
-                        .find(|o| str_of(o, "kind").starts_with(want))
-                        .map(|o| str_of(o, "optionId").to_string());
+                    let of =
+                        |kind: &str| options.iter().find(|o| str_of(o, "kind").starts_with(kind));
+                    let pick = match (allow, scope) {
+                        (false, _) => of("reject"),
+                        (true, DecideScope::Always) => of("allow_always").or_else(|| of("allow")),
+                        (true, DecideScope::Once) => of("allow_once").or_else(|| of("allow")),
+                    };
+                    let pick = pick.map(|o| str_of(o, "optionId").to_string());
                     self.answer_permission(rpc, pick, &note);
                 }
             }
-            // Added to agent-core for openc; wizard has no steering yet.
-            // wizard cannot add to a running turn: stop it, then send the text as the next one
+            // The running turn reads it at the top of its next step. Only a model turn can,
+            // and a command is never for the model; those wait their turn in the queue.
             Request::Steer(text) => {
-                let mut out = self.on_request(Request::Cancel);
-                out.extend(self.on_request(Request::Prompt(text)));
-                return out;
+                let model_turn = self
+                    .turn
+                    .as_ref()
+                    .is_some_and(|t| self.command_of(&t.text).is_none());
+                if !model_turn || self.command_of(&text).is_some() || text.trim().is_empty() {
+                    return self.on_request(Request::Prompt(text));
+                }
+                let sid = self.session.clone();
+                self.notify("_wizard/steer", json!({"sessionId": sid, "text": text}));
+                self.steers.push_back(text.clone());
+                self.emit(Event::Steered { text, read: false });
+            }
+            Request::Background => {
+                let sid = self.session.clone();
+                self.notify("_wizard/background", json!({"sessionId": sid}));
             }
             Request::RewindPreview { turn } => self.rewind_preview(turn),
             Request::Rewind {
                 turn,
                 conversation,
                 files,
+                summarize,
             } => {
-                if conversation || files {
-                    self.rewind_run(turn);
+                let what = match (summarize, conversation, files) {
+                    (true, ..) => Some("summary"),
+                    (_, true, true) => Some("both"),
+                    (_, true, false) => Some("conversation"),
+                    (_, false, true) => Some("code"),
+                    _ => None,
+                };
+                if let Some(what) = what {
+                    self.rewind_run(turn, what);
                 }
             }
-            Request::Answer { .. } => {}
+            // `_meta.answers`, one per question in the order they were asked
+            Request::Answer { id, answers } => {
+                if let Some((rpc, options)) = self.asks.remove(&id) {
+                    let pick = options
+                        .iter()
+                        .find(|o| str_of(o, "kind").starts_with("allow"))
+                        .map(|o| str_of(o, "optionId").to_string());
+                    let answers: Vec<&str> = answers.iter().map(|(_, a)| a.as_str()).collect();
+                    let result = json!({
+                        "outcome": {"outcome": "selected", "optionId": pick},
+                        "_meta": {"answers": answers},
+                    });
+                    self.out.push(Action::Send(
+                        json!({"jsonrpc": "2.0", "id": rpc, "result": result}),
+                    ));
+                }
+            }
         }
         self.take()
     }
@@ -553,9 +607,27 @@ impl Core {
             }
             return;
         }
-        if let Some(text) = self.queue.pop_front() {
-            self.start_prompt(text);
+        // a steer the last turn ended too soon to read (or was stopped to make way for)
+        if let Some(text) = self.steers.pop_front() {
+            self.emit(Event::Steered {
+                text: text.clone(),
+                read: true,
+            });
+            self.start_prompt(text, false);
+        } else if let Some((text, shell)) = self.queue.pop_front() {
+            self.start_prompt(text, shell);
         }
+    }
+
+    /// Whether a subagent row is still changing; see [`Event::Subagents`].
+    pub fn subagents_live(&self) -> bool {
+        agent_core::subagents::live(&self.subagents, agent_core::subagents::now())
+    }
+
+    /// The subagent rows again, so the looks redraw their clocks.
+    pub fn tick_subagents(&mut self) -> Vec<Action> {
+        self.emit(Event::Subagents(self.subagents.clone()));
+        self.take()
     }
 
     /// The command a prompt runs, when wizard answers it rather than the model. A listed
@@ -584,18 +656,45 @@ impl Core {
         (self.answer_unknown && plain && !path).then(|| word.to_lowercase())
     }
 
-    fn start_prompt(&mut self, text: String) {
+    /// Whether `text` is a command wizard runs, or records to run at the turn's end, while a turn
+    /// runs, as the commands it advertised say.
+    fn runs_during_turn(&self, text: &str) -> bool {
+        self.command_of(text).is_some()
+            && agent_core::commands::during_turn(&self.commands, text) != DuringTurn::Wait
+    }
+
+    /// Send a command without waiting for the turn: it is answered on its own, with no turn of its
+    /// own in the frontend, and what it says arrives marked as a notice.
+    fn request_during_turn(&mut self, text: String) {
+        let Some(sid) = self.session.clone() else {
+            return;
+        };
+        self.request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{"type": "text", "text": text}],
+                "_meta": save_default(),
+            }),
+            Pending::Command,
+        );
+    }
+
+    /// Send `text` as the next prompt; with `shell`, as a command wizard runs for the user,
+    /// which is not a turn of the model's.
+    fn start_prompt(&mut self, text: String, shell: bool) {
         let Some(sid) = self.session.clone() else {
             return;
         };
         // a preview from before this turn no longer lists all that a rewind would undo
         self.rewind_turns.clear();
-        if self.command_of(&text).is_none() {
+        if !shell && self.command_of(&text).is_none() {
             self.prompts.push(text.clone());
         }
         self.turn = Some(Turn {
             text: text.clone(),
             buf: String::new(),
+            said: Vec::new(),
         });
         self.request(
             "session/prompt",
@@ -603,7 +702,7 @@ impl Core {
             json!({
                 "sessionId": sid,
                 "prompt": [{"type": "text", "text": text}],
-                "_meta": save_default(),
+                "_meta": if shell { json!({"wizard": {"shell": true}}) } else { save_default() },
             }),
             Pending::Prompt,
         );
@@ -646,10 +745,12 @@ impl Core {
         ));
     }
 
-    /// The agent calling us. Only `session/request_permission` is expected (a finished plan);
-    /// everything else is answered "not found" so a turn can never wedge on us.
+    /// The agent calling us. `session/request_permission` (a tool call to approve, a finished
+    /// plan) goes to the frontend as [`Event::Permission`] and is answered by its
+    /// [`Request::Decide`]: a look draws the screen, it does not answer for the person.
+    /// Everything else is answered "not found" so a turn can never wedge on us.
     fn on_server_request(&mut self, method: &str, id: Value, msg: &Value) {
-        if method == "session/request_permission" && self.ask {
+        if method == "session/request_permission" {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
             let call = params.get("toolCall").cloned().unwrap_or(Value::Null);
             let options = params
@@ -675,47 +776,56 @@ impl Core {
                 }
                 name
             });
+            // What "always" would allow: the rule out of wizard's sentence, `git commit:*` from
+            // "Yes, and don't ask again for git commit:* commands in /proj".
+            let rule = options
+                .iter()
+                .find(|o| str_of(o, "kind") == "allow_always")
+                .map(|o| str_of(o, "name"))
+                .map(
+                    |name| match name.strip_prefix("Yes, and don't ask again for ") {
+                        Some(rule) => rule.split(" commands ").next().unwrap_or(rule),
+                        None => name.strip_prefix("Yes, ").unwrap_or(name),
+                    },
+                )
+                .unwrap_or_default()
+                .to_string();
             self.asks.insert(key.clone(), (id, options));
+            // every look shows what an edit or a write would do to its file
+            let diff = agent_core::permit::proposed(&tool, &input, Path::new(&self.cwd)).0;
             self.emit(Event::Permission(PermissionRequest {
                 id: key,
                 tool,
                 kind: wire::tool_kind(str_of(&call, "kind")),
                 title,
                 input,
-                diff: None,
-                rule: String::new(),
+                diff,
+                rule,
             }));
             return;
         }
-        let reply = if method == "session/request_permission" {
-            // Prefer an allow option; wizard says it never asks.
-            let opt = msg
-                .pointer("/params/options")
-                .and_then(Value::as_array)
-                .and_then(|a| {
-                    a.iter()
-                        .find(|o| str_of(o, "kind").starts_with("allow"))
-                        .or_else(|| a.first())
-                })
-                .map(|o| str_of(o, "optionId").to_string());
-            match opt {
-                Some(o) => {
-                    json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": {"outcome": "selected", "optionId": o}}})
-                }
-                None => {
-                    json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": {"outcome": "cancelled"}}})
-                }
-            }
-        } else {
-            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}})
-        };
-        self.out.push(Action::Send(reply));
+        self.out.push(Action::Send(
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}}),
+        ));
     }
 
     fn on_notification(&mut self, method: &str, msg: &Value) {
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         match method {
             "session/update" => self.on_update(&params),
+            "_wizard/subagents"
+                if self.session.as_deref() == Some(str_of(&params, "sessionId")) =>
+            {
+                self.subagents = wire::subagents(&params);
+                self.emit(Event::Subagents(self.subagents.clone()));
+            }
+            // a pi extension called `sendUserMessage`
+            "_wizard/message" if self.session.as_deref() == Some(str_of(&params, "sessionId")) => {
+                let text = str_of(&params, "text");
+                if !text.trim().is_empty() {
+                    self.emit(Event::UserMessage(text.to_string()));
+                }
+            }
             "_wizard/auth_url" => {
                 let url = str_of(&params, "url");
                 self.notice(NoticeLevel::Warn, format!("Sign in to continue: {url}"));
@@ -898,6 +1008,11 @@ impl Core {
                 self.pump();
             }
             Pending::Prompt => self.end_turn(err, &result),
+            Pending::Command => {
+                if let Some(e) = err {
+                    self.notice(NoticeLevel::Error, wire::rpc_error_text(e));
+                }
+            }
             Pending::Rewind => {
                 let Some((job, text)) = self.rewind.take() else {
                     return self.pump();
@@ -914,7 +1029,7 @@ impl Core {
                         let cands = wire::parse_rewind_list(&text);
                         let mut p = RewindPreview {
                             turn,
-                            together: true,
+                            can_summarize: true,
                             ..Default::default()
                         };
                         match wire::rewind_target(turn, &self.prompts, &cands) {
@@ -933,9 +1048,12 @@ impl Core {
                         self.emit(Event::RewindPreview(p));
                         self.pump();
                     }
-                    RewindJob::Run { turn } => {
+                    RewindJob::Run { turn, reload } => {
                         let said = text.trim();
-                        if said.starts_with("rewound") {
+                        if said.starts_with("rewound") || said.starts_with("summarized") {
+                            if !reload {
+                                return self.pump();
+                            }
                             self.prompts.truncate(turn);
                             self.rewind_turns.clear();
                             // said after the reload, which starts the transcript over
@@ -982,6 +1100,11 @@ impl Core {
         self.tools.clear();
         self.turn = None;
         self.probe = None;
+        self.steers.clear();
+        // a run of the session before this one is not this session's to show
+        if !std::mem::take(&mut self.subagents).is_empty() {
+            self.emit(Event::Subagents(Vec::new()));
+        }
     }
 
     fn end_turn(&mut self, err: Option<&Value>, result: &Value) {
@@ -994,7 +1117,15 @@ impl Core {
         }
         let reason = match err {
             Some(e) => {
-                self.notice(NoticeLevel::Error, wire::rpc_error_text(e));
+                let text = wire::rpc_error_text(e);
+                let label = str_of(e, "message");
+                // the detail is already above, as the turn printed it: say what kind it was
+                let repeats = text
+                    .strip_prefix(label)
+                    .and_then(|data| data.strip_prefix(": "))
+                    .is_some_and(|data| turn.said.iter().any(|said| said.contains(data)));
+                let shown = if repeats { label.to_string() } else { text };
+                self.notice(NoticeLevel::Error, shown);
                 StopReason::Error
             }
             None => wire::stop_reason(str_of(result, "stopReason")),
@@ -1033,7 +1164,7 @@ impl Core {
     }
 
     /// `/rewind <n>` for the user message a preview mapped to wizard's turn `n`.
-    fn rewind_run(&mut self, turn: usize) {
+    fn rewind_run(&mut self, turn: usize, what: &str) {
         let Some(n) = self.rewind_turns.get(&turn).copied() else {
             return self.notice(NoticeLevel::Warn, "Nothing to rewind to for that message.");
         };
@@ -1043,7 +1174,11 @@ impl Core {
                 "Finish or stop the turn before rewinding.",
             );
         }
-        self.start_rewind(format!("/rewind {n}"), RewindJob::Run { turn });
+        let reload = what != "code";
+        self.start_rewind(
+            format!("/rewind {n} {what}"),
+            RewindJob::Run { turn, reload },
+        );
     }
 
     fn start_rewind(&mut self, text: String, job: RewindJob) {
@@ -1110,7 +1245,30 @@ impl Core {
                 .to_string()
         };
         match kind {
-            "agent_message_chunk" => self.on_text(chunk_text()),
+            // wizard read a steer here: it says so with the message itself
+            "user_message_chunk" => {
+                let text = chunk_text();
+                if let Some(at) = self.steers.iter().position(|s| *s == text) {
+                    self.steers.remove(at);
+                    self.prompts.push(text.clone());
+                    self.emit(Event::Steered { text, read: true });
+                }
+            }
+            // what a command run during the turn says: not the turn's text
+            "agent_message_chunk"
+                if update
+                    .pointer("/_meta/wizard/command")
+                    .and_then(Value::as_bool)
+                    == Some(true) =>
+            {
+                self.notice(NoticeLevel::Info, chunk_text());
+            }
+            "agent_message_chunk" => self.on_text(
+                chunk_text(),
+                update
+                    .pointer("/_meta/wizard/level")
+                    .and_then(Value::as_str),
+            ),
             "agent_thought_chunk" if self.probe.is_none() => {
                 self.emit(Event::ThoughtDelta(chunk_text()));
             }
@@ -1167,8 +1325,11 @@ impl Core {
         }
     }
 
-    fn on_text(&mut self, text: String) {
-        if let Some((level, t)) = wire::wizard_notice(&text) {
+    fn on_text(&mut self, text: String, level: Option<&str>) {
+        if let Some((level, t)) = wire::wizard_notice(&text, level) {
+            if let Some(turn) = self.turn.as_mut() {
+                turn.said.push(t.clone());
+            }
             return self.notice(level, t);
         }
         if let Some((_, buf)) = &mut self.rewind {

@@ -37,6 +37,18 @@ pub fn draw(buf: &mut Buffer, app: &mut App) -> Option<(u16, u16)> {
         let theme = app.theme.clone();
         cursor = app.dialogs.draw(buf, area, &theme);
     }
+    if app.providers.showing() {
+        let t = &app.theme;
+        let palette = tuikit::provider_picker::Palette {
+            place: tuikit::provider_picker::Place::Centre,
+            plain: Style::new().fg(t.text).bg(t.background_panel),
+            dim: Style::new().fg(t.text_muted).bg(t.background_panel),
+            title: Style::new().fg(t.primary).bg(t.background_panel),
+            selected: Style::new().fg(t.selected_list_item_text).bg(t.primary),
+        };
+        app.providers.render(buf, area, &palette);
+        cursor = None;
+    }
     if let Some(t) = app.toasts.current() {
         ToastView {
             toast: t,

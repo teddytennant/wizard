@@ -607,16 +607,6 @@ pub fn configured_servers(text: &str) -> Vec<ServerSpec> {
         .collect()
 }
 
-/// A command that can be run: a path that exists, or a name found on `PATH`.
-pub fn on_path(command: &str) -> bool {
-    let direct = Path::new(command);
-    if direct.components().count() > 1 {
-        return direct.is_file();
-    }
-    std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(command).is_file()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

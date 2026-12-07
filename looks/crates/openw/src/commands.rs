@@ -324,6 +324,7 @@ mod tests {
                 name: n.into(),
                 description: format!("wizard {n}"),
                 input_hint: String::new(),
+                ..Default::default()
             })
             .collect();
         let menu = agent_core::commands::menu(&be, &extras());

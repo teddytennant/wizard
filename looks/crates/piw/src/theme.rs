@@ -106,8 +106,6 @@ impl Paint {
 
 /// The logo is fixed in every theme.
 pub const LOGO_CORAL: Color = Color::Rgb(0xe4, 0x8a, 0x7a);
-pub const LOGO_BLUE: Color = Color::Rgb(0x4f, 0x8e, 0xb3);
-pub const LOGO_YELLOW: Color = Color::Rgb(0xea, 0xb6, 0x5d);
 
 const RESOLVED: &str = include_str!("../../tuikit/themes-pi/resolved.json");
 

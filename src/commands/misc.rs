@@ -79,7 +79,7 @@ pub const NOT_AVAILABLE: &[(&str, &str)] = &[
     ),
     (
         "powerup",
-        "/help lists the commands, and docs/getting-started.md walks through them.",
+        "/help lists the commands, and docs/commands.md describes them.",
     ),
     (
         "radio",
@@ -150,8 +150,9 @@ pub fn statusline(args: &str, root: &std::path::Path) -> Result<String, String> 
         .ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
     match args {
         "" => {
-            let current = crate::config::claude::load(root, crate::config::claude::Trust::Refused)
-                .status_line;
+            let current =
+                crate::claude::settings::load(root, crate::claude::settings::Trust::Refused)
+                    .status_line;
             Ok(match current {
                 Some(line) => format!("statusLine: {line}"),
                 None => "no statusLine is set. /statusline <command> runs that command for the line, /statusline off removes it".to_string(),
@@ -221,7 +222,7 @@ pub fn fast(args: &str) -> Result<String, String> {
 /// `/sandbox`: what the `sandbox` settings turn into, since Wizard has no
 /// process sandbox to switch on.
 pub fn sandbox(root: &std::path::Path) -> String {
-    let keys = crate::config::claude::load(root, crate::config::claude::Trust::Refused).policy;
+    let keys = crate::claude::settings::load(root, crate::claude::settings::Trust::Refused).policy;
     let paths = |label: &str, list: &[String]| {
         if list.is_empty() {
             String::new()

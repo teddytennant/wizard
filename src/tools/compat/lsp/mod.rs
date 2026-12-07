@@ -21,9 +21,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-pub(super) use self::client::on_path;
 use self::client::{ServerSpec, builtin_servers, configured_servers, project_root};
 use super::{invalid, str_arg};
+use crate::platform::host::on_path;
 use crate::tools::{Tool, ToolAccess, ToolContext, ToolError, ToolOutput, resolve_path};
 
 pub fn tools(plan_mode: Arc<AtomicBool>) -> Vec<Arc<dyn Tool>> {
@@ -511,6 +511,42 @@ while True:
     }
 
     #[cfg(unix)]
+    /// A file at the configured path that cannot be executed is not an
+    /// installed server: the tool says none is available instead of trying to
+    /// start it and reporting a spawn failure.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lsp_does_not_count_a_file_it_cannot_execute_as_a_server() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.zz"), "x").unwrap();
+        let script = dir.path().join("not_executable.sh");
+        std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let spec = ServerSpec {
+            name: "plain".to_string(),
+            command: script.display().to_string(),
+            args: Vec::new(),
+            languages: vec![(".zz".to_string(), "zz".to_string())],
+        };
+        let tool = LspTool::with_servers(vec![spec]);
+        let ctx = ToolContext::new(dir.path());
+        let out = tool
+            .execute(
+                json!({ "operation": "hover", "filePath": "a.zz", "line": 1, "character": 1 }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(
+            out.content
+                .starts_with("No LSP server available for file type: .zz"),
+            "{}",
+            out.content
+        );
+    }
+
     #[tokio::test]
     async fn lsp_reports_a_server_that_will_not_start() {
         use std::os::unix::fs::PermissionsExt;

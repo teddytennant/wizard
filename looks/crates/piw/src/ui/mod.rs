@@ -40,6 +40,8 @@ pub struct Cx {
     pub expanded: bool,
     /// `hideThinkingBlock` (`ctrl+t`).
     pub hide_thinking: bool,
+    /// `thinkingPreviewLines`: rows a collapsed thinking block keeps.
+    pub think_preview: usize,
     /// `outputPad`: columns of left padding on message rows (setting, 0 or 1).
     pub out_pad: u16,
     pub cwd: String,
@@ -49,6 +51,9 @@ pub struct Cx {
     /// wizard's version, empty until it has said.
     pub version: String,
 }
+
+/// Lines of a file change shown above a permission prompt.
+const ASK_ROWS: usize = 12;
 
 impl Cx {
     pub fn th(&self) -> &PiTheme {
@@ -66,36 +71,6 @@ pub fn span(text: impl Into<String>, style: Style) -> Span<'static> {
 
 pub fn line_width(l: &Line<'_>) -> usize {
     spans_width(&l.spans)
-}
-
-/// `left` + spaces + `right`, `right` flush to column `width`. When they do not fit, `left` is cut.
-pub fn spread(
-    mut left: Vec<Span<'static>>,
-    right: Vec<Span<'static>>,
-    width: usize,
-) -> Line<'static> {
-    let rw = spans_width(&right);
-    let lw = spans_width(&left);
-    if lw + rw + 2 > width {
-        left = tuikit::width::clip_spans(left, width.saturating_sub(rw + 2));
-    }
-    let lw = spans_width(&left);
-    let gap = width.saturating_sub(lw + rw);
-    left.push(Span::raw(" ".repeat(gap)));
-    left.extend(right);
-    Line::from(left)
-}
-
-/// Pad a row with spaces carrying `fill` up to `width`; a longer row is clipped.
-pub fn pad_to(l: Line<'static>, width: usize, fill: Style) -> Line<'static> {
-    let w = line_width(&l);
-    let mut spans = l.spans;
-    if w > width {
-        spans = tuikit::width::clip_spans(spans, width);
-    } else if w < width {
-        spans.push(Span::styled(" ".repeat(width - w), fill));
-    }
-    Line::from(spans)
 }
 
 /// Pi's `Box`: `pad_x` columns each side, `pad_y` blank rows above and below, `bg` behind every
@@ -237,6 +212,7 @@ pub fn draw(buf: &mut Buffer, app: &mut App) {
     if let Some(s) = &app.search {
         s.highlight(buf, top, view_h, w, th);
     }
+    app.sel.paint(buf, top, view_h, w);
     if app.scroll.scrolled_up() {
         draw_jump(buf, view_h, w, th);
     }
@@ -262,6 +238,17 @@ pub fn draw(buf: &mut Buffer, app: &mut App) {
     // an overlay is composited over everything
     if let Some(s) = &app.search {
         s.draw(buf, w);
+    }
+    if app.providers.showing() {
+        let selected = th.fg(Tok::Text).patch(th.bg(Tok::SelectedBg));
+        let palette = tuikit::provider_picker::Palette {
+            place: tuikit::provider_picker::Place::Bottom,
+            plain: th.fg(Tok::Text),
+            dim: th.fg(Tok::Dim),
+            title: th.fg(Tok::Accent),
+            selected,
+        };
+        app.providers.render(buf, area, &palette);
     }
     let _ = Rect::default();
 }
@@ -304,6 +291,10 @@ pub fn dock_lines(app: &mut App, cx: &Cx, screen_h: u16) -> Lines {
     let th = &cx.theme;
     let w = cx.width;
     let mut out: Lines = Vec::new();
+    let runs = agent_core::subagents::lines(&app.transcript.subagents, (w as usize).max(1) - 1);
+    for row in runs {
+        out.push(Line::from(vec![span(format!(" {row}"), th.fg(Tok::Dim))]));
+    }
     // queued messages
     if !app.queue.is_empty() {
         out.push(blank());
@@ -321,12 +312,54 @@ pub fn dock_lines(app: &mut App, cx: &Cx, screen_h: u16) -> Lines {
         }
         let key = app.keymap.display(crate::keys::Action::Dequeue);
         out.push(Line::from(span(
-            format!(" ↳ {key} to edit all queued messages"),
+            format!(
+                " ↳ {key} to edit all queued messages, {} or {} to send now",
+                app.keymap.display(crate::keys::Action::SendNow),
+                app.keymap.display(crate::keys::Action::SendQueued)
+            ),
             dim,
         )));
     }
     // widgets above the editor: only the spacer
     out.push(blank());
+    if let Some(what) = tuikit::ask::what(&app.asks, (w as usize).saturating_sub(1)) {
+        if let Some(preview) = app.asks.preview(ASK_ROWS) {
+            let digits = preview
+                .rows
+                .iter()
+                .map(|r| r.line)
+                .max()
+                .unwrap_or(0)
+                .to_string()
+                .len();
+            out.push(Line::from(span(
+                format!(" {}", preview.heading()),
+                th.fg(Tok::Dim),
+            )));
+            for row in &preview.rows {
+                let tok = match row.mark {
+                    agent_core::permit::Mark::Add => Tok::ToolDiffAdded,
+                    agent_core::permit::Mark::Del => Tok::ToolDiffRemoved,
+                    agent_core::permit::Mark::Context => Tok::ToolDiffContext,
+                };
+                let line = Line::from(span(format!(" {}", row.line(digits)), th.fg(tok)));
+                out.push(truncate_dots(line, w as usize, th.fg(tok)));
+            }
+            if preview.more > 0 {
+                out.push(Line::from(span(
+                    format!(" ... {} more lines", preview.more),
+                    th.fg(Tok::Dim),
+                )));
+            }
+        }
+        out.push(Line::from(vec![
+            span(format!(" {what}"), th.fg(Tok::Warning)),
+            span(app.asks.keys(), th.fg(Tok::Dim)),
+        ]));
+    }
+    if let Some(text) = app.reply.text() {
+        out.extend(reply_panel(text, cx, screen_h));
+    }
     match &mut app.dock {
         Dock::Editor => {
             let max_rows = ((screen_h as usize * 3) / 10).max(5);
@@ -345,6 +378,24 @@ pub fn dock_lines(app: &mut App, cx: &Cx, screen_h: u16) -> Lines {
         Dock::Selector(sel) => out.extend(sel.render(cx, screen_h)),
     }
     out.extend(footer::render(app, cx));
+    out
+}
+
+/// A command's reply that came during a turn, over the editor: what it said between two rules,
+/// cut to a third of the screen. Esc closes it.
+fn reply_panel(text: &str, cx: &Cx, screen_h: u16) -> Lines {
+    let th = &cx.theme;
+    let room = (screen_h as usize / 3).max(3);
+    let mut rows = wrap_text(text, cx.width.saturating_sub(2), th.fg(Tok::Text));
+    let cut = rows.len() > room;
+    rows.truncate(room);
+    let mut out = vec![rule(cx.width, th.fg(Tok::Border))];
+    out.extend(rows.into_iter().map(|l| indent(l, 1)));
+    let more = if cut { "... " } else { "" };
+    out.push(Line::from(span(
+        format!(" {more}esc to close"),
+        th.fg(Tok::Dim),
+    )));
     out
 }
 

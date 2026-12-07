@@ -127,7 +127,8 @@ pub fn agent_markdown_lines(
 /// One committed chunk of a streamed answer. The first chunk of a message has the `• `
 /// bullet, the rest a two-space gutter and no blank row before them.
 ///
-/// The app asks a cell for its lines once, when it appends it, and again on every reflow. The
+/// The app asks a cell for its lines once, when it appends it, and again on every reflow. (The
+/// owned transcript never asks at append time, so it says [`HistoryCell::placed`] instead.) The
 /// first call returns the rows as they were committed; once the stream has finished, later calls
 /// render the whole message from its source in the first chunk and nothing in the others, which
 /// is Codex's consolidation into one cell without the app having to replace anything.
@@ -195,6 +196,10 @@ fn normalize_blank_rows(lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
 impl HistoryCell for AgentMessageCell {
     fn is_stream_continuation(&self) -> bool {
         !self.first
+    }
+
+    fn placed(&self) {
+        self.shown.store(true, Ordering::Relaxed);
     }
 
     fn display_lines(&self, width: u16) -> Vec<Line<'static>> {

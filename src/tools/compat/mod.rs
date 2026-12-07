@@ -9,7 +9,7 @@
 //!
 //! Three kinds of tool live here:
 //!
-//! - **Aliases** ([`alias`], [`files`]): `Read`, `Write`, `Edit`, `Bash`,
+//! - **Aliases** (`alias`, `files`): `Read`, `Write`, `Edit`, `Bash`,
 //!   `WebFetch`, `WebSearch`, `Agent`, `TodoWrite`, `AskUserQuestion`,
 //!   `ExitPlanMode`, `ToolSearch`. Claude's argument names in, Wizard's tool
 //!   underneath, Claude's error wording where a prompt might key on it.
@@ -30,8 +30,6 @@ mod files;
 mod lsp;
 mod monitor;
 mod notebook;
-#[cfg(test)]
-mod probe;
 mod search;
 mod session;
 mod skill;
@@ -64,7 +62,7 @@ pub(crate) fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 /// Does nothing under the `stock` token profile, which defers no tool and so
 /// would pay a full schema for each of these on every request.
 pub fn install(registry: &mut ToolRegistry, plan_mode: Arc<AtomicBool>) {
-    if !crate::token_profile::current().safe() {
+    if !crate::agent::token_profile::current().safe() {
         return;
     }
     install_all(registry, plan_mode);

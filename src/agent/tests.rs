@@ -6,10 +6,14 @@ use futures_util::stream;
 
 use super::*;
 use crate::config::StepBudget;
+use crate::ext::hooks::{HookDef, HookEvent};
 use crate::headless::rollback_failed_cycle;
-use crate::hooks::{HookDef, HookEvent};
 use crate::llm::{CacheTokens, ChatChunk, ChatStream};
+use crate::platform::paths::rust_sources;
 use crate::tools::ToolOutput;
+
+mod long_runs;
+mod shell;
 
 /// Temp project dir removed on drop.
 struct TempDir(PathBuf);
@@ -39,6 +43,10 @@ struct ScriptedProvider {
     /// Upcoming chat_stream calls that fail with a transient transport
     /// error before the scripted responses resume.
     fail: Mutex<u32>,
+    fixed_tools: bool,
+    /// What `small_model` names, and a model whose requests are refused.
+    small: Option<String>,
+    refuse: Option<String>,
 }
 
 impl ScriptedProvider {
@@ -48,6 +56,9 @@ impl ScriptedProvider {
             requests: Mutex::new(Vec::new()),
             context_window: None,
             fail: Mutex::new(0),
+            fixed_tools: false,
+            small: None,
+            refuse: None,
         })
     }
 
@@ -57,6 +68,9 @@ impl ScriptedProvider {
             requests: Mutex::new(Vec::new()),
             context_window: Some(window),
             fail: Mutex::new(0),
+            fixed_tools: false,
+            small: None,
+            refuse: None,
         })
     }
 
@@ -82,7 +96,15 @@ impl LlmProvider for ScriptedProvider {
     }
 
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream> {
+        let refused = self.refuse.as_ref() == Some(&request.model);
         self.requests.lock().unwrap().push(request);
+        if refused {
+            return Err(crate::llm::http_error_with_retry_after(
+                404,
+                "no such model",
+                None,
+            ));
+        }
         {
             let mut fail = self.fail.lock().unwrap();
             if *fail > 0 {
@@ -103,6 +125,14 @@ impl LlmProvider for ScriptedProvider {
 
     async fn context_window(&self, _model: &str) -> Option<u32> {
         self.context_window
+    }
+
+    fn fixed_tools(&self) -> bool {
+        self.fixed_tools
+    }
+
+    fn small_model(&self, _model: &str) -> Option<String> {
+        self.small.clone()
     }
 
     fn label(&self) -> String {
@@ -131,7 +161,7 @@ impl LlmProvider for FailingProvider {
     async fn chat_stream(&self, _request: ChatRequest) -> Result<ChatStream> {
         *self.calls.lock().unwrap() += 1;
         // A transport failure (status None) is transient, so the retry loop
-        // keeps trying — until the breaker trips.
+        // keeps trying, until the breaker trips.
         Err(crate::llm::ProviderError::transport("simulated outage").into())
     }
     async fn context_window(&self, _model: &str) -> Option<u32> {
@@ -165,14 +195,13 @@ fn agent_with(tmp: &TempDir, client: Arc<dyn LlmProvider>, config: Config) -> Ag
     agent
 }
 
-/// **The complaint, at the endpoint end.** A standing mission must sleep
-/// through a provider outage, not die of one.
+/// A standing mission must sleep through a provider outage, not die of one.
 ///
 /// Continuous mode has no per-turn attempt cap, so the endpoint breaker is the
-/// only thing shaping the climb — and it used to end it. Eight consecutive
-/// failures is about ten minutes on the default ladder, so a provider blip
-/// longer than a coffee break ended a mission that had been running for hours,
-/// with nobody around to restart it. Now the turn waits the outage out.
+/// only thing shaping the climb. Eight consecutive failures is about ten
+/// minutes on the default ladder, and a provider blip longer than a coffee
+/// break must not end a mission that has been running for hours with nobody
+/// around to restart it. The turn waits the outage out.
 ///
 /// It is still bounded: patience runs out (some permanent failures are
 /// indistinguishable from an outage, because an unrecognized error is
@@ -260,15 +289,8 @@ async fn an_interactive_turn_surfaces_a_down_provider_instead_of_waiting() {
 fn final_chunk(content: &str) -> ChatChunk {
     ChatChunk {
         message: (!content.is_empty()).then(|| ChatMessage::assistant(content)),
-        images: Vec::new(),
-        thinking: false,
         done: true,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 
@@ -279,20 +301,13 @@ fn test_png() -> Image {
     Image::from_bytes(&bytes).expect("a PNG")
 }
 
-/// A live chunk carrying a generated image — what an image-capable provider
+/// A live chunk carrying a generated image, what an image-capable provider
 /// emits on [`ChatChunk::images`].
 fn image_chunk(images: Vec<Image>) -> ChatChunk {
     ChatChunk {
-        message: None,
         images,
-        thinking: false,
         done: false,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 
@@ -341,15 +356,8 @@ fn calls_image_tool() -> ChatChunk {
     assistant.push_tool_call(ToolCall::new("generate_image".to_string(), json!({})));
     ChatChunk {
         message: Some(assistant),
-        images: Vec::new(),
-        thinking: false,
         done: true,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 
@@ -370,7 +378,7 @@ async fn model_generated_images_reach_history_disk_and_the_surfaces() {
     let (tx, mut rx) = mpsc::channel(64);
     agent.run_turn("draw a cat", tx).await.expect("turn ok");
 
-    // In history, on the assistant message, as base64 — a vision model
+    // In history, on the assistant message, as base64, a vision model
     // needs it there on the next turn.
     let assistant = agent
         .history()
@@ -414,11 +422,11 @@ async fn model_generated_images_reach_history_disk_and_the_surfaces() {
 /// produced lands after it.
 ///
 /// Both halves are wire correctness, not tidiness. Anthropic requires all of
-/// an assistant turn's results in the single message that follows it, so the
-/// old message-per-result shape was a 400 on any two-call reply. OpenAI takes
-/// one `tool` message per result but rejects anything interleaved between
-/// them, and the images payload (a user message) used to be pushed the moment
-/// the tool that produced it returned, i.e. between the two results.
+/// an assistant turn's results in the single message that follows it, so one
+/// message per result is a 400 on any two-call reply. OpenAI takes one `tool`
+/// message per result but rejects anything interleaved between them, so the
+/// images payload (a user message) must not be pushed the moment the tool that
+/// produced it returns, i.e. between the two results.
 #[tokio::test]
 async fn a_parallel_batch_answers_on_one_message_with_images_after_it() {
     let image = test_png();
@@ -594,7 +602,7 @@ fn usage_chunk(content: &str, prompt_tokens: u64, completion_tokens: u64) -> Cha
 
 /// [`usage_chunk`] whose prompt was partly served from the provider's cache.
 ///
-/// `prompt_tokens` is the whole prompt, cached portion included — the shape
+/// `prompt_tokens` is the whole prompt, cached portion included, the shape
 /// [`CacheTokens`] documents and the one every adapter reconciles to before
 /// the chunk leaves it.
 fn cached_usage_chunk(
@@ -625,17 +633,16 @@ fn reasoning_usage_chunk(
 
 /// A turn's event channel closes when the turn ends.
 ///
-/// The one property every "collect a turn's output" caller depends on, and it
-/// was quietly broken by the plugin host bridge: `bind_host` clones the turn's
-/// `Sender` into a process-wide slot that outlives the turn, so the channel
-/// stayed open until some *other* agent in the process happened to bind and
-/// free it. `plugins::fleet::run_collect_text` drains until `recv` returns
-/// `None`, so a fleet planning turn hung — reliably when it ran alone, not at
-/// all when it ran beside enough other tests. A hang whose presence depends on
-/// the rest of the suite is the worst kind, so it is pinned here rather than
-/// left to the shape of a test run.
+/// The one property every "collect a turn's output" caller depends on.
+/// `bind_host` clones the turn's `Sender` into a process-wide slot that
+/// outlives the turn, so the turn must release it, or the channel stays open
+/// until some *other* agent in the process happens to bind and free it.
+/// `plugins::fleet::run_collect_text` drains until `recv` returns `None`, so
+/// a fleet planning turn would hang, reliably when it runs alone, not at all
+/// beside enough other tests. That kind of hang depends on the rest of the
+/// suite, so it is pinned here.
 ///
-/// The timeout is the assertion. Without it a regression does not fail, it
+/// The timeout is the assertion. Without it a failure does not fail, it
 /// stops.
 #[tokio::test]
 async fn a_turns_event_channel_closes_when_the_turn_does() {
@@ -765,15 +772,8 @@ fn tool_call_chunk(name: &str, arguments: Value) -> ChatChunk {
             Vec::new(),
             vec![ToolCall::new(name.to_string(), arguments)],
         )),
-        images: Vec::new(),
-        thinking: false,
         done: true,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 
@@ -871,8 +871,10 @@ async fn empty_completions_are_retried_three_times() {
     assert_eq!(provider.requests.lock().unwrap().len(), 4);
 }
 
+/// A reply with nothing in it is not a finished task. The turn must not end as
+/// `Completed`, or a headless run exits 0 on no answer at all.
 #[tokio::test]
-async fn an_empty_completion_that_stays_empty_surfaces_a_notice() {
+async fn an_empty_completion_that_stays_empty_fails_the_turn() {
     let (mut agent, provider, _tmp) = test_agent(vec![
         vec![final_chunk("")],
         vec![final_chunk("")],
@@ -881,14 +883,21 @@ async fn an_empty_completion_that_stays_empty_surfaces_a_notice() {
     ]);
 
     let (tx, mut rx) = mpsc::channel(64);
-    let reason = agent.run_turn("hi", tx).await.expect("turn ok");
-    assert_eq!(reason, DoneReason::Completed);
+    let err = agent
+        .run_turn("hi", tx)
+        .await
+        .expect_err("no answer is not an answer");
+    assert!(format!("{err:#}").contains("empty response"), "{err:#}");
 
     let (text, errors, _notices) = drain_events(&mut rx);
     assert!(text.is_empty());
-    assert!(
-        errors.iter().any(|e| e.contains("empty response")),
-        "visible notice emitted: {errors:?}"
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|e| e.contains("empty response"))
+            .count(),
+        1,
+        "said once: {errors:?}"
     );
 
     assert_eq!(
@@ -1022,8 +1031,8 @@ fn pause_the_loop(root: &Path) {
 /// A paused run still answers Ctrl-C and still stops at `--max-hours`.
 ///
 /// `pause` parked the loop in a two-second sleep and re-read the file,
-/// observing nothing else. So a `pause` left behind — by an operator who went
-/// home, or by a script that crashed before writing the release — outlived
+/// observing nothing else. So a `pause` left behind, by an operator who went
+/// home, or by a script that crashed before writing the release, outlived
 /// Ctrl-C and ran straight through the deadline, indefinitely: the two checks
 /// that would have ended the run are at the *top* of the step, which a paused
 /// run never reaches.
@@ -1046,7 +1055,7 @@ async fn a_paused_run_still_honors_cancellation_and_the_deadline() {
     );
 
     // A deadline that falls *during* the pause ends it too, without waiting
-    // out the poll interval — the sleep is raced against the deadline, not
+    // out the poll interval, the sleep is raced against the deadline, not
     // merely re-checked after it.
     agent.cancel_handle().clear();
     agent.set_time_budget(Some(crate::agent::budget::TimeBudget::new(
@@ -1622,6 +1631,69 @@ async fn rewind_restores_an_overwritten_file_and_truncates_history() {
     );
 }
 
+/// One turn that overwrites `notes.txt`, then a second that only talks, so the
+/// rewind has files to put back and a conversation to cut.
+async fn overwritten_then_chatted(
+    tmp: &TempDir,
+    extra: Vec<Vec<ChatChunk>>,
+) -> (Agent, PathBuf, u64) {
+    let file = tmp.0.join("notes.txt");
+    std::fs::write(&file, "before").unwrap();
+    let mut script = vec![
+        vec![tool_call_chunk(
+            "write_file",
+            json!({ "path": "notes.txt", "content": "after" }),
+        )],
+        vec![final_chunk("overwritten")],
+        vec![final_chunk("hello back")],
+    ];
+    script.extend(extra);
+    let (mut agent, _provider) =
+        test_agent_in(tmp, script, Vec::new(), ToolRegistry::with_native_tools());
+    let (tx, mut rx) = mpsc::channel(256);
+    agent
+        .run_turn("overwrite notes.txt", tx.clone())
+        .await
+        .unwrap();
+    agent.run_turn("say hello", tx).await.unwrap();
+    drain_events(&mut rx);
+    let first = agent.rewind_candidates(10).last().unwrap().turn;
+    (agent, file, first)
+}
+
+#[tokio::test]
+async fn rewind_code_puts_the_file_back_and_keeps_the_conversation() {
+    let tmp = TempDir::new();
+    let (mut agent, file, turn) = overwritten_then_chatted(&tmp, Vec::new()).await;
+    let before = agent.history().len();
+    let said = agent.rewind(turn, RewindWhat::Code).await.unwrap();
+    assert!(said.starts_with("rewound the code"), "{said}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
+    assert_eq!(agent.history().len(), before);
+}
+
+#[tokio::test]
+async fn rewind_conversation_cuts_history_and_keeps_the_file() {
+    let tmp = TempDir::new();
+    let (mut agent, file, turn) = overwritten_then_chatted(&tmp, Vec::new()).await;
+    agent.rewind(turn, RewindWhat::Conversation).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "after");
+    assert_eq!(agent.history().len(), 1);
+}
+
+#[tokio::test]
+async fn rewind_summary_replaces_the_rest_with_one_note() {
+    let tmp = TempDir::new();
+    let (mut agent, file, turn) =
+        overwritten_then_chatted(&tmp, vec![vec![final_chunk("it wrote the notes")]]).await;
+    let said = agent.rewind(turn, RewindWhat::Summary).await.unwrap();
+    assert!(said.starts_with("summarized"), "{said}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "after");
+    let history = agent.history();
+    assert_eq!(history.len(), 2, "the system prompt and the note");
+    assert!(history[1].text().contains("it wrote the notes"));
+}
+
 #[tokio::test]
 async fn rewind_deletes_a_file_the_turn_created() {
     let tmp = TempDir::new();
@@ -1721,7 +1793,7 @@ async fn rollback_failed_cycle_restores_files_and_notes_the_mission() {
     drain_events(&mut rx);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "broken");
 
-    let spinner = crate::progress::TurnSpinner::new();
+    let spinner = crate::platform::progress::TurnSpinner::new();
     let mut mission = mission::Mission::new("keep the data good");
 
     // Disabled: a no-op.
@@ -1781,6 +1853,7 @@ async fn usage_counts_accumulate_emit_events_and_land_in_the_jsonl_log() {
         if let AgentEvent::Usage {
             prompt_tokens,
             completion_tokens,
+            ..
         } = event
         {
             usage_events.push((prompt_tokens, completion_tokens));
@@ -1797,7 +1870,7 @@ async fn usage_counts_accumulate_emit_events_and_land_in_the_jsonl_log() {
 
     // One JSONL record per turn, in order.
     let raw = std::fs::read_to_string(tmp.0.join("usage.jsonl")).expect("log written");
-    let records: Vec<crate::usage::UsageRecord> = raw
+    let records: Vec<crate::llm::usage::UsageRecord> = raw
         .lines()
         .map(|line| serde_json::from_str(line).expect("valid json"))
         .collect();
@@ -1823,11 +1896,16 @@ async fn usage_counts_accumulate_emit_events_and_land_in_the_jsonl_log() {
     // names a kind nothing answers to and the fallback price is the honest
     // answer. The counting and provenance-plumbing assertions above are what
     // this test is for and they hold either way.
-    #[cfg(feature = "provider-llamacpp")]
     {
         assert_eq!(records[0].cost_usd, Some(0.0));
-        assert_eq!(records[0].price_source, crate::usage::PriceSource::Local);
-        assert_eq!(records[1].price_source, crate::usage::PriceSource::Local);
+        assert_eq!(
+            records[0].price_source,
+            crate::llm::usage::PriceSource::Local
+        );
+        assert_eq!(
+            records[1].price_source,
+            crate::llm::usage::PriceSource::Local
+        );
     }
     // These chunks carry `CacheTokens::NONE`, which is what a backend with no
     // prompt cache reports, so the subset counts are zero rather than absent.
@@ -1837,20 +1915,18 @@ async fn usage_counts_accumulate_emit_events_and_land_in_the_jsonl_log() {
     assert_eq!(records[0].cache_write_tokens, 0);
 }
 
-/// Exit criterion 8's second clause: `wizard usage` shows real cost including
-/// cached-token pricing.
+/// `wizard usage` shows real cost including cached-token pricing.
 ///
-/// The seam this covers was built correctly on both ends and never joined in
-/// the middle: `record_cache` was defined, `ModelPrice` priced a cache read at
-/// 0.1x input and a write at 1.25x, `UsageRecord` carried both counts and
-/// `wizard usage` had a `cached` column — and no production code ever reported
-/// a hit, because `ChatChunk` had nowhere to put the number the adapters were
-/// already decoding. Every turn therefore billed as all-fresh input.
+/// The seam this covers has several links: `record_cache`, `ModelPrice`
+/// (a cache read at 0.1x input and a write at 1.25x), `UsageRecord` with both
+/// counts, `wizard usage`'s `cached` column, and `ChatChunk`, which carries the
+/// number the adapters decode. If any link is missing, every turn bills as
+/// all-fresh input.
 ///
 /// This drives the whole path in one go: a provider reports a split on its
 /// final chunk, the turn loop hands it to the tracker, and the record on disk
-/// carries it and is priced by it. Break any link — drop `ChatChunk::cache`,
-/// stop calling `record_cache`, stop passing the counts to `estimate_cost` —
+/// carries it and is priced by it. Break any link, drop `ChatChunk::cache`,
+/// stop calling `record_cache`, stop passing the counts to `estimate_cost`,
 /// and one of the three blocks below fails.
 #[tokio::test]
 async fn cached_prompt_tokens_reach_the_usage_record_and_the_price() {
@@ -1917,12 +1993,12 @@ async fn cached_prompt_tokens_reach_the_usage_record_and_the_price() {
 
     // 2. The record on disk carries it.
     let raw = std::fs::read_to_string(tmp.0.join("usage.jsonl")).expect("log written");
-    let record: crate::usage::UsageRecord =
+    let record: crate::llm::usage::UsageRecord =
         serde_json::from_str(raw.lines().next().expect("one record")).expect("valid json");
     assert_eq!(record.prompt_tokens, 100_000);
     assert_eq!(record.cache_read_tokens, 90_000);
     assert_eq!(record.cache_write_tokens, 5_000);
-    assert_eq!(record.price_source, crate::usage::PriceSource::Table);
+    assert_eq!(record.price_source, crate::llm::usage::PriceSource::Table);
 
     // 3. The cost is the cached one, not the all-fresh one. claude-opus-5 is
     //    $5/Mtok in and $25/Mtok out, so:
@@ -1932,19 +2008,19 @@ async fn cached_prompt_tokens_reach_the_usage_record_and_the_price() {
     //      1,000 output     x $25.00  = $0.025
     //                                 = $0.12625
     //    Billed as all-fresh input the same turn is 100,000 x $5.00 + output
-    //    = $0.525, which is 4.2x too much — and up to 10x on the cached
+    //    = $0.525, which is 4.2x too much, and up to 10x on the cached
     //    portion alone.
     let billed = record.cost_usd.expect("a priced record");
     assert!((billed - 0.126_25).abs() < 1e-9, "{record:?}");
-    let all_fresh = crate::usage::estimate_cost(
-        crate::usage::TurnTokens {
+    let all_fresh = crate::llm::usage::estimate_cost(
+        crate::llm::usage::TurnTokens {
             prompt: 100_000,
             completion: 1_000,
             cache_read: 0,
             cache_write: 0,
             reasoning: 0,
         },
-        &crate::usage::PriceInputs {
+        &crate::llm::usage::PriceInputs {
             model: "claude-opus-5",
             endpoint: "https://api.anthropic.com",
             usd_per_mtok_in: None,
@@ -2021,7 +2097,7 @@ async fn reasoning_tokens_reach_the_usage_record() {
     assert_eq!(agent.usage().session_reasoning_tokens(), 2_000);
 
     let raw = std::fs::read_to_string(tmp.0.join("usage.jsonl")).expect("log written");
-    let record: crate::usage::UsageRecord =
+    let record: crate::llm::usage::UsageRecord =
         serde_json::from_str(raw.lines().next().expect("one record")).expect("valid json");
     assert_eq!(record.completion_tokens, 2_100);
     assert_eq!(record.reasoning_tokens, 2_000);
@@ -2030,15 +2106,15 @@ async fn reasoning_tokens_reach_the_usage_record() {
     // would have billed $0.0015 of output; the 2,100 the call really
     // generated bill $0.0315, which is the whole point.
     let billed = record.cost_usd.expect("a priced record");
-    let visible_only = crate::usage::estimate_cost(
-        crate::usage::TurnTokens {
+    let visible_only = crate::llm::usage::estimate_cost(
+        crate::llm::usage::TurnTokens {
             prompt: 21_200,
             completion: 100,
             cache_read: 0,
             cache_write: 0,
             reasoning: 0,
         },
-        &crate::usage::PriceInputs {
+        &crate::llm::usage::PriceInputs {
             model: "grok-4.5",
             endpoint: "https://api.x.ai/v1",
             usd_per_mtok_in: None,
@@ -2105,12 +2181,15 @@ async fn a_billed_cost_wins_over_the_estimate_in_the_usage_record() {
     agent.run_turn("again", tx).await.expect("turn ok");
 
     let raw = std::fs::read_to_string(tmp.0.join("usage.jsonl")).expect("log written");
-    let records: Vec<crate::usage::UsageRecord> = raw
+    let records: Vec<crate::llm::usage::UsageRecord> = raw
         .lines()
         .map(|line| serde_json::from_str(line).expect("valid json"))
         .collect();
     assert_eq!(records.len(), 2);
-    assert_eq!(records[0].price_source, crate::usage::PriceSource::Billed);
+    assert_eq!(
+        records[0].price_source,
+        crate::llm::usage::PriceSource::Billed
+    );
     let billed = records[0].cost_usd.expect("a priced record");
     assert!((billed - 0.002_497_64).abs() < 1e-12, "{billed}");
     assert!(
@@ -2119,7 +2198,10 @@ async fn a_billed_cost_wins_over_the_estimate_in_the_usage_record() {
             .unwrap()
             .contains(r#""price_source":"billed""#)
     );
-    assert_eq!(records[1].price_source, crate::usage::PriceSource::Fallback);
+    assert_eq!(
+        records[1].price_source,
+        crate::llm::usage::PriceSource::Fallback
+    );
     assert!(records[1].cost_usd.expect("a priced record") > billed);
 }
 
@@ -2229,12 +2311,12 @@ impl crate::tools::Tool for BigOutputTool {
     }
 }
 
-/// Compaction is a model call and has to be billed like one. It was not for
-/// a long time: the summarizer holds a provider rather than an `Agent`, so
-/// its tokens reached no counter and no line of the log, and a run that
-/// compacted every few steps under-reported itself by however much that came
-/// to. It gets its own record rather than a share of the turn's, because a
-/// `/compact` between turns is not inside any turn.
+/// Compaction is a model call and has to be billed like one. The summarizer
+/// holds a provider rather than an `Agent`, so without an explicit record its
+/// tokens reach no counter and no line of the log, and a run that compacts
+/// every few steps under-reports itself. It gets its own record rather than a
+/// share of the turn's, because a `/compact` between turns is not inside any
+/// turn.
 #[tokio::test]
 async fn a_compaction_pass_bills_itself_to_the_usage_log() {
     let (mut agent, _provider, tmp) =
@@ -2250,7 +2332,7 @@ async fn a_compaction_pass_bills_itself_to_the_usage_log() {
     );
 
     let log = std::fs::read_to_string(tmp.0.join("usage.jsonl")).expect("usage log written");
-    let record: crate::usage::UsageRecord =
+    let record: crate::llm::usage::UsageRecord =
         serde_json::from_str(log.lines().next().expect("one record")).expect("valid json");
     assert_eq!(record.prompt_tokens, 4_000);
     assert_eq!(record.completion_tokens, 120);
@@ -2285,9 +2367,9 @@ async fn a_compaction_pass_records_the_providers_bill() {
     agent.compact_now().await;
 
     let log = std::fs::read_to_string(tmp.0.join("usage.jsonl")).expect("usage log written");
-    let record: crate::usage::UsageRecord =
+    let record: crate::llm::usage::UsageRecord =
         serde_json::from_str(log.lines().next().expect("one record")).expect("valid json");
-    assert_eq!(record.price_source, crate::usage::PriceSource::Billed);
+    assert_eq!(record.price_source, crate::llm::usage::PriceSource::Billed);
     assert!((record.cost_usd.expect("priced") - 0.001_25).abs() < 1e-12);
 }
 
@@ -2414,12 +2496,149 @@ async fn context_pressure_bands_follow_window_fill() {
     assert!(pressure.signal_line().contains("critical"));
 }
 
+/// An MCP tool, which the default profile defers.
+struct FakeMcp(&'static str);
+
+#[async_trait::async_trait]
+impl crate::tools::Tool for FakeMcp {
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn description(&self) -> &str {
+        "Click."
+    }
+    fn parameters(&self) -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+    fn kind(&self) -> crate::tools::ToolKind {
+        crate::tools::ToolKind::Mcp
+    }
+    async fn execute(
+        &self,
+        _args: Value,
+        _ctx: &crate::tools::ToolContext,
+    ) -> Result<ToolOutput, crate::tools::ToolError> {
+        Ok(ToolOutput::ok("clicked"))
+    }
+}
+
+/// A provider that keeps a conversation's tools from its first request is
+/// offered the deferred ones up front, so `tool_search` never has to change
+/// them mid-conversation.
+#[tokio::test]
+async fn a_provider_with_fixed_tools_is_offered_them_up_front() {
+    let tmp = TempDir::new();
+    let mut registry = ToolRegistry::with_native_tools();
+    registry.register(Arc::new(FakeMcp("browser_click")));
+    let advertised = |agent: &Agent| -> Vec<String> {
+        let specs = agent.dispatcher.registry().advertised_specs();
+        specs.into_iter().map(|spec| spec.function.name).collect()
+    };
+
+    let deferring = test_agent_with(
+        &tmp,
+        ScriptedProvider::new(vec![]),
+        Vec::new(),
+        registry.snapshot(),
+    );
+    assert!(!advertised(&deferring).contains(&"browser_click".to_string()));
+
+    let fixed = Arc::new(ScriptedProvider {
+        fixed_tools: true,
+        ..Arc::into_inner(ScriptedProvider::new(vec![])).expect("one owner")
+    });
+    let agent = test_agent_with(&tmp, fixed, Vec::new(), registry);
+    let names = advertised(&agent);
+    assert!(names.contains(&"browser_click".to_string()), "{names:?}");
+    assert!(!names.contains(&"tool_search".to_string()), "{names:?}");
+    assert!(!agent.dispatcher.registry().is_deferred("browser_click"));
+}
+
+/// The reviewer reads files and reruns checks, so it runs on the provider's
+/// small model unless the config names one, and on the run's own model when
+/// the small one is refused.
+#[tokio::test]
+async fn the_completion_review_runs_on_the_small_model() {
+    let review = |provider: ScriptedProvider, configured: Option<String>| async move {
+        let provider = Arc::new(provider);
+        let tmp = TempDir::new();
+        let mut agent = test_agent_with(
+            &tmp,
+            Arc::clone(&provider),
+            Vec::new(),
+            ToolRegistry::with_native_tools(),
+        );
+        agent.config.review_model = configured;
+        let verdict = agent
+            .review_completion(critic::Claim::Finished("write a.txt"), None)
+            .await
+            .expect("the review runs");
+        assert_eq!(verdict, critic::ReviewVerdict::Pass);
+        let models: Vec<String> = provider
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.model.clone())
+            .collect();
+        models
+    };
+    let pass = || vec![final_chunk("PASS\na.txt is there")];
+    let small = |refuse: Option<&str>| ScriptedProvider {
+        small: Some("small".to_string()),
+        refuse: refuse.map(str::to_string),
+        ..Arc::into_inner(ScriptedProvider::new(vec![pass()])).expect("one owner")
+    };
+
+    let main = Config::default().active().model;
+    assert_eq!(review(small(None), None).await, ["small"]);
+    assert_eq!(
+        review(small(None), Some("chosen".to_string())).await,
+        ["chosen"]
+    );
+    assert_eq!(
+        review(small(Some("small")), None).await,
+        ["small".to_string(), main.clone()]
+    );
+    let plain = Arc::into_inner(ScriptedProvider::new(vec![pass()])).expect("one owner");
+    assert_eq!(review(plain, None).await, [main]);
+}
+
+#[tokio::test]
+async fn pressure_follows_the_models_window_unless_a_cap_is_set() {
+    let provider = ScriptedProvider::with_context_window(vec![], 1_000_000);
+    let tmp = TempDir::new();
+    let mut agent = test_agent_with(
+        &tmp,
+        provider,
+        Vec::new(),
+        ToolRegistry::with_native_tools(),
+    );
+    agent.usage.record(Some(300_000), Some(1));
+    let pressure = agent.context_pressure().await;
+    assert_eq!(pressure.window, Some(1_000_000));
+    assert_eq!(
+        pressure.level,
+        PressureLevel::Ok,
+        "30% of the model's window"
+    );
+
+    agent.config.max_context_tokens = 200_000;
+    let pressure = agent.context_pressure().await;
+    assert_eq!(pressure.window, Some(200_000));
+    assert_eq!(
+        pressure.level,
+        PressureLevel::Critical,
+        "a cap the user set still counts"
+    );
+}
+
 #[tokio::test]
 async fn byte_threshold_never_trips_critical_when_window_is_known() {
-    // Regression: with a large known window, the byte proxy (sized for
-    // unknown-window setups) used to force `critical` at a few percent of
-    // real fill — nagging "call compact now" while compact_now had nothing
-    // to fold. A known window makes the reported prompt authoritative.
+    // With a large known window, the byte proxy (sized for unknown-window
+    // setups) must not force `critical` at a few percent of real fill,
+    // nagging "call compact now" while compact_now has nothing to fold. A
+    // known window makes the reported prompt authoritative.
     let provider = ScriptedProvider::with_context_window(vec![], 500_000);
     let tmp = TempDir::new();
     let mut agent = test_agent_with(
@@ -2448,21 +2667,26 @@ async fn byte_threshold_never_trips_critical_when_window_is_known() {
 #[tokio::test]
 async fn compact_tool_runs_mid_turn_and_feeds_result_back() {
     let tmp = TempDir::new();
-    let provider = ScriptedProvider::new(vec![
-        vec![tool_call_chunk("compact", json!({}))],
-        vec![final_chunk("a terse progress note")], // summarization
-        vec![final_chunk("done after compact")],
-    ]);
+    let provider = ScriptedProvider::with_context_window(
+        vec![
+            vec![tool_call_chunk("compact", json!({}))],
+            vec![final_chunk("a terse progress note")], // summarization
+            vec![final_chunk("done after compact")],
+        ],
+        10_000,
+    );
     let mut agent = test_agent_with(
         &tmp,
         provider.clone(),
         Vec::new(),
         ToolRegistry::with_native_tools(),
     );
-    // Enough history that compact has a middle span.
+    // Enough history that compact has a middle span, and a window 70% full:
+    // past the floor the tool is allowed to act.
     for i in 0..(KEEP_RECENT + 5) {
         agent.history.push(ChatMessage::user(format!("old {i}")));
     }
+    agent.usage.record(Some(7_000), Some(1));
 
     let (tx, mut rx) = mpsc::channel(64);
     let reason = agent.run_turn("please compact", tx).await.expect("turn ok");
@@ -2503,6 +2727,137 @@ async fn compact_tool_runs_mid_turn_and_feeds_result_back() {
     assert!(saw_started, "ToolStarted for compact");
     assert!(saw_finished, "ToolFinished for compact");
     assert!(saw_context, "ContextSize after compact");
+}
+
+#[tokio::test]
+async fn compact_tool_is_a_noop_below_the_pressure_floor() {
+    let tmp = TempDir::new();
+    // Only two responses: a summarization call would run the script dry.
+    let provider = ScriptedProvider::with_context_window(
+        vec![
+            vec![tool_call_chunk("compact", json!({}))],
+            vec![final_chunk("done without compacting")],
+        ],
+        10_000,
+    );
+    let mut agent = test_agent_with(
+        &tmp,
+        provider.clone(),
+        Vec::new(),
+        ToolRegistry::with_native_tools(),
+    );
+    // Plenty of history to cut, but the window is only 30% full.
+    for i in 0..(KEEP_RECENT + 5) {
+        agent.history.push(ChatMessage::user(format!("old {i}")));
+    }
+    agent.usage.record(Some(3_000), Some(1));
+
+    let (tx, mut rx) = mpsc::channel(64);
+    let reason = agent.run_turn("please compact", tx).await.expect("turn ok");
+    assert_eq!(reason, DoneReason::Completed);
+
+    // Every earlier message is still there, untouched.
+    for i in 0..(KEEP_RECENT + 5) {
+        let want = format!("old {i}");
+        assert!(
+            agent.history.iter().any(|m| m.text() == want),
+            "{want} was rewritten"
+        );
+    }
+    assert!(
+        agent
+            .history
+            .iter()
+            .all(|m| !m.text().contains(COMPACT_SUMMARY_HEADING)),
+        "no summary note below the floor"
+    );
+    assert_eq!(
+        provider.requests.lock().unwrap().len(),
+        2,
+        "no summary call"
+    );
+
+    let mut saw_result = false;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AgentEvent::ToolFinished { name, output } if name == "compact" => {
+                saw_result = true;
+                assert!(!output.is_error, "{}", output.content);
+                assert!(output.content.contains("30%"), "{}", output.content);
+                assert!(
+                    output.content.contains("nothing was compacted"),
+                    "{}",
+                    output.content
+                );
+            }
+            AgentEvent::Notice(text) => panic!("unexpected notice: {text}"),
+            AgentEvent::ContextSize { .. } => panic!("history did not change"),
+            _ => {}
+        }
+    }
+    assert!(saw_result, "ToolFinished for compact");
+}
+
+/// The shape of the session that called `compact` 19 times: a 150k window about a fifth full,
+/// with enough stale and oversized results in it that an elision or a summary has plenty to cut.
+/// Neither may happen, so the cached prefix stays whole.
+#[tokio::test]
+async fn compact_tool_leaves_a_fifth_full_150k_window_alone() {
+    let tmp = TempDir::new();
+    let provider = ScriptedProvider::with_context_window(
+        vec![
+            vec![tool_call_chunk("compact", json!({}))],
+            vec![final_chunk("done without compacting")],
+        ],
+        150_000,
+    );
+    let mut agent = test_agent_with(
+        &tmp,
+        provider.clone(),
+        Vec::new(),
+        ToolRegistry::with_native_tools(),
+    );
+    let body = "line\n".repeat(3_000);
+    for i in 0..20 {
+        let mut read = ChatMessage::assistant("");
+        let call = ToolCall::new("read_file", json!({ "path": "src/x.rs" }));
+        let id = call.id.clone();
+        read.push_tool_call(call);
+        agent.history.push(read);
+        agent.history.push(ChatMessage::tool_result(
+            &id,
+            "read_file",
+            format!("{i} {body}"),
+        ));
+        agent.history.push(ChatMessage::user(format!("step {i}")));
+    }
+    agent.usage.record(Some(30_000), Some(1));
+    let before: Vec<String> = agent.history.iter().map(ChatMessage::text).collect();
+
+    let (tx, mut rx) = mpsc::channel(64);
+    let reason = agent.run_turn("please compact", tx).await.expect("turn ok");
+    assert_eq!(reason, DoneReason::Completed);
+
+    let after: Vec<String> = agent.history.iter().map(ChatMessage::text).collect();
+    assert_eq!(after[..before.len()], before[..], "history was rewritten");
+    assert_eq!(
+        provider.requests.lock().unwrap().len(),
+        2,
+        "no summary call"
+    );
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AgentEvent::ToolFinished { name, output } if name == "compact" => {
+                assert!(
+                    output.content.contains("nothing was compacted"),
+                    "{}",
+                    output.content
+                );
+            }
+            AgentEvent::Notice(text) => panic!("unexpected notice: {text}"),
+            _ => {}
+        }
+    }
 }
 
 #[tokio::test]
@@ -2560,9 +2915,10 @@ async fn byte_threshold_compacts_between_steps_keeping_the_turn_tail() {
     for i in 0..13 {
         agent.history.push(ChatMessage::user(format!("filler {i}")));
     }
-    // Threshold just above the current size: crossed only once the 5k
-    // tool result lands, so the compaction must happen mid-turn.
-    let base: usize = agent.history.iter().map(|m| m.text().len()).sum();
+    // Threshold just above the current size (the system prompt is not part
+    // of the measure): crossed only once the 5k tool result lands, so the
+    // compaction must happen mid-turn.
+    let base: usize = agent.history[1..].iter().map(|m| m.text().len()).sum();
     agent.config.compact_threshold_bytes = base + 1_000;
 
     let (tx, _rx) = mpsc::channel(256);
@@ -2576,8 +2932,8 @@ async fn byte_threshold_compacts_between_steps_keeping_the_turn_tail() {
             .any(|m| m.text().contains("[Compacted progress summary]")),
         "mid-turn compaction happened"
     );
-    // The in-flight turn's tail — the big tool result the model is
-    // reasoning about — survived verbatim.
+    // The in-flight turn's tail, the big tool result the model is
+    // reasoning about, survived verbatim.
     assert!(
         agent
             .history
@@ -2740,7 +3096,7 @@ async fn background_task_finish_is_injected_into_the_next_step() {
         .expect("turn ok");
     let feedback = tool_feedback_of(&provider, 1);
     assert!(
-        feedback.contains("Background task #1 started: echo task-payload"),
+        feedback.contains("Background task #1 started."),
         "spawn returns immediately with the id: {feedback}"
     );
 
@@ -2836,7 +3192,7 @@ async fn hook_timeout_does_not_hang_the_turn() {
 
 #[tokio::test]
 async fn stream_json_sink_renders_a_scripted_run_as_jsonl_ending_in_result() {
-    use crate::output::{EventSink, StreamJsonSink, tests::SharedBuf};
+    use crate::headless::output::{EventSink, StreamJsonSink, tests::SharedBuf};
 
     let tmp = TempDir::new();
     let (registry, _calls) = recording_registry();
@@ -2889,7 +3245,7 @@ async fn spawn_subagent_background_returns_immediately_and_reports_on_a_later_tu
     let tmp = TempDir::new();
 
     // The subagent gets its own scripted provider so its chat_stream
-    // calls can't race the parent's — they're decoupled queues.
+    // calls can't race the parent's, they're decoupled queues.
     let sub_provider = ScriptedProvider::new(vec![vec![final_chunk("found the answer")]]);
     let sub_hooks = Arc::new(HookEngine::new(
         Vec::new(),
@@ -3088,15 +3444,8 @@ fn multi_tool_chunk(names: &[&str]) -> ChatChunk {
                 .map(|name| ToolCall::new(name.to_string(), json!({})))
                 .collect(),
         )),
-        images: Vec::new(),
-        thinking: false,
         done: true,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 
@@ -3241,6 +3590,160 @@ async fn drain_finished_notifications_reports_and_persists_once() {
     );
 }
 
+/// Runs do not nest. A subagent's tools are scoped from the registry the spawn
+/// tool was built over, which never holds the spawn tool itself, so a subagent
+/// that calls it anyway gets an error and starts nothing. A surface therefore
+/// never has a run inside a run to draw.
+#[tokio::test]
+async fn a_subagent_cannot_start_a_subagent() {
+    let tmp = TempDir::new();
+    let sub_provider = ScriptedProvider::new(vec![
+        vec![tool_call_chunk(
+            "spawn_subagent",
+            json!({"subagent": "worker", "task": "go deeper"}),
+        )],
+        vec![final_chunk("did it myself")],
+    ]);
+    let sub_hooks = Arc::new(HookEngine::new(
+        Vec::new(),
+        tmp.0.clone(),
+        "sub-session".to_string(),
+    ));
+    let spawn_tool = subagent::SpawnSubagentTool::new(
+        subagent::builtin_configs(),
+        Arc::clone(&sub_provider) as _,
+        Arc::new(ToolRegistry::new()),
+        sub_hooks,
+    );
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(spawn_tool));
+    let (mut agent, _provider) = test_agent_in(
+        &tmp,
+        vec![
+            vec![tool_call_chunk(
+                "spawn_subagent",
+                json!({"subagent": "worker", "task": "dig"}),
+            )],
+            vec![final_chunk("done")],
+        ],
+        Vec::new(),
+        registry,
+    );
+
+    let (tx, mut rx) = mpsc::channel(256);
+    agent.run_turn("delegate this", tx).await.expect("turn ok");
+    let (mut started, mut reports) = (0, Vec::new());
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AgentEvent::SubagentRunStarted { .. } => started += 1,
+            AgentEvent::SubagentRunDone { output, .. } => reports.push(output),
+            _ => {}
+        }
+    }
+    assert_eq!(started, 1, "the nested call started no run of its own");
+    assert_eq!(reports, ["did it myself"]);
+    assert_eq!(
+        sub_provider.requests.lock().unwrap().len(),
+        2,
+        "the subagent was told the call failed and went on"
+    );
+}
+
+/// A tool call during which the user types a message.
+struct TypedMeanwhile;
+
+#[async_trait::async_trait]
+impl crate::tools::Tool for TypedMeanwhile {
+    fn name(&self) -> &str {
+        "slow_work"
+    }
+
+    fn description(&self) -> &str {
+        "Work the user types during (test tool)."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+
+    async fn execute(
+        &self,
+        _args: Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolOutput, crate::tools::ToolError> {
+        ctx.inbox.push(
+            crate::tools::subagent_tasks::FROM_USER,
+            "also update the docs",
+        );
+        Ok(ToolOutput::ok("the work's result"))
+    }
+}
+
+#[tokio::test]
+async fn a_message_typed_mid_turn_is_read_at_the_next_step_after_the_tool_result() {
+    let tmp = TempDir::new();
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(TypedMeanwhile));
+    let (mut agent, provider) = test_agent_in(
+        &tmp,
+        vec![
+            vec![tool_call_chunk("slow_work", json!({}))],
+            vec![final_chunk("docs too, then")],
+        ],
+        Vec::new(),
+        registry,
+    );
+    let (tx, mut rx) = mpsc::channel(64);
+    let reason = agent.run_turn("fix the bug", tx).await.expect("turn ok");
+    assert_eq!(reason, DoneReason::Completed);
+
+    let mut read = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::UserMessageRead(text) = event {
+            read.push(text);
+        }
+    }
+    assert_eq!(
+        read,
+        ["also update the docs"],
+        "said once, when it was read"
+    );
+
+    // The second request carries the tool's result and then the message, as
+    // the user's own words rather than a note about them.
+    let requests = provider.requests.lock().unwrap();
+    let last: Vec<(Role, String)> = requests[1]
+        .messages
+        .iter()
+        .rev()
+        .take(2)
+        .map(|m| (m.role, m.text()))
+        .collect();
+    assert_eq!(last[0], (Role::User, "also update the docs".to_string()));
+    assert_eq!(last[1].0, Role::Tool);
+    assert!(last[1].1.contains("the work's result"), "{last:?}");
+    assert!(agent.inbox().take_user().is_empty(), "read exactly once");
+}
+
+#[tokio::test]
+async fn a_message_the_turn_ended_too_soon_to_read_waits_for_the_surface() {
+    let (mut agent, _provider, _tmp) = test_agent(vec![vec![final_chunk("done")]]);
+    let (tx, _rx) = mpsc::channel(64);
+    agent.run_turn("hello", tx).await.expect("turn ok");
+    // Typed while the last reply streamed: no step is left to read it.
+    agent
+        .inbox()
+        .push(crate::tools::subagent_tasks::FROM_USER, "one more thing");
+    let before = agent.history().len();
+    assert!(agent.drain_finished_notifications().is_empty());
+    assert_eq!(
+        agent.history().len(),
+        before,
+        "the idle drain must not file it as a note with no turn to answer it"
+    );
+    assert_eq!(agent.inbox().take_user(), ["one more thing"]);
+}
+
 #[tokio::test]
 async fn monitor_lines_and_agent_mail_reach_history_once() {
     let (mut agent, _provider, _tmp) = test_agent(vec![]);
@@ -3308,7 +3811,7 @@ async fn side_question_answers_without_touching_history_or_session() {
         .expect("side question answers");
     assert_eq!(answer, "forty-two");
 
-    // History and the session file are untouched — that is the whole point.
+    // History and the session file are untouched, that is the whole point.
     assert_eq!(agent.history().len(), before, "history unchanged");
     let session_bytes_after = std::fs::metadata(agent.session().path())
         .map(|m| m.len())
@@ -3395,8 +3898,8 @@ async fn clear_kills_background_work_and_resets_todos() {
 
 #[tokio::test]
 async fn default_budget_runs_past_the_old_step_ceiling() {
-    // 30 tool-calling steps, then a final answer. The budget used to stop
-    // this turn at 25; unlimited (the default) carries it to the end.
+    // 30 tool-calling steps, then a final answer. The default budget is
+    // unlimited, so it carries the turn to the end.
     let tmp = TempDir::new();
     let (registry, calls) = recording_registry();
     let mut responses: Vec<Vec<ChatChunk>> = (0..30)
@@ -3431,28 +3934,12 @@ async fn configured_cap_still_ends_the_turn() {
     assert_eq!(calls.lock().unwrap().len(), 3, "stopped at the cap");
 }
 
-/// Streaming (not-done) chunk carrying a text or thinking delta.
-fn delta_chunk(content: &str, thinking: bool) -> ChatChunk {
-    ChatChunk {
-        message: Some(ChatMessage::assistant(content)),
-        images: Vec::new(),
-        thinking,
-        done: false,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
-    }
-}
-
 #[tokio::test]
 async fn streaming_assembles_split_deltas_and_keeps_thinking_out_of_history() {
     let (mut agent, _provider, _tmp) = test_agent(vec![vec![
-        delta_chunk("pondering deeply", true),
-        delta_chunk("Hel", false),
-        delta_chunk("lo world", false),
+        ChatChunk::text("pondering deeply", true),
+        ChatChunk::text("Hel", false),
+        ChatChunk::text("lo world", false),
         final_chunk(""),
     ]]);
 
@@ -3528,7 +4015,8 @@ async fn a_transient_stream_failure_emits_stream_retrying_then_recovers() {
 #[tokio::test]
 async fn a_failed_summary_falls_back_to_truncating_the_middle() {
     // The summarization call streams an empty reply, which counts as a
-    // summary failure — the middle span is dropped instead.
+    // summary failure, the middle span is dropped instead, and a note in its
+    // place says so.
     let (mut agent, _provider, _tmp) = test_agent(vec![vec![final_chunk("")]]);
     let extra = KEEP_RECENT + 5;
     for i in 0..extra {
@@ -3546,13 +4034,16 @@ async fn a_failed_summary_falls_back_to_truncating_the_middle() {
     }
     assert!(outcome.describe().contains("truncation"));
 
-    assert_eq!(agent.history.len(), 1 + KEEP_RECENT);
+    assert_eq!(agent.history.len(), 2 + KEEP_RECENT);
+    let note = agent.history[1].text();
     assert!(
-        agent
-            .history
-            .iter()
-            .all(|m| !m.text().contains("[Compacted progress summary]")),
-        "no summary note on the fallback path"
+        note.starts_with(
+            "[Compacted progress summary]\n[No summary could be written (empty summary)"
+        ) && note.contains(&format!(
+            "{} earlier messages were dropped",
+            before - 1 - KEEP_RECENT
+        )),
+        "the fallback path marks what it dropped: {note}"
     );
     assert_eq!(agent.history[0].role, Role::System);
     assert_eq!(
@@ -3573,9 +4064,10 @@ async fn rolling_summarization_chains_oversized_spans_through_chunk_summaries() 
         vec![final_chunk("summary of part one")],
         vec![final_chunk("summary of everything")],
     ]);
-    // One middle message larger than a single summarization chunk, made of
-    // multibyte characters so the split must respect char boundaries.
-    agent.history.push(ChatMessage::user("é".repeat(15_000)));
+    // One middle message larger than a single summarization chunk (the byte
+    // ceiling, with no window known), made of multibyte characters so the
+    // split must respect char boundaries.
+    agent.history.push(ChatMessage::user("é".repeat(30_000)));
     for i in 0..KEEP_RECENT {
         agent.history.push(ChatMessage::user(format!("tail {i}")));
     }
@@ -3715,7 +4207,7 @@ async fn ultra_guidance_lives_for_one_turn_and_is_never_persisted() {
 }
 
 /// Provider that raises the parent's cancel handle as soon as it is asked
-/// for a completion, and then never answers — the interrupt that arrives
+/// for a completion, and then never answers, the interrupt that arrives
 /// while the ultra fan-out is mid-stream, which is when a user is most
 /// likely to press Ctrl-C (nothing streams during the pre-phase).
 struct CancelOnCallProvider {
@@ -3917,7 +4409,7 @@ fn agent_events_round_trip_through_serde() {
         },
         AgentEvent::Images {
             source: ImageSource::Tool("render_chart".to_string()),
-            images: vec![crate::images::ImageRef {
+            images: vec![crate::agent::images::ImageRef {
                 path: PathBuf::from("/tmp/chart.png"),
                 mime: "image/png".to_string(),
                 bytes: 4096,
@@ -3926,7 +4418,7 @@ fn agent_events_round_trip_through_serde() {
         AgentEvent::HookFired {
             event: "pre_tool_use".to_string(),
             command: "./check.sh".to_string(),
-            outcome: crate::hooks::HookOutcome::Blocked("deploy is frozen".to_string()),
+            outcome: crate::ext::hooks::HookOutcome::Blocked("deploy is frozen".to_string()),
         },
         AgentEvent::TaskFinished {
             id: 3,
@@ -4013,20 +4505,13 @@ fn a_dropped_claim_leaves_the_gate_unanswered() {
 /// These accessors exist for exactly one reason: a turn takes the `Agent` out
 /// of its slot, so anything a surface needs *during* a turn has to be a cloned
 /// `Arc` it took beforehand. An accessor of this kind with no caller is not
-/// harmless dead code — it is a feature that silently does not work at the one
+/// harmless dead code, it is a feature that silently does not work at the one
 /// moment it was built for, and it reads as finished because the accessor,
 /// the registry and the tests around them are all present and green.
 ///
-/// `task_registry` was exactly that. It shipped with the background-task
-/// registry and was never called: `App` took `subagent_registry` and not this
-/// one, so `/bashes` answered "unavailable while a turn is running" — during a
-/// turn, which is the only time a background task exists to list.
-///
-/// `background_gate` was the same failure taken all the way. The gate, its
-/// accessor and three doc comments describing a Ctrl-B that backgrounds the
-/// running command were all present and green; `request` had no caller and no
-/// tool ever read the gate, so the key did nothing and no document mentioned
-/// it. It is gone rather than wired, because nobody asked for the feature.
+/// `task_registry` is the example: if `App` took `subagent_registry` and not
+/// this one, `/bashes` would answer "unavailable while a turn is running",
+/// during a turn, which is the only time a background task exists to list.
 ///
 /// Grepping is the honest instrument, as it is for the console-ownership test
 /// in `trust.rs`: the failure is the *absence* of a call, and no runtime
@@ -4037,8 +4522,8 @@ fn every_shared_registry_handle_is_held_by_a_surface() {
 
     // Accessor -> the file that must take it before a turn starts.
     let wiring = [
-        ("subagent_registry()", "app/runtime.rs"),
-        ("task_registry()", "app/runtime.rs"),
+        ("subagent_registry()", "tui/app/runtime.rs"),
+        ("task_registry()", "tui/app/runtime.rs"),
     ];
 
     for (accessor, expected) in wiring {
@@ -4069,18 +4554,18 @@ fn every_shared_registry_handle_is_held_by_a_surface() {
 
 /// Exactly one function composes a session's tool registry.
 ///
-/// The TUI used to have a second copy of `build_tool_registry` — same native +
-/// scripted + MCP + spawner composition, a helper of its own for `evolve` and
-/// `publish` — and every tool added to the shared builder had to be remembered
-/// in it. `run_code` was not, so `code_mode = true` worked on `wizard -p`, ACP,
-/// the gateway and the GUI and did nothing at all on the default surface, with
-/// no refusal and no message, and `/reload` came back through the same copy.
+/// A second copy of `build_tool_registry` (native + scripted + MCP + spawner
+/// composition) would mean every tool added to the shared builder has to be
+/// remembered in it. A tool missed there works on some surfaces and does
+/// nothing on others, with no refusal and no message, and `/reload` would come
+/// back through the same copy.
 ///
 /// A test that asserts a tool is registered can only ever check the composer it
 /// knows about. This one asserts there is exactly one composer to know about,
-/// which is the `contrib/find-unwired.py` defect class closed at the source
-/// rather than one tool at a time. `SpawnSubagentTool::new` is the marker: a
-/// registry that has the spawner on top is a session's registry.
+/// which closes the "written, documented, green, never registered" defect
+/// class at the source rather than one tool at a time. `SpawnSubagentTool::new`
+/// is the marker: a registry that has the spawner on top is a session's
+/// registry.
 #[test]
 fn only_one_function_composes_a_sessions_tool_registry() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -4114,23 +4599,6 @@ fn only_one_function_composes_a_sessions_tool_registry() {
     );
 }
 
-/// Every `.rs` file under `dir`, recursively.
-fn rust_sources(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut found = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return found;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            found.extend(rust_sources(&path));
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            found.push(path);
-        }
-    }
-    found
-}
-
 // -- code mode (`run_code`) -------------------------------------------------
 
 /// Build the registry the way a real session does, for a given config.
@@ -4142,7 +4610,7 @@ async fn code_mode_registry(config: &Config) -> ToolRegistry {
         tmp.0.clone(),
         "code-mode-test".to_string(),
     ));
-    let manager = crate::mcp::McpManager::empty();
+    let manager = crate::ext::mcp::McpManager::empty();
     let (registry, _model) = build_tool_registry(config, &client, &hooks, &manager)
         .await
         .expect("build the registry");
@@ -4160,7 +4628,7 @@ fn advertises(registry: &ToolRegistry, name: &str) -> bool {
 ///
 /// `specs()` is the sole input to the native `tools` array and to
 /// `render_tool_protocol`, which is the JSON fallback's roster, so there is no
-/// second place to remember — but that is a property worth asserting rather
+/// second place to remember, but that is a property worth asserting rather
 /// than assuming, because a disabled code mode has to be byte-identical to a
 /// build without it.
 #[tokio::test]
@@ -4247,11 +4715,11 @@ async fn code_mode_is_absent_on_the_json_protocol() {
 /// A `/reload` performed while on a fallback model must not leave the stash
 /// holding a snapshot of the tool set the reload replaced.
 ///
-/// The sequence that used to do it: `/model <fallback>` takes `run_code` out of
-/// the registry but keeps the stash, `/reload` hands over a registry the old gate
-/// built *without* `run_code`, so the stash is not refreshed, and `/model
-/// <native>` puts the pre-reload tool back — `wizard.tools()` listing a roster
-/// that no longer exists and missing everything the reload added.
+/// The sequence to guard: `/model <fallback>` takes `run_code` out of the
+/// registry but keeps the stash, `/reload` hands over a registry built
+/// *without* `run_code`, and `/model <native>` must not put the pre-reload
+/// tool back, which would leave `wizard.tools()` listing a roster that no
+/// longer exists and missing everything the reload added.
 #[test]
 fn a_reload_on_a_fallback_model_still_refreshes_the_code_mode_snapshot() {
     let tmp = TempDir::new();
@@ -4318,8 +4786,8 @@ fn a_reload_on_a_fallback_model_still_refreshes_the_code_mode_snapshot() {
     );
 }
 
-/// The `contrib/find-unwired.py` defect class, closed: written, documented,
-/// green, and never actually registered.
+/// The defect class where a tool is written, documented, green, and never
+/// actually registered.
 #[tokio::test]
 async fn code_mode_registers_when_enabled() {
     let config = Config {
@@ -4339,7 +4807,7 @@ async fn code_mode_registers_when_enabled() {
 ///
 /// Without this, switching to a small local model leaves a tool whose argument
 /// is a multi-line Lua program advertised on the JSON fallback protocol, which
-/// does not fail loudly — it stalls the turn.
+/// does not fail loudly, it stalls the turn.
 #[test]
 fn switching_to_a_fallback_model_removes_run_code_and_switching_back_restores_it() {
     let tmp = TempDir::new();
@@ -4398,13 +4866,12 @@ fn switching_to_a_fallback_model_removes_run_code_and_switching_back_restores_it
 /// `run_turn` publishes the turn's sender to the process-wide plugin host
 /// slot so a plugin's `wizard.ui.notify` lands in *this* turn's transcript.
 /// That slot is replaced only by the next bind, so without an explicit
-/// release at turn end the clone outlived the turn and the channel never
-/// closed. Every caller that collects a turn by draining until the channel
-/// ends then hung — which is what the fleet's planning turn does, and it hung
-/// rather than failing, which is the worst shape a bug can take in a suite.
+/// release at turn end the clone outlives the turn and the channel never
+/// closes. Every caller that collects a turn by draining until the channel
+/// ends, like the fleet's planning turn, would then hang rather than fail.
 ///
-/// Asserted with a timeout for exactly that reason: a regression here must
-/// fail in two seconds, not run until somebody kills the runner.
+/// Asserted with a timeout for that reason: a failure here must show in two
+/// seconds, not run until somebody kills the runner.
 #[tokio::test]
 async fn a_finished_turns_event_channel_closes() {
     let (mut agent, _provider, tmp) = test_agent(vec![vec![final_chunk("done")]]);
@@ -4485,7 +4952,6 @@ fn tool_names(registry: &ToolRegistry) -> Vec<String> {
 
 /// Chat mode is the web tools and nothing else. `x_search` rides along only
 /// when the active provider is xAI, by key or by sign-in.
-#[cfg(feature = "tool-web")]
 #[tokio::test]
 async fn chat_mode_offers_only_the_web_tools_and_x_search_only_on_xai() {
     use crate::llm::registry::ProviderKind;
@@ -4519,7 +4985,6 @@ async fn chat_mode_offers_only_the_web_tools_and_x_search_only_on_xai() {
 
 /// What reaches the provider is what counts: a chat turn's request carries the
 /// web tools and no `execute`, file, edit or subagent tool.
-#[cfg(feature = "tool-web")]
 #[tokio::test]
 async fn a_chat_turn_sends_only_the_web_tools() {
     let tmp = TempDir::new();
@@ -4544,7 +5009,6 @@ async fn a_chat_turn_sends_only_the_web_tools() {
 
 /// A call for a tool the turn did not offer is refused, not run: in chat mode
 /// the model was told about the web tools only, so `read_file` must not read.
-#[cfg(feature = "tool-web")]
 #[tokio::test]
 async fn a_tool_the_turn_did_not_offer_is_refused() {
     let tmp = TempDir::new();
@@ -4585,7 +5049,6 @@ async fn a_tool_the_turn_did_not_offer_is_refused() {
 
 /// `/mode chat` and back: the project tools are set aside, not lost, and a
 /// `/reload` while chatting keeps the chat cut.
-#[cfg(feature = "tool-web")]
 #[tokio::test]
 async fn switching_to_chat_and_back_restores_the_project_tools() {
     let tmp = TempDir::new();
@@ -4631,7 +5094,7 @@ async fn switching_to_chat_and_back_restores_the_project_tools() {
 struct FakeDecisions {
     scores: Option<Vec<(&'static str, f64)>>,
     delay: std::time::Duration,
-    asked: Mutex<Vec<(String, Vec<crate::decisions::Question>)>>,
+    asked: Mutex<Vec<(String, Vec<crate::agent::decisions::Question>)>>,
 }
 
 impl FakeDecisions {
@@ -4645,7 +5108,7 @@ impl FakeDecisions {
 }
 
 #[async_trait::async_trait]
-impl crate::decisions::DecisionProvider for FakeDecisions {
+impl crate::agent::decisions::DecisionProvider for FakeDecisions {
     fn id(&self) -> &str {
         "fake"
     }
@@ -4653,8 +5116,8 @@ impl crate::decisions::DecisionProvider for FakeDecisions {
     async fn decide(
         &self,
         input: &str,
-        questions: &[crate::decisions::Question],
-    ) -> Result<crate::decisions::Scores> {
+        questions: &[crate::agent::decisions::Question],
+    ) -> Result<crate::agent::decisions::Scores> {
         self.asked
             .lock()
             .unwrap()
@@ -4677,7 +5140,7 @@ fn routing_skill(name: &str, body: &str) -> Skill {
     Skill {
         name: name.to_string(),
         path: format!("/skills/{name}/SKILL.md").into(),
-        meta: crate::skills::SkillMeta {
+        meta: crate::agent::skills::SkillMeta {
             description: Some(format!("{name} work.")),
             ..Default::default()
         },
@@ -4707,7 +5170,7 @@ fn routed_agent(
         routing_skill("frontend", "- Use the design tokens."),
         routing_skill("release", "- Tag after the changelog."),
     ]);
-    agent.set_decisions(decisions.map(|d| d as Arc<dyn crate::decisions::DecisionProvider>));
+    agent.set_decisions(decisions.map(|d| d as Arc<dyn crate::agent::decisions::DecisionProvider>));
     (agent, provider)
 }
 
@@ -4757,9 +5220,9 @@ async fn the_first_prompt_routes_the_system_prompt_and_later_ones_only_append() 
     let notices = routed_turn(&mut agent, "make the pricing page nicer on phones").await;
     let routed = agent.history[0].text();
     assert!(routed.len() < unrouted.len());
-    assert!(routed.contains("## Changing an existing codebase"));
-    assert!(!routed.contains("## Durable services"));
-    assert!(!routed.contains("## Install-from-source"));
+    assert!(routed.contains("## Editing"));
+    assert!(!routed.contains("## Services and long jobs"));
+    assert!(!routed.contains("## Installing from source"));
     assert!(routed.contains("## Skills for this task"));
     assert!(routed.contains("### frontend\n\n- Use the design tokens."));
     assert!(!routed.contains("Tag after the changelog"));
@@ -4799,7 +5262,7 @@ async fn the_first_prompt_routes_the_system_prompt_and_later_ones_only_append() 
     // user message; what is already loaded is not asked about again.
     let later = FakeDecisions::new(Some(vec![("section_services", 0.99), ("skill_0", 0.8)]));
     agent.set_decisions(Some(
-        Arc::clone(&later) as Arc<dyn crate::decisions::DecisionProvider>
+        Arc::clone(&later) as Arc<dyn crate::agent::decisions::DecisionProvider>
     ));
     let notices = routed_turn(&mut agent, "serve it on port 8099 and leave it up").await;
     assert!(
@@ -4851,7 +5314,7 @@ async fn the_first_prompt_routes_the_system_prompt_and_later_ones_only_append() 
     let note = second.last().unwrap();
     assert_eq!(note.role, Role::System);
     assert!(note.text().starts_with("[routing] "));
-    assert!(note.text().contains("## Durable services"));
+    assert!(note.text().contains("## Services and long jobs"));
     assert!(
         note.text()
             .contains("### release\n\n- Tag after the changelog.")
@@ -4945,3 +5408,5 @@ async fn genie_routes_skills_only_and_chat_is_never_routed() {
             .starts_with(prompts::GENIE_SYSTEM_PROMPT)
     );
 }
+
+mod context_limits;

@@ -12,7 +12,7 @@ use std::path::Path;
 
 use chrono::{Duration as ChronoDuration, Local, Timelike, Utc};
 
-use crate::schedule::{self, ScheduleEntry};
+use crate::services::schedule::{self, ScheduleEntry};
 
 const RECURRING: &str = "cron-loop-";
 const SELF_PACED: &str = "wakeup-loop-";
@@ -70,7 +70,7 @@ fn daemon_note() -> &'static str {
     if schedule::daemon_running() {
         ""
     } else {
-        "\nthe scheduler is not running, so nothing fires until you start it with `wizard scheduler`"
+        "\nthe scheduler is not running, so nothing fires until you start it with `wizard schedule daemon`"
     }
 }
 

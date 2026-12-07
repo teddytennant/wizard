@@ -8,7 +8,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use ratatui::style::Color;
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -60,9 +60,6 @@ macro_rules! tokens {
             has_selected_text: bool,
             source: Arc<ThemeFile>,
         }
-
-        /// JSON keys of every token that must be present, in struct order.
-        const REQUIRED: &[&str] = &[$($key),*];
 
         impl Theme {
             fn resolve_file(name: &str, file: &Arc<ThemeFile>, mode: Mode) -> Result<Theme> {
@@ -452,15 +449,6 @@ pub enum Variant {
     Success,
     Warning,
     Error,
-}
-
-/// Names of tokens every theme must define; handy for validating user themes.
-pub fn required_tokens() -> HashSet<&'static str> {
-    REQUIRED
-        .iter()
-        .copied()
-        .filter(|k| *k != "selectedListItemText" && *k != "backgroundMenu")
-        .collect()
 }
 
 #[cfg(test)]

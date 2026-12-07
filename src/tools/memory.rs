@@ -1,6 +1,6 @@
 //! Native `memory` tool: persist project facts across sessions.
 //!
-//! Backed by `crate::memory::MemoryStore` (one markdown file per memory
+//! Backed by `crate::agent::memory::MemoryStore` (one markdown file per memory
 //! under `~/.wizard/memory/<project-slug>/`). The index of saved memories is
 //! injected into the system prompt at session start, so a save made now is
 //! recalled automatically next session. Confined to `~/.wizard/memory`.
@@ -9,11 +9,9 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::memory::{MemoryStore, MemoryType};
+use crate::agent::memory::{MemoryStore, MemoryType};
 
-use super::{
-    MAX_OUTPUT_BYTES, Tool, ToolContext, ToolError, ToolOutput, parse_args, truncate_output,
-};
+use super::{MAX_OUTPUT_BYTES, Tool, ToolContext, ToolError, ToolOutput, parse_args};
 
 /// Arguments for [`MemoryTool`].
 #[derive(Debug, Deserialize)]
@@ -34,7 +32,7 @@ pub struct MemoryArgs {
     pub content: Option<String>,
 }
 
-/// `memory` — save, read, or delete a persistent per-project memory.
+/// `memory`, save, read, or delete a persistent per-project memory.
 pub struct MemoryTool;
 
 impl MemoryTool {
@@ -69,10 +67,9 @@ impl Tool for MemoryTool {
         "memory"
     }
 
-    /// The pointer to the memory rules is load-bearing and has already dangled
-    /// once: it named a system-prompt section after that section's rules had
-    /// moved behind the `manual` lookup, so the rules were reachable from
-    /// nowhere. `the_description_sends_the_model_somewhere_that_exists` now
+    /// The pointer to the memory rules is load-bearing: the rules sit behind
+    /// the `manual` lookup, so a pointer at a system-prompt section would
+    /// reach nothing. `the_description_sends_the_model_somewhere_that_exists`
     /// follows it. Point it at a real destination or inline the rule, never at
     /// a place that "should" carry it.
     fn description(&self) -> &str {
@@ -126,7 +123,7 @@ impl Tool for MemoryTool {
             "read" => match store.read(&args.name) {
                 Ok(contents) => {
                     let output = format!("{contents}{}", link_trailer(&store, &contents));
-                    Ok(ToolOutput::ok(truncate_output(output, MAX_OUTPUT_BYTES)))
+                    Ok(ToolOutput::ok(ctx.truncate(output, MAX_OUTPUT_BYTES)))
                 }
                 Err(err) => Ok(ToolOutput::error(format!("{err:#}"))),
             },
@@ -195,13 +192,8 @@ mod tests {
         }
     }
 
-    /// Follow the pointer the description hands the model.
-    ///
-    /// This description used to delegate the memory rules to "the system prompt
-    /// Memory section" after those rules had moved behind the `manual` lookup,
-    /// so the chain ran description -> prompt -> nothing and the rules that keep
-    /// the store from becoming a junk drawer were unreachable. A pointer nobody
-    /// walks is a pointer that rots.
+    /// The description points the model at the `manual` lookup for the memory
+    /// rules, so that lookup has to exist.
     #[test]
     fn the_description_sends_the_model_somewhere_that_exists() {
         let description = MemoryTool.description();
@@ -280,7 +272,7 @@ mod tests {
     }
 
     /// A `read` reports the memories the body links to, so the model can
-    /// follow them — including the ones nobody has written yet.
+    /// follow them, including the ones nobody has written yet.
     #[tokio::test]
     async fn read_reports_the_links_a_memory_points_at() {
         let tmp = TempProject::new();

@@ -1,7 +1,7 @@
 //! Plan mode's clarifying-questions hatch: the `interview` tool.
 //!
 //! After exploring the codebase read-only, the model can pause to ask the
-//! user a short batch of clarifying questions before committing to a plan —
+//! user a short batch of clarifying questions before committing to a plan,
 //! the same "interview" step Claude Code offers in plan mode. The tool is
 //! read-only (so the plan-mode gate lets it through), emits an
 //! [`AgentEvent::Interview`] carrying the questions, and blocks until the
@@ -30,7 +30,7 @@ pub const INTERVIEW_TOOL_NAME: &str = "interview";
 /// an unbounded questionnaire on the user.
 const MAX_QUESTIONS: usize = 6;
 
-/// `interview` — ask the user a batch of clarifying questions during plan
+/// `interview`, ask the user a batch of clarifying questions during plan
 /// mode and feed their answers back to the model. Always registered (so the
 /// model sees it documented); meaningful only while a surface with an
 /// interactive user is attached.
@@ -186,8 +186,8 @@ impl Tool for InterviewTool {
         }
 
         // Wait for answers, or for the surface to disappear. The answers
-        // channel waits at the gate desk now, so dropping the event no longer
-        // ends this call on its own; a closed event channel says the same thing
+        // channel waits at the gate desk, so dropping the event does not
+        // end this call on its own; a closed event channel says the same thing
         // and is the one signal that always arrives. The outer `Option` is
         // whether anyone answered at all, the inner one is the answer itself,
         // where `None` means the user declined.

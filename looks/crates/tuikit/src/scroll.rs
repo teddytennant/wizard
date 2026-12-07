@@ -41,10 +41,6 @@ impl ScrollState {
         self.viewport
     }
 
-    pub fn content_len(&self) -> usize {
-        self.content
-    }
-
     pub fn is_sticky(&self) -> bool {
         self.sticky
     }

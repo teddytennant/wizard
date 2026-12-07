@@ -1,0 +1,19 @@
+Every race run behind the video, ms from the Enter to an input prompt (race_ctl.py, capture-pane every 5 ms).
+Warm start, same machine, stub model server, 2026-12-05.
+
+Batch A, model id "fake-model", FontSize 13, CPU gate before each run
+run  wizard  claude code  pi   opencode
+1    25      375          325  2590
+2    20      355          370  2586
+3    20      386          320  2590
+
+Batch B, model id "stub", FontSize 16 (the one in the video)
+run  wizard  claude code  pi   opencode
+1    66      395          386  2915
+2    46      926          826  7326
+3    30      376          336  2591   <- in the video
+
+Batch B runs 1 and 2 overlapped another job on the box (the CPU gate only checks before a run starts);
+run 2's capture ran 12 s. Run 3 was the only quiet one, and its numbers match batch A.
+An earlier batch was thrown out because the box was busy before the gate was tightened
+(wizard 25-60 ms, opencode 2.6-8.8 s).

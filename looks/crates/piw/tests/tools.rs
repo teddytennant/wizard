@@ -16,6 +16,7 @@ fn cx(width: u16, expanded: bool) -> Cx {
         width,
         expanded,
         hide_thinking: false,
+        think_preview: 3,
         out_pad: 1,
         cwd: "/nonexistent-piw-cwd".into(),
         home: "/home/me".into(),

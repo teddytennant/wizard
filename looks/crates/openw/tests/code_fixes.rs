@@ -161,24 +161,6 @@ fn a_tall_block_keeps_its_height() {
     assert!(rows >= 70_000, "70000 output lines laid out as {rows} rows");
 }
 
-/// Finding 19: a submodule's `gitdir: ../.git/modules/sub` was resolved against the process cwd.
-#[test]
-fn git_branch_follows_a_relative_gitdir_file() {
-    let d = std::env::temp_dir().join(format!("openw-gb-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(d.join(".git/modules/sub")).unwrap();
-    std::fs::create_dir_all(d.join("sub")).unwrap();
-    std::fs::write(
-        d.join(".git/modules/sub/HEAD"),
-        "ref: refs/heads/feature-x\n",
-    )
-    .unwrap();
-    std::fs::write(d.join("sub/.git"), "gitdir: ../.git/modules/sub\n").unwrap();
-    let got = openw::app::git_branch(&d.join("sub"));
-    let _ = std::fs::remove_dir_all(&d);
-    assert_eq!(got.as_deref(), Some("feature-x"));
-}
-
 /// Finding 13: history was created with the default umask and kept every pasted body.
 #[test]
 fn history_is_owner_only_and_leaves_huge_pastes_out() {

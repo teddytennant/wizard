@@ -11,9 +11,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use agent_core::transcript::{Part, Role, Transcript};
-use agent_core::{
-    Backend, BackendHandle, Config, Event, NoticeLevel, Request, SessionInfo, SlashCommand,
-};
+use agent_core::{Backend, Config, Event, NoticeLevel, Request, SessionInfo, SlashCommand};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use futures_util::FutureExt;
@@ -165,6 +163,8 @@ pub struct AppOpts {
 
 pub struct App {
     pub opts: AppOpts,
+    /// The links on screen, written as OSC 8 after each frame.
+    pub link_pass: tuikit::link::Links,
     pub tx: UnboundedSender<Request>,
     pub msg_tx: UnboundedSender<Msg>,
     pub theme: Theme,
@@ -205,6 +205,13 @@ pub struct App {
     pub toast: Option<Toast>,
     pub banner: Option<Banner>,
     pub pending: Option<Pending>,
+    /// Wizard's permission requests, one line over the foot of the transcript. Grok asks
+    /// nothing of its own to copy; it owns the keyboard while one is up.
+    pub asks: agent_core::ask::Asks,
+    /// A command's reply that came during a turn, shown over the composer.
+    pub reply: agent_core::reply::ReplyPanel,
+    /// The provider picker, `/provider`.
+    pub providers: tuikit::provider_picker::Picker,
     pub esc_armed: Option<Duration>,
     pub modal: Option<Modal>,
     pub compact_mode: bool,
@@ -262,6 +269,7 @@ impl App {
             Screen::Session
         };
         let mut app = App {
+            link_pass: tuikit::link::Links::default(),
             theme: Theme::from_env(opts.state_dir.as_deref()),
             clock: Clock::new(),
             size: (120, 36),
@@ -296,6 +304,9 @@ impl App {
             toast: None,
             banner: None,
             pending: None,
+            asks: Default::default(),
+            reply: Default::default(),
+            providers: Default::default(),
             esc_armed: None,
             modal: None,
             compact_mode: false,
@@ -330,6 +341,26 @@ impl App {
     }
 
     // ---- small queries ------------------------------------------------------------------
+
+    /// Open the provider picker, unless a turn is running: its command would queue behind it.
+    pub fn open_providers(&mut self) {
+        if self.busy() {
+            return self.note("Providers open when the turn ends.");
+        }
+        self.providers.open();
+        self.pump_providers();
+    }
+
+    /// Send what the picker asks wizard, and show what wizard said when it closed.
+    pub fn pump_providers(&mut self) {
+        let out = self.providers.drain();
+        for line in out.prompts {
+            self.send(Request::Prompt(line));
+        }
+        if let Some(said) = out.said {
+            self.on_event(tuikit::provider_picker::Picker::notice(said));
+        }
+    }
 
     pub fn busy(&self) -> bool {
         self.tr.busy
@@ -593,6 +624,9 @@ impl App {
 
     pub fn on_event(&mut self, ev: Event) {
         self.dirty = true;
+        if self.providers.event(&ev) {
+            return self.pump_providers();
+        }
         match &ev {
             Event::Ready { config, .. } => {
                 let first = !self.ready;
@@ -658,7 +692,13 @@ impl App {
                 self.view.follow_if_flipped();
                 return;
             }
+            Event::Permission(request) => {
+                self.asks.push(request.clone());
+                return;
+            }
             Event::TurnEnd(_) => {
+                self.reply.end();
+                self.asks.clear();
                 self.retry = None;
                 self.tr.apply(&ev);
                 self.turn = Turn::default();
@@ -666,6 +706,8 @@ impl App {
                 return;
             }
             Event::Fatal(_) => {
+                self.reply.end();
+                self.asks.clear();
                 self.tr.apply(&ev);
                 self.turn = Turn::default();
                 return;
@@ -683,6 +725,10 @@ impl App {
                 // `/ui <look>`: wizard saved it; leaving hands the terminal to that look
                 self.quit = true;
                 self.switched = true;
+                return;
+            }
+            Event::Notice { level, text } if self.reply.reply(*level, text) => {
+                self.dirty = true;
                 return;
             }
             Event::Notice { text, .. } => {
@@ -767,8 +813,19 @@ impl App {
             cancelling: false,
         };
         self.tr.busy = true;
-        self.history.push(text.clone());
+        self.history
+            .push(agent_core::commands::for_history(&text).to_string());
         self.send(Request::Prompt(text));
+        self.dirty = true;
+    }
+
+    /// A message for the running turn: it reads it at the top of its next step, without stopping.
+    pub fn steer(&mut self, text: String) {
+        self.tr.push_user(&text);
+        self.view.on_send(self.tr.messages.len());
+        self.history
+            .push(agent_core::commands::for_history(&text).to_string());
+        self.send(Request::Steer(text));
         self.dirty = true;
     }
 
@@ -786,7 +843,7 @@ impl App {
 
     pub fn dispatch(&mut self, text: String) {
         if let Some((name, args)) = agent_core::commands::split(&text) {
-            if crate::commands::is_known(self, name) {
+            if crate::commands::is_known(self, name) || agent_core::provider_flow::opens(&text) {
                 crate::commands::run(self, name, args);
                 return;
             }
@@ -1046,48 +1103,12 @@ pub fn spawn_backend(
     mock: bool,
     msg_tx: UnboundedSender<Msg>,
 ) -> Result<(UnboundedSender<Request>, tokio::task::JoinHandle<()>)> {
-    let BackendHandle { tx, mut rx } = if mock {
+    let handle = if mock {
         agent_core::mock::MockBackend::spawn(cwd, resume)?
     } else {
         backend_wizard::WizardBackend::spawn(cwd, resume)?
     };
-    let fwd = tokio::spawn(async move {
-        while let Some(ev) = rx.recv().await {
-            if msg_tx.send(Msg::Backend(ev)).is_err() {
-                break;
-            }
-        }
-    });
-    Ok((tx, fwd))
-}
-
-/// Current git branch, read from `.git/HEAD` walking up from `cwd`.
-pub fn git_branch(cwd: &std::path::Path) -> Option<String> {
-    for dir in cwd.ancestors() {
-        let git = dir.join(".git");
-        let head = if git.is_dir() {
-            git.join("HEAD")
-        } else if git.is_file() {
-            // a linked worktree: `gitdir: <path>`
-            let t = std::fs::read_to_string(&git).ok()?;
-            let p = t.strip_prefix("gitdir:")?.trim();
-            let p = if std::path::Path::new(p).is_absolute() {
-                PathBuf::from(p)
-            } else {
-                dir.join(p)
-            };
-            p.join("HEAD")
-        } else {
-            continue;
-        };
-        let t = std::fs::read_to_string(head).ok()?;
-        let t = t.trim();
-        return Some(match t.strip_prefix("ref: refs/heads/") {
-            Some(b) => b.to_string(),
-            None => "detached".to_string(),
-        });
-    }
-    None
+    Ok(handle.forward(msg_tx, Msg::Backend))
 }
 
 /// Files and directories under `cwd` for the `@` picker (directories end in `/`).
@@ -1155,7 +1176,7 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App, last: &mut Last) -> std::i
     }
     let mut out = std::io::stdout();
     crossterm::queue!(out, BeginSynchronizedUpdate)?;
-    if let Some(rows) = commit {
+    if let Some(rows) = &commit {
         // finished rows go above the live area, into the terminal's own scrollback
         terminal.insert_before(rows.area.height, |b| {
             let (ox, oy) = (b.area.x, b.area.y);
@@ -1166,9 +1187,29 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App, last: &mut Last) -> std::i
             }
         })?;
         *last = None;
+        app.link_pass.forget();
     }
     let area = terminal.get_frame().area();
-    terminal.draw(|f| tuikit::term::blit(f, &buf, cursor))?;
+    if let Some(rows) = commit {
+        // they now sit right above the live area: link the ones still on screen
+        let on_screen = rows.area.height.min(area.y);
+        let mut placed =
+            Buffer::empty(Rect::new(0, area.y - on_screen, rows.area.width, on_screen));
+        for y in 0..on_screen {
+            for x in 0..rows.area.width {
+                placed[(x, area.y - on_screen + y)] =
+                    rows[(x, rows.area.height - on_screen + y)].clone();
+            }
+        }
+        let mut links = tuikit::link::Links::default();
+        links.scan(&mut placed);
+        links.write(&mut out)?;
+    }
+    terminal.draw(|f| {
+        tuikit::term::blit(f, &buf, cursor);
+        app.link_pass.scan(f.buffer_mut());
+    })?;
+    app.link_pass.write(&mut out)?;
     crossterm::execute!(out, EndSynchronizedUpdate)?;
     if app.opts.screen != ScreenMode::Fullscreen {
         crate::term::note_viewport_bottom(area.y + area.height.saturating_sub(1));
@@ -1198,6 +1239,7 @@ pub async fn run(
             // focus returned under a multiplexer: wipe and write everything again
             app.repaint = false;
             terminal.clear()?;
+            app.link_pass.forget();
             last = None;
             app.dirty = true;
         }

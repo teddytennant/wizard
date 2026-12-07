@@ -7,10 +7,12 @@
 
   ┃
   ┃  ⠋ cargo test
+  ┃    (ctrl+b to run in background)
   ┃
 
   ┃
   ┃  ⠋ make
+  ┃    (ctrl+b to run in background)
   ┃
   ┃  cc a.c
   ┃  cc b.c
@@ -30,8 +32,6 @@
      ctrl+x down view subagents
 
      ▣  Build · grok-4.6 · 6.5s
-
-
 
 
 

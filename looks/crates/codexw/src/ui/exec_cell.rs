@@ -53,6 +53,8 @@ pub struct ExecCall {
     pub started: Instant,
     pub duration: Option<Duration>,
     pub user_shell: bool,
+    /// Started with `run_in_background`: nothing for Ctrl+B to move.
+    pub background: bool,
 }
 
 impl ExecCall {
@@ -67,6 +69,7 @@ impl ExecCall {
             started: Instant::now(),
             duration: None,
             user_shell: false,
+            background: false,
         }
     }
 
@@ -509,6 +512,19 @@ impl ExecCell {
         }
 
         let Some(output) = &call.output else {
+            // a command that has held the turn a while can be moved out of its way
+            if call.duration.is_none()
+                && !call.background
+                && !call.user_shell
+                && call.started.elapsed() >= Duration::from_secs(2)
+            {
+                let hint = agent_core::turn_keys::background_hint();
+                lines.extend(prefix_lines(
+                    vec![Line::from(format!("({hint})").dim())],
+                    "  └ ".dim(),
+                    plain_span("    "),
+                ));
+            }
             return lines;
         };
         let limit = if call.user_shell {

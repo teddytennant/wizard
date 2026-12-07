@@ -2,7 +2,7 @@
 //! mid-turn, on every surface (TUI, GUI, headless, gateway).
 //!
 //! The real work lives on [`Agent::compact_now`](crate::agent::Agent::compact_now)
-//! and is invoked from the agent loop's dispatch path — a tool cannot borrow
+//! and is invoked from the agent loop's dispatch path, a tool cannot borrow
 //! `&mut Agent` through [`ToolContext`]. Direct registry execution (tests,
 //! subagents, MCP serve) hits [`CompactTool::execute`] and gets a clear
 //! error so nothing fails silently.
@@ -15,7 +15,7 @@ use super::{Tool, ToolAccess, ToolContext, ToolError, ToolOutput};
 /// Advertised name of the tool.
 pub const COMPACT_TOOL_NAME: &str = "compact";
 
-/// `compact` — force mid-turn history summarization.
+/// `compact`, force mid-turn history summarization.
 pub struct CompactTool;
 
 #[async_trait]
@@ -25,12 +25,11 @@ impl Tool for CompactTool {
     }
 
     fn description(&self) -> &str {
-        "Summarize older conversation history into a progress note right now \
-         (keeps the recent tail verbatim). Runs mid-turn on every surface — \
-         TUI, GUI, headless, and gateway — so prefer this over \
-         `run_command` `/compact` (which only queues until the turn ends, and \
-         is unavailable headless). Call after a long investigation, a finished \
-         sub-goal, or when a pressure signal is elevated/high. No parameters."
+        "Summarize older conversation history into a progress note, keeping the \
+         recent tail verbatim. Works mid-turn in every mode, unlike `/compact`. \
+         Only acts when the context is nearly full (past 60%); below that it \
+         changes nothing, and compaction happens on its own near the limit. \
+         No parameters."
     }
 
     fn parameters(&self) -> Value {

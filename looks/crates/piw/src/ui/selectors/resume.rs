@@ -411,6 +411,7 @@ mod tests {
             width: 120,
             expanded: false,
             hide_thinking: false,
+            think_preview: 3,
             out_pad: 1,
             cwd: String::new(),
             home: "/home/me".into(),

@@ -1,11 +1,11 @@
-//! macOS desktop backend: the CoreGraphics event API (`CGEvent`) for input —
-//! this is the system "Accessibility" automation path — and `screencapture`
+//! macOS desktop backend: the CoreGraphics event API (`CGEvent`) for input,
+//! this is the system "Accessibility" automation path, and `screencapture`
 //! for screen capture.
 //!
 //! Two permissions must be granted to the terminal (or app bundle) running
 //! Wizard, under System Settings → Privacy & Security:
-//! - **Accessibility** — lets `CGEvent` posts move the mouse and press keys.
-//! - **Screen Recording** — lets `screencapture` read the screen.
+//! - **Accessibility**, lets `CGEvent` posts move the mouse and press keys.
+//! - **Screen Recording**, lets `screencapture` read the screen.
 //!
 //! Without them the OS silently drops the events / returns a blank capture.
 //! `wizard desktop-setup` prints the exact steps.
@@ -26,7 +26,7 @@ use core_graphics::geometry::CGPoint;
 
 use super::{Backend, MouseButton, Screenshot, ScrollDirection, png_dimensions};
 
-/// macOS backend. Stateless — each method builds and posts fresh events.
+/// macOS backend. Stateless, each method builds and posts fresh events.
 pub(crate) struct MacosBackend;
 
 impl MacosBackend {

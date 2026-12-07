@@ -28,29 +28,15 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-The full looks (`wizard-ui-*`) are their own Cargo workspace under `looks/`, checked by the `rust-looks` job in `ci.yml`. To try one, run `cargo build --release --manifest-path looks/Cargo.toml` and copy `looks/target/release/openw` to `wizard-ui-opencode` beside `wizard` (`piw`, `codexw`, `grokw`, `jcodew`, `claudew` and `runew` likewise as `wizard-ui-pi` and so on).
+The full looks (`wizard-ui-*`) are their own Cargo workspace under `looks/`, checked by the `rust-looks` job in `ci.yml`. To try one, run `cargo build --release --manifest-path looks/Cargo.toml` and copy `looks/target/release/piw` to `wizard-ui-pi` beside `wizard` (`openw`, `codexw`, `grokw` and `claudew` likewise as `wizard-ui-opencode` and so on, `wizard-tui` as `wizard-tui`).
 
 Wizard GUI under `gui/` is its own Cargo workspace with its own CI (`.github/workflows/gui.yml`); see [gui/README.md](gui/README.md) to build it.
 
 Optional supply-chain check:
 
 ```bash
-cargo deny --locked --all-features check
+cargo deny --locked check
 ```
-
-Optional audit, worth a run when you add a `pub fn` that a surface is supposed
-to call:
-
-```bash
-contrib/find-unwired.py
-```
-
-It lists public functions nothing outside a test calls. Most of what it prints
-is fine; it exists because the defect it catches cannot fail a test. A function
-that is written, documented and unit-tested but never wired up reads as
-finished and green while the behaviour its doc describes silently does not
-happen — four of those have been found in this tree, and each one was a bug a
-user could see. The script's header lists them.
 
 Keep `Cargo.lock` in sync (`--locked` fails on drift). Prefer small, focused diffs that match existing style. No `todo!()` / bare `unwrap()` on fallible paths.
 

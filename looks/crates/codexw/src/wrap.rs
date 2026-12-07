@@ -317,11 +317,6 @@ pub fn adaptive_wrap_line(line: &Line<'static>, opts: &WrapOpts) -> Vec<Line<'st
     }
 }
 
-/// Wrap plain text lines into styled rows with the same indent rules.
-pub fn wrap_lines(lines: &[Line<'static>], opts: &WrapOpts) -> Vec<Line<'static>> {
-    lines.iter().flat_map(|l| word_wrap_line(l, opts)).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

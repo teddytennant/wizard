@@ -1,20 +1,20 @@
 //! Host-environment detection shared by install-adjacent code paths.
 //!
 //! Mirrors the early probes in `install.sh` (`is_nixos`, `is_termux`) so the
-//! Rust side — self-update, on-demand llama.cpp install, doctor — makes the
+//! Rust side, self-update, on-demand llama.cpp install, doctor, makes the
 //! same choices the installer already made. Pure filesystem/env checks; no I/O
 //! beyond reading a few well-known paths and env vars.
 //!
-//! [`on_path`] and [`local_port`] joined them when the llama.cpp runtime became
-//! a plugin. Both were in `src/server.rs`, and neither was ever about
+//! [`on_path`] and [`local_port`] live here too. Neither is about
 //! llama-server: what they answer is "does this host have that program" and "is
 //! that address this host", which is what every other function in this file
-//! answers too. Leaving them behind would have meant a build without the local
-//! backend losing onboarding's "is Ollama installed" check and the Ollama
-//! plugin's "is this my machine to pull a model onto" check, neither of which
-//! has anything to do with which local runtime is compiled in.
+//! answers too. Keeping them out of the llama.cpp plugin means a build without
+//! the local backend still has onboarding's "is Ollama installed" check and the
+//! Ollama plugin's "is this my machine to pull a model onto" check, neither of
+//! which has anything to do with which local runtime is compiled in.
 
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 /// True when running under [Termux](https://termux.dev) on Android.
 ///
@@ -38,7 +38,7 @@ pub fn is_termux() -> bool {
     Path::new("/data/data/com.termux/files/usr").is_dir()
 }
 
-/// True on NixOS. Detected the same way `install.sh` / [`crate::update`] do so
+/// True on NixOS. Detected the same way `install.sh` / [`crate::platform::update`] do so
 /// the musl-vs-gnu asset preference stays consistent.
 pub fn is_nixos() -> bool {
     Path::new("/etc/NIXOS").exists()
@@ -73,15 +73,52 @@ pub fn termux_prebuilt_hint() -> Option<&'static str> {
 /// True when `name` resolves to an executable on `PATH`.
 ///
 /// Asked about `ollama` by onboarding, about `vulkaninfo` by llama.cpp's
-/// installer when it is deciding whether a Vulkan build would run here, and
-/// about `llama-server` itself by the spawner. A host question, so it is here
-/// rather than with any one of the three.
+/// installer when it is deciding whether a Vulkan build would run here, about
+/// `llama-server` itself by the spawner, and about a language server by the
+/// LSP tools. A host question, so it is here rather than with any one of them.
+/// A path is accepted too; see [`on_path_in`].
 pub fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| dir.join(name))
-            .any(|candidate| is_executable(&candidate))
+    on_path_in(name, std::env::var_os("PATH").as_deref())
+}
+
+/// Whether `program` can be spawned: a path (with `~` expanded) to an
+/// executable file, or a bare name that is one in a directory of `path`. On
+/// Windows a bare name also matches with each `PATHEXT` suffix, as the shell
+/// would find it. `None` is no `PATH` at all, so only a path can match.
+pub fn on_path_in(program: &str, path: Option<&OsStr>) -> bool {
+    let program = shellexpand::tilde(program);
+    if program.contains('/') || program.contains(std::path::MAIN_SEPARATOR) {
+        return is_executable(Path::new(program.as_ref()));
+    }
+    let Some(path) = path else {
+        return false;
+    };
+    let suffixes: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_default()
+            .split(';')
+            .map(str::to_string)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    std::env::split_paths(path).any(|dir| {
+        std::iter::once(String::new())
+            .chain(suffixes.iter().cloned())
+            .any(|suffix| is_executable(&dir.join(format!("{program}{suffix}"))))
     })
+}
+
+/// The first executable file called `name` in a directory of `PATH`.
+pub fn find_on_path(name: &str) -> Option<PathBuf> {
+    find_in(name, &std::env::var_os("PATH")?)
+}
+
+/// The first executable file called `name` in a directory of `path`.
+pub fn find_in(name: &str, path: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| is_executable(candidate))
 }
 
 /// True when `path` is a file this user can execute.
@@ -92,10 +129,20 @@ pub fn is_executable(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-/// True when `path` is a file. Windows has no execute bit to consult.
+/// True when `path` is a file Windows would run: it has no execute bit, so an
+/// executable extension stands in. `PATHEXT` is the real answer; this is the
+/// subset every install has.
 #[cfg(not(unix))]
 pub fn is_executable(path: &Path) -> bool {
     path.is_file()
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                ["exe", "bat", "cmd", "com"]
+                    .iter()
+                    .any(|known| ext.eq_ignore_ascii_case(known))
+            })
 }
 
 /// The port of `base_url` when that URL names *this* machine, [`None`] when it
@@ -142,7 +189,7 @@ mod tests {
     fn is_termux_false_without_termux_markers() {
         // Guard the negative path: without TERMUX_* and without a Termux
         // PREFIX, a desktop/CI host must not be classified as Termux. If the
-        // suite itself is running inside Termux this assertion is skipped —
+        // suite itself is running inside Termux this assertion is skipped,
         // the detector is doing the right thing there.
         if std::env::var_os("TERMUX_VERSION").is_some()
             || std::env::var_os("TERMUX_APP_PID").is_some()
@@ -159,7 +206,7 @@ mod tests {
 
     /// The loopback list is what keeps two promises: no process spawned on
     /// somebody else's machine, and no multi-gigabyte download onto somebody
-    /// else's disk. It travelled here from `src/server.rs` with the function.
+    /// else's disk. It travelled here from `src/llm/server.rs` with the function.
     #[test]
     fn local_port_accepts_loopback_hosts_only() {
         assert_eq!(local_port("http://127.0.0.1:8080"), Some(8080));
@@ -177,5 +224,29 @@ mod tests {
     fn on_path_answers_for_a_program_every_host_has_and_for_one_no_host_does() {
         assert!(on_path("sh") || on_path("cmd.exe"), "no shell on PATH?");
         assert!(!on_path("wizard-no-such-program-9f3c1a"));
+    }
+
+    /// A file that exists but cannot be executed is not a program, whether it
+    /// is found through `PATH` or named by path.
+    #[cfg(unix)]
+    #[test]
+    fn on_path_in_wants_the_execute_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tool = dir.path().join("tool");
+        std::fs::write(&tool, b"#!/bin/sh\n").expect("write");
+        let path = std::env::join_paths([dir.path()]).expect("join");
+
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        assert!(!on_path_in("tool", Some(&path)));
+        assert!(!on_path_in(tool.to_str().unwrap(), None));
+
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert!(on_path_in("tool", Some(&path)));
+        assert!(on_path_in(tool.to_str().unwrap(), None));
+        assert!(
+            !on_path_in("tool", None),
+            "no PATH at all finds no bare name"
+        );
     }
 }

@@ -233,6 +233,7 @@ mod tests {
             width: w,
             expanded: false,
             hide_thinking: false,
+            think_preview: 3,
             out_pad: 1,
             cwd: String::new(),
             home: String::new(),

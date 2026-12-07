@@ -1,6 +1,7 @@
 //! Scripted backend for screenshots and UI tests: no process, no model.
 //!
-//! Selected with `OPENW_BACKEND=mock` / `OPENC_BACKEND=mock`. A prompt picks a
+//! Selected with `<LOOK>_BACKEND=mock`, for
+//! example `GROKW_BACKEND=mock`. A prompt picks a
 //! scenario by keyword, so a test can ask for exactly the screen it wants:
 //!
 //! - `tools`: bash, read, grep, edit with a diff, write, todos, then prose
@@ -58,6 +59,7 @@ pub fn commands() -> Vec<SlashCommand> {
         name: n.into(),
         description: d.into(),
         input_hint: h.into(),
+        ..Default::default()
     };
     vec![
         c("model", "switch model", "<provider>/<model>"),
@@ -207,6 +209,24 @@ impl MockBackend {
                             scenario(&text, ev, d, opts.todo_tool).await
                         }));
                     }
+                    Request::Shell(cmd) => {
+                        // the command is not run: it says what it would have printed
+                        let _ = ev_tx.send(Event::TurnStart);
+                        let input = serde_json::json!({ "command": cmd });
+                        let out = format!("mock output of {cmd}");
+                        let done = ToolStatus::Completed;
+                        let call = tool(
+                            "sh",
+                            "execute",
+                            ToolKind::Execute,
+                            &cmd,
+                            input,
+                            done,
+                            Some(&out),
+                        );
+                        let _ = ev_tx.send(Event::Tool(call));
+                        let _ = ev_tx.send(Event::TurnEnd(StopReason::EndTurn));
+                    }
                     Request::Cancel => {
                         if let Some(h) = running.take() {
                             h.abort();
@@ -245,16 +265,20 @@ impl MockBackend {
                                 String::new()
                             },
                             together: false,
+                            can_summarize: true,
                             message: String::new(),
                         }));
                     }
                     Request::Rewind {
-                        turn, conversation, ..
+                        turn,
+                        conversation,
+                        summarize,
+                        ..
                     } => {
                         if let Some(h) = running.take() {
                             h.abort();
                         }
-                        if conversation {
+                        if conversation || summarize {
                             let items = seen
                                 .iter()
                                 .take(turn)
@@ -384,6 +408,7 @@ async fn scenario(
             context_tokens: 11_840,
             context_window: 200_000,
             cost_usd: Some(0.0412),
+            background_tasks: 0,
         }));
         let _ = ev.send(Event::TurnEnd(StopReason::EndTurn));
         return;
@@ -1010,6 +1035,7 @@ async fn scenario(
         context_tokens: 11_840,
         context_window: 200_000,
         cost_usd: Some(0.0412),
+        background_tasks: 0,
     }));
     let _ = ev.send(Event::TurnEnd(StopReason::EndTurn));
 }

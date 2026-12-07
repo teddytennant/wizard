@@ -5,10 +5,10 @@
 //! answers with. A surface supplies the *verbs* (set the model, toggle the
 //! panel, open the picker) through [`CommandSurface`], and gets the semantics
 //! back rather than writing its own copy of them. That is the whole point:
-//! `/goal` used to work in the terminal and do nothing on the second surface,
-//! `/model` meant two different things, and `/help` was a hand-written const on
-//! one surface and derived from the table on the other. All three were the same
-//! bug, which is that a command lived in two places.
+//! `/goal` working in one surface and doing nothing on another, `/model`
+//! meaning two different things, or `/help` being a hand-written const on
+//! one surface and derived from the table on the other would all be the same
+//! bug, which is a command living in two places.
 //!
 //! What a surface cannot do a built-in declares in [`crate::commands::COMMANDS`] as an
 //! [`Execution::Unavailable`] column, and this module refuses it by name. A
@@ -16,7 +16,7 @@
 //! match and the compiler walks every variant through it.
 //!
 //! A plugin-registered command goes through the same [`dispatch`] and the same
-//! gate — it declares the surfaces it runs on
+//! gate, it declares the surfaces it runs on
 //! ([`PluginCommand::only`](crate::commands::PluginCommand::only)) and the gate
 //! reads that instead of a table column. What it does *not* share is the match:
 //! its body is its own handler, so it leaves the dispatcher one line after the
@@ -38,9 +38,9 @@ use super::{
     CommandSpec, Execution, FusionAction, PluginsAction, ProviderAction, ServerAction,
     SlashCommand, UltraAction, commands_for,
 };
-use crate::agent::RewindCandidate;
+use crate::agent::{RewindCandidate, RewindWhat};
+use crate::claude::import::ImportSelection;
 use crate::config::{Config, Mode, ProviderKind, ReasoningEffort, StepBudget, UltraConfig};
-use crate::import_claude::ImportSelection;
 use crate::tools::tasks::Task;
 
 /* ---------------------------------------------------------------------- */
@@ -74,7 +74,7 @@ pub enum Surface {
     /// [`Execution::Unavailable`] wherever it needs a screen or a human
     /// choosing from a list. Nothing is [`Execution::Ui`]: unlike the window,
     /// the gateway has no second half that could run a command *instead of*
-    /// the process holding the agent — the chat only carries text.
+    /// the process holding the agent, the chat only carries text.
     Gateway,
     /// `wizard acp`: an Agent Client Protocol client (an editor, Wizard GUI,
     /// the Android app) on the other end of a pipe.
@@ -89,6 +89,7 @@ pub enum Surface {
 
 impl Surface {
     /// Every surface, for the tests that hold each one to the whole table.
+    #[cfg(test)]
     pub const ALL: &'static [Surface] =
         &[Surface::Tui, Surface::Gui, Surface::Gateway, Surface::Acp];
 }
@@ -263,11 +264,10 @@ pub struct SessionSnapshot {
     /// `(cache_read, cache_write)` prompt tokens, both subsets of
     /// `prompt_tokens`, when the surface can see them.
     ///
-    /// `None` where a surface genuinely cannot know — the terminal mid-turn,
+    /// `None` where a surface genuinely cannot know, the terminal mid-turn,
     /// where the agent is out of its slot and only the status bar's mirror of
     /// the flat totals survives. `/cost` prices `None` as all-fresh input,
-    /// which overstates; it is the answer that was given unconditionally
-    /// before this field existed.
+    /// which overstates it; it is the fallback answer when this is `None`.
     pub cache_tokens: Option<(u64, u64)>,
     /// Completion tokens the model spent reasoning, a subset of
     /// `completion_tokens`. `None` on the surfaces that cannot see it, for the
@@ -309,11 +309,6 @@ pub trait CommandSurface {
 
     /// The workspace root `/goal`, `/memory` and `/doctor` answer about.
     fn project_root(&self) -> PathBuf;
-
-    /// The key bindings appended to `/help`, for a surface that has some.
-    fn help_keys(&self) -> Option<&'static str> {
-        None
-    }
 
     // --- what it says ---
 
@@ -361,8 +356,8 @@ pub trait CommandSurface {
     /// `/reload`: skills, scripted tools, and MCP servers.
     async fn reload(&mut self);
 
-    /// `/rewind <turn>`: restore the file checkpoints and truncate history.
-    async fn rewind(&mut self, turn: u64);
+    /// `/rewind <turn> [what]`: go back to before `turn`, as far as `what` says.
+    async fn rewind(&mut self, turn: u64, what: RewindWhat);
 
     /// `/btw <question>`: a side question that never enters history.
     async fn btw(&mut self, question: String);
@@ -396,6 +391,12 @@ pub trait CommandSurface {
 
     // --- what it does to its own window ---
 
+    /// `/help`: the commands this surface runs, as text.
+    async fn help(&mut self) {
+        let text = help_text(self.surface());
+        self.notice(text);
+    }
+
     /// Open one of the surface's interactive choosers, returning whether it
     /// handled the command. Defaulted to "no chooser here", which is the
     /// honest answer from a server that holds an agent and draws nothing.
@@ -420,9 +421,9 @@ pub trait CommandSurface {
     /// `/resume-claude <id>`: import a Claude Code conversation and continue
     /// it here. `id` is a Claude Code session id, or a unique prefix of one.
     ///
-    /// Not a variant of [`Surface::resume`]: this one reads
+    /// Not a variant of `Surface::resume`: this one reads
     /// `~/.claude/projects/` (never writing there), converts the conversation
-    /// with [`crate::claude_resume::import`], and resumes the **new** Wizard
+    /// with [`crate::claude::resume::import`], and resumes the **new** Wizard
     /// session that produces.
     async fn resume_claude(&mut self, id: String) {
         let _ = id;
@@ -479,20 +480,6 @@ pub trait CommandSurface {
         self.error(message);
     }
 
-    /// Finalize an interactive provider setup: store the key, add, switch.
-    async fn provider_setup(
-        &mut self,
-        name: String,
-        kind: ProviderKind,
-        base_url: String,
-        model: String,
-        api_key: Option<String>,
-    ) {
-        let _ = (name, kind, base_url, model, api_key);
-        let message = elsewhere("provider", self.surface());
-        self.error(message);
-    }
-
     /// `/login <provider> [force]`: an OAuth sign-in.
     async fn login(&mut self, provider: String, force: bool) {
         let _ = (provider, force);
@@ -529,7 +516,7 @@ pub trait CommandSurface {
     /// A channel into the composer and the transcript, for work that
     /// finishes after the command returns (`/voice` dictation). `None` on a
     /// surface with no composer.
-    fn composer(&self) -> Option<tokio::sync::mpsc::Sender<crate::event::Event>> {
+    fn composer(&self) -> Option<tokio::sync::mpsc::Sender<crate::tui::event::Event>> {
         None
     }
 }
@@ -565,21 +552,14 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
     };
 
     match command {
-        SlashCommand::Help => {
-            let mut text = help_text(at);
-            if let Some(keys) = surface.help_keys() {
-                text.push_str("\n\n");
-                text.push_str(keys);
-            }
-            surface.notice(text);
-        }
+        SlashCommand::Help => surface.help().await,
         SlashCommand::Clear => surface.clear().await,
 
         SlashCommand::Model(None) => choose(surface, Chooser::Model, spec).await,
         SlashCommand::Model(Some(tag)) => {
-            let settings = crate::config::claude::load(
+            let settings = crate::claude::settings::load(
                 &surface.project_root(),
-                crate::config::claude::Trust::Refused,
+                crate::claude::settings::Trust::Refused,
             );
             let tag = settings.resolve_model(&tag);
             match settings.refuse_model(&tag) {
@@ -624,7 +604,7 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
                 surface.notice(text);
             }
         }
-        SlashCommand::Rewind(Some(turn)) => surface.rewind(turn).await,
+        SlashCommand::Rewind(Some((turn, what))) => surface.rewind(turn, what).await,
 
         SlashCommand::Resume(None) => choose(surface, Chooser::Resume, spec).await,
         SlashCommand::Resume(Some(id)) => surface.resume(id).await,
@@ -654,7 +634,7 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
             // them: a Claude or Cursor subscription added with /provider this
             // session should show in the next /usage without a restart.
             let added = crate::config::Config::provider_kinds_on_disk();
-            let subscriptions = crate::subscription_usage::collect(&added).await;
+            let subscriptions = crate::llm::subscription_usage::collect(&added).await;
             surface.notice(usage_report(&session, &subscriptions));
         }
         SlashCommand::Computer => {
@@ -681,16 +661,19 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
             surface.notice(text);
         }
         SlashCommand::Memory(action) => {
-            let text = crate::memory::report(&surface.project_root(), &action);
+            let text = crate::agent::memory::report(&surface.project_root(), &action);
             surface.notice(text);
         }
         SlashCommand::Turing(action) => {
-            let text = crate::turing::report(&action);
+            let text = crate::agent::turing::report(&action);
             surface.notice(text);
         }
         SlashCommand::Doctor => {
-            let checks = crate::doctor::run_checks(&surface.project_root()).await;
-            surface.notice(format!("doctor:\n{}", crate::doctor::render(&checks)));
+            let checks = crate::commands::doctor::run_checks(&surface.project_root()).await;
+            surface.notice(format!(
+                "doctor:\n{}",
+                crate::commands::doctor::render(&checks)
+            ));
         }
 
         SlashCommand::Btw(question) => surface.btw(question).await,
@@ -769,17 +752,6 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
             choose(surface, Chooser::Provider, spec).await
         }
         SlashCommand::Provider(action) => surface.provider(action).await,
-        SlashCommand::ProviderSetup {
-            name,
-            kind,
-            base_url,
-            model,
-            api_key,
-        } => {
-            surface
-                .provider_setup(name, kind, base_url, model, api_key)
-                .await
-        }
 
         SlashCommand::Server(action) => surface.server(action).await,
 
@@ -982,11 +954,10 @@ pub fn help_text(surface: Surface) -> String {
         };
         text.push_str(&format!("\n\n{label}: {}", missing.join(", ")));
     }
-    // An ACP prompt reaches the agent as typed: custom commands and `@path`
-    // are expanded by the terminal and `-p`, not by this surface.
-    if surface != Surface::Acp {
-        text.push_str("\n\nplus any custom command in .wizard/commands/*.md, and @path to");
-        text.push_str(" reference a file.");
+    text.push_str("\n\nplus any custom command in .wizard/commands/*.md, and @path to");
+    text.push_str(" reference a file.");
+    if surface == Surface::Tui {
+        text.push_str("\n? at an empty prompt lists the shortcut keys.");
     }
     text
 }
@@ -1049,8 +1020,8 @@ fn cost_report(session: &SessionSnapshot) -> String {
         let _ = write!(text, " ({reasoning} of them reasoning)");
     }
     let (cache_read, cache_write) = session.cache_tokens.unwrap_or((0, 0));
-    match crate::usage::cost_usd(
-        crate::usage::TurnTokens {
+    match crate::llm::usage::cost_usd(
+        crate::llm::usage::TurnTokens {
             prompt: session.prompt_tokens,
             completion: session.completion_tokens,
             cache_read,
@@ -1075,10 +1046,10 @@ fn cost_report(session: &SessionSnapshot) -> String {
 /// that is the only usage such a provider has.
 fn usage_report(
     session: &SessionSnapshot,
-    subscriptions: &[crate::subscription_usage::Subscription],
+    subscriptions: &[crate::llm::subscription_usage::Subscription],
 ) -> String {
-    let active = crate::subscription_usage::active_id(&session.provider_kind);
-    let mut text = crate::subscription_usage::render(subscriptions, active);
+    let active = crate::llm::subscription_usage::active_id(&session.provider_kind);
+    let mut text = crate::llm::subscription_usage::render(subscriptions, active);
     if active.is_none() {
         text.push_str("\n\n");
         text.push_str(&cost_report(session));
@@ -1144,7 +1115,10 @@ fn rewind_report(candidates: &[RewindCandidate]) -> String {
             rewind_detail(candidate)
         ));
     }
-    text.push_str("\n/rewind <turn> restores the files and truncates the conversation.");
+    text.push_str(
+        "\n/rewind <turn> goes back to before it: the code and the conversation. Add `code`, \
+         `conversation` or `summary` for just that.",
+    );
     text
 }
 
@@ -1311,6 +1285,9 @@ mod tests {
             Vec::new()
         }
 
+        async fn help(&mut self) {
+            self.verb("help");
+        }
         async fn set_model(&mut self, _tag: String) {
             self.verb("set_model");
         }
@@ -1332,7 +1309,7 @@ mod tests {
         async fn reload(&mut self) {
             self.verb("reload");
         }
-        async fn rewind(&mut self, _turn: u64) {
+        async fn rewind(&mut self, _turn: u64, _what: RewindWhat) {
             self.verb("rewind");
         }
         async fn btw(&mut self, _question: String) {
@@ -1395,16 +1372,6 @@ mod tests {
         async fn provider(&mut self, _action: ProviderAction) {
             self.verb("provider");
         }
-        async fn provider_setup(
-            &mut self,
-            _name: String,
-            _kind: ProviderKind,
-            _base_url: String,
-            _model: String,
-            _api_key: Option<String>,
-        ) {
-            self.verb("provider_setup");
-        }
         async fn login(&mut self, _provider: String, _force: bool) {
             self.verb("login");
         }
@@ -1454,6 +1421,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `/help` is the surface's to show. The dispatcher writes nothing itself.
+    #[tokio::test]
+    async fn help_is_shown_by_the_surface() {
+        let mut recorder = Recorder::new(Surface::Tui);
+        dispatch(SlashCommand::Help, &mut recorder).await;
+        assert_eq!(recorder.saw, [Saw::Verb("help")]);
     }
 
     /// The refusal for an unavailable command names what the command *is*.
@@ -1569,12 +1544,24 @@ mod tests {
                             spec.name
                         );
                     }
+                    // A name that only answers "not available here" is not offered.
+                    _ if crate::commands::misc::not_available(spec.name).is_some() => {
+                        assert!(!listed, "/{} is listed in {at:?}'s help", spec.name);
+                    }
                     _ => assert!(listed, "/{} is missing from {at:?}'s help", spec.name),
                 }
             }
         }
         // The one the hand-written list dropped.
         assert!(help_text(Surface::Tui).contains("/exit"));
+    }
+
+    /// The terminal's list is read in 100 columns, a notice in the conversation.
+    #[test]
+    fn the_terminal_help_fits_a_hundred_columns() {
+        for line in help_text(Surface::Tui).lines() {
+            assert!(line.chars().count() <= 100, "{line}");
+        }
     }
 
     /// `/help` says which commands are terminal-only rather than leaving them
@@ -1584,7 +1571,7 @@ mod tests {
         let text = help_text(Surface::Gui);
         assert!(
             text.contains(
-                "/goal [text|clear|resume] — show the standing goal, or set one and work on it under an independent critic"
+                "/goal [text|clear|resume] — show the goal, or set one and work on it under an independent critic"
             )
         );
         assert!(text.contains("/diff"));
@@ -1597,6 +1584,15 @@ mod tests {
             "but named, not silently absent: {text}"
         );
         assert!(text.contains("plus any custom command"));
+    }
+
+    /// ACP expands custom commands and `@path` before the model sees a prompt
+    /// (`plugins::acp`), so its `/help` offers them like the terminal's.
+    #[test]
+    fn acp_help_offers_custom_commands_and_at_paths() {
+        let text = help_text(Surface::Acp);
+        assert!(text.contains("plus any custom command"), "{text}");
+        assert!(text.contains("@path"), "{text}");
     }
 
     #[test]
@@ -1682,8 +1678,8 @@ mod tests {
             async fn reload(&mut self) {
                 self.0.reload().await;
             }
-            async fn rewind(&mut self, turn: u64) {
-                self.0.rewind(turn).await;
+            async fn rewind(&mut self, turn: u64, what: RewindWhat) {
+                self.0.rewind(turn, what).await;
             }
             async fn btw(&mut self, question: String) {
                 self.0.btw(question).await;
@@ -1783,7 +1779,7 @@ mod tests {
 
     #[test]
     fn usage_adds_the_token_rollup_only_on_an_api_key_provider() {
-        use crate::subscription_usage::Subscription;
+        use crate::llm::subscription_usage::Subscription;
         let waiting = Subscription {
             note: Some("no request yet this session; limits show after the first reply".into()),
             ..Subscription::new("chatgpt", "ChatGPT")
@@ -1861,7 +1857,7 @@ mod tests {
     /// The gateway's column is the shape the surface actually is: everything a
     /// message can carry runs against the agent, everything that needs a screen
     /// or a human at a picker is declared missing, and nothing is the chat's
-    /// own — a Telegram chat has no client half to run a command in.
+    /// own, a Telegram chat has no client half to run a command in.
     #[test]
     fn the_gateway_column_is_all_agent_and_no_window() {
         assert_eq!(
@@ -2057,7 +2053,7 @@ mod tests {
     }
 
     /// `/help` is derived from the merged list, so a plugin's command is in it
-    /// wherever that plugin runs — and out of it where it does not.
+    /// wherever that plugin runs, and out of it where it does not.
     #[test]
     fn help_lists_a_plugin_command_where_it_runs() {
         let _held = hold(

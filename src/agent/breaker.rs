@@ -1,8 +1,8 @@
 //! Circuit breaker over the model endpoint, consulted by the streaming retry
-//! loop ([`super::Agent::stream_completion_with_retry`]). This is distinct
-//! from the tool-failure breakers in [`crate::dispatch`]: this one watches the
+//! loop ([`super::retry`]). This is distinct
+//! from the tool-failure breakers in [`crate::agent::dispatch`]: this one watches the
 //! *provider*, not tool execution. Its job is to stop the retry loop from
-//! hammering — or, in continuous mode, retrying *forever* — a provider that is
+//! hammering, or, in continuous mode, retrying *forever*, a provider that is
 //! down, and to recover on its own once the provider comes back.
 //!
 //! The design is adapted from grok-build's `xai-circuit-breaker` (Apache-2.0):
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 /// Trip after this many consecutive transient failures. Set above the
 /// interactive per-turn retry budget (7 attempts) so a single interactive turn
-/// keeps its current behavior — surfacing the provider's own error — and the
+/// keeps its current behavior, surfacing the provider's own error, and the
 /// breaker only opens across a sustained outage that spans turns (or the
 /// unbounded retries of a continuous run).
 const TRIP_THRESHOLD: u32 = 8;
@@ -48,7 +48,7 @@ pub trait Clock: Send + Sync + 'static {
 /// instant. Under `#[tokio::test(start_paused = true)]` they are not: the
 /// runtime's clock jumps forward whenever every task is parked on a timer, and
 /// a breaker reading `std::time::Instant::now()` would sit at t0 while the code
-/// under test believed an hour had passed — so the one caller that *sleeps* a
+/// under test believed an hour had passed, so the one caller that *sleeps* a
 /// cooldown ([`super::retry::Ladder::climb`] waiting out an outage) could not be
 /// tested at all without really sleeping it.
 pub struct SystemClock;
@@ -80,7 +80,7 @@ pub enum Outcome {
 }
 
 /// Turn-level signal that the endpoint breaker is open. The agent loop maps it
-/// to [`super::DoneReason::CircuitBreaker`] — a clean, rolled-back cycle end —
+/// to [`super::DoneReason::CircuitBreaker`], a clean, rolled-back cycle end,
 /// rather than a hard error.
 #[derive(Debug, thiserror::Error)]
 #[error("LLM circuit breaker open; provider unavailable (retry in {}s)", retry_after.as_secs())]
@@ -111,8 +111,8 @@ struct Machine {
     /// Trips since the last time a probe actually closed the breaker.
     ///
     /// A flat cooldown assumes every outage is the same length, and the one
-    /// caller that matters most — a continuous run, which waits an open
-    /// breaker out instead of dying on it — turns that assumption into a
+    /// caller that matters most, a continuous run, which waits an open
+    /// breaker out instead of dying on it, turns that assumption into a
     /// request every 30 seconds for as long as the provider is down. Doubling
     /// the cooldown per trip means a blip still costs one cooldown while a
     /// multi-hour outage settles at [`MAX_OPEN_DURATION`]. It counts *trips*
@@ -178,7 +178,7 @@ impl LlmBreaker {
         }
     }
 
-    /// The cooldown *currently* in force — the full `retry_after` right after a
+    /// The cooldown *currently* in force, the full `retry_after` right after a
     /// trip. Not a constant: it widens with each trip that a recovery probe
     /// failed to clear (see [`Machine::trips`]), so a caller that reports "retry
     /// in Ns" reports the number the breaker will actually hold to.

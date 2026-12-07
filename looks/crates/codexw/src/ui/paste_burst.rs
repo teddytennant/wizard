@@ -157,13 +157,6 @@ impl PasteBurst {
         self.is_active() || in_burst_window
     }
 
-    pub fn direct_insert_newline_should_insert(&self, now: Instant) -> bool {
-        self.newline_should_insert_instead_of_submit(now)
-            || self
-                .last_plain_char_time
-                .is_some_and(|t| now.duration_since(t) <= PASTE_BURST_CHAR_INTERVAL)
-    }
-
     pub fn extend_window(&mut self, now: Instant) {
         self.burst_window_until = Some(now + PASTE_ENTER_SUPPRESS_WINDOW);
     }
@@ -179,15 +172,6 @@ impl PasteBurst {
     pub fn append_char_to_buffer(&mut self, ch: char, now: Instant) {
         self.buffer.push(ch);
         self.burst_window_until = Some(now + PASTE_ENTER_SUPPRESS_WINDOW);
-    }
-
-    pub fn try_append_char_if_active(&mut self, ch: char, now: Instant) -> bool {
-        if self.active || !self.buffer.is_empty() {
-            self.append_char_to_buffer(ch, now);
-            true
-        } else {
-            false
-        }
     }
 
     pub fn decide_begin_buffer(

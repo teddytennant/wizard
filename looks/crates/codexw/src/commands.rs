@@ -102,8 +102,9 @@ impl<W: Write> App<W> {
                 hint: Some("/theme, /statusline, /title and /keymap change this look".into()),
             })),
             Command::Extra(name) => self.run_extra(name, rest),
+            Command::Wizard if agent_core::provider_flow::opens(text) => self.open_providers(),
             Command::Wizard if name == "rewind" => self.rewind_command(text, rest),
-            Command::Wizard => self.wizard_command(text.trim().to_string()),
+            Command::Wizard => self.forward_command(text.trim().to_string()),
         }
         Outcome::Done
     }
@@ -179,6 +180,7 @@ mod tests {
             name: "compact".into(),
             description: "compact the conversation".into(),
             input_hint: String::new(),
+            ..Default::default()
         }];
         let names: Vec<String> = menu(&advertised).into_iter().map(|c| c.name).collect();
         assert_eq!(

@@ -90,15 +90,6 @@ impl Input {
         let f = 0.5_f64.powf(age / RECENCY_HALF_LIFE).max(RECENCY_FLOOR);
         (t as f64 * f) as u64
     }
-
-    pub fn touch_command(&mut self, name: &str) {
-        self.mru.insert(name.to_string(), now_secs());
-        if let Some(p) = &self.mru_path {
-            if let Ok(s) = serde_json::to_string(&self.mru) {
-                let _ = std::fs::write(p, s);
-            }
-        }
-    }
 }
 
 fn now_secs() -> u64 {

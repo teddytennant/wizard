@@ -58,11 +58,11 @@ pub fn install_executable(source: &Path, dest: &Path, backup_suffix: &str) -> Re
     // below never happens.
     //
     // Staged through a scratch file and renamed on, rather than copied
-    // straight onto `backup`. Unlinking the old backup first and copying after
-    // meant a copy that failed part-way — a full disk is the ordinary way —
-    // left the previous binary deleted and the new one not written, so an
-    // update that then failed had nothing to roll back to. Both names are
-    // therefore only ever replaced by a rename of a complete file.
+    // straight onto `backup`. Unlinking the previous backup first and copying
+    // after would let a copy that fails part-way, a full disk is the ordinary
+    // way, leave the previous binary deleted and the new one not written, so
+    // an update that then failed would have nothing to roll back to. Both
+    // names are therefore only ever replaced by a rename of a complete file.
     if dest.exists() {
         let backup_scratch = dir.join(format!(".{file_name}.bak.{}", std::process::id()));
         let _ = std::fs::remove_file(&backup_scratch);
@@ -184,39 +184,12 @@ pub fn clear_executable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Whether `path` is a file this platform would execute: any execute bit on
-/// Unix, an executable extension on Windows.
-///
-/// Used to find `llama-server` on `PATH` and to decide which files in an
-/// unpacked release keep their execute bit; both are questions about the OS,
-/// not about the file's contents.
-pub fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        // PATHEXT is the real answer; this is the subset every install has.
-        let executable_extension =
-            path.extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| {
-                    ["exe", "bat", "cmd", "com"]
-                        .iter()
-                        .any(|known| ext.eq_ignore_ascii_case(known))
-                });
-        path.is_file() && executable_extension
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::host::is_executable;
 
-    /// Suffix used by the tests only; the real ones live in `crate::update`.
+    /// Suffix used by the tests only; the real ones live in `crate::platform::update`.
     const TEST_SUFFIX: &str = "bak";
 
     #[test]
@@ -271,10 +244,10 @@ mod tests {
     #[test]
     fn a_failed_backup_leaves_the_previous_backup_intact() {
         use std::os::unix::fs::PermissionsExt;
-        // The regression: the old backup was unlinked *before* the copy that
-        // was meant to replace it, so a copy that failed — a full disk, an
-        // unreadable source — left neither the old rollback copy nor a new
-        // one, and the update it was protecting had nothing to go back to.
+        // Pinned: the previous backup must not be unlinked *before* the copy
+        // that replaces it, or a copy that fails, a full disk, an unreadable
+        // source, leaves neither the previous rollback copy nor a new one, and
+        // the update it protects has nothing to go back to.
         if running_as_root() {
             eprintln!("skipping: running as root, where a 0000 file is still readable");
             return;

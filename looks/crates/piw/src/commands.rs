@@ -53,6 +53,7 @@ pub fn run(app: &mut App, text: &str) -> bool {
             }
             None => app.error("No agent messages to copy yet.".into()),
         },
+        Command::Wizard if agent_core::provider_flow::opens(text) => app.open_providers(),
         Command::Wizard if name == "effort" && arg.is_empty() && !app.config.efforts.is_empty() => {
             app.open_thinking()
         }

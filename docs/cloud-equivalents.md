@@ -43,10 +43,10 @@ Not available, and named in the reply when a call asks for it: `capabilities` (l
 | `create_webhook_trigger` | give an existing trigger (`body.routine_trigger_id`) a webhook token |
 | `list_runs`, `get_run_log` | runs started here and the scheduler's job logs, newest first; the last 200 lines of a log |
 
-- A scheduled trigger is an entry `trigger-<id>` in `~/.wizard/schedule.toml`, so it fires only while `wizard scheduler` runs (`wizard scheduler install` keeps it running). The reply warns when no scheduler holds the lock. A `run_once_at` trigger becomes a one-shot entry.
-- A webhook is `POST /v1/triggers/<id>/run` with `Authorization: Bearer <token>` against `wizard trigger serve` (loopback, port 8787; `--bind` for another interface). The request body goes to the run inside `<payload>` tags marked as data from the sender. A wrong token and an unknown trigger both answer 401. The token is stored in `~/.wizard/triggers/triggers.json` (mode 0600) and never appears in a `RemoteTrigger` reply: the model does not see it. `wizard trigger token <id>` prints it for you.
+- A scheduled trigger is an entry `trigger-<id>` in `~/.wizard/schedule.toml`, so it fires only while `wizard schedule daemon` runs (`wizard schedule service install` keeps it running). The reply warns when no scheduler holds the lock. A `run_once_at` trigger becomes a one-shot entry.
+- A webhook is `POST /v1/triggers/<id>/run` with `Authorization: Bearer <token>` against `wizard schedule trigger serve` (loopback, port 8787; `--bind` for another interface). The request body goes to the run inside `<payload>` tags marked as data from the sender. A wrong token and an unknown trigger both answer 401. The token is stored in `~/.wizard/triggers/triggers.json` (mode 0600) and never appears in a `RemoteTrigger` reply: the model does not see it. `wizard schedule trigger token <id>` prints it for you.
 - Runs write `~/.wizard/triggers/runs/<trigger>/<run>.log` and an `.exit` file, so `list_runs` can say completed, failed or running.
-- `wizard trigger list|add|remove|enable|disable|run|token|runs|serve` is the same thing from a shell.
+- `wizard schedule trigger list|add|remove|enable|disable|run|token|runs|serve` is the same thing from a shell.
 
 The difference from the cloud: nothing fires while this machine is off, there are no GitHub-event sources (any authenticated POST fires a webhook), and there is no sandbox beyond the directory and `max_hours`.
 
@@ -54,7 +54,7 @@ The difference from the cloud: nothing fires while this machine is off, there ar
 
 ## /teleport
 
-A session is one JSONL file under `~/.wizard/sessions/`. `wizard sync` carries config only and the mesh gives a read-only live view, so neither moves one. Teleport wraps the file in a small gzip envelope and carries it over a file, a URL or ssh.
+A session is one JSONL file under `~/.wizard/sessions/`. `wizard sync` carries config only, so it does not move one. Teleport wraps the file in a small gzip envelope and carries it over a file, a URL or ssh.
 
 ```
 /teleport                      what it does and what to set up

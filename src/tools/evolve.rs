@@ -1,5 +1,5 @@
 //! `evolve` tool: lets the agent extend or rebuild ITSELF at runtime.
-//! Wraps the tiered self-extension pipeline (`crate::evolve`). A successful
+//! Wraps the tiered self-extension pipeline (`crate::ext::evolve`). A successful
 //! deep rebuild drops a re-exec marker so the continuous loop relaunches
 //! into the new binary.
 
@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 
 use super::{Tool, ToolContext, ToolError, ToolOutput, parse_args};
 use crate::config::Config;
-use crate::evolve::{EvolveOutcome, EvolveRequest, EvolveTier, Evolver};
+use crate::ext::evolve::{EvolveOutcome, EvolveRequest, EvolveTier, Evolver};
 
-/// `evolve` — add a new capability to Wizard itself, or deep-rebuild its
+/// `evolve`, add a new capability to Wizard itself, or deep-rebuild its
 /// binary.
 pub struct EvolveTool {
     config: Config,
@@ -244,7 +244,7 @@ mod tests {
             "{description}"
         );
         assert!(description.contains("smoke test"), "{description}");
-        let minutes = crate::evolve::DEFAULT_TEST_TIMEOUT.as_secs() / 60;
+        let minutes = crate::ext::evolve::DEFAULT_TEST_TIMEOUT.as_secs() / 60;
         assert!(
             description.contains(&format!("{minutes} minutes")),
             "the bound the model is told must be the bound that is enforced: {description}"

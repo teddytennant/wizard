@@ -32,28 +32,6 @@ pub fn render_markdown_agent_with_links_and_cwd(
     super::render_markdown_lines_with_width_and_cwd(&normalized, width, cwd)
 }
 
-/// If a normalized boundary cannot be expressed as a raw-source suffix, it is discarded so the
-/// transformed block remains mutable.
-pub fn render_streaming_markdown_agent_with_links_and_cwd(
-    markdown_source: &str,
-    width: Option<usize>,
-    cwd: Option<&Path>,
-) -> super::StreamingMarkdownRender {
-    let normalized = unwrap_markdown_fences(markdown_source);
-    let mut rendered =
-        super::render_streaming_markdown_lines_with_width_and_cwd(&normalized, width, cwd);
-    if normalized != markdown_source {
-        // Fence unwrapping removes opening/closing lines. A normalized tail that is still a raw
-        // suffix necessarily begins after those removed lines, so its boundary can safely be
-        // mapped back to the raw source; otherwise leave the transformed block mutable.
-        rendered.last_top_level_block_start = rendered
-            .last_top_level_block_start
-            .and_then(|boundary| markdown_source.strip_suffix(&normalized[boundary..]))
-            .map(str::len);
-    }
-    rendered
-}
-
 /// Strip `` ```md ``/`` ```markdown `` fences that contain tables, emitting their content as bare
 /// markdown so `pulldown-cmark` parses the tables natively.
 ///

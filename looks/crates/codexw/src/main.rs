@@ -2,13 +2,13 @@
 //! `codexw`: the OpenAI Codex CLI terminal UI (0.174.0-alpha.6) on the wizard backend.
 
 use std::io::{BufWriter, IsTerminal, Write};
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use agent_core::Request;
+use agent_core::flags::{self, Extra, Look};
 use anyhow::{Context, Result, bail};
-use codexw::app::{self, App, AppOpts, CODEX_VERSION, Msg, VERSION};
+use codexw::app::{self, App, AppOpts, Msg};
 use codexw::style::{ColorLevel, Palette, set_palette};
 use codexw::term::alt_screen::{AltScreenMode, TranscriptMode, determine_alt_screen_mode};
 use codexw::term::{capabilities, modes, probe};
@@ -17,171 +17,141 @@ use tokio::sync::mpsc::unbounded_channel;
 use tuikit::input::Input;
 use tuikit::term::EventPump;
 
-const HELP: &str = "Wizard (codex look)
+const LOOK: Look = Look {
+    name: "wizard-ui-codex",
+    takes: &[
+        "--prompt",
+        "--continue",
+        "--resume",
+        "--model",
+        "--cwd",
+        "--permission-mode",
+    ],
+    extras: &[
+        Extra {
+            flag: "--config",
+            value: Some("KEY=VALUE"),
+            help: "Override `model=\"...\"`, `tui.status_line=[]`, `tui.alternate_screen=auto|always|never` or `tui.fullscreen_transcript=true|false` (also -c KEY=VALUE)",
+        },
+        Extra {
+            flag: "--no-alt-screen",
+            value: None,
+            help: "Keep the chat inline, in the terminal's scrollback",
+        },
+        Extra {
+            flag: "--last",
+            value: None,
+            help: "With `resume`: the most recent session, no picker",
+        },
+        Extra {
+            flag: "--sandbox",
+            value: Some("MODE"),
+            help: "Accepted; wizard has no sandbox and runs with danger-full-access",
+        },
+        Extra {
+            flag: "--ask-for-approval",
+            value: Some("POLICY"),
+            help: "Accepted; wizard never asks for approval",
+        },
+    ],
+    aliases: &[("-s", "--sandbox"), ("-a", "--ask-for-approval")],
+    ignored: &["--dangerously-bypass-approvals-and-sandbox", "--all"],
+    ignored_value: &[],
+    // Codex has these and wizard cannot back them: named rather than silently ignored
+    refused: &[
+        "--enable",
+        "--disable",
+        "--remote",
+        "--remote-auth-token-env",
+        "--strict-config",
+        "-i",
+        "--image",
+        "--oss",
+        "--local-provider",
+        "--profile",
+        "--approve-for-me",
+        "--dangerously-bypass-hook-trust",
+        "--add-dir",
+        "--search",
+    ],
+    env: "  CODEXW_BACKEND=mock   Scripted backend, no model calls
+  CODEXW_WIZARD_BIN     Path to the wizard binary
+  CODEXW_STATE_DIR      Where prompt history is kept (default $XDG_STATE_HOME/codexw)
 
-Usage: wizard-ui-codex [OPTIONS] [PROMPT]
-       codexw [OPTIONS] [PROMPT]
-       wizard-ui-codex [OPTIONS] resume [SESSION_ID] [PROMPT]
+Full screen by default: the chat owns the alternate screen and scrolls its own transcript (wheel,
+PgUp/PgDn, Ctrl+Home/Ctrl+End, Esc back to the bottom). `alternate_screen = \"never\"` in
+~/.config/codexw/config.toml also keeps it inline; `auto` stays inline for Terminal.app over SSH.
+",
+};
 
-Commands:
-  resume  Resume a previous interactive session (picker by default; use --last to continue the
-          most recent)
-
-Arguments:
-  [PROMPT]
-          Optional user prompt to start the session
-
-Options:
-  -c, --config <key=value>
-          Override a configuration value. Read: `model=\"...\"`, `tui.status_line=[]`,
-          `tui.alternate_screen=auto|always|never` and `tui.fullscreen_transcript=true|false`
-
-  -m, --model <MODEL>
-          Model the agent should use, as <provider>/<model>
-
-  -s, --sandbox <SANDBOX_MODE>
-          Accepted for compatibility; wizard has no sandbox and runs with danger-full-access
-
-  -C, --cd <DIR>
-          Tell the agent to use the specified directory as its working root
-
-  -a, --ask-for-approval <APPROVAL_POLICY>
-          Accepted for compatibility; wizard never asks for approval (`never`)
-
-      --no-alt-screen
-          Disable alternate screen mode
-
-          Runs the TUI in inline mode, preserving terminal scrollback history.
-
-  -h, --help
-          Print help
-
-  -V, --version
-          Print version
-
-Screen:
-  Full screen by default: the chat owns the alternate screen and scrolls its own transcript
-  (wheel, PgUp/PgDn, Ctrl+Home/Ctrl+End, Esc back to the bottom). `--no-alt-screen`, or
-  `alternate_screen = \"never\"` in ~/.config/codexw/config.toml, keeps it inline with the
-  conversation in the terminal's scrollback. `auto` also stays inline for Terminal.app over SSH.
-
-Environment:
-  CODEXW_BACKEND=mock      scripted backend, no model calls
-  CODEXW_WIZARD_BIN        path to the wizard binary
-  CODEXW_STATE_DIR         where prompt history is kept (default $XDG_STATE_HOME/codexw or
-                           ~/.local/state/codexw)
-";
-
-#[derive(Debug)]
-enum Parsed {
-    Run(Box<AppOpts>),
-    Exit(String),
-}
-
-/// Flags Codex has and wizard cannot back. Naming them beats silently ignoring them.
-const UNSUPPORTED: &[&str] = &[
-    "--enable",
-    "--disable",
-    "--remote",
-    "--remote-auth-token-env",
-    "--strict-config",
-    "-i",
-    "--image",
-    "--oss",
-    "--local-provider",
-    "-p",
-    "--profile",
-    "--approve-for-me",
-    "--dangerously-bypass-hook-trust",
-    "--add-dir",
-    "--search",
-];
+type Parsed = flags::Parsed<Box<AppOpts>>;
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
-    let mut o = AppOpts::default();
-    let mut cwd: Option<PathBuf> = None;
-    let mut it = args.into_iter().peekable();
-    let mut positional: Vec<String> = Vec::new();
-    let mut resume_mode = false;
-    while let Some(a) = it.next() {
-        let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
-        match a.as_str() {
-            "-h" | "--help" => return Ok(Parsed::Exit(HELP.to_string())),
-            "-V" | "--version" => {
-                return Ok(Parsed::Exit(format!(
-                    "wizard-ui-codex {VERSION} (codex look {CODEX_VERSION})"
-                )));
-            }
-            "-m" | "--model" => o.model = Some(value("--model")?),
-            "-C" | "--cd" => cwd = Some(PathBuf::from(value("--cd")?)),
-            "--no-alt-screen" => o.no_alt_screen = true,
-            "-c" | "--config" => {
-                let kv = value("--config")?;
-                if let Some(m) = kv.strip_prefix("model=") {
-                    o.model = Some(m.trim_matches('"').to_string());
-                } else if kv.replace(' ', "") == "tui.status_line=[]" {
-                    o.status_line_off = true;
-                } else if let Some(v) = kv.strip_prefix("tui.alternate_screen=") {
-                    o.alt_screen_mode = Some(AltScreenMode::parse(v).ok_or_else(|| {
-                        format!("invalid value '{v}' for 'tui.alternate_screen': expected auto, always or never")
-                    })?);
-                } else if let Some(v) = kv.strip_prefix("tui.fullscreen_transcript=") {
-                    o.fullscreen_transcript = Some(parse_bool(v).ok_or_else(|| {
-                        format!("invalid value '{v}' for 'tui.fullscreen_transcript': expected true or false")
-                    })?);
-                }
-            }
-            "-s" | "--sandbox" => {
-                let v = value("--sandbox")?;
-                if !["read-only", "workspace-write", "danger-full-access"].contains(&v.as_str()) {
-                    return Err(format!("invalid value '{v}' for '--sandbox'"));
-                }
-            }
-            "-a" | "--ask-for-approval" => {
-                let v = value("--ask-for-approval")?;
-                if !["untrusted", "on-request", "never"].contains(&v.as_str()) {
-                    return Err(format!("invalid value '{v}' for '--ask-for-approval'"));
-                }
-            }
-            "--dangerously-bypass-approvals-and-sandbox" => {}
-            "resume" if positional.is_empty() && !resume_mode => resume_mode = true,
-            "--last" if resume_mode => o.resume_last = true,
-            "--all" if resume_mode => {}
-            s if UNSUPPORTED.contains(&s) => return Err(format!("{s} is not supported by wizard")),
-            s if s.starts_with('-') && s.len() > 1 => {
-                return Err(format!(
-                    "unexpected argument '{s}' found\n\nFor more information, try '--help'."
-                ));
-            }
-            s => positional.push(s.to_string()),
-        }
-    }
-    if resume_mode {
-        let mut p = positional.into_iter();
-        if !o.resume_last {
-            match p.next() {
-                Some(id) => o.resume = Some(id),
-                None => o.resume_picker = true,
+    flags::parse(&LOOK, args)?.build(|f| {
+        for (flag, allowed) in [
+            (
+                "--sandbox",
+                &["read-only", "workspace-write", "danger-full-access"][..],
+            ),
+            (
+                "--ask-for-approval",
+                &["untrusted", "on-request", "never"][..],
+            ),
+        ] {
+            if let Some(v) = f.extra(flag).filter(|v| !allowed.contains(v)) {
+                return Err(format!("invalid value '{v}' for '{flag}'"));
             }
         }
-        o.prompt = p.next();
-    } else {
-        o.prompt = positional.into_iter().next();
-    }
-    let cwd = match cwd {
-        Some(c) => std::path::absolute(&c).map_err(|e| format!("bad directory: {e}"))?,
-        None => std::env::current_dir().map_err(|e| e.to_string())?,
-    };
-    if !cwd.is_dir() {
-        return Err(format!("not a directory: {}", cwd.display()));
-    }
-    o.cwd = cwd;
-    o.mock = std::env::var("CODEXW_BACKEND").is_ok_and(|v| v == "mock");
-    // Test knob: pin the composer placeholder (0 to 7) so screenshots are repeatable.
-    o.placeholder = std::env::var("CODEXW_PLACEHOLDER")
-        .ok()
-        .and_then(|s| s.parse().ok());
-    Ok(Parsed::Run(Box::new(o)))
+        let mut o = AppOpts {
+            cwd: f.cwd()?,
+            model: f.model.clone(),
+            resume: f.resume.clone(),
+            resume_picker: f.resume_bare,
+            resume_last: f.continue_latest || f.has("--last"),
+            no_alt_screen: f.has("--no-alt-screen"),
+            mock: std::env::var("CODEXW_BACKEND").is_ok_and(|v| v == "mock"),
+            // Test knob: pin the composer placeholder (0 to 7) so screenshots are repeatable.
+            placeholder: std::env::var("CODEXW_PLACEHOLDER")
+                .ok()
+                .and_then(|s| s.parse().ok()),
+            ..AppOpts::default()
+        };
+        for kv in f.extra_all("--config") {
+            if let Some(m) = kv.strip_prefix("model=") {
+                o.model = Some(m.trim_matches('"').to_string());
+            } else if kv.replace(' ', "") == "tui.status_line=[]" {
+                o.status_line_off = true;
+            } else if let Some(v) = kv.strip_prefix("tui.alternate_screen=") {
+                o.alt_screen_mode = Some(AltScreenMode::parse(v).ok_or_else(|| {
+                format!(
+                    "invalid value '{v}' for 'tui.alternate_screen': expected auto, always or never"
+                )
+            })?);
+            } else if let Some(v) = kv.strip_prefix("tui.fullscreen_transcript=") {
+                o.fullscreen_transcript = Some(parse_bool(v).ok_or_else(|| {
+                format!(
+                    "invalid value '{v}' for 'tui.fullscreen_transcript': expected true or false"
+                )
+            })?);
+            }
+        }
+        // `wizard-ui-codex resume [SESSION_ID] [PROMPT]`
+        let mut words = f.words.clone();
+        if words.first().is_some_and(|w| w == "resume") {
+            words.remove(0);
+            if !o.resume_last && o.resume.is_none() {
+                match words.is_empty() {
+                    true => o.resume_picker = true,
+                    false => o.resume = Some(words.remove(0)),
+                }
+            }
+        }
+        o.prompt = f
+            .prompt
+            .clone()
+            .or_else(|| (!words.is_empty()).then(|| words.join(" ")));
+        Ok(Box::new(o))
+    })
 }
 
 fn parse_bool(v: &str) -> Option<bool> {
@@ -301,6 +271,11 @@ async fn real_main(mut opts: AppOpts) -> Result<()> {
 }
 
 fn main() -> ExitCode {
+    // the shared wizard backend reads the old name, OPENW_WIZARD_BIN
+    if let Some(bin) = std::env::var_os("CODEXW_WIZARD_BIN") {
+        // SAFETY: the process is still one thread; the runtime starts below.
+        unsafe { std::env::set_var("OPENW_WIZARD_BIN", bin) };
+    }
     let opts = match parse_args(std::env::args().skip(1)) {
         Ok(Parsed::Run(o)) => *o,
         Ok(Parsed::Exit(text)) => {
@@ -319,7 +294,7 @@ fn main() -> ExitCode {
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("codexw: {e}");
+            eprintln!("wizard-ui-codex: {e}");
             return ExitCode::FAILURE;
         }
     };

@@ -50,7 +50,11 @@ impl Tmux {
         let quoted = inner.replace('\'', "'\\''");
         // util-linux and BSD script(1) take the command and the file differently.
         let cmd = if cfg!(target_os = "linux") {
-            format!("script -q -f -c '{quoted}' {}", typescript.display())
+            // Without SHELL, script(1) runs the login shell, which may not be sh.
+            format!(
+                "env SHELL=/bin/sh script -q -f -c '{quoted}' {}",
+                typescript.display()
+            )
         } else {
             format!("script -q -F {} sh -c '{quoted}'", typescript.display())
         };

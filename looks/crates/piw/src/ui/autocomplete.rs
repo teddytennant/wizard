@@ -177,10 +177,6 @@ impl Autocomplete {
         self.kind.as_ref()
     }
 
-    pub fn has_items(&self) -> bool {
-        !self.items.is_empty()
-    }
-
     /// Recompute from the editor text and cursor. Call after every edit.
     pub fn update(&mut self, text: &str, cursor: usize, ctx: &AcCtx) {
         if self.dismissed.as_deref() == Some(text) {

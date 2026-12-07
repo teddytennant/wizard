@@ -3,8 +3,8 @@
 //! is built on.
 //!
 //! This is protocol machinery, not a vendor. Six providers put this exact
-//! shape on the wire — OpenAI itself, OpenRouter, xAI by key and by OAuth,
-//! Cloudflare Workers AI, llama.cpp — and Groq, together.ai, vLLM, LM Studio
+//! shape on the wire, OpenAI itself, OpenRouter, xAI by key and by OAuth,
+//! Cloudflare Workers AI, llama.cpp, and Groq, together.ai, vLLM, LM Studio
 //! and Gemini's compatibility endpoint reach it through the `compat.rs`
 //! presets. The protocol is therefore core and the vendor is not: keeping the
 //! two in one file is what made `openai.rs` a module five other adapters
@@ -130,10 +130,10 @@ impl OpenAiProvider {
     /// Build a client for `base_url` (which must already include `/v1`).
     /// `api_key` may be empty for keyless local servers (vLLM, LM Studio).
     ///
-    /// The client this returns speaks the protocol and nothing more — no
+    /// The client this returns speaks the protocol and nothing more, no
     /// `prompt_cache_key`, whatever `base_url` points at. A caller that owns
     /// an endpoint with one adds it with [`Self::with_prompt_cache_key`];
-    /// `crate::plugins::openai::provider` is the only place that does.
+    /// `crate::llm::providers::openai::provider` is the only place that does.
     pub fn new(
         base_url: impl Into<String>,
         model: impl Into<String>,
@@ -289,8 +289,8 @@ impl OpenAiProvider {
     /// request body. Always sets `stream: true`.
     ///
     /// Crate-visible because the body is half of this adapter family's
-    /// contract, and the module that configures the client — `openai`, with
-    /// its `prompt_cache_key` — asserts on what comes out without standing up
+    /// contract, and the module that configures the client, `openai`, with
+    /// its `prompt_cache_key`, asserts on what comes out without standing up
     /// a socket for it.
     pub(crate) fn build_request_body(&self, request: &ChatRequest) -> Value {
         let messages = build_messages(&request.messages);
@@ -359,7 +359,7 @@ impl OpenAiProvider {
 ///
 /// `xhigh` is the one level that is not universal. It is xAI's, documented for
 /// grok-4.6 and later, and xAI states that a Grok model without it treats the
-/// request as `high` rather than failing — so a Grok tag gets it through
+/// request as `high` rather than failing, so a Grok tag gets it through
 /// whatever its version, which is what keeps this table from having to know
 /// the next model's name. OpenAI has it from gpt-5.2 on, gpt-6 included; the
 /// o-series, gpt-5 and gpt-5.1 reject the request outright, so for them it is
@@ -529,9 +529,8 @@ pub(crate) fn prompt_cache_key(model: &str, messages: &[ChatMessage]) -> Option<
 /// A `tool`-role [`ChatMessage`] holding a whole parallel batch therefore
 /// expands to N consecutive `tool` messages here, with nothing interleaved
 /// between them: OpenAI rejects a `tool` message whose `tool_call_id` does
-/// not belong to the assistant turn it is answering, and it used to be the
-/// agent loop that put a user message full of images (or a system nudge)
-/// in the middle of a batch.
+/// not belong to the assistant turn it is answering, so a user message full
+/// of images (or a system nudge) in the middle of a batch is a failure.
 ///
 /// User messages with images become multimodal content arrays (`text` +
 /// `image_url` data-URLs).
@@ -785,8 +784,8 @@ struct StreamChunk {
     /// that matter most are the transient ones: OpenRouter forwards an
     /// upstream 429 or 502 this way, and xAI reports a mid-generation capacity
     /// failure the same. With no field to decode them into they parsed as a
-    /// chunk with no choices and no usage — perfectly valid, silently ignored
-    /// — and the stream then ended as a *successful, empty* completion. An
+    /// chunk with no choices and no usage, perfectly valid, silently ignored
+    /// and the stream then ended as a *successful, empty* completion. An
     /// empty completion is strictly worse than an error: the error retries,
     /// while the empty completion looks exactly like the model choosing to say
     /// nothing and ends the turn.
@@ -818,7 +817,7 @@ struct StreamError {
 /// the honest reading of "the thing behind the gateway broke", and it is
 /// transient, which is the answer that matters.
 fn stream_error_status(error: &StreamError) -> u16 {
-    error
+    let stated = error
         .code
         .as_ref()
         .and_then(|code| match code {
@@ -830,8 +829,15 @@ fn stream_error_status(error: &StreamError) -> u16 {
             _ => None,
         })
         .and_then(|code| u16::try_from(code).ok())
-        .filter(|&code| (400..600).contains(&code))
-        .unwrap_or(502)
+        .filter(|&code| (400..600).contains(&code));
+    match stated {
+        Some(status) => status,
+        // The one in-band error that *is* about the request: the prompt does
+        // not fit. As a 502 the same prompt would be sent six more times; as a
+        // 400 the loop compacts and asks again.
+        None if crate::llm::says_context_overflow(&stream_error_message(error)) => 400,
+        None => 502,
+    }
 }
 
 /// The user-facing message for an in-band [`StreamError`].
@@ -841,7 +847,14 @@ fn stream_error_message(error: &StreamError) -> String {
         .clone()
         .or_else(|| error.kind.clone())
         .unwrap_or_else(|| "no detail given".to_string());
-    format!("the response stream reported an error mid-generation: {detail}")
+    // A symbolic code says what kind of failure this was when the message does
+    // not ("context_length_exceeded" beside "Please reduce the length").
+    match &error.code {
+        Some(Value::String(code)) if code.parse::<u64>().is_err() => {
+            format!("the response stream reported an error mid-generation: {detail} ({code})")
+        }
+        _ => format!("the response stream reported an error mid-generation: {detail}"),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -864,7 +877,7 @@ struct Delta {
     reasoning_content: Option<String>,
     #[serde(default)]
     tool_calls: Vec<ToolCallDelta>,
-    /// Generated images streamed beside the text — OpenRouter's shape for
+    /// Generated images streamed beside the text, OpenRouter's shape for
     /// image-output models, and the one an OpenAI-compatible image endpoint
     /// most naturally emits.
     #[serde(default)]
@@ -887,7 +900,7 @@ enum ContentPart {
     Text {
         text: String,
     },
-    /// Anything with an image payload — an `image_url` part, or a raw
+    /// Anything with an image payload, an `image_url` part, or a raw
     /// `b64_json` one (see [`ImagePart`]).
     Image(ImagePart),
     /// A part shape we do not understand (a future modality). Matches last, so
@@ -921,7 +934,7 @@ struct ImageUrl {
 
 impl ImagePart {
     /// Decode the part into an [`Image`]. `None` (with a warning) when the
-    /// payload is not a usable image — a broken or absurdly large image is
+    /// payload is not a usable image, a broken or absurdly large image is
     /// dropped, never allowed to kill the stream it arrived on.
     fn decode(self) -> Option<Image> {
         let decoded = match self {
@@ -1147,11 +1160,11 @@ struct SseState<S> {
     billed_ticks: Option<u64>,
     /// Last `finish_reason` seen ("stop", "length", "tool_calls", ...).
     done_reason: Option<String>,
-    /// Saw `data: [DONE]` or EOF — drain the buffer, then emit the final chunk.
+    /// Saw `data: [DONE]` or EOF, drain the buffer, then emit the final chunk.
     saw_done: bool,
     /// The endpoint *said* the reply was over: a `data: [DONE]` sentinel, or a
     /// `finish_reason` on a choice. Distinct from [`SseState::saw_done`],
-    /// which EOF also sets, and that distinction is the whole point — a
+    /// which EOF also sets, and that distinction is the whole point, a
     /// connection that dies mid-generation reaches the same EOF a completed
     /// stream does, and without this flag the decoder cannot tell the two
     /// apart and hands the agent a successful, truncated completion.
@@ -1162,6 +1175,8 @@ struct SseState<S> {
     failure: Option<StreamError>,
     /// The synthesized `done: true` chunk has been emitted.
     emitted_final: bool,
+    /// Payloads that were not JSON, for the error a cut stream raises.
+    unreadable: crate::llm::Unreadable,
 }
 
 /// Build the final `done: true` chunk from accumulated tool-call fragments.
@@ -1219,8 +1234,6 @@ fn build_final<S>(state: &SseState<S>) -> ChatChunk {
     });
     ChatChunk {
         message,
-        images: Vec::new(),
-        thinking: false,
         done: true,
         done_reason: state.done_reason.clone(),
         eval_count: state.eval_count,
@@ -1231,22 +1244,7 @@ fn build_final<S>(state: &SseState<S>) -> ChatChunk {
         },
         reasoning_eval_count: state.reasoning_tokens,
         billed_ticks: state.billed_ticks,
-    }
-}
-
-/// A live `done: false` text chunk; `thinking` marks reasoning deltas.
-fn text_chunk(content: String, thinking: bool) -> ChatChunk {
-    ChatChunk {
-        message: Some(ChatMessage::assistant(content)),
-        images: Vec::new(),
-        thinking,
-        done: false,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 
@@ -1255,16 +1253,9 @@ fn text_chunk(content: String, thinking: bool) -> ChatChunk {
 /// surfaces; see [`ChatChunk::images`].
 fn image_chunk(images: Vec<Image>) -> ChatChunk {
     ChatChunk {
-        message: None,
         images,
-        thinking: false,
         done: false,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 
@@ -1292,6 +1283,7 @@ where
         terminated: false,
         failure: None,
         emitted_final: false,
+        unreadable: crate::llm::Unreadable::default(),
     };
     stream::try_unfold(state, |mut state| async move {
         loop {
@@ -1302,14 +1294,8 @@ where
                 return Ok(Some((queued, state)));
             }
             // Drain complete lines, returning the first content delta we find.
-            while let Some(pos) = state.buf.iter().position(|&b| b == b'\n') {
-                let line_bytes: Vec<u8> = state.buf.drain(..=pos).collect();
-                let line = String::from_utf8_lossy(&line_bytes);
-                let line = line.trim();
-                let Some(payload) = line.strip_prefix("data:") else {
-                    continue;
-                };
-                let payload = payload.trim();
+            while let Some(payload) = crate::llm::sse::next_data(&mut state.buf) {
+                let payload = payload.as_str();
                 if payload == "[DONE]" {
                     state.saw_done = true;
                     state.terminated = true;
@@ -1317,8 +1303,13 @@ where
                 }
                 let chunk: StreamChunk = match serde_json::from_str(payload) {
                     Ok(chunk) => chunk,
-                    // Ignore keep-alives and anything we cannot parse.
-                    Err(_) => continue,
+                    // Keep-alives and anything else we cannot parse are
+                    // skipped, but counted: a stream that then ends with no
+                    // finish marker is malformed, not just cut.
+                    Err(_) => {
+                        state.unreadable.note(payload);
+                        continue;
+                    }
                 };
                 if let Some(error) = chunk.error {
                     // Stop reading the socket, but finish draining what is
@@ -1386,10 +1377,10 @@ where
                         .reasoning_content
                         .filter(|text| !text.is_empty());
                     if let Some(reasoning) = reasoning {
-                        state.pending.push_back(text_chunk(reasoning, true));
+                        state.pending.push_back(ChatChunk::text(reasoning, true));
                     }
                     if let Some(content) = content {
-                        state.pending.push_back(text_chunk(content, false));
+                        state.pending.push_back(ChatChunk::text(content, false));
                     }
                     if !images.is_empty() {
                         state.pending.push_back(image_chunk(images));
@@ -1408,7 +1399,7 @@ where
                     ));
                 }
                 if !state.terminated {
-                    return Err(crate::llm::stream_ended_early("the response stream"));
+                    return Err(state.unreadable.cut("the response stream"));
                 }
                 state.emitted_final = true;
                 let final_chunk = build_final(&state);
@@ -1419,7 +1410,7 @@ where
                 Some(Err(e)) => return Err(e),
                 None => {
                     // EOF: flush a trailing line without a newline, then emit
-                    // the final chunk on the next pass — unless nothing in the
+                    // the final chunk on the next pass, unless nothing in the
                     // stream ever said the reply was over, in which case this
                     // EOF *is* the failure and the pass above raises it.
                     if !state.buf.is_empty() && state.buf.last() != Some(&b'\n') {
@@ -1537,7 +1528,7 @@ mod tests {
         assert_eq!(content[0]["text"], "what is on screen?");
         assert_eq!(content[1]["type"], "image_url");
         assert_eq!(content[1]["image_url"]["url"], "data:image/png;base64,QUJD");
-        // The media type rides with the bytes — not hard-coded to PNG.
+        // The media type rides with the bytes, not hard-coded to PNG.
         assert_eq!(
             content[2]["image_url"]["url"],
             "data:image/webp;base64,REVG"
@@ -1634,15 +1625,13 @@ mod tests {
         assert!((temperature - 0.7).abs() < 1e-6);
     }
 
-    /// A two-call batch, which both Claude and GPT emit by default and for
-    /// which there was no test anywhere.
+    /// A two-call batch, which both Claude and GPT emit by default.
     ///
     /// This API wants one `tool` message per result, and it wants them
     /// consecutive: a user message (the images payload) or a system message
-    /// (the failure nudge) spliced between two results is rejected, and the
-    /// agent loop used to push exactly that. The batch is answered by one
-    /// [`ChatMessage`] here, so the only thing that can come after the results
-    /// is another turn.
+    /// (the failure nudge) spliced between two results is rejected. The batch
+    /// is answered by one [`ChatMessage`] here, so the only thing that can come
+    /// after the results is another turn.
     #[test]
     fn a_parallel_batch_becomes_consecutive_tool_messages_correlated_by_id() {
         let mut assistant = ChatMessage::assistant("");
@@ -1972,7 +1961,7 @@ mod tests {
     /// OpenRouter proxying an Anthropic model is the one place on this wire
     /// shape where a cache *write* exists. Anthropic bills it at 1.25x input,
     /// so dropping it prices the write as ordinary input and under-states the
-    /// turn — the one direction the cost column must never fail in.
+    /// turn, the one direction the cost column must never fail in.
     #[tokio::test]
     async fn openrouters_cache_write_count_reaches_the_chunk() {
         let parts: Vec<Result<Vec<u8>>> = vec![Ok(
@@ -2174,7 +2163,7 @@ mod tests {
                 "{model} must receive reasoning_effort"
             );
         }
-        // Omitted for models that would 400 on it — including non-reasoning
+        // Omitted for models that would 400 on it, including non-reasoning
         // tags inside an otherwise supporting family.
         for model in [
             "gpt-4o",
@@ -2542,12 +2531,11 @@ mod tests {
     /// A stream that stops before the endpoint says the reply is over is a
     /// failure, not a short answer.
     ///
-    /// Every decoder here synthesizes its own final chunk, so an EOF used to
-    /// produce a clean `done: true` carrying whatever text had arrived. That
-    /// is the worst available reading of a dropped connection: the agent gets
-    /// a well-formed completion, ends the turn, and nothing anywhere reports a
-    /// problem — which is what "it randomly stops" looks like from the user's
-    /// side. It has to be typed and transient so the retry ladder climbs.
+    /// Every decoder here synthesizes its own final chunk, so a bare EOF must
+    /// not produce a clean `done: true` carrying whatever text had arrived:
+    /// the agent would get a well-formed completion, end the turn, and
+    /// nothing would report a problem. The failure has to be typed and
+    /// transient so the retry ladder climbs.
     #[tokio::test]
     async fn a_stream_cut_before_it_finished_is_a_transient_failure() {
         let parts: Vec<Result<Vec<u8>>> = vec![Ok(
@@ -2608,10 +2596,9 @@ mod tests {
     ///
     /// The status line is written before the model runs, so a gateway that
     /// loses its upstream two seconds in has nowhere to put the failure but
-    /// the stream body. There was no field to decode it into, so it parsed as
-    /// a chunk with no choices, was ignored, and the stream ended as a
-    /// successful *empty* completion — which the agent reads as the model
-    /// choosing to say nothing, and does not retry.
+    /// the stream body. Ignoring it as a chunk with no choices would end the
+    /// stream as a successful *empty* completion, which the agent reads as the
+    /// model choosing to say nothing, and does not retry.
     #[tokio::test]
     async fn an_error_object_inside_a_200_stream_fails_the_stream() {
         let parts: Vec<Result<Vec<u8>>> = vec![
@@ -2699,6 +2686,18 @@ mod tests {
             stream_error_message(&parse(r#"{"error":{"type":"server_error"}}"#))
                 .contains("server_error")
         );
+        // An overflow has no status on it, and is a bad request all the same:
+        // typed 400 so the loop compacts instead of retrying the same prompt.
+        for raw in [
+            r#"{"error":{"code":"context_length_exceeded","message":"Please reduce the length of the messages or completion."}}"#,
+            r#"{"error":{"message":"This endpoint's maximum context length is 8192 tokens. However, you requested about 9000 tokens"}}"#,
+        ] {
+            let error = parse(raw);
+            let err =
+                ProviderError::http(stream_error_status(&error), stream_error_message(&error));
+            assert!(err.is_context_overflow(), "{raw}");
+            assert!(!err.is_transient(), "{raw}");
+        }
         // A 400 relayed in-band stays permanent: the request really was bad.
         assert!(
             !ProviderError::http(
@@ -2725,6 +2724,52 @@ mod tests {
         assert_eq!(first.message.expect("message").text(), "ok");
         assert!(chunks.next().await.expect("final").expect("ok").done);
         assert!(chunks.next().await.is_none());
+    }
+
+    /// A stream that ends with no finish marker and unreadable data in it is a
+    /// malformed stream, which the retry ladder gives up on after a few tries;
+    /// one that is only cut is not, and keeps the whole ladder.
+    #[tokio::test]
+    async fn a_cut_stream_with_unreadable_data_is_malformed() {
+        let parts: Vec<Result<Vec<u8>>> = vec![
+            Ok(b"data: {\"choices\":[{\"delta\":{\"content\":\"par\"}}]}\n\n".to_vec()),
+            Ok(b"data: {\"choices\":[{\"delta\":{\"conte\n\n".to_vec()),
+            Ok(b"data: }}}not json\n\n".to_vec()),
+        ];
+        let mut chunks = decode_sse(stream::iter(parts));
+        assert_eq!(
+            chunks
+                .next()
+                .await
+                .expect("text")
+                .expect("ok")
+                .message
+                .expect("message")
+                .text(),
+            "par"
+        );
+        let err = chunks.next().await.expect("an item").expect_err("cut");
+        let provider = err.downcast_ref::<ProviderError>().expect("typed");
+        assert!(provider.is_malformed_stream(), "{err:#}");
+        assert!(provider.is_transient(), "still worth a few more tries");
+        assert!(provider.message.contains("2 lines"), "{err:#}");
+        assert!(
+            provider.message.contains("conte"),
+            "the first one is quoted: {err:#}"
+        );
+
+        let parts: Vec<Result<Vec<u8>>> = vec![Ok(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"par\"}}]}\n\n".to_vec(),
+        )];
+        let mut chunks = decode_sse(stream::iter(parts));
+        chunks.next().await.expect("text").expect("ok");
+        let err = chunks.next().await.expect("an item").expect_err("cut");
+        assert!(
+            !err.downcast_ref::<ProviderError>()
+                .expect("typed")
+                .is_malformed_stream(),
+            "a plain cut keeps the whole ladder: {err:#}"
+        );
     }
 
     /// A provider pointed at a one-shot fixture server that answers the next

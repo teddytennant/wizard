@@ -40,34 +40,26 @@ flowchart TB
 wizard/
 ├── src/
 │   ├── main.rs / lib.rs     # entry, surface dispatch
-│   ├── cli.rs               # clap argument parsing
-│   ├── config.rs            # ~/.wizard/config.toml
-│   ├── app/ / ui/ / event.rs / vim.rs
-│   ├── agent/               # tool-calling loop, prompts, subagents, mission, ultra
-│   ├── llm/                 # LlmProvider, the shared OpenAI-protocol wire, the registry
-│   ├── mcp/                 # MCP client and mcp-serve server
+│   ├── cli/                 # clap argument parsing
+│   ├── config/              # ~/.wizard/config.toml, and the Claude settings it reads
+│   ├── agent/               # the tool-calling loop: turns, dispatch, gates, checkpoints,
+│   │                        #   memory, instructions, skills, permissions, subagents,
+│   │                        #   missions, ultra, workflows
+│   ├── llm/                 # LlmProvider, the shared OpenAI-protocol wire, the registry, usage,
+│   │                        #   and every provider under providers/
 │   ├── tools/               # native tools + registry + scripted + code mode (lua.rs, code.rs), http.rs
-│   ├── kernel/              # the plugin host: Ctx, event bus, services, Lua VMs
-│   ├── plugins/             # every compiled-in plugin, one per cargo feature (see plugins.md)
-│   │                        #   catalogue.rs / profile.rs / inventory.rs: the feature table,
-│   │                        #   the named build profiles, and `wizard builtins`
-│   ├── evolve/              # tiered self-extension + publish
 │   ├── commands/            # slash-command registry, shared by every surface
-│   ├── entrypoint.rs        # the lookup a CLI subcommand whose body ships in a plugin goes through
-│   ├── server.rs            # the seam `/server` goes through; the lifecycle is in plugins/llamacpp/
-│   ├── progress.rs          # the Progress/ByteProgress shape + the plain-terminal spinners
-│   ├── platform/            # OS seams: paths, service units, secrets, locks, host probes
-│   ├── schedule.rs          # cron-scheduled headless runs
-│   ├── git_util.rs          # shared async git / worktree helpers
-│   ├── hooks/               # pre/post tool hooks
-│   ├── trust.rs             # per-project trust gate for project-shipped hooks
-│   ├── logging.rs           # JSONL session log under ~/.wizard/logs (never stdio)
-│   ├── doctor.rs            # environment checks + redacted bug-report bundles
-│   ├── sync.rs              # signed config bundles
-│   ├── memory.rs / checkpoint.rs / usage.rs / update.rs / …
-│   └── skills/              # bundled skill loader
+│   ├── tui/                 # app state and main loop, rendering, skins, theme, vim, onboarding
+│   ├── headless/            # the sovereign runner, its output sinks and progress spinners
+│   ├── claude/              # Claude Code compatibility: flags, subcommands, .claude/,
+│   │                        #   settings, keybindings, statusline, transcripts, stream-json
+│   ├── ext/                 # plugin kernel and loader, hooks, MCP, evolve, the skills registry,
+│   │                        #   Pi packages
+│   ├── services/            # ACP server, gateway, fleet, scheduler, triggers, sync, teleport
+│   └── platform/            # OS seams plus update, doctor, logging, trust, credentials
 ├── skills/                  # bundled skill definitions
 ├── loadout/                 # default mcp.toml + subagents
+├── looks/                   # the companion look binaries, a separate cargo workspace
 ├── docs/
 ├── install.sh
 └── install-byom.sh          # back-compat shim: install.sh with WIZARD_BYOM=1
@@ -75,29 +67,11 @@ wizard/
 
 ## Components
 
-### CLI (`cli.rs`)
+### CLI (`cli/`)
 
-Parses arguments and selects the surface:
+Parses arguments with clap and picks the surface: the TUI, a headless run, or a subcommand. `wizard help all` lists them.
 
-| Flag / command | Purpose |
-|------|---------|
-| `--mode genie\|sovereign` | Personality |
-| `-p, --prompt` | Initial task (headless or TUI pre-fill) |
-| `--continuous` | Perpetual sovereign loop (implies sovereign) |
-| `--plan` / `--omakase` | Start in plan mode / chef's-choice plan mode |
-| `--evolve` / `--deep` | Self-extension mode |
-| `--publish` | Fork-and-distribute |
-| `--max-hours` / `--loop` | Sovereign run limits |
-| `--gate` | Quality gate: a command that must exit 0 before a sovereign/continuous run may finish (repeatable) |
-| `--cwd` | Project root override |
-| `--bg` | Internal (hidden): marks a headless run dispatched from `/dashboard` |
-| `--output-format text\|json\|stream-json` | Headless output |
-| `wizard gui` | Open Wizard GUI, the desktop app (`--native` is still accepted and ignored) |
-| `wizard acp` | Agent Client Protocol over stdio |
-| `wizard mcp-serve` | Expose native tools as an MCP server |
-| `wizard agents` / `doctor` / `usage` / `sync` / `fleet` / `schedule` / `scheduler` / `gateway` / `peers` / `skills` / `harness` / `evolve` / `resume` / `update` / … | Utility subcommands (`update` exists but refuses every download today — see [Install scripts](#install-scripts)) |
-
-### Config (`config.rs`)
+### Config (`config/`)
 
 Loaded from `~/.wizard/config.toml` with optional env overrides (`WIZARD_MODEL`, `WIZARD_LLAMACPP_HOST`, `WIZARD_GGUF_PATH`, `WIZARD_OLLAMA_HOST`):
 
@@ -121,22 +95,23 @@ At TUI startup, a missing or unstartable local backend is not fatal. Wizard fall
 
 ### LLM clients (`llm/`)
 
-All providers implement the `LlmProvider` trait (health, model listing, streaming chat, optional context-window probe). Clients include:
+All providers implement the `LlmProvider` trait (`llm/provider.rs`: health, model listing, streaming chat, optional context-window probe). Each provider is a module under `llm/providers/`, one per backend:
 
-- `wire.rs`: the OpenAI Chat Completions wire protocol — the request shape, SSE decoding, the token seam and the model-family field rules. Not a provider of its own; six adapters build on it
-- `llamacpp.rs`: default local path; `wire`'s `/v1` client plus native `/health` and `/props`
-- `openai.rs`: OpenAI's own endpoint. Thin, because the protocol lives in `wire.rs`; what is left is the `prompt_cache_key` no other endpoint implements
-- `anthropic.rs`, `ollama.rs`, `openrouter.rs`, `xai` (via wire + oauth), `cloudflare.rs`
-- `chatgpt.rs` / `chatgpt_oauth.rs`: ChatGPT subscription via Codex backend
-- `fusion.rs`: multi-provider debate panel as one `LlmProvider`
+- `llm/wire.rs`: the OpenAI Chat Completions wire protocol (request shape, SSE decoding, model-family field rules). The OpenAI-protocol providers build on it
+- `llm/providers/llamacpp/`: the default local path, plus the `llama-server` lifecycle
+- `llm/providers/openai/`: OpenAI, OpenRouter and the other OpenAI-compatible endpoints
+- `llm/providers/anthropic.rs`, `llm/providers/ollama.rs`, `llm/providers/xai.rs`, `llm/providers/cloudflare.rs`
+- `llm/providers/chatgpt/`: ChatGPT subscription through the Codex backend
+- `llm/providers/claude_code/`, `llm/providers/cursor/`: Claude and Cursor subscriptions, driven through their own CLIs
+- `agent/fusion.rs`: the `/fusion` panel as one `LlmProvider`
 
 Streaming tokens, native tool calls, and a prompt-based JSON fallback when the model lacks native tools all live behind the same trait.
 
-### llama-server lifecycle (`plugins/llamacpp/server.rs`)
+### llama-server lifecycle (`llm/providers/llamacpp/server.rs`)
 
 When the active provider is llama.cpp and nothing answers at its `base_url`, Wizard starts `llama-server` itself (TUI/headless/gateway startup and after `/provider use` switches to llamacpp). Requirements: the URL points at this machine, `llama-server` is on `PATH`, and the provider's `gguf_path` exists. The child is detached in its own process group, logs to `~/.wizard/llama-server.log`, and records its PID in `~/.wizard/llama-server.pid`. Readiness is polled at `GET /health` for up to 60 s. `/server status|start|stop` manages it from the TUI; `stop` verifies the recorded PID is still a `llama-server` before signalling.
 
-All of that ships with the `provider-llamacpp` plugin, because all of it is llama.cpp's. What core keeps is `src/server.rs`: a three-method `LocalServer` trait and the lookup that finds whatever registered one, so `/server` works on the TUI, in the window and in a chat without any of them naming a backend. A build without the plugin answers `/server` with a sentence. See `docs/plugins.md`.
+All of that is llama.cpp's. `src/llm/server.rs` holds the three-method `LocalServer` trait and `local_server()`, so `/server` works on the TUI and in a chat without either naming the backend.
 
 ### Agent loop (`agent/turn.rs`)
 
@@ -153,7 +128,7 @@ All of that ships with the `provider-llamacpp` plugin, because all of it is llam
 
 A turn runs until the model stops calling tools. `max_steps = 0` (the default) puts no ceiling on that; a positive `max_steps` caps the round trips. A turn is also bounded by a user interrupt or the sovereign loop-control file, the `--max-hours` limit, and the circuit breaker after repeated identical failures.
 
-Sessions append to `~/.wizard/sessions/<timestamp>.jsonl` after each turn. Auto-compaction and the agent's native `compact` tool shrink in-memory history while leaving the JSONL intact (the progress note is also appended as a system note). See [Agent-managed context](usage.md#agent-managed-context).
+Sessions append to `~/.wizard/sessions/<timestamp>.jsonl` after each turn. Auto-compaction and the agent's native `compact` tool shrink in-memory history while leaving the JSONL intact. The progress note is appended as a system note with a `keeps` count of the messages still in context behind it, and a resume loads from the last such note; readers that do not know the field load the whole file. See [Agent-managed context](usage.md#agent-managed-context).
 
 Genie is the interactive TUI personality. Sovereign is headless autonomy for one task. Continuous (`--continuous`) is perpetual sovereign: durable mission under `<project>/.wizard/mission.toml`, sleep-and-wake on provider blips, context compaction, and re-exec after evolve. Details in [modes.md](modes.md).
 
@@ -183,29 +158,25 @@ Base64 stays on the `ChatMessage` in history for vision models. A tool's images 
 | `manual` | Read one section of the charter (`WIZARD.md`) in full; the system prompt carries only its index |
 | `task_output` / `task_kill` | Background shell task controls |
 | `subagent_status` / `subagent_kill` | Background subagent controls |
-| `run_command` | Queue a Wizard slash command for the attached surface ([usage.md](usage.md#agent-run-slash-commands)) |
+| `run_command` | Queue a Wizard slash command for the attached surface ([commands.md](commands.md#what-the-agent-may-run)) |
 | `compact` | Summarize older history mid-turn on every surface ([usage.md](usage.md#agent-managed-context)) |
 | `spawn_subagent` | Fan out work to a named subagent (agent registry, not mcp-serve) |
 | `run_code` | Run a LuaJIT program that calls Wizard's own tools; off by default ([code-mode.md](code-mode.md)) |
 | `exit_plan` / `interview` | Plan-mode completion and clarifying questions |
 | `evolve` / `publish` | Self-extension and fork-and-distribute |
 
-There is no per-action y/n gate outside plan mode and hooks. Genie is conversational; sovereign/continuous run unattended. Plan mode keeps non-read-only tools blocked until `exit_plan` is approved (or omakase auto-approves).
+Per-action y/n prompts are opt-in ([permissions.md](permissions.md)); by default only plan mode and hooks gate a call. Genie is conversational; sovereign/continuous run unattended. Plan mode keeps non-read-only tools blocked until `exit_plan` is approved (or omakase auto-approves).
 
 Beyond the built-ins, the registry also serves scripted tools (`~/.wizard/tools/`, default runtime **embedded LuaJIT**) and MCP tools. All three kinds present the same interface to the agent loop.
 
-`run_code` is the ad hoc form of the same idea: one Lua program per call, with a bridge back into `dispatch.rs` so every tool it calls is hooked, snapshotted and post-hooked exactly like a direct call. Nothing survives the call, and it is registered only when `code_mode = true` **and** the model calls tools natively. See [code-mode.md](code-mode.md).
+`run_code` is the ad hoc form of the same idea: one Lua program per call, with a bridge back into `agent/dispatch.rs` so every tool it calls is hooked, snapshotted and post-hooked exactly like a direct call. Nothing survives the call, and it is registered only when `code_mode = true` **and** the model calls tools natively. See [code-mode.md](code-mode.md).
 
-### MCP (`mcp/`)
+### MCP (`ext/mcp/`)
 
 Wizard is both an MCP client and an MCP server:
 
 - **Client:** servers in `~/.wizard/mcp.toml` (stdio or HTTP). On startup and `/reload`, tools are listed and merged into the registry. This is the path for browser control, databases, search, and similar. (Computer use is not one of them: `computer` is a native tool.)
 - **Server:** `wizard mcp-serve` exposes the native tool set over stdio. See [mcp.md](mcp.md).
-
-### Mesh (`mesh/`, `plugins/graph/`)
-
-Peer-to-peer visibility between your own machines: discovery, a QUIC transport with per-peer trust, and `wizard peers` to list, trust, and watch them. It is an **observation** layer — a peer's turn arrives as an event you can watch. (The graph explorer that draws it is deferred and unreachable in 2.0; see [graph-explorer.md](graph-explorer.md).) It does not distribute work: there is no task frame on the wire and nothing in a shipping path hands a peer a job. See [mesh.md](mesh.md). Nothing accepts a connection until `[mesh] listen` is configured.
 
 ### Subagents (`agent/subagent.rs`)
 
@@ -217,11 +188,11 @@ Isolated workers for parallel or decomposed work:
 - Runs emit `SubagentRun*` events; the TUI demuxes them onto the [subagent rail](usage.md#the-subagent-rail)
 - Fleet mode coordinates parallel workers over git worktrees ([fleet.md](fleet.md))
 
-### Skills (`skills/`)
+### Skills (`agent/skills/`)
 
 Markdown files with frontmatter. The system prompt carries each skill's name, description, and path; the body is read from disk when the skill matches. A skill may set `always: true` to inline its body. `when_env: VAR1, VAR2` omits the skill from the prompt unless at least one named variable is set (so Buzz room is not advertised in a plain terminal). Loaded at startup and on `/reload`. Bundled skills live under the repo's `skills/`; user skills under `~/.wizard/skills/`.
 
-### Self-extension (`evolve/`)
+### Self-extension (`ext/evolve/`)
 
 Triggered by `/evolve`, the `evolve` tool, or `--evolve` on the CLI. Two tiers; full walkthrough in [evolve.md](evolve.md).
 
@@ -240,11 +211,11 @@ Evolution events go to `~/.wizard/evolution.jsonl`. `/publish` pushes `~/.wizard
 
 ### Surfaces
 
-- **TUI** (`app/`, `ui/`, `event.rs`): chat, tool cards, git sidebar, subagent rail, status bar, slash commands
-- **Headless** (`agent` + `output.rs`): text / JSON / stream-json ([headless.md](headless.md))
+- **TUI** (`tui/`): chat, tool cards, git sidebar, subagent rail, status bar, slash commands
+- **Headless** (`headless/`): text / JSON / stream-json ([headless.md](headless.md))
 - **Wizard GUI** (`gui/`): the desktop app, its own Cargo workspace and release asset, forked from Zeron. It drives Wizard over ACP. `wizard gui` only starts it ([gui/README.md](../gui/README.md)).
-- **ACP** (`acp.rs`): editor embedding ([acp.md](acp.md)); also the surface Buzz and other ACP harnesses drive ([buzz.md](buzz.md))
-- **Gateway** (`gateway/`): Telegram bot turns ([gateway.md](gateway.md))
+- **ACP** (`services/acp/`): editor embedding ([acp.md](acp.md)); also the surface Buzz and other ACP harnesses drive
+- **Gateway** (`services/gateway/`): Telegram bot turns ([gateway.md](gateway.md))
 - **Fleet / schedule / sync / doctor / update**: see the matching docs pages
 
 ## Data on disk
@@ -305,20 +276,10 @@ Back-compat shim: downloads `install.sh` and runs it with `WIZARD_BYOM=1`.
 | `toml` + `dirs` | Config |
 | `syntect` | Syntax highlighting in diffs |
 
-Target release binary: well under 60 MB stripped (current builds are much smaller).
-
 ## Security model
 
 - Inference goes to the active provider and nowhere else
-- Beyond the active provider, the core makes outbound calls only for things you invoke or configure: native web tools, the messaging gateway, model download at install, deep evolve's source clone, the skills registry (`wizard skills`), `wizard sync pull` from a URL, `wizard update`'s release check, and the mesh's QUIC dials to peers you gave routes for. MCP servers and scripted tools you add can make their own calls; they run with your privileges
+- Beyond the active provider, the core makes outbound calls only for things you invoke or configure: native web tools, the messaging gateway, model download at install, deep evolve's source clone, the skills registry (`wizard skills`), `wizard sync pull` from a URL, `wizard update`'s release check. MCP servers and scripted tools you add can make their own calls; they run with your privileges
 - The `execute` tool runs real shell commands and cannot be confined to the working directory. Treat tool execution as full local access
-- There is no per-action y/n gate outside plan mode and hooks. Genie is interactive; sovereign runs one task unattended; continuous is perpetual. Prefer a container or VM for untrusted work. Full threat model in [SECURITY.md](../SECURITY.md)
+- Per-action y/n prompts are opt-in ([permissions.md](permissions.md)); by default only plan mode and hooks gate a call. Genie is interactive; sovereign runs one task unattended; continuous is perpetual. Prefer a container or VM for untrusted work. Full threat model in [SECURITY.md](../SECURITY.md)
 - A project's own `.wizard/hooks.toml` loads only after a recorded per-project trust decision (`~/.wizard/trusted_projects`); with no terminal to ask on, it is refused unless `WIZARD_TRUST_PROJECT=1` opts that one process in, and a recorded refusal outranks even that. See [hooks.md](hooks.md#project-trust)
-
-## Roadmap-shaped ideas
-
-Not commitments, just directions that have come up:
-
-- Plugin marketplace (dynamic `.so` / WASM)
-- Richer ACP surface (images, todos, subagent events)
-- Deeper window parity with every TUI command

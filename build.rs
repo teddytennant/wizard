@@ -30,7 +30,7 @@ fn main() {
 
 /// `WIZARD_GUI=<path to a built wizard-gui>` puts the desktop app inside this
 /// binary, gzipped, so `wizard gui` can unpack and start it with nothing else
-/// installed (see `src/desktop_app.rs`). The release sets it for the targets
+/// installed (see `src/platform/desktop_app.rs`). The release sets it for the targets
 /// the GUI is built for. Unset, as in a `cargo install`, nothing is embedded
 /// and `wizard gui` looks for an installed copy instead. A relative path is
 /// relative to this directory.

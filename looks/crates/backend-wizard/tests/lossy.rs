@@ -1,5 +1,5 @@
 //! A stray non-UTF-8 byte on wizard's stdout must not end the session. Own test binary because
-//! it sets `OPENW_WIZARD_BIN`.
+//! it sets `WIZARD_BIN`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
@@ -38,7 +38,7 @@ async fn invalid_utf8_lines_are_skipped_not_fatal() {
     let bin = dir.join("wizard");
     std::fs::write(&bin, FAKE).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::env::set_var("OPENW_WIZARD_BIN", &bin);
+    std::env::set_var("WIZARD_BIN", &bin);
 
     let mut h = WizardBackend::spawn(dir.clone(), None).unwrap();
     assert!(matches!(next(&mut h).await, Event::Ready { .. }));

@@ -10,7 +10,7 @@
 //! [`tokio::time::timeout`] around [`Child::wait`](tokio::process::Child::wait),
 //! and a [`CommandResult`] handed back when it is over. It is a handful of
 //! polls for a command that echoes a word and exits, and that is the
-//! overwhelmingly common case — the git tools, `search_files`, scripted tools
+//! overwhelmingly common case, the git tools, `search_files`, scripted tools
 //! and every subagent's shell run through it unchanged.
 //!
 //! [`run_command_interactive`] is what `execute` uses when, and only when, the
@@ -19,8 +19,8 @@
 //! one half of the bug it fixes:
 //!
 //! 1. **fd 0 is a pipe this process holds open**, rather than `/dev/null`. An
-//!    installer asking `Do you want to continue? [Y/n]` used to read EOF and
-//!    abort or spin; now it blocks on a `read` that somebody can satisfy.
+//!    installer asking `Do you want to continue? [Y/n]` blocks on a `read`
+//!    that somebody can satisfy, instead of reading EOF and aborting or spinning.
 //! 2. **Output is announced as it arrives**
 //!    ([`AgentEvent::ConsoleOutput`]), not when the process exits. A prompt
 //!    nobody can see is a prompt nobody can answer, which is why fixing only
@@ -31,13 +31,13 @@
 //!    and killing it because the human went to get coffee is the same bug in a
 //!    different costume.
 //!
-//! What the child sees on fd 0 is a **pipe**, not a pty. `isatty(0)` answered
-//! `false` before this change (`/dev/null` is not a terminal) and answers
-//! `false` after, so nothing that branches on it — colour, line buffering,
-//! progress bars, pagers — changes behaviour. The cost of that choice is
+//! What the child sees on fd 0 is a **pipe**, not a pty. `isatty(0)` answers
+//! `false` (`/dev/null` is not a terminal either), so nothing that branches
+//! on it (colour, line buffering, progress bars, pagers) changes behaviour.
+//! The cost of that choice is
 //! written down in `docs/interactive-commands.md`: a program that deliberately
 //! bypasses its own stdin and opens `/dev/tty` (`sudo`'s password prompt,
-//! `ssh`'s host-key confirmation) is not reachable this way, and never was.
+//! `ssh`'s host-key confirmation) is not reachable this way.
 
 use std::collections::VecDeque;
 use std::process::Stdio;
@@ -51,27 +51,19 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use super::{
-    ConsoleAccess, MAX_OUTPUT_BYTES, Tool, ToolContext, ToolError, ToolOutput, parse_args,
-    truncate_output,
-};
+use super::{ConsoleAccess, Tool, ToolContext, ToolError, ToolOutput, parse_args};
 use crate::agent::{AgentEvent, ConsoleGate, ConsoleInput};
 use crate::platform::process::ProcessGroupExt;
 use crate::platform::shell;
 
-/// Default `execute` foreground budget, in seconds — the value
-/// [`ShellConfig`](crate::config::ShellConfig) defaults to, kept here so the
-/// tool's own description cannot drift from it.
-///
-/// Short because reaching it is a handover, not a kill: see [`OnTimeout`].
-pub const DEFAULT_FOREGROUND_SECS: u64 = 30;
+pub use crate::config::DEFAULT_FOREGROUND_SECS;
 
 /// Default budget for a command whose caller names none.
 ///
-/// No longer `execute`'s: that one takes
+/// Not used by `execute`: that one takes
 /// [`ShellConfig::timeout_secs`](crate::config::ShellConfig) and hands the
 /// command over at the end of it. What is left are the scripted-tool and Lua
-/// paths, where the end of the budget is still a kill — so the number still
+/// paths, where the end of the budget is still a kill, so the number still
 /// has to cover the longest run anybody legitimately makes.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -93,8 +85,8 @@ const DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// before an attended console treats it as a question rather than as work.
 ///
 /// The newline is the load-bearing half. `Do you want to continue? [Y/n] ` ends
-/// mid-line because the program expects the answer to be typed on that line —
-/// that is what a prompt *is*, in every shell, installer and REPL — whereas a
+/// mid-line because the program expects the answer to be typed on that line,
+/// that is what a prompt *is*, in every shell, installer and REPL, whereas a
 /// build that is grinding away has written whole lines and is between them. The
 /// delay only rules out catching the split second inside a `write` of a long
 /// line.
@@ -133,18 +125,20 @@ pub(crate) struct Detached {
     pub id: u32,
     /// Seconds of foreground time it had before the handover.
     pub after: u64,
+    /// The user asked for it (Ctrl+B), rather than the budget running out.
+    pub by_user: bool,
 }
 
 /// Bytes of one output stream kept while the command runs: the first
 /// [`CAPTURE_HEAD_BYTES`] and the most recent [`CAPTURE_TAIL_BYTES`].
 ///
-/// There was no bound at all. The reader appended every 8 KiB chunk into a
-/// `Vec` and the cut to [`MAX_OUTPUT_BYTES`] happened *after* the child
-/// exited, so `execute({"command": "yes", "timeout_secs": 600})` bought ten
-/// minutes of buffering at pipe speed — tens of gigabytes of resident memory
+/// Without a bound the reader would append every 8 KiB chunk into a
+/// `Vec` and cut to [`MAX_OUTPUT_BYTES`](super::MAX_OUTPUT_BYTES) only *after* the child
+/// exited, so `execute({"command": "yes", "timeout_secs": 600})` would buy ten
+/// minutes of buffering at pipe speed, tens of gigabytes of resident memory
 /// in the agent's own process, for output nobody would ever read. The
-/// background-task path has been capped ([`super::tasks::OUTPUT_CAP_BYTES`])
-/// since it was written; this is the same idea on the foreground path.
+/// background-task path is capped likewise ([`super::tasks::OUTPUT_CAP_BYTES`]);
+/// this is the same idea on the foreground path.
 ///
 /// Head *and* tail rather than a plain tail because [`truncate_output`] frames
 /// what the model finally sees as head + tail: a build whose first line is the
@@ -189,8 +183,8 @@ impl CappedBuffer {
     }
 
     /// Everything captured, as lossy UTF-8, with the gap named when there is
-    /// one. Consumes the buffer rather than copying it: `finish` used to take
-    /// a second full copy of an already-oversized `Vec` on the way out.
+    /// one. Consumes the buffer rather than copying it, so an oversized `Vec`
+    /// is not duplicated on the way out.
     fn into_string(self) -> String {
         let tail: Vec<u8> = self.tail.into();
         if self.dropped == 0 {
@@ -246,7 +240,7 @@ impl Capture {
 }
 
 /// One piped output stream read incrementally into a shared sink, so a
-/// timeout can still report what the command produced before it was killed —
+/// timeout can still report what the command produced before it was killed,
 /// or hand the rest of it to a background task.
 struct Pipe {
     sink: Arc<Mutex<Capture>>,
@@ -307,6 +301,30 @@ impl Pipe {
     }
 }
 
+/// Kills a running child's whole process group if it is dropped while armed.
+///
+/// A deadline, an interrupt and a stopped sub-run all cancel a command by
+/// dropping the future that is waiting on it. `kill_on_drop` then reaps the
+/// shell and nothing else, so `sh -c 'cargo test'` left cargo and every test
+/// binary running. Disarmed as soon as the child has exited or changed hands:
+/// from then on the group may hold a service the command started with `nohup`
+/// to outlive it, and that must not be signalled.
+struct TreeGuard(Option<u32>);
+
+impl TreeGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TreeGuard {
+    fn drop(&mut self) {
+        if let Some(leader) = self.0 {
+            crate::platform::process::kill_group(leader);
+        }
+    }
+}
+
 /// SIGKILL `child`'s whole process group and reap it. Mirrors
 /// `tasks::kill_tree`: the shell may fork the command rather than exec it, and
 /// killing only the shell would leave grandchildren running.
@@ -324,8 +342,8 @@ pub(crate) enum OnTimeout<'a> {
     ///
     /// What every internal caller wants. The git tools, `search_files` and
     /// scripted tools run short commands whose *result* is the entire point of
-    /// the call — a `git diff` still running after thirty seconds has nothing
-    /// useful left to give — and there is nobody to hand a task id to.
+    /// the call, a `git diff` still running after thirty seconds has nothing
+    /// useful left to give, and there is nobody to hand a task id to.
     Kill,
     /// Hand the still-running child to the background task registry instead,
     /// and return with `detached` set.
@@ -334,7 +352,7 @@ pub(crate) enum OnTimeout<'a> {
     /// do, and leaves the model one move: run it again with a bigger number,
     /// paying for the first attempt twice. Detaching keeps the work, keeps the
     /// output (`task_output`), keeps the ability to stop it (`task_kill`), and
-    /// announces the exit when it comes — so the turn moves on at the budget
+    /// announces the exit when it comes, so the turn moves on at the budget
     /// rather than stalling at it. `execute` is the only caller, because it is
     /// the only tool whose commands are worth continuing without an answer.
     ///
@@ -359,14 +377,16 @@ pub(crate) async fn run_command(
     run_capturing(tool, command, timeout, OnTimeout::Kill, None).await
 }
 
-/// [`run_command`] with an explicit policy for outliving the budget.
+/// [`run_command`] with an explicit policy for outliving the budget, ended
+/// early by `cancel` (see [`run_command_cancellable`]).
 pub(crate) async fn run_command_with(
     tool: &str,
     command: Command,
     timeout: Duration,
     on_timeout: OnTimeout<'_>,
+    cancel: Option<&crate::agent::CancelHandle>,
 ) -> Result<CommandResult, ToolError> {
-    run_capturing(tool, command, timeout, on_timeout, None).await
+    run_capturing(tool, command, timeout, on_timeout, cancel).await
 }
 
 /// [`run_command`], additionally ended by the turn's cancel handle.
@@ -374,14 +394,12 @@ pub(crate) async fn run_command_with(
 /// The timeout is a budget, not an interrupt: a plugin's `wizard.process.run`
 /// under a two-minute build would ignore Ctrl-C for two minutes, which is the
 /// exact complaint [`ToolContext::cancel`](crate::tools::ToolContext::cancel)
-/// exists to answer. Dropping the future would not do either — `kill_on_drop`
+/// exists to answer. Dropping the future would not do either, `kill_on_drop`
 /// reaps the shell and leaves whatever it forked, so the cancel arm has to be
 /// inside, where [`kill_group`] is.
 ///
-/// The existing capture callers keep their signatures and pass no handle:
-/// `execute` has its own cancellation story (an interactive run observes the
-/// handle while it is parked on a human), and the git/search/scripted callers
-/// run short commands whose result is the whole point of the call.
+/// The git/search/scripted callers pass no handle: they run short commands
+/// whose result is the whole point of the call.
 pub(crate) async fn run_command_cancellable(
     tool: &str,
     command: Command,
@@ -413,10 +431,14 @@ async fn run_capturing(
         source: anyhow::Error::new(err).context("failed to spawn process"),
     })?;
 
+    let mut guard = TreeGuard(child.id());
     let stdout = Pipe::new(child.stdout.take());
     let stderr = Pipe::new(child.stderr.take());
 
     let started = Instant::now();
+    // Only a command that may become a task hears the user's Ctrl+B.
+    let backgroundable = cancel.filter(|_| matches!(on_timeout, OnTimeout::Detach { .. }));
+    let mut by_user = false;
     // `biased` so a handle that is already raised wins against a child that
     // has already exited: an interrupted caller wants the interruption
     // reported, not a race decided by scheduling order.
@@ -424,14 +446,19 @@ async fn run_capturing(
         biased;
         () = crate::agent::cancelled(cancel) => {
             kill_group(&mut child).await;
+            guard.disarm();
             // Drained rather than dropped so the readers stop before the
             // error goes back up; the bytes themselves have nowhere to go,
             // because an interrupted call has no result to put them in.
             let _ = tokio::join!(stdout.finish(DRAIN_GRACE), stderr.finish(DRAIN_GRACE));
             return Err(ToolError::Execution {
                 tool: tool.to_string(),
-                source: anyhow::anyhow!("interrupted"),
+                source: anyhow::anyhow!("interrupted before it finished; it may have run partly"),
             });
+        }
+        () = crate::agent::background_requested(backgroundable) => {
+            by_user = true;
+            None
         }
         waited = tokio::time::timeout(timeout, child.wait()) => match waited {
             Ok(Ok(status)) => Some(status.code()),
@@ -444,6 +471,9 @@ async fn run_capturing(
             Err(_) => None,
         },
     };
+    // Past the wait, every path below settles the child itself: it exited,
+    // it is handed to the task registry, or it is killed by name.
+    guard.disarm();
 
     if let Some(code) = exited {
         let (stdout, stderr) = tokio::join!(stdout.finish(DRAIN_GRACE), stderr.finish(DRAIN_GRACE));
@@ -463,12 +493,7 @@ async fn run_capturing(
             let id = tasks.add(label);
             let (stdout, out_reader) = stdout.hand_over(tasks, id);
             let (stderr, err_reader) = stderr.hand_over(tasks, id);
-            tasks.attach(
-                id,
-                child,
-                vec![out_reader, err_reader],
-                super::tasks::BACKGROUND_TIMEOUT,
-            );
+            tasks.attach(id, child, vec![out_reader, err_reader], None);
             Ok(CommandResult {
                 stdout,
                 stderr,
@@ -477,6 +502,7 @@ async fn run_capturing(
                 detached: Some(Detached {
                     id,
                     after: started.elapsed().as_secs(),
+                    by_user,
                 }),
             })
         }
@@ -539,6 +565,8 @@ enum Wake {
     Exit(std::process::ExitStatus),
     /// The turn was cancelled (Ctrl-C).
     Cancelled,
+    /// The user asked to move the command to the background (Ctrl+B).
+    Background,
     /// The surface sent something, or went away (`None`).
     Input(Option<ConsoleInput>),
     /// The child wrote something, or both its streams closed (`None`).
@@ -551,7 +579,7 @@ enum Wake {
 /// Sleep for `wake`, or never when the clock is stopped.
 ///
 /// A future that is always pending rather than a second copy of the `select!`
-/// for the paused case — the same trick, and the same justification, as
+/// for the paused case, the same trick, and the same justification, as
 /// [`crate::agent::cancelled`].
 async fn wake_after(wake: Option<Duration>) {
     match wake {
@@ -580,7 +608,7 @@ async fn wake_after(wake: Option<Duration>) {
 /// the child is doing:
 ///
 /// 1. **A surface is holding the console's writer.** Not "a surface was told
-///    about it" — it claimed the gate (`ConsoleHost::attended`) and has not
+///    about it", it claimed the gate (`ConsoleHost::attended`) and has not
 ///    dropped the writer since. Detaching with Esc drops it, and the clock
 ///    starts again, because "unattended" is once more the truth. If nobody ever
 ///    claimed it, the full wall clock applies from the start.
@@ -595,7 +623,7 @@ async fn wake_after(wake: Option<Duration>) {
 /// deserves the same allowance the first one got.
 ///
 /// The failure modes are asymmetric on purpose. Reading a prompt as work costs
-/// the command its old wall-clock timeout — no worse than before. Reading work
+/// the command its old wall-clock timeout, no worse than before. Reading work
 /// as a prompt cannot silently hang anything, because it also takes a human
 /// sitting there, and Ctrl-C reaches the process group from inside this loop
 /// (the run loop only checks cancellation between tool calls, which is far too
@@ -623,6 +651,7 @@ pub(crate) async fn run_command_interactive(
         source: anyhow::Error::new(err).context("failed to spawn process"),
     })?;
 
+    let mut guard = TreeGuard(child.id());
     // Held for the life of the command; dropping it is what sends EOF.
     let mut stdin = child.stdin.take();
     let (sink, mut chunks) = mpsc::channel::<(Stream, Vec<u8>)>(64);
@@ -666,6 +695,8 @@ pub(crate) async fn run_command_interactive(
     // is a decision the code after the loop makes.
     let mut over_budget = false;
     let started = Instant::now();
+    let backgroundable = cancel.filter(|_| matches!(on_timeout, OnTimeout::Detach { .. }));
+    let mut by_user = false;
 
     loop {
         let wake_in = running_since.map(|since| {
@@ -680,6 +711,7 @@ pub(crate) async fn run_command_interactive(
         let wake = tokio::select! {
             biased;
             () = crate::agent::cancelled(cancel) => Wake::Cancelled,
+            () = crate::agent::background_requested(backgroundable) => Wake::Background,
             status = child.wait() => match status {
                 Ok(status) => Wake::Exit(status),
                 Err(err) => {
@@ -701,9 +733,13 @@ pub(crate) async fn run_command_interactive(
                 break;
             }
             Wake::Cancelled => break,
+            Wake::Background => {
+                (over_budget, by_user) = (true, true);
+                break;
+            }
             // The surface dropped its writer (Esc, or the TUI went away):
             // nobody is attending this command any more, so it goes back on the
-            // wall clock — including right now, if the clock was stopped
+            // wall clock, including right now, if the clock was stopped
             // waiting for the person who just left.
             Wake::Input(None) => {
                 inputs_open = false;
@@ -721,7 +757,7 @@ pub(crate) async fn run_command_interactive(
                             // that stopped reading normally makes the write
                             // fail at once (`EPIPE`), and the sixteen-line
                             // queue cannot fill a 64 KiB pipe buffer from a
-                            // person's typing, so this should be unreachable —
+                            // person's typing, so this should be unreachable,
                             // but the alternative to bounding it is an
                             // interrupt that does nothing, and that is the
                             // exact failure this whole change is about.
@@ -741,7 +777,7 @@ pub(crate) async fn run_command_interactive(
                 }
                 // A human just acted, so the command is demonstrably alive and
                 // the budget starts over. Whatever prompt was on screen has
-                // been answered, so it is no longer one.
+                // been answered, so it is no longer pending.
                 spent = Duration::ZERO;
                 running_since = Some(Instant::now());
                 idle_since = Instant::now();
@@ -795,13 +831,15 @@ pub(crate) async fn run_command_interactive(
         }
     }
 
+    // The loop is over, and what follows hands the child over or kills it.
+    guard.disarm();
     // Close our end of stdin before draining: a child still reading it would
     // otherwise outlive the loop that was feeding it.
     drop(stdin);
 
     // The command outlived its budget (or went quiet past the early point) and
     // there is a registry to hand it to: it becomes a background task rather
-    // than a corpse. Nothing is killed and nothing is drained here — the two
+    // than a corpse. Nothing is killed and nothing is drained here, the two
     // pumps keep feeding the channel, and a drain task appends what arrives to
     // the task's buffer for `task_output` to read. The console closes either
     // way: the command is no longer this turn's, and a writer into a child
@@ -826,7 +864,7 @@ pub(crate) async fn run_command_interactive(
                 }
             })
         };
-        tasks.attach(id, child, vec![drain], super::tasks::BACKGROUND_TIMEOUT);
+        tasks.attach(id, child, vec![drain], None);
         gate.cancel();
         let _ = events.send(AgentEvent::ConsoleClosed { gate }).await;
         return Ok(CommandResult {
@@ -837,6 +875,7 @@ pub(crate) async fn run_command_interactive(
             detached: Some(Detached {
                 id,
                 after: started.elapsed().as_secs(),
+                by_user,
             }),
         });
     }
@@ -884,7 +923,7 @@ pub(crate) async fn run_command_interactive(
 /// labelled stderr section, then the exit code when non-zero. `is_error`
 /// mirrors the exit status. A timed-out result is an error carrying the
 /// partial output.
-pub(crate) fn render_command_result(result: &CommandResult) -> ToolOutput {
+pub(crate) fn render_command_result(result: &CommandResult, ctx: &ToolContext) -> ToolOutput {
     let stdout = result.stdout.trim_end();
     let stderr = result.stderr.trim_end();
 
@@ -909,16 +948,19 @@ pub(crate) fn render_command_result(result: &CommandResult) -> ToolOutput {
         if !content.is_empty() {
             content.push('\n');
         }
+        let why = if detached.by_user {
+            "the user moved it to the background (ctrl+b)"
+        } else {
+            "still running"
+        };
         content.push_str(&format!(
-            "[still running after {}s; moved to background task #{}. Output above is \
-             what it had produced by then, and you will be notified when it exits — \
-             but background tasks do not outlive the turn, so do not finish on an \
-             answer this one still owes you. task_output({}, wait_secs=N) blocks \
-             until it lands; task_output({}) reads the tail now; task_kill({}) \
-             stops it.]",
+            "[{why} after {}s; moved to background task #{}. Output above is \
+             what it had produced by then, and you will be notified when it exits. \
+             task_output({}, wait=true) blocks until it lands; task_output({}) \
+             reads the tail now; task_kill({}) stops it.]",
             detached.after, detached.id, detached.id, detached.id, detached.id
         ));
-        return ToolOutput::ok(truncate_output(content, execute_cap()));
+        return ToolOutput::ok(ctx.truncate(content, execute_cap()));
     }
 
     if let Some(secs) = result.timed_out {
@@ -929,7 +971,7 @@ pub(crate) fn render_command_result(result: &CommandResult) -> ToolOutput {
             format!("command timed out after {secs}s and was killed; output above is partial")
         };
         content.push_str(&note);
-        return ToolOutput::error(truncate_output(content, execute_cap()));
+        return ToolOutput::error(ctx.truncate(content, execute_cap()));
     }
 
     match result.code {
@@ -937,29 +979,34 @@ pub(crate) fn render_command_result(result: &CommandResult) -> ToolOutput {
             if content.is_empty() {
                 content.push_str("(command succeeded with no output)");
             }
-            ToolOutput::ok(truncate_output(content, execute_cap()))
+            ToolOutput::ok(ctx.truncate(content, execute_cap()))
         }
         Some(code) => {
             if !content.is_empty() {
                 content.push('\n');
             }
             content.push_str(&format!("exit code: {code}"));
-            ToolOutput::error(truncate_output(content, execute_cap()))
+            ToolOutput::error(ctx.truncate(content, execute_cap()))
         }
         None => {
             if !content.is_empty() {
                 content.push('\n');
             }
             content.push_str("terminated by signal");
-            ToolOutput::error(truncate_output(content, execute_cap()))
+            ToolOutput::error(ctx.truncate(content, execute_cap()))
         }
     }
 }
 
-/// Byte cap on one `execute` result. 12 KB under the `lean` token profile
-/// and above, where the rest goes to a spill file the result names; otherwise
-/// the shared [`MAX_OUTPUT_BYTES`]. `execute` is half of all result bytes in
-/// real sessions, and what a model uses from a long log is its head and tail.
+/// Byte cap on one `execute` result, past which the rest goes to a spill file
+/// the result names: 12 KB under the `lean` token profile and above, 16 KB
+/// under `safe`, and the shared [`MAX_OUTPUT_BYTES`](super::MAX_OUTPUT_BYTES)
+/// under `stock`. `execute` is half of all result bytes in real sessions,
+/// every inline byte rides along on each later request, and what a model uses
+/// from a long log or a broad grep is its head and tail. In coding runs most
+/// of the bytes `execute` added came from results between 16 and 30 KB.
+const EXECUTE_CAP: usize = 16_000;
+
 fn execute_cap() -> usize {
     let asked = crate::config::claude_env::bash_output_chars(
         &|n| std::env::var(n).ok(),
@@ -969,10 +1016,15 @@ fn execute_cap() -> usize {
     );
     if let Some(chars) = asked {
         chars
-    } else if crate::token_profile::current().lean() {
-        12_000
     } else {
-        MAX_OUTPUT_BYTES
+        let profile = crate::agent::token_profile::current();
+        if profile.lean() {
+            12_000
+        } else if profile.safe() {
+            EXECUTE_CAP
+        } else {
+            super::MAX_OUTPUT_BYTES
+        }
     }
 }
 
@@ -1066,7 +1118,7 @@ pub struct ExecuteArgs {
     pub kill_on_timeout: bool,
 }
 
-/// `execute` — run a shell command, capturing stdout, stderr, and exit code.
+/// `execute`, run a shell command, capturing stdout, stderr, and exit code.
 pub struct ExecuteTool;
 
 #[async_trait]
@@ -1076,19 +1128,14 @@ impl Tool for ExecuteTool {
     }
 
     fn description(&self) -> &str {
-        r#"Run a shell command in the project root and return its stdout, stderr, and exit code. A command that outlives its timeout is moved to a background task rather than killed, and you are notified when it finishes — so a long or wedged command costs you one tool call, not the whole budget. With run_in_background, it starts detached instead (task_output / task_kill).
+        r#"Run a shell command in the project root and return its stdout, stderr and exit code.
 
-Tips:
-- Prefer compact output: summaries, `head`/`tail`/`wc`; put bulky intermediates in `/tmp`.
-- Non-zero exit is diagnostic signal — read stderr and adapt.
+- The foreground wait is 120s by default (`timeout_secs`, up to 600). For a build or test whose result you need next, run it in the foreground with a `timeout_secs` that covers it; that is one call, where a background task and a wait are two. A command still running at the budget is not killed: it becomes a background task, you get its id, and `task_output(id, wait=true)` blocks until it ends.
+- `run_in_background=true` is for work you can overlap with other calls, or that must keep running (a server, a watcher). A background task ends with the session and you get a note when it finishes, so do not poll it, `sleep`, or inspect it with `ps`. Only something that must outlive the session goes under `nohup <cmd> > log 2>&1 &`.
 - Pipelines run under `pipefail`: `apt-get install ... | tail` fails when apt fails. A probe you expect to come up empty needs `|| true`.
-- A command that prompts on stdin is answered by the **user**, not by you, and only in an interactive session; elsewhere stdin is /dev/null and the prompt reads EOF. Prefer non-interactive flags (`-y`, `--yes`, `--non-interactive`) when the run may be unattended.
-- The foreground wait is short (30s by default). Past it the command keeps running as a background task and you get its id — carry on with something else and read the notification, or `task_output(id, wait_secs=N)` when you need the result before your next move. Pass `timeout_secs` up front when you would rather wait inline.
-- Durable services (HTTP, QEMU, anything a later verifier must reach): `nohup <cmd> > log 2>&1 &`, then `curl`/`ss`/`pgrep`. Do **not** use `run_in_background=true` for those — that mode does not outlive the agent.
-- Use `run_in_background=true` only for agent-scoped jobs you will poll or cancel (long builds).
-- Never signal the process running you or its parents: a `kill` of their pid, or a `pkill -f`/`killall` pattern that matches `wizard`, is refused and not run. Stop what you started by its own pid (`$!`, a pidfile) or `task_kill`.
-- After system-installing a package with native extensions, verify from `cd /tmp` so a local checkout cannot mask a bad install; reinstall after later source edits.
-- Before finishing: `ls` required deliverable paths; for JSON/JSONL, parse and assert task-listed tokens/IDs."#
+- stdin is not yours: a prompt is answered by the user in an interactive session and reads EOF everywhere else. Use non-interactive flags (`-y`, `--yes`).
+- A non-zero exit is information: read stderr and adapt.
+- Never signal the process running you or its parents. A `kill` of their pid, or a `pkill -f`/`killall` pattern that matches `wizard`, is refused. Stop what you started by its own pid (`$!`, a pidfile) or with `task_kill`."#
     }
 
     fn parameters(&self) -> Value {
@@ -1096,7 +1143,7 @@ Tips:
             "type": "object",
             "properties": {
                 "command": { "type": "string", "description": "Shell command line (run via sh -c, pipefail on)" },
-                "timeout_secs": { "type": "integer", "description": "Foreground budget in seconds (default 30, max 600). Past it the command moves to a background task instead of being killed; raise it when you would rather wait inline. Ignored for background tasks" },
+                "timeout_secs": { "type": "integer", "description": "Foreground budget in seconds (default 120, max 600). Past it the command moves to a background task instead of being killed; raise it to wait inline for a long build or test. Ignored for background tasks" },
                 "run_in_background": { "type": "boolean", "description": "Detach as a background task and return immediately (default false)" }
             },
             "required": ["command"]
@@ -1128,8 +1175,10 @@ Tips:
             Some(secs) => Duration::from_secs(secs).min(MAX_TIMEOUT),
             None => Duration::from_secs(ctx.shell.timeout_secs.max(1)).min(MAX_TIMEOUT),
         };
+        let timeout = crate::llm::warm::cap(timeout);
 
         let mut command = shell::tokio_command_pipefail(&args.command);
+        ctx.apply_env(&mut command);
         command.current_dir(&ctx.cwd);
 
         if args.run_in_background {
@@ -1159,20 +1208,19 @@ Tips:
                     .await;
             }
             return Ok(ToolOutput::ok(format!(
-                "Background task #{id} started: {}\nYou will be notified when it finishes; \
-                 use task_output to inspect it or task_kill to stop it.",
-                args.command
+                "Background task #{id} started. You will be notified when it finishes; \
+                 task_output({id}, wait=true) blocks until it does, task_kill({id}) stops it."
             )));
         }
 
         // A console is opened only when the surface said there is a human to
-        // answer it. Everything else — headless, the gateway, ACP, fleet runs,
-        // the browser GUI, every subagent — takes the path below unchanged,
+        // answer it. Everything else, headless, the gateway, ACP, fleet runs,
+        // the browser GUI, every subagent, takes the path below unchanged,
         // `/dev/null` on fd 0 included, because a child blocked on a pipe
         // nobody will ever write to is strictly worse than one that reads EOF.
         // Every foreground `execute` runs under the handover policy: the
         // command is the model's, so there is somebody to hand a task id to,
-        // and the alternative — killing it — throws the work away.
+        // and the alternative, killing it, throws the work away.
         let on_timeout = if args.kill_on_timeout {
             OnTimeout::Kill
         } else {
@@ -1194,7 +1242,16 @@ Tips:
                 )
                 .await?
             }
-            _ => run_command_with(self.name(), command, timeout, on_timeout).await?,
+            _ => {
+                run_command_with(
+                    self.name(),
+                    command,
+                    timeout,
+                    on_timeout,
+                    ctx.cancel.as_ref(),
+                )
+                .await?
+            }
         };
         // The last stage read all it wanted and exited 0; the stage feeding
         // it was killed for still writing. That is how `| head` ends, and it
@@ -1217,7 +1274,7 @@ Tips:
                 })
                 .await;
         }
-        let mut output = render_command_result(&result);
+        let mut output = render_command_result(&result, ctx);
         note_pipeline_failure(&mut output, &args.command, &result);
         Ok(output)
     }
@@ -1252,13 +1309,11 @@ mod tests {
 
     /// The capture is bounded, and it keeps both ends.
     ///
-    /// The reader used to append every chunk into a plain `Vec` and truncate
-    /// only once the child was gone, so a command that writes forever —
-    /// `execute({"command": "yes", "timeout_secs": 600})` — bought its whole
-    /// timeout worth of memory at pipe speed, inside the agent process.
-    /// Bounding it with a *tail* alone would have been the other bug: the
-    /// model is shown head + tail, and a failure usually announces itself on
-    /// the first line.
+    /// The reader appends into a bounded buffer as chunks arrive, so a command
+    /// that writes forever, `execute({"command": "yes", "timeout_secs": 600})`,
+    /// cannot buy its whole timeout worth of memory inside the agent process.
+    /// A *tail* alone would not do: the model is shown head + tail, and a
+    /// failure usually announces itself on the first line.
     #[test]
     fn a_command_that_writes_forever_cannot_grow_the_buffer_forever() {
         let mut buf = CappedBuffer::default();
@@ -1296,6 +1351,22 @@ mod tests {
         );
     }
 
+    /// Two sessions in one process each run commands with their own settings
+    /// `env`; building the second used to replace the first's.
+    #[tokio::test]
+    async fn execute_runs_with_its_own_sessions_env() {
+        let tmp = TempDir::new();
+        let a = tmp.ctx().with_env(&[("WIZ_SESSION".into(), "a".into())]);
+        let b = tmp.ctx().with_env(&[("WIZ_SESSION".into(), "b".into())]);
+        for (ctx, want) in [(&a, "a"), (&b, "b"), (&a, "a")] {
+            let out = ExecuteTool
+                .execute(json!({ "command": "echo $WIZ_SESSION" }), ctx)
+                .await
+                .unwrap();
+            assert_eq!(out.content, want);
+        }
+    }
+
     #[tokio::test]
     async fn execute_captures_stdout() {
         let tmp = TempDir::new();
@@ -1307,9 +1378,29 @@ mod tests {
         assert_eq!(out.content, "spellbook");
     }
 
-    /// The bug this fixes, in the shape it was found in: an `apt-get install`
-    /// piped into `tail` failed, the pipeline's status was `tail`'s, and the
-    /// model went on building against a package that was never installed.
+    /// A 20 KB grep is under the shared 30 KB tool cap but past `execute`'s
+    /// own, so it comes back cut to the head and tail.
+    #[tokio::test]
+    async fn execute_output_past_16_kb_is_cut() {
+        let tmp = TempDir::new();
+        let out = ExecuteTool
+            .execute(
+                json!({ "command": "seq 1 1200 | sed 's/$/ matched line/'" }),
+                &tmp.ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error);
+        assert!(out.content.len() > 4_000, "{}", out.content.len());
+        assert!(out.content.len() <= EXECUTE_CAP, "{}", out.content.len());
+        // Another test may have a spill sink installed, which puts the notice
+        // after the tail; either way the tail is kept.
+        assert!(out.content.contains("1200 matched line"), "{}", out.content);
+    }
+
+    /// An `apt-get install` piped into `tail` that fails must fail the
+    /// pipeline rather than report `tail`'s status, or the model goes on
+    /// building against a package that was never installed.
     #[tokio::test]
     async fn a_pipeline_whose_first_stage_fails_reports_failure() {
         let tmp = TempDir::new();
@@ -1458,7 +1549,7 @@ mod tests {
 
     /// What the command said before the handover comes back with it, and what
     /// it says *after* keeps landing in the task's buffer. The reader survives
-    /// the switch — it has to, because the pipe handle moved into it when the
+    /// the switch, it has to, because the pipe handle moved into it when the
     /// command started and cannot be handed over separately.
     #[tokio::test]
     async fn a_handed_over_command_keeps_capturing_where_it_left_off() {
@@ -1495,8 +1586,8 @@ mod tests {
     }
 
     /// The handover carries the whole process group with it, so `task_kill`
-    /// reaches a grandchild the shell forked — the same guarantee the timeout
-    /// kill used to give, now given by the thing that replaced it.
+    /// reaches a grandchild the shell forked, the same guarantee a timeout
+    /// kill gives.
     #[cfg(unix)]
     #[tokio::test]
     async fn task_kill_reaches_a_handed_over_process_group() {
@@ -1523,7 +1614,7 @@ mod tests {
         );
     }
 
-    /// Every caller that is not `execute` still gets the old contract: the
+    /// Every caller that is not `execute` gets the kill-at-budget contract: the
     /// budget ends the command, the partial output comes back, and the whole
     /// process group goes with it. A `git diff` or an `rg` that outlives its
     /// budget has nothing left to give and nobody to hand a task id to.
@@ -1544,7 +1635,7 @@ mod tests {
         assert_eq!(result.timed_out, Some(1));
         assert!(result.detached.is_none());
         assert!(result.stdout.contains("spawned"), "{}", result.stdout);
-        let out = render_command_result(&result);
+        let out = render_command_result(&result, &ToolContext::new(std::env::temp_dir()));
         assert!(out.is_error);
         assert!(
             out.content.contains("output above is partial"),
@@ -1594,7 +1685,7 @@ mod tests {
     /// A command that signals the process running the agent is refused before
     /// anything runs, in the foreground and as a background task.
     ///
-    /// `kill -0` sends nothing, so a regression fails this test instead of
+    /// `kill -0` sends nothing, so a failure of the guard fails this test instead of
     /// ending the run that reports it. The `touch` proves the refused line
     /// never started.
     #[cfg(unix)]
@@ -1673,8 +1764,7 @@ mod tests {
             .unwrap();
         assert!(!out.is_error);
         assert!(
-            out.content
-                .contains("Background task #1 started: echo bg-marker"),
+            out.content.contains("Background task #1 started."),
             "{}",
             out.content
         );
@@ -1705,7 +1795,7 @@ mod tests {
             timed_out: None,
             detached: None,
         };
-        let out = render_command_result(&result);
+        let out = render_command_result(&result, &ToolContext::new(std::env::temp_dir()));
         assert!(!out.is_error);
         assert_eq!(out.content, "out line\nstderr:\nerr line");
     }
@@ -1719,7 +1809,7 @@ mod tests {
             timed_out: None,
             detached: None,
         };
-        let out = render_command_result(&result);
+        let out = render_command_result(&result, &ToolContext::new(std::env::temp_dir()));
         assert!(out.is_error);
         assert_eq!(out.content, "terminated by signal");
     }
@@ -1739,7 +1829,7 @@ mod tests {
     }
 
     /// Run `script` on the interactive path with `surface` consuming its event
-    /// stream concurrently — which is the shape the TUI is in, and the only
+    /// stream concurrently, which is the shape the TUI is in, and the only
     /// shape in which a console can be claimed at all.
     async fn interactive<T, Fut>(
         dir: &std::path::Path,
@@ -1770,7 +1860,7 @@ mod tests {
 
     /// The console path hands over too. It is the surface a person is
     /// actually sitting in front of, so it is the one where a turn stuck
-    /// behind a command is most visible — and the handover has to carry the
+    /// behind a command is most visible, and the handover has to carry the
     /// live output stream with it, which is a different mechanism there (a
     /// channel both pumps feed) than on the plain path (two buffers).
     #[tokio::test]
@@ -1845,7 +1935,7 @@ mod tests {
     /// A surface that renders and never claims: a watcher, a recorder, a peer.
     ///
     /// It returns on `ConsoleClosed` rather than on the channel closing,
-    /// because the run's sender outlives the run — waiting for the channel
+    /// because the run's sender outlives the run, waiting for the channel
     /// would be waiting for the very future this one is joined with.
     async fn render_only(mut stream: tokio::sync::mpsc::Receiver<crate::agent::AgentEvent>) {
         while let Some(event) = stream.recv().await {
@@ -1856,8 +1946,7 @@ mod tests {
     }
 
     /// The user's whole side of a prompt: the answer is only sent once the
-    /// question has actually been shown, which is what the bug report says
-    /// never happened.
+    /// question has actually been shown.
     #[cfg(unix)]
     #[tokio::test]
     async fn an_interactive_command_gets_the_line_the_user_typed() {
@@ -1884,8 +1973,7 @@ mod tests {
     }
 
     /// An empty line is an answer. Pressing Enter at `[Y/n]` is how a person
-    /// accepts the default, and it is the exact keystroke the bug report says
-    /// did nothing.
+    /// accepts the default.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_bare_enter_answers_a_prompt_with_its_default() {
@@ -1908,8 +1996,8 @@ mod tests {
 
     /// Output before exit. The command cannot exit until it is answered, so a
     /// surface that has been shown the prompt has been shown output from a
-    /// process that is still running — which the old buffer-until-`wait()`
-    /// path could not do in any amount of time.
+    /// process that is still running, which buffering until `wait()` could
+    /// not do in any amount of time.
     #[cfg(unix)]
     #[tokio::test]
     async fn output_reaches_the_surface_before_the_command_exits() {
@@ -1942,7 +2030,7 @@ mod tests {
                     writer.expect("claimed").line("late");
                 } else {
                     // Never shown the question. Let go, so the command stops
-                    // counting as attended and its timeout can end the run —
+                    // counting as attended and its timeout can end the run,
                     // otherwise a build that buffered output until exit would
                     // hang this test instead of failing it.
                     drop(writer);
@@ -1990,7 +2078,7 @@ mod tests {
     }
 
     /// And it stops only for a human. Nobody claims the console here, so there
-    /// is nothing to wait for and the wall clock is the whole rule — which is
+    /// is nothing to wait for and the wall clock is the whole rule, which is
     /// what keeps this from being a way to make the timeout disappear.
     #[cfg(unix)]
     #[tokio::test]
@@ -2071,7 +2159,7 @@ mod tests {
 
     /// The overwhelmingly common case: a command that reads nothing, ends its
     /// output with a newline, and exits. A console costs it a pipe on fd 0 and
-    /// nothing else — in particular not [`PROMPT_IDLE`], which only ever
+    /// nothing else, in particular not [`PROMPT_IDLE`], which only ever
     /// applies to output that stopped mid-line.
     #[cfg(unix)]
     #[tokio::test]
@@ -2150,8 +2238,8 @@ mod tests {
 
     /// A run with no human keeps `/dev/null` on fd 0: the command reads EOF at
     /// once and finishes, rather than parking on a pipe nobody will write to
-    /// until the timeout kills it. This is the headless shape — an event
-    /// channel, but nobody reading it — and it is deliberately *not* derived
+    /// until the timeout kills it. This is the headless shape, an event
+    /// channel, but nobody reading it, and it is deliberately *not* derived
     /// from `events.is_some()`.
     #[cfg(unix)]
     #[tokio::test]
@@ -2195,7 +2283,8 @@ mod tests {
     #[tokio::test]
     async fn a_declared_console_with_no_event_stream_still_runs_unattended() {
         let tmp = TempDir::new();
-        let ctx = ToolContext::new(&tmp.0).with_console(ConsoleAccess::Interactive);
+        let mut ctx = ToolContext::new(&tmp.0);
+        ctx.console = ConsoleAccess::Interactive;
         let out = ExecuteTool
             .execute(
                 json!({ "command": r#"read x; echo "[$x]""#, "timeout_secs": 20 }),
@@ -2219,13 +2308,248 @@ mod tests {
         );
     }
 
-    /// A ticket that came off a wire (the mesh voids `gate` to 0 on the way
+    /// A ticket that came off a wire (a recording voids `gate` to 0 on the way
     /// out) claims nothing, so watching a peer never becomes typing into a
     /// peer's shell.
     #[test]
     fn a_voided_console_ticket_claims_nothing() {
         let voided: ConsoleGate = serde_json::from_str("0").expect("a ticket is a number");
         assert!(voided.claim().is_none());
+    }
+
+    /// Whether `pid` is still a live process. A zombie is not: its parent has
+    /// not reaped it yet, but it is not running anything.
+    fn running(pid: i32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").starts_with(" Z"))
+    }
+
+    /// Poll until `path` holds a pid, then return it.
+    async fn pid_in(path: &std::path::Path) -> i32 {
+        for _ in 0..200 {
+            if let Some(pid) = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{} never appeared", path.display());
+    }
+
+    async fn gone(pid: i32) -> bool {
+        for _ in 0..200 {
+            if !running(pid) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    /// A deadline, an interrupt and a stopped sub-run all cancel a command by
+    /// dropping the future waiting on it. `kill_on_drop` reaped the shell and
+    /// left what the shell had forked.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn dropping_a_running_command_kills_everything_it_started() {
+        let tmp = TempDir::new();
+        let mut command = shell::tokio_command("sleep 300 & echo $! > child.pid; wait");
+        command.current_dir(&tmp.0);
+        let run = run_command("test", command, Duration::from_secs(300));
+        let dropped = tokio::time::timeout(Duration::from_millis(500), run).await;
+        assert!(dropped.is_err(), "the command was still running");
+        let child = pid_in(&tmp.0.join("child.pid")).await;
+        assert!(gone(child).await, "the forked sleep outlived the drop");
+    }
+
+    /// `execute` watches the turn's cancel handle outside a console too.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_interrupt_kills_a_foreground_command_and_what_it_forked() {
+        let tmp = TempDir::new();
+        let cancel = crate::agent::CancelHandle::default();
+        let ctx = ToolContext {
+            cancel: Some(cancel.clone()),
+            ..tmp.ctx()
+        };
+        let pid_file = tmp.0.join("child.pid");
+        let interrupt = async {
+            let child = pid_in(&pid_file).await;
+            cancel.cancel();
+            child
+        };
+        let started = Instant::now();
+        let (result, child) = tokio::join!(
+            ExecuteTool.execute(
+                json!({ "command": "sleep 300 & echo $! > child.pid; wait", "timeout_secs": 300 }),
+                &ctx,
+            ),
+            interrupt,
+        );
+        let err = result.expect_err("an interrupted command has no result");
+        assert!(format!("{:#}", anyhow::Error::new(err)).contains("interrupted"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(gone(child).await, "the forked sleep outlived the interrupt");
+    }
+
+    /// Ctrl+B: the running command becomes a task, the call returns at once, and the command
+    /// keeps running. A request made while nothing waits does not reach the next command.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ctrl_b_moves_a_running_command_to_a_task_and_a_stray_one_is_dropped() {
+        let tmp = TempDir::new();
+        let cancel = crate::agent::CancelHandle::default();
+        let ctx = ToolContext {
+            cancel: Some(cancel.clone()),
+            ..tmp.ctx()
+        };
+        cancel.background();
+        let quick = ExecuteTool
+            .execute(json!({ "command": "echo quick" }), &ctx)
+            .await
+            .unwrap();
+        assert!(quick.content.contains("quick"), "{}", quick.content);
+        assert!(!quick.content.contains("background task"));
+
+        let press = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            cancel.background();
+        };
+        let started = Instant::now();
+        let (out, ()) = tokio::join!(
+            ExecuteTool.execute(
+                json!({ "command": "echo started; sleep 30", "timeout_secs": 300 }),
+                &ctx
+            ),
+            press
+        );
+        let out = out.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(out.content.contains("started"), "{}", out.content);
+        assert!(
+            out.content.contains("moved it to the background (ctrl+b)")
+                && out.content.contains("background task #1"),
+            "{}",
+            out.content
+        );
+        assert!(
+            ctx.tasks.status(1).is_some_and(|s| !s.is_finished()),
+            "the command keeps running"
+        );
+        ctx.tasks.kill(1);
+    }
+
+    /// A command whose budget is a kill (the git tools, scripted tools) is not the user's to move.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ctrl_b_leaves_a_kill_on_timeout_command_alone() {
+        let cancel = crate::agent::CancelHandle::default();
+        let press = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            cancel.background();
+        };
+        let mut command = Command::new("sleep");
+        command.arg("1");
+        let (result, ()) = tokio::join!(
+            run_command_with(
+                "t",
+                command,
+                Duration::from_millis(600),
+                OnTimeout::Kill,
+                Some(&cancel)
+            ),
+            press
+        );
+        let result = result.unwrap();
+        assert!(result.detached.is_none(), "{result:?}");
+        assert!(result.timed_out.is_some(), "{result:?}");
+    }
+
+    /// **The case that has to be allowed.** A service started the way the
+    /// tool description says, `nohup <cmd> > log 2>&1 &`, belongs to nobody
+    /// once its command has returned: not to the guard, not to a later
+    /// interrupt, and not to the end of the run.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_service_started_with_nohup_outlives_its_command_and_the_run() {
+        let tmp = TempDir::new();
+        let cancel = crate::agent::CancelHandle::default();
+        let ctx = ToolContext {
+            cancel: Some(cancel.clone()),
+            ..tmp.ctx()
+        };
+        let out = ExecuteTool
+            .execute(
+                json!({ "command": "nohup sleep 300 > /dev/null 2>&1 & echo $! > server.pid" }),
+                &ctx,
+            )
+            .await
+            .expect("the command returns at once");
+        assert!(!out.is_error, "{}", out.content);
+        let server = pid_in(&tmp.0.join("server.pid")).await;
+
+        // The run is interrupted, and then ends.
+        cancel.cancel();
+        ctx.tasks.stop_all(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(running(server), "the service was killed with the run");
+        // SAFETY: the pid is the sleep this test started a moment ago.
+        unsafe { libc::kill(server, libc::SIGKILL) };
+    }
+
+    /// The other half: a background task is the run's own, and the end of the
+    /// run takes it, waited for, with everything it forked.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn stopping_the_run_kills_its_background_tasks_before_returning() {
+        let tmp = TempDir::new();
+        let ctx = tmp.ctx();
+        ExecuteTool
+            .execute(
+                json!({
+                    "command": "sleep 300 & echo $! > child.pid; wait",
+                    "run_in_background": true,
+                }),
+                &ctx,
+            )
+            .await
+            .expect("started");
+        let child = pid_in(&tmp.0.join("child.pid")).await;
+        ctx.tasks.stop_all(Duration::from_secs(2)).await;
+        assert!(
+            !running(child),
+            "stop_all returned with the task still alive"
+        );
+    }
+
+    /// Told background tasks died at 30 minutes and that a job needing longer
+    /// belonged under `nohup`, a model killed its queued build and restarted
+    /// it detached, where it outlived the run. A long build is a background
+    /// task like any other, and the way to wait for one is `wait=true`.
+    #[test]
+    fn a_long_job_is_waited_for_not_detached() {
+        let moved = render_command_result(
+            &CommandResult {
+                stdout: String::new(),
+                stderr: String::new(),
+                code: None,
+                timed_out: None,
+                detached: Some(Detached {
+                    id: 1,
+                    after: 30,
+                    by_user: false,
+                }),
+            },
+            &ToolContext::new("."),
+        );
+        for text in [ExecuteTool.description(), moved.content.as_str()] {
+            assert!(!text.contains("killed after"), "{text}");
+            assert!(!text.contains("needs longer"), "{text}");
+            assert!(text.contains("wait=true"), "{text}");
+        }
     }
 
     #[test]
@@ -2237,7 +2561,7 @@ mod tests {
             timed_out: Some(30),
             detached: None,
         };
-        let out = render_command_result(&result);
+        let out = render_command_result(&result, &ToolContext::new(std::env::temp_dir()));
         assert!(out.is_error);
         assert_eq!(
             out.content,

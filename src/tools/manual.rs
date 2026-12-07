@@ -25,10 +25,7 @@ use serde_json::{Value, json};
 
 use crate::agent::prompts::{ManualPage, manual_page, manual_pages};
 
-use super::{
-    MAX_OUTPUT_BYTES, Tool, ToolAccess, ToolContext, ToolError, ToolOutput, parse_args,
-    truncate_output,
-};
+use super::{MAX_OUTPUT_BYTES, Tool, ToolAccess, ToolContext, ToolError, ToolOutput, parse_args};
 
 /// Advertised name of the tool.
 ///
@@ -100,7 +97,7 @@ impl Tool for ManualTool {
         ToolAccess::ReadOnly
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let args: ManualArgs = parse_args(self.name(), args)?;
         let pages = manual_pages();
         let topic = args.topic.unwrap_or_default();
@@ -113,10 +110,9 @@ impl Tool for ManualTool {
         }
 
         match manual_page(topic) {
-            Some(page) => Ok(ToolOutput::ok(truncate_output(
-                render(&page),
-                MAX_OUTPUT_BYTES,
-            ))),
+            Some(page) => Ok(ToolOutput::ok(
+                ctx.truncate(render(&page), MAX_OUTPUT_BYTES),
+            )),
             // A miss is reported as one (the model asked for something that is
             // not there) but never as a dead end: the index rides along so the
             // retry is the next call rather than the next guess.
@@ -183,10 +179,16 @@ mod tests {
     /// must not be able to fail (or to pass) an assertion about what *this*
     /// tree promises the model.
     fn compiled_prompt_sections(mode: Mode) -> Vec<PromptSection> {
-        let mut sections: Vec<PromptSection> = system_prompt_sections(mode, &[], None, None)
-            .into_iter()
-            .filter(|section| section.name != "personality")
-            .collect();
+        let mut sections: Vec<PromptSection> = system_prompt_sections(
+            mode,
+            &[],
+            None,
+            None,
+            crate::agent::prompts::DEFAULT_UI_THEME,
+        )
+        .into_iter()
+        .filter(|section| section.name != "personality")
+        .collect();
         // Appended by the agent loop on every ordinary run, so they are part of
         // what the model is told even though they are not prompt *sections*.
         for (name, text) in [("todo", TODO_PROMPT), ("context", CONTEXT_PROMPT)] {
@@ -328,8 +330,7 @@ mod tests {
     /// `WIZARD.md` comes back through an actual tool call.
     ///
     /// `prompts::tests::the_manual_serves_the_whole_charter` proves the same of
-    /// the page list; this proves it of the path the model uses, which is the
-    /// one that was broken.
+    /// the page list; this proves it of the path the model uses.
     #[tokio::test]
     async fn every_line_of_the_charter_comes_back_through_the_tool() {
         let mut served = String::new();

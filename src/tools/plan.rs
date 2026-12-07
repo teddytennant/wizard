@@ -1,7 +1,7 @@
 //! Plan mode's exit hatch: the `exit_plan` tool.
 //!
 //! While plan mode is active the dispatcher blocks every non-read-only tool
-//! (see `crate::dispatch`); `exit_plan` is the one sanctioned way out. The
+//! (see `crate::agent::dispatch`); `exit_plan` is the one sanctioned way out. The
 //! model calls it with the finished plan, the plan is persisted to
 //! `<project>/.wizard/plan.md`, and an [`AgentEvent::PlanReady`] asks the
 //! surface for a verdict: the TUI renders a review, headless runners and the
@@ -26,7 +26,7 @@ pub const EXIT_PLAN_TOOL_NAME: &str = "exit_plan";
 /// Where the plan markdown is persisted, relative to the project root.
 pub const PLAN_FILE: &str = ".wizard/plan.md";
 
-/// `exit_plan` — present the finished plan for review and leave plan mode on
+/// `exit_plan`, present the finished plan for review and leave plan mode on
 /// approval. Registered always (so the model can see it documented), but it
 /// only does anything while plan mode is active.
 pub struct ExitPlanTool {
@@ -97,7 +97,7 @@ impl Tool for ExitPlanTool {
             ));
         }
 
-        // Omakase: chef's choice. There is no review gate — persist the plan,
+        // Omakase: chef's choice. There is no review gate, persist the plan,
         // clear the flags, tell the surface the chef is proceeding (best
         // effort; this is informational), and let the agent execute. This
         // path also covers contexts with no surface (subagents), where a
@@ -147,9 +147,9 @@ impl Tool for ExitPlanTool {
         }
 
         // Park until the reviewer answers, or until the surface goes away.
-        // The verdict channel now waits at the gate desk rather than inside the
-        // event, so a consumer that drops the event mid-review no longer
-        // releases this call by dropping the sender with it. A closed event
+        // The verdict channel waits at the gate desk rather than inside the
+        // event, so a consumer that drops the event mid-review does not
+        // release this call by dropping the sender with it. A closed event
         // channel is the same news arriving one step earlier: there is nobody
         // left to review anything.
         // A cancelled turn ends the review too: a surface that never answers

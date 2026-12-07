@@ -7,12 +7,11 @@
 //! our own ladder, and stop climbing when the budget runs out or the breaker
 //! opens.
 //!
-//! Before it existed the parent turn had all of that and
-//! [`subagent::spawn`](super::subagent::spawn) had a hand-copied half of it —
-//! the backoff, but no breaker — so a sub-run kept dialing an endpoint the
-//! parent had already given up on. `/ultra` fans N candidates at that one
-//! endpoint per turn, which is N loops discovering the same outage
-//! independently and N × 7 requests spent proving it.
+//! The parent turn and [`subagent::spawn`](super::subagent::spawn) both climb
+//! it, with the same breaker, so a sub-run does not keep dialing an endpoint
+//! the parent has already given up on. `/ultra` fans N candidates at that one
+//! endpoint per turn, which without a shared breaker is N loops discovering
+//! the same outage independently and N × 7 requests spent proving it.
 //!
 //! What a caller still owns is what a call *is*; where a wait is *reported* is
 //! the run's [`Sink`], the same one its tool calls and its text go to.
@@ -22,7 +21,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use crate::llm::{RetryAfter, TruncatedToolCall, retry_delay};
+use crate::llm::{
+    MALFORMED_STREAM_TRIES, ProviderError, RetryAfter, TruncatedToolCall, retry_delay,
+};
 
 use super::turn::Sink;
 use super::{AgentEvent, CancelHandle, breaker, cancelled, error_is_transient};
@@ -31,15 +32,15 @@ use super::{AgentEvent, CancelHandle, breaker, cancelled, error_is_transient};
 /// before it gives up, even when the run asked to wait outages out.
 ///
 /// A ceiling is needed because [`error_is_transient`] *defaults* an error
-/// nothing recognizes to transient — the right default, since the alternative
-/// is ending a run over an error we simply have not met before — and some
+/// nothing recognizes to transient, the right default, since the alternative
+/// is ending a run over an error we simply have not met before, and some
 /// genuinely permanent failures arrive unrecognized. An adapter that reports
 /// "not signed in; run `wizard --login` first" as a bare `anyhow` error is
 /// indistinguishable, from here, from a provider that is down, and it will go
 /// on being indistinguishable forever. Without a bound a misconfigured
 /// continuous run would sit in front of an endpoint it can never reach until
-/// somebody happened to look, which is the complaint this change exists to fix
-/// wearing a different hat.
+/// somebody happened to look, which is the same stranded run as a short
+/// outage ending one.
 ///
 /// Half a day: longer than any outage a hosted provider has actually had, and
 /// short enough that a run which is never going to work is over, with a clean
@@ -63,37 +64,42 @@ pub(super) struct Ladder<'a> {
     /// This is the difference between a session and a standing mission. A turn
     /// someone is watching wants to hear that the provider is down, right away,
     /// so they can go and do something else; ending the climb is the honest
-    /// answer. A continuous run has nobody watching and nothing else to do, and
-    /// its whole promise is to keep working through exactly this — so for it,
-    /// the breaker's job is to stop the *hammering*, not to stop the *run*.
+    /// answer. A continuous run, or a one-shot run started by a timer, has
+    /// nobody watching and nothing else to do, and its whole promise is to
+    /// keep working through exactly this, so for it, the breaker's job is to
+    /// stop the *hammering*, not to stop the *run*.
     ///
-    /// It used to stop the run. Eight consecutive failures spaced by the
-    /// default ladder (5s doubling to a 300s cap) is about ten minutes, so any
-    /// provider blip longer than a coffee break ended a perpetual agent —
-    /// which is one of the likeliest reasons one is found stopped in the
-    /// morning. With this set the climb sleeps the breaker's (escalating)
-    /// cooldown and takes the half-open probe when it comes up, which is the
-    /// same traffic pattern the breaker wanted and none of the mortality.
+    /// Eight consecutive failures spaced by the default ladder (5s doubling to
+    /// a 300s cap) is about ten minutes, so stopping the run there would let
+    /// any provider blip longer than a coffee break end a perpetual agent.
+    /// With this set the climb sleeps the breaker's (escalating) cooldown and
+    /// takes the half-open probe when it comes up, which is the traffic
+    /// pattern the breaker wants without ending the run.
     pub wait_out_outage: bool,
     pub base_secs: u64,
     pub max_secs: u64,
     /// The run's own wall-clock cap, when it has one, so that waiting out an
     /// outage cannot outlive it.
     ///
-    /// The loop checks the deadline between steps, which is where it belongs —
+    /// The loop checks the deadline between steps, which is where it belongs,
     /// but a climb that may now sleep for hours is a step that can straddle it,
     /// and `--max-hours 8` has to mean eight hours even when hour seven is the
     /// one the provider went down in. Reaching it ends the climb the same way
     /// running out of patience does: cleanly, as an open breaker, so the step
     /// loop gets its turn to notice the deadline and say so properly.
     pub deadline: Option<std::time::Instant>,
+    /// Most the ladder's own backoff may add up to before the climb gives up,
+    /// for a run somebody is waiting on. A wait the server asked for with
+    /// `Retry-After` is not counted: a rate limit that names its deadline is
+    /// not a dead server, and gets waited out whatever this says.
+    pub patience: Option<Duration>,
     /// Raised mid-wait, ends the climb. `None` where something outside owns
-    /// the interrupt — [`subagent::spawn`](super::subagent::spawn) races the
+    /// the interrupt, [`subagent::spawn`](super::subagent::spawn) races the
     /// whole sub-loop against the handle, so a second observation inside it
     /// would only decide the same thing later.
     pub cancel: Option<&'a CancelHandle>,
-    /// Where this run reports. A turn's wait is the turn — the user is staring
-    /// at a spinner that owes them an explanation — while a sub-run's is a log
+    /// Where this run reports. A turn's wait is the turn, the user is staring
+    /// at a spinner that owes them an explanation, while a sub-run's is a log
     /// line, because its run-scoped events all belong to its own pane and there
     /// is no shape among them for "still waiting". Reporting one on the
     /// parent's channel would put N candidates' backoff notices into the
@@ -128,7 +134,7 @@ impl Ladder<'_> {
         self.sink
             .error(format!(
                 "LLM circuit breaker open; provider unavailable — waiting {secs}s then probing \
-                 again (continuous run)"
+                 again"
             ))
             .await;
     }
@@ -143,29 +149,74 @@ impl Ladder<'_> {
         self.sink
             .error(format!(
                 "LLM circuit breaker open; the provider has not answered in {minutes} minutes of \
-                 waiting — giving up on this cycle"
+                 waiting — giving up"
             ))
             .await;
     }
 
-    /// About to sleep `delay` before attempt number `attempt`.
-    async fn waiting(&self, err: &anyhow::Error, delay: Duration, attempt: u32, stated: bool) {
+    /// About to sleep `delay` before attempt number `attempt`. `asked` is what
+    /// the server's `Retry-After` said: the wait is at least that, and longer
+    /// when our own ladder is, so the two numbers can differ.
+    async fn waiting(
+        &self,
+        err: &anyhow::Error,
+        delay: Duration,
+        attempt: u32,
+        asked: Option<Duration>,
+    ) {
         let secs = delay.as_secs_f64();
-        let source = if stated {
-            " (server-stated Retry-After)"
-        } else {
-            ""
+        let source = match asked {
+            Some(asked) => format!(" (the server asked for {}s)", asked.as_secs_f64()),
+            None => String::new(),
         };
+        // The whole error goes to the log. The line below is read at a glance
+        // and replaced by the next attempt's, so it says only what kind of
+        // failure this was; a climb that gives up hands the error itself back.
+        // Its shape is read by other programs: `--fallback-model` counts the
+        // lines that start "LLM unavailable", and the looks find "then
+        // retrying" and "(attempt N)" in it.
+        tracing::warn!("model call failed, retry {attempt} in {secs:.1}s: {err:#}");
         // The retry re-generates the response from the top; tell consumers to
-        // drop any partial text this attempt streamed.
+        // drop any partial text this attempt streamed. A surface that redraws
+        // also takes this as "the error that follows is a retry notice", and
+        // shows only the latest one.
         self.sink.turn_event(AgentEvent::StreamRetrying).await;
         self.sink
             .error(format!(
-                "LLM unavailable ({err:#}); sleeping {secs:.1}s{source} then retrying \
-                 (attempt {attempt})"
+                "LLM unavailable ({}); sleeping {secs:.1}s{source} then retrying \
+                 (attempt {attempt})",
+                brief(err)
             ))
             .await;
     }
+}
+
+/// What kind of failure `err` was, in a few words: the status when the server
+/// answered with one, otherwise the start of the transport's own message.
+fn brief(err: &anyhow::Error) -> String {
+    const MAX: usize = 80;
+    let text = match err.downcast_ref::<ProviderError>() {
+        Some(ProviderError {
+            status: Some(status),
+            ..
+        }) => return format!("HTTP {status}"),
+        Some(provider) => provider.message.clone(),
+        None => err.to_string(),
+    };
+    let line = text.lines().next().unwrap_or_default();
+    match line.char_indices().nth(MAX) {
+        Some((cut, _)) => format!("{}…", &line[..cut]),
+        None => line.to_string(),
+    }
+}
+
+/// Sleep out a retry delay, timed as waiting rather than as loop overhead.
+async fn backoff(delay: Duration) {
+    let _timed = crate::platform::logging::timing::scope(
+        crate::platform::logging::timing::Kind::Backoff,
+        "",
+    );
+    tokio::time::sleep(delay).await;
 }
 
 /// What a climb produced.
@@ -187,9 +238,9 @@ impl Ladder<'_> {
     /// parent's streams one and stops mid-chunk, while a sub-loop's cannot be
     /// interrupted from in here at all.
     ///
-    /// Errors come back exactly as `call` raised them — the ladder adds no
+    /// Errors come back exactly as `call` raised them, the ladder adds no
     /// context of its own, so a caller can still name the run in the message
-    /// its own way — except when the breaker ends the climb, which is
+    /// its own way, except when the breaker ends the climb, which is
     /// [`breaker::LlmBreakerOpen`] and is a *clean* stop rather than a
     /// failure.
     ///
@@ -207,10 +258,14 @@ impl Ladder<'_> {
         // bounds is [`OUTAGE_PATIENCE`]; a climb that is not waiting outages out
         // is bounded by its budget long before this matters.
         let mut waited = Duration::ZERO;
+        // Streams that ended early with garbage in them, this climb.
+        let mut malformed: u32 = 0;
+        // The ladder's own backoff so far, which is what `patience` bounds.
+        let mut backed_off = Duration::ZERO;
         loop {
             // Whether an open breaker is still something to sit out, or whether
             // this climb has now spent as long in front of a silent endpoint as
-            // it is ever going to — either its own patience, or the whole run's.
+            // it is ever going to, either its own patience, or the whole run's.
             let patient = self.wait_out_outage
                 && waited < OUTAGE_PATIENCE
                 && self
@@ -242,7 +297,7 @@ impl Ladder<'_> {
                 tokio::select! {
                     biased;
                     () = cancelled(self.cancel) => return Ok(Climbed::Cancelled),
-                    () = tokio::time::sleep(open.retry_after) => {}
+                    () = backoff(open.retry_after) => {}
                 }
                 continue;
             }
@@ -264,12 +319,33 @@ impl Ladder<'_> {
                     }
                     self.breaker.record(breaker::Outcome::Failure);
                     if self.budget.is_some_and(|budget| attempt >= budget) {
-                        return Err(err);
+                        // Only when there were retries: the user watched them
+                        // being counted, and the last line has to say they are
+                        // over. A climb with no budget failed once, and its
+                        // error is the whole story.
+                        return Err(match attempt {
+                            0 => err,
+                            _ => err.context(format!("gave up after {} attempts", attempt + 1)),
+                        });
+                    }
+                    // A server that answers with unreadable data does not get
+                    // the full ladder, and a run that waits outages out does
+                    // not wait this one out: it is not an outage.
+                    if err
+                        .downcast_ref::<ProviderError>()
+                        .is_some_and(ProviderError::is_malformed_stream)
+                    {
+                        malformed += 1;
+                        if malformed >= MALFORMED_STREAM_TRIES {
+                            return Err(err.context(format!(
+                                "giving up after {malformed} attempts that each ended in unreadable data"
+                            )));
+                        }
                     }
                     // If that failure just tripped the breaker, stop climbing
                     // the ladder now rather than sleeping a full backoff before
                     // the next `check` would catch it. For a budgeted climb
-                    // that is the end of it — this is what bounds an unbudgeted
+                    // that is the end of it, this is what bounds an unbudgeted
                     // one too when nobody asked us to wait. A run that did ask
                     // goes back to the top, where the cooldown is waited out.
                     if self.breaker.is_open() {
@@ -291,13 +367,20 @@ impl Ladder<'_> {
                     // endpoint together.
                     let retry_after = err.downcast_ref::<RetryAfter>().map(|hint| hint.0);
                     let delay = retry_delay(attempt, self.base_secs, self.max_secs, retry_after);
-                    self.waiting(&err, delay, attempt + 1, retry_after.is_some())
-                        .await;
+                    if retry_after.is_none() {
+                        backed_off += delay;
+                        if self.patience.is_some_and(|patience| backed_off > patience) {
+                            return Err(
+                                err.context(format!("gave up after {} attempts", attempt + 1))
+                            );
+                        }
+                    }
+                    self.waiting(&err, delay, attempt + 1, retry_after).await;
                     waited += delay;
                     tokio::select! {
                         biased;
                         () = cancelled(self.cancel) => return Ok(Climbed::Cancelled),
-                        () = tokio::time::sleep(delay) => {}
+                        () = backoff(delay) => {}
                     }
                     // Saturating because a run that waits out a long outage
                     // goes round this loop as many times as the outage lasts,
@@ -336,6 +419,7 @@ mod tests {
             budget,
             wait_out_outage: false,
             deadline: None,
+            patience: None,
             base_secs: 0,
             max_secs: 0,
             cancel: None,
@@ -403,15 +487,73 @@ mod tests {
         assert_eq!(*calls.lock().unwrap(), 8, "no call was made");
     }
 
-    /// The complaint this exists for: a continuous run stopping in the night.
+    /// A run somebody is waiting on stops backing off after its patience, not
+    /// after the whole ladder, and says how many tries it made.
+    #[tokio::test(start_paused = true)]
+    async fn patience_bounds_the_backoff() {
+        let breaker = breaker::LlmBreaker::new();
+        let sink = sink();
+        let calls = Mutex::new(0u32);
+        let started = tokio::time::Instant::now();
+        let ladder = Ladder {
+            base_secs: 5,
+            max_secs: 300,
+            patience: Some(Duration::from_secs(30)),
+            ..ladder(&breaker, Some(6), &sink)
+        };
+        let err = ladder
+            .climb(|| async {
+                *calls.lock().unwrap() += 1;
+                Err::<Climbed<()>, _>(transient())
+            })
+            .await
+            .expect_err("patience ends the climb");
+        assert!(format!("{err:#}").contains("gave up after"), "{err:#}");
+        assert!(
+            started.elapsed() <= Duration::from_secs(30),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(*calls.lock().unwrap() < 7, "fewer tries than the budget");
+    }
+
+    /// A 429 that names its deadline is waited out whatever the patience says.
+    #[tokio::test(start_paused = true)]
+    async fn patience_does_not_cut_a_rate_limit_short() {
+        let breaker = breaker::LlmBreaker::new();
+        let sink = sink();
+        let calls = Mutex::new(0u32);
+        let ladder = Ladder {
+            patience: Some(Duration::from_secs(1)),
+            ..ladder(&breaker, Some(6), &sink)
+        };
+        let outcome = ladder
+            .climb(|| async {
+                let mut calls = calls.lock().unwrap();
+                *calls += 1;
+                if *calls <= 3 {
+                    Err(crate::llm::http_error_with_retry_after(
+                        429,
+                        "slow down",
+                        Some(Duration::from_secs(20)),
+                    ))
+                } else {
+                    Ok(Climbed::Done(()))
+                }
+            })
+            .await
+            .expect("the rate limit is waited out");
+        assert!(matches!(outcome, Climbed::Done(())));
+    }
+
+    /// A continuous run must not stop in the night.
     ///
     /// Eight consecutive failures is about ten minutes of backoff on the
-    /// default ladder, and a provider blip that lasted longer than that used to
-    /// trip the breaker, return `LlmBreakerOpen`, and end the whole standing
-    /// mission. A run that
-    /// waits outages out instead keeps climbing across the trip, sits out the
-    /// cooldown, takes the half-open probe, and finishes the call the moment
-    /// the provider comes back.
+    /// default ladder, and a provider blip that lasts longer than that trips
+    /// the breaker, returns `LlmBreakerOpen`, and would end the whole standing
+    /// mission. A run that waits outages out instead keeps climbing across
+    /// the trip, sits out the cooldown, takes the half-open probe, and
+    /// finishes the call the moment the provider comes back.
     #[tokio::test(start_paused = true)]
     async fn a_continuous_run_waits_an_outage_out_instead_of_ending_on_it() {
         let breaker = breaker::LlmBreaker::new();
@@ -483,9 +625,9 @@ mod tests {
     /// Patience is not infinite, and it must not be.
     ///
     /// `error_is_transient` defaults an unrecognized error to transient, which
-    /// is the right default and means some permanent failures — an adapter
+    /// is the right default and means some permanent failures, an adapter
     /// reporting "not signed in" as a bare error, a proxy 5xx-ing a request it
-    /// will never accept — are indistinguishable from an outage and will stay
+    /// will never accept, are indistinguishable from an outage and will stay
     /// that way. A run that waited on one forever would be stopped in every
     /// sense that matters while looking like it was still going.
     #[tokio::test(start_paused = true)]
@@ -516,7 +658,7 @@ mod tests {
     /// `--max-hours 8` has to mean eight hours even when hour seven is the one
     /// the provider went down in. The step loop checks the deadline between
     /// steps, which was fine when no step could sleep for long, and is not now
-    /// that one can sit out an outage — so the climb observes it too.
+    /// that one can sit out an outage, so the climb observes it too.
     #[tokio::test(start_paused = true)]
     async fn waiting_out_an_outage_never_outlives_the_runs_deadline() {
         let breaker = breaker::LlmBreaker::new();
@@ -540,6 +682,116 @@ mod tests {
             "it stopped near the deadline, not at the patience ceiling: {:?}",
             started.elapsed()
         );
+    }
+
+    /// A server that answers with unreadable data is not an outage. Every
+    /// climb, a continuous run's included, stops after
+    /// [`MALFORMED_STREAM_TRIES`] such answers and says so.
+    #[tokio::test(start_paused = true)]
+    async fn a_malformed_stream_gets_a_fixed_number_of_tries() {
+        let breaker = breaker::LlmBreaker::new();
+        let sink = sink();
+        let malformed =
+            || anyhow::Error::new(ProviderError::malformed_stream("the stream was junk"));
+        for climber in [ladder(&breaker, None, &sink), perpetual(&breaker, &sink)] {
+            let calls = Mutex::new(0u32);
+            let err = climber
+                .climb(|| async {
+                    *calls.lock().unwrap() += 1;
+                    Err::<Climbed<()>, _>(malformed())
+                })
+                .await
+                .expect_err("the climb gives up");
+            assert_eq!(*calls.lock().unwrap(), MALFORMED_STREAM_TRIES);
+            let text = format!("{err:#}");
+            assert!(text.contains("giving up after 3 attempts"), "{text}");
+            assert!(text.contains("the stream was junk"), "{text}");
+        }
+    }
+
+    /// The stated wait is a floor and never a ceiling: with a ladder that has
+    /// not climbed yet the server's two seconds win, and with a longer ladder
+    /// the ladder does, but the sleep is never under what the server asked
+    /// and the message says what the server asked rather than calling the
+    /// whole wait the server's.
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_after_is_a_floor_and_the_message_says_so() {
+        use tokio::sync::mpsc;
+        let breaker = breaker::LlmBreaker::new();
+        let (events, mut seen) = mpsc::channel(8);
+        let sink = Sink::Turn(events);
+        let calls = Mutex::new(0u32);
+        let started = tokio::time::Instant::now();
+        let ladder = Ladder {
+            base_secs: 5,
+            max_secs: 5,
+            ..ladder(&breaker, Some(1), &sink)
+        };
+        let err = ladder
+            .climb(|| async {
+                *calls.lock().unwrap() += 1;
+                Err::<Climbed<()>, _>(crate::llm::http_error_with_retry_after(
+                    429,
+                    "slow down",
+                    Some(Duration::from_secs(2)),
+                ))
+            })
+            .await
+            .expect_err("the budget ends the climb");
+        assert!(format!("{err:#}").contains("slow down"));
+        assert_eq!(*calls.lock().unwrap(), 2);
+        assert!(
+            started.elapsed() >= Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        let mut notice = String::new();
+        while let Ok(event) = seen.try_recv() {
+            if let AgentEvent::Error(text) = event {
+                notice = text;
+            }
+        }
+        assert!(notice.contains("the server asked for 2s"), "{notice}");
+        assert!(!notice.contains("server-stated"), "{notice}");
+        // One short line: the status, not the response body or the error chain.
+        // The sleep is the 5s ladder plus up to a second of random jitter, so
+        // one draw in twenty prints as "6.0s": a range, not "5." (it failed
+        // that way about once in twenty runs).
+        let slept: f64 = notice
+            .strip_prefix("LLM unavailable (HTTP 429); sleeping ")
+            .and_then(|rest| rest.split_once('s'))
+            .and_then(|(secs, _)| secs.parse().ok())
+            .unwrap_or_else(|| panic!("{notice}"));
+        assert!((5.0..=6.0).contains(&slept), "{notice}");
+        assert!(
+            notice.ends_with("s (the server asked for 2s) then retrying (attempt 1)"),
+            "{notice}"
+        );
+        assert!(!notice.contains("slow down"), "{notice}");
+        // The error that ends the climb is the provider's, and says it is over.
+        assert!(
+            format!("{err:#}").starts_with("gave up after 2 attempts: "),
+            "{err:#}"
+        );
+        assert!(
+            crate::agent::error_is_transient(&err),
+            "still a ProviderError"
+        );
+    }
+
+    /// A failure with no status is named by the first line of its own message,
+    /// cut short: the retry line never wraps over three rows of a terminal.
+    #[test]
+    fn a_retry_notice_names_the_failure_briefly() {
+        let dropped: anyhow::Error = ProviderError::transport("connection reset").into();
+        assert_eq!(
+            brief(&dropped.context("starting chat completion")),
+            "connection reset"
+        );
+        let long: anyhow::Error =
+            ProviderError::transport(format!("{}\nsecond line", "x".repeat(200))).into();
+        assert_eq!(brief(&long).chars().count(), 81);
+        assert_eq!(brief(&anyhow::anyhow!("not signed in")), "not signed in");
     }
 
     /// A cancelled call is the user's decision, not the provider's, so it

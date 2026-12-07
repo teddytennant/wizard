@@ -36,7 +36,7 @@
 // If you would rather not compile anything, put the reference comment at the
 // top of `plugin.js`, annotate with JSDoc, and run
 // `tsc --noEmit --checkJs --target es2022 plugin.js`. That is how
-// `src/plugins/js/json/plugin.js` — the plugin Wizard ships — is written, and
+// `src/ext/plugins/js/json/plugin.js` — the plugin Wizard ships — is written, and
 // it is why that file has no build step.
 //
 // # What is not here
@@ -44,7 +44,7 @@
 // No `require`, no `import`, no `process`, no `fetch`, no `setTimeout`. A
 // plugin's whole surface is `ctx` and `wizard`, and `wizard` carries only the
 // namespaces the manifest's `capabilities` declared. Everything else about the
-// sandbox is in `src/kernel/js/host.rs`.
+// sandbox is in `src/ext/kernel/js/host.rs`.
 //
 // `console.log`, `.info`, `.debug`, `.warn` and `.error` do exist, and go to
 // Wizard's log rather than to a terminal. They are not declared here because
@@ -66,7 +66,12 @@ type Json =
   | Json[]
   | { [key: string]: Json };
 
-/** A lifecycle event a plugin can subscribe to or publish. */
+/**
+ * A lifecycle event a plugin can subscribe to or publish. Wizard fires all but
+ * `pre_model_call`, `post_model_call`, `checkpoint`, `plugin_loaded`,
+ * `plugin_unloaded` and `config_reload`, which fire only when a plugin emits
+ * them.
+ */
 type WizardEvent =
   | "session_start"
   | "session_end"
