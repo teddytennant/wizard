@@ -50,7 +50,7 @@ fn the_path_adds_up_to_the_wall_and_the_innermost_span_wins() {
     assert!(tool.path_us >= 40_000 && tool.path_us == tool.busy_us);
     assert!(turn.busy_us >= 70_000, "busy counts the whole turn");
     assert!(
-        turn.path_us >= 30_000 && turn.path_us < 60_000,
+        turn.path_us >= 30_000 && turn.path_us + tool.busy_us <= turn.busy_us + 1_000,
         "path keeps only the loop's own time"
     );
     assert_eq!(

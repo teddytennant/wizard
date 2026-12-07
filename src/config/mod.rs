@@ -1584,6 +1584,31 @@ impl Config {
         toml::from_str(raw)
     }
 
+    /// Add `provider` (replacing a namesake) and make it active; returns the
+    /// name now active. An account sign-in has one token store, so an entry of
+    /// that kind already here is the same account under another name: it is
+    /// activated as is instead of gaining a duplicate.
+    pub fn adopt(&mut self, provider: ProviderConfig) -> String {
+        let account = provider.kind == ProviderKind::XAI_OAUTH
+            || provider.kind == ProviderKind::CHATGPT_OAUTH;
+        let existing = self
+            .providers
+            .iter()
+            .find(|p| account && p.kind == provider.kind)
+            .map(|p| p.name.clone());
+        let name = match existing {
+            Some(name) => name,
+            None => {
+                let name = provider.name.clone();
+                self.providers.retain(|p| p.name != name);
+                self.providers.push(provider);
+                name
+            }
+        };
+        self.active_provider = Some(name.clone());
+        name
+    }
+
     /// The effective active provider. When [`providers`](Self::providers) is
     /// non-empty, returns the one named by
     /// [`active_provider`](Self::active_provider) (or the first if unset or

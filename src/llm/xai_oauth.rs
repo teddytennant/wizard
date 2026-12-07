@@ -358,7 +358,8 @@ async fn complete_login(pending: PendingLogin, code: &str, state: &str) -> Resul
 /// store is the credential.
 pub fn provider_config() -> crate::config::ProviderConfig {
     crate::config::ProviderConfig {
-        name: "xai-oauth".to_string(),
+        // Same name first-run setup gives it, so the two never coexist.
+        name: "xai".to_string(),
         kind: crate::config::ProviderKind::XAI_OAUTH,
         base_url: DEFAULT_BASE_URL.to_string(),
         model: DEFAULT_MODEL.to_string(),

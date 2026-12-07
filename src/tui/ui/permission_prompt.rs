@@ -627,8 +627,17 @@ mod tests {
             .chunks(60)
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>() + "\n")
             .collect();
-        for shown in ["Create file", "1 + 1", "20 more lines", "1. Yes", "2. No"] {
+        for shown in ["Create file", "1 + 1", " more lines", "1. Yes", "2. No"] {
             assert!(screen.contains(shown), "{shown:?} missing from\n{screen}");
         }
+        // A long temp path wraps on macOS and pushes one diff row off, so count rather than fix it.
+        let shown = (1..=30)
+            .filter(|n| screen.contains(&format!(" {n} + {n} ")))
+            .count();
+        let hidden: usize = screen
+            .split_once(" more lines")
+            .and_then(|(before, _)| before.rsplit(' ').next()?.parse().ok())
+            .unwrap_or_else(|| panic!("no hidden count in\n{screen}"));
+        assert_eq!(shown + hidden, 30, "{screen}");
     }
 }

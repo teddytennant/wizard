@@ -6,11 +6,18 @@
 #                       (retime.py rebuilds real time; keep the take as $RAW/race/race_stub.mp4)
 #   2. record the take  demo/take/run.sh (1120x630), retime the frames into $RAW/take/take4.mp4 and keep
 #                       its event log as $RAW/take/events4.txt (see take.tape)
-#   3. edit             demo/edit.sh
+#   3. record the splash  OUT=$RAW/splash/splash.mp4 demo/splash/record.sh (1280x720: a headless cage with
+#                       a foot terminal and a real virtual pointer; no frame is redrawn)
+#   4. edit             demo/edit.sh
 #
 # Outputs: $OUT_X (1920x1080, X), demo/wizard.mp4 and demo/wizard.webp (1280x720, README).
-# Both cuts: the race, then the take. The numbers on screen are the race controller's (race_ctl.py),
-# not read off the video.
+# Both cuts: the race, then the splash (the hat drawing in, the pointer sweeping across it, a click), then
+# the take. The numbers on screen are the race controller's (race_ctl.py), not read off the video.
+#
+# The raw race and take recordings are gone, so the splash was added to the finished cut instead:
+#   edit.sh splice      PREV_MP4=<finished wizard.mp4> PREV_X=<finished wizard-x.mp4>
+# cuts both finished videos where the race ends (R_LEN) and puts the splash window in the same stage there.
+# `all` builds the same thing from the raw race and take, when they exist.
 set -euo pipefail
 
 HERE=$(dirname "$(readlink -f "$0")")
@@ -18,6 +25,7 @@ RAW=${RAW:-${TMPDIR:-/tmp}/wizard-demo}
 RACE=${RACE:-$RAW/race/race_stub.mp4}
 TAKE=${TAKE:-$RAW/take/take4.mp4}
 EVENTS=${EVENTS:-$RAW/take/events4.txt}
+SPLASH=${SPLASH:-$RAW/splash/splash.mp4}   # 1280x720, 30 fps, first frame = first drawn frame of the TUI
 OUT_X=${OUT_X:-$HOME/wizard-demo-x/wizard-x.mp4}
 OUT_MP4=${OUT_MP4:-$HERE/wizard.mp4}
 OUT_WEBP=${OUT_WEBP:-$HERE/wizard.webp}
@@ -29,7 +37,9 @@ MP4_MAX=${MP4_MAX:-2000000}      # bytes
 WEBP_MAX=${WEBP_MAX:-5000000}    # bytes
 KEEP_WORK=${KEEP_WORK:-0}
 
-for f in "$RACE" "$TAKE" "$REG" "$MED"; do [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }; done
+MODE=${1:-all}
+need="$REG $MED $SPLASH"; [ "$MODE" = splice ] || need="$need $RACE $TAKE"
+for f in $need; do [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }; done
 mkdir -p "$WORK" "$(dirname "$OUT_X")"
 
 BACK_RGB=18:18:16; BORDER_RGB=44:43:39      # #121210 backdrop, #2c2b27 border
@@ -54,15 +64,16 @@ ev() { awk -v k="$1" '$0 ~ k { gsub(/s$/, "", $1); print $1; exit }' "$EVENTS" 2
 TAKE_FROM=${TAKE_FROM:-$(awk -v t="$(ev 'task typing start')" 'BEGIN{ if (t != "") printf "%.2f", t - 0.2 }')}
 TAKE_DONE=${TAKE_DONE:-$(ev 'turn done')}
 TAKE_QUIET=${TAKE_QUIET:-999}
-[ -n "$TAKE_FROM" ] && [ -n "$TAKE_DONE" ] || { echo "no 'task typing start' / 'turn done' in $EVENTS; set TAKE_FROM and TAKE_DONE" >&2; exit 1; }
+[ "$MODE" = splice ] || { [ -n "$TAKE_FROM" ] && [ -n "$TAKE_DONE" ]; } || { echo "no 'task typing start' / 'turn done' in $EVENTS; set TAKE_FROM and TAKE_DONE" >&2; exit 1; }
 
 aw() { awk "BEGIN{printf \"%.3f\", $*}"; }
 LEAD=1.2                                                # the typed, not-yet-started panes show this long before the Enter
 R_FROM=$(aw "$RACE_ENTER-$LEAD")
 R_LEN=$(aw "$RACE_END-$R_FROM")
 R_NUMS=$(aw "$RACE_LAST-$R_FROM")               # output time opencode's number lands
+S_LEN=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$SPLASH" | awk '{printf "%.3f", $1}')
 # crop the recorder's padding off the grid, keeping 16:9; fit(W,H) scales that to W x H
-IFS=x read -r RW RH < <(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$RACE")
+[ "$MODE" = splice ] && RW=1600 RH=900 || IFS=x read -r RW RH < <(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$RACE")
 CW=$((RW - 2 * RACE_PAD)); CH=$((CW * 9 / 16 / 2 * 2)); CY=$(((RH - CH) / 2))
 fit() { echo "crop=$CW:$CH:$RACE_PAD:$CY,scale=$1:$2:flags=lanczos"; }
 
@@ -112,6 +123,42 @@ fades() {
 take_len() { aw "$TAKE_DONE+$1-$TAKE_FROM"; }
 take_end() { awk "BEGIN{a=$TAKE_DONE+$1; b=$TAKE_QUIET; print (a<b?a:b)}"; }
 
+# The splash in X's window: splash_x CLIP STAGE WIN LABEL scales the recording to the 1424x801 window, puts it
+# on the stage with the same mask as the other shots, and fades it to and from the backdrop like they do.
+splash_x() {
+    echo "[$1:v]fps=30,scale=1424:801:flags=lanczos,format=yuv420p[sc$4];
+      [$3:v]format=gray[ms$4];[sc$4][ms$4]alphamerge[sm$4];[$2:v]format=yuv420p[ss$4];[ss$4][sm$4]overlay=248:52:format=yuv420:shortest=1[x$4];
+      $(fades x$4 $4 $S_LEN 0.15 0.15 1920x1080)"
+}
+
+# Splice (RACE and TAKE are gone): cut the finished videos where the race ends and put the splash there.
+# R_LEN * 30 is the first frame of the take. X: A fades out, S fades in and out, B fades in, as before.
+splice() {
+    local n0; n0=$(awk "BEGIN{printf \"%d\", $R_LEN*30+0.5}")
+    local prev_x=${PREV_X:?set PREV_X to the finished X cut} prev_mp4=${PREV_MP4:?set PREV_MP4 to the finished README cut}
+    local master="$WORK/readme_master.mp4"
+    stage win 1424 801 248 52
+    local g="
+      [0:v]split[p][q];[p]trim=end_frame=$n0,setpts=PTS-STARTPTS[A];[q]trim=start_frame=$n0,setpts=PTS-STARTPTS[B];
+      $(splash_x 1 2 3 S)
+      [A][S][B]concat=n=3:v=1:a=0[o]"
+    ffmpeg -v error -y -i "$prev_x" -i "$SPLASH" -loop 1 -framerate 30 -t "$S_LEN" -i "$WORK/win_stage.png" -loop 1 -framerate 30 -t "$S_LEN" -i "$WORK/win_win.png" \
+        -filter_complex "$g" -map "[o]" -r 30 -c:v libx264 -profile:v high -preset slow -crf 18 -pix_fmt yuv420p \
+        -colorspace smpte170m -color_primaries bt709 -color_trc bt709 -color_range tv -movflags +faststart -an "$WORK/x.mp4"
+    cp "$WORK/x.mp4" "$OUT_X"
+    echo "x: $(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT_X") s, $(stat -c %s "$OUT_X") bytes"
+    stage rwin 1048 590 116 28 1280 720
+    g="
+      [0:v]split[p][q];[p]trim=end_frame=$n0,setpts=PTS-STARTPTS[A];[q]trim=start_frame=$n0,setpts=PTS-STARTPTS[B];
+      [1:v]fps=30,scale=1048:590:flags=lanczos,format=yuv420p[sc];
+      [3:v]format=gray[m];[sc][m]alphamerge[sm];[2:v]format=yuv420p[st];[st][sm]overlay=116:28:format=yuv420:shortest=1[S];
+      [A][S][B]concat=n=3:v=1:a=0[o]"
+    ffmpeg -v error -y -i "$prev_mp4" -i "$SPLASH" -loop 1 -framerate 30 -t "$S_LEN" -i "$WORK/rwin_stage.png" -loop 1 -framerate 30 -t "$S_LEN" -i "$WORK/rwin_win.png" \
+        -filter_complex "$g" -map "[o]" -r 30 -c:v libx264 -qp 0 \
+        -pix_fmt yuv420p -colorspace smpte170m -color_primaries bt709 -color_trc bt709 -color_range tv -an "$master"
+    finish_readme "$master"
+}
+
 # Both shots of X share one window, 1424x801 at 248,52, with three caption lines under it that end
 # 90 px above the bottom edge. Lines 1 and 2 stay for the whole race; line 3 is empty until opencode lands.
 build_x() {
@@ -125,6 +172,7 @@ build_x() {
         $(txt L2 "$REG" 34 $QUIET 911),
         $(txt L2B "$REG" 34 $BRIGHT 953 "gte(t,$R_NUMS)")[a];
       $(fades a A $R_LEN 0 0.15 1920x1080)
+      $(splash_x 6 7 8 S)
       [1:v]trim=start=$TAKE_FROM:end=$(take_end $hold),setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=10,trim=duration=$b_len,format=yuv420p,scale=1424:801:flags=lanczos[t];
       [5:v]format=gray[m2];[t][m2]alphamerge[tm];[4:v]format=yuv420p[sb];[sb][tm]overlay=248:52:format=yuv420:shortest=1,
         $(txt CAP_TAKE "$REG" 28 $QUIET 869 "lt(t,4)")[b];
@@ -133,10 +181,11 @@ build_x() {
         $(txt CARD1 "$MED" 120 $WHITE 400),
         $(txt CARD2 "$REG" 56 $CARD_GREY 580)[c];
       $(fades c C $c_len 0.3 0.3 1920x1080)
-      [A][B][C]concat=n=3:v=1:a=0[o]"
+      [A][S][B][C]concat=n=4:v=1:a=0[o]"
     ffmpeg -v error -y -i "$RACE" -i "$TAKE" \
         -loop 1 -framerate 30 -t "$R_LEN" -i "$WORK/win_stage.png" -loop 1 -framerate 30 -t "$R_LEN" -i "$WORK/win_win.png" \
         -loop 1 -framerate 30 -t "$b_len" -i "$WORK/win_stage.png" -loop 1 -framerate 30 -t "$b_len" -i "$WORK/win_win.png" \
+        -i "$SPLASH" -loop 1 -framerate 30 -t "$S_LEN" -i "$WORK/win_stage.png" -loop 1 -framerate 30 -t "$S_LEN" -i "$WORK/win_win.png" \
         -filter_complex "$g" -map "[o]" -r 30 -c:v libx264 -profile:v high -preset slow -crf 18 -pix_fmt yuv420p \
         -colorspace smpte170m -color_primaries bt709 -color_trc bt709 -color_range tv -movflags +faststart -an "$OUT_X"
     echo "x: $(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT_X") s, $(stat -c %s "$OUT_X") bytes"
@@ -148,25 +197,31 @@ build_x() {
 build_readme() {
     local hold=5.0 b_len master="$WORK/readme_master.mp4"
     b_len=$(take_len $hold)
-    local total=$(aw "$R_LEN+$b_len")
+    local total=$(aw "$R_LEN+$S_LEN+$b_len")
     stage rwin 1048 590 116 28 1280 720
     local g="
       $(race "$(fit 1048 590)" r)
+      [4:v]fps=30,scale=1048:590:flags=lanczos,format=yuv420p[s];
       [1:v]trim=start=$TAKE_FROM:end=$(take_end $hold),setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=10,trim=duration=$b_len,format=yuv420p,scale=1048:590:flags=lanczos[t];
-      [r][t]concat=n=2:v=1:a=0[rt];
+      [r][s][t]concat=n=3:v=1:a=0[rt];
       [3:v]format=gray[m];[rt][m]alphamerge[rm];[2:v]format=yuv420p[st];
       [st][rm]overlay=116:28:format=yuv420:shortest=1,
         $(txt L1 "$REG" 22 $QUIET 630 "lt(t,$R_LEN)"),
         $(txt L2 "$REG" 22 $QUIET 657 "lt(t,$R_LEN)"),
         $(txt L2B "$REG" 22 $BRIGHT 684 "between(t,$R_NUMS,$R_LEN)"),
-        $(txt CAP_TAKE "$REG" 22 $QUIET 630 "between(t,$R_LEN,$(aw "$R_LEN+4"))"),
+        $(txt CAP_TAKE "$REG" 22 $QUIET 630 "between(t,$(aw "$R_LEN+$S_LEN"),$(aw "$R_LEN+$S_LEN+4"))"),
         split[f1][f2];
       [f2]trim=end_frame=1,setpts=PTS-STARTPTS,loop=loop=-1:size=1:start=0,setpts=N/30/TB,trim=duration=$(aw "$total+1")[first];
       [f1][first]blend=shortest=1:all_expr='A*(1-min(max((T-$(aw "$total-0.5"))/0.5,0),1))+B*min(max((T-$(aw "$total-0.5"))/0.5,0),1)'[o]"
-    ffmpeg -v error -y -i "$RACE" -i "$TAKE" -loop 1 -framerate 30 -t "$total" -i "$WORK/rwin_stage.png" -loop 1 -framerate 30 -t "$total" -i "$WORK/rwin_win.png" \
+    ffmpeg -v error -y -i "$RACE" -i "$TAKE" -loop 1 -framerate 30 -t "$total" -i "$WORK/rwin_stage.png" -loop 1 -framerate 30 -t "$total" -i "$WORK/rwin_win.png" -i "$SPLASH" \
         -filter_complex "$g" -map "[o]" -r 30 -c:v libx264 -qp 0 \
         -pix_fmt yuv420p -colorspace smpte170m -color_primaries bt709 -color_trc bt709 -color_range tv -an "$master"
-    local crf
+    finish_readme "$master"
+}
+
+# The README encodes: mp4 under MP4_MAX (the lowest crf that fits) and a lossless animated webp.
+finish_readme() {
+    local master=$1 crf
     for crf in 16 18 20 22 24 26 28 30 32 34; do
         ffmpeg -v error -y -i "$master" -c:v libx264 -profile:v high -preset veryslow -crf $crf -pix_fmt yuv420p \
             -colorspace smpte170m -color_primaries bt709 -color_trc bt709 -color_range tv -movflags +faststart -an "$OUT_MP4"
@@ -183,6 +238,7 @@ case "${1:-all}" in
     x) build_x;;
     readme) build_readme;;
     all) build_x; build_readme;;
-    *) echo "usage: edit.sh [x|readme|all]" >&2; exit 2;;
+    splice) splice;;
+    *) echo "usage: edit.sh [x|readme|all|splice]" >&2; exit 2;;
 esac
 [ "$KEEP_WORK" = 1 ] || rm -rf "$WORK"

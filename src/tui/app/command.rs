@@ -1608,11 +1608,7 @@ impl CommandContext<'_> {
     /// the live agent. Shared by both forms of `/provider add` and the xAI
     /// OAuth auto-add.
     pub(super) async fn add_provider_config(&mut self, provider: ProviderConfig, summary: String) {
-        let name = provider.name.clone();
-        // Dedup by name: replace an existing entry with the same name.
-        self.app.config.providers.retain(|p| p.name != name);
-        self.app.config.providers.push(provider);
-        self.app.config.active_provider = Some(name);
+        self.app.config.adopt(provider);
         self.app.keep(Setting::Provider);
         self.persist_config();
         self.rebuild_active_provider(summary).await;
@@ -1730,18 +1726,7 @@ impl CommandContext<'_> {
                 Ok(()) => {
                     // Auto-add the OAuth provider and switch to it; the main
                     // loop owns the config + agent slot.
-                    let provider = ProviderConfig {
-                        name: "xai-oauth".to_string(),
-                        kind: ProviderKind::XAI_OAUTH,
-                        base_url: crate::llm::xai_oauth::DEFAULT_BASE_URL.to_string(),
-                        model: crate::llm::xai_oauth::DEFAULT_MODEL.to_string(),
-                        api_key_env: None,
-                        gguf_path: None,
-                        usd_per_mtok_in: None,
-                        usd_per_mtok_out: None,
-                        vision: None,
-                        model_pinned: None,
-                    };
+                    let provider = crate::llm::xai_oauth::provider_config();
                     let _ = notify
                         .send(Event::ProviderActivated(Box::new(provider)))
                         .await;

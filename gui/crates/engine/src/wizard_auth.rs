@@ -91,7 +91,7 @@ struct ProviderEntry {
 
 // Mirrors of Wizard's own constants (src/llm/xai_oauth.rs,
 // src/plugins/chatgpt/oauth.rs, src/onboarding/mod.rs).
-const XAI_PROVIDER: &str = "xai-oauth";
+const XAI_PROVIDER: &str = "xai";
 const XAI_KIND: &str = "xaioauth";
 const XAI_BASE_URL: &str = "https://api.x.ai/v1";
 /// Offline floor, not a pin. Matches `llm::xai_oauth::DEFAULT_MODEL`. The GUI
@@ -163,8 +163,7 @@ pub fn apply(bundle: &WizardAuthBundle, wizard_home: &Path) -> Result<String> {
     if !bundle.keys.is_empty() {
         merge_keys(&wizard_home.join(CREDENTIALS_FILE), &bundle.keys)?;
     }
-    upsert_provider(&wizard_home.join(CONFIG_FILE), provider)?;
-    Ok(provider.name.clone())
+    upsert_provider(&wizard_home.join(CONFIG_FILE), provider)
 }
 
 /// Import the sign-in from `source` into this machine's Wizard home.
@@ -805,7 +804,10 @@ fn default_key_env(kind: &str) -> Option<&'static str> {
 
 /// Upsert `provider` by name into `[[providers]]` and make it active,
 /// preserving everything else in the file.
-fn upsert_provider(path: &Path, provider: &ProviderEntry) -> Result<()> {
+/// Add `provider` to Wizard's config and make it active; returns the name now
+/// active. An account sign-in already there under another name is the same
+/// account (one token store), so it is activated instead of duplicated.
+fn upsert_provider(path: &Path, provider: &ProviderEntry) -> Result<String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -814,7 +816,6 @@ fn upsert_provider(path: &Path, provider: &ProviderEntry) -> Result<()> {
     let mut doc: toml_edit::DocumentMut = text
         .parse()
         .with_context(|| format!("Wizard's {} is not valid TOML", path.display()))?;
-    doc.insert("active_provider", toml_edit::value(provider.name.as_str()));
     let providers = doc
         .entry("providers")
         .or_insert_with(|| toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
@@ -827,10 +828,25 @@ fn upsert_provider(path: &Path, provider: &ProviderEntry) -> Result<()> {
     let tables = providers
         .as_array_of_tables_mut()
         .ok_or_else(|| anyhow!("Wizard's `providers` is not a list of tables"))?;
-    tables.retain(|table| table.get("name").and_then(|n| n.as_str()) != Some(&provider.name));
-    tables.push(provider.to_table());
+    let account = matches!(provider.kind.as_str(), "xaioauth" | "chatgptoauth");
+    let existing = tables
+        .iter()
+        .filter(|_| account)
+        .find(|table| table.get("kind").and_then(|k| k.as_str()) == Some(&provider.kind))
+        .and_then(|table| table.get("name")?.as_str().map(str::to_string));
+    let name = match existing {
+        Some(name) => name,
+        None => {
+            tables
+                .retain(|table| table.get("name").and_then(|n| n.as_str()) != Some(&provider.name));
+            tables.push(provider.to_table());
+            provider.name.clone()
+        }
+    };
+    doc.insert("active_provider", toml_edit::value(name.as_str()));
     write_atomic(path, doc.to_string().as_bytes(), false)
-        .with_context(|| format!("could not save {}", path.display()))
+        .with_context(|| format!("could not save {}", path.display()))?;
+    Ok(name)
 }
 
 /// Merge API keys into `credentials.toml` `[keys]`.
@@ -1108,7 +1124,7 @@ mod tests {
     }
 
     #[test]
-    fn grok_login_becomes_an_xai_oauth_provider_and_preserves_config() {
+    fn grok_login_reuses_the_existing_account_entry_and_preserves_config() {
         let dir = tempfile::tempdir().unwrap();
         write(
             &dir.path().join(".grok/auth.json"),
@@ -1150,7 +1166,9 @@ mod tests {
             .filter(|t| t["name"].as_str() == Some("xai-oauth"))
             .collect();
         assert_eq!(xai.len(), 1);
-        assert_eq!(xai[0]["model"].as_str(), Some("grok-4.7"));
+        // The existing entry is kept as is; an unpinned one follows the
+        // flagship at runtime anyway.
+        assert_eq!(xai[0]["model"].as_str(), Some("grok-4.5"));
     }
 
     #[test]
@@ -1165,9 +1183,31 @@ mod tests {
         .unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         let doc: toml_edit::DocumentMut = text.parse().unwrap();
-        assert_eq!(doc["active_provider"].as_str(), Some("xai-oauth"));
+        assert_eq!(doc["active_provider"].as_str(), Some("xai"));
         assert_eq!(doc["ui"]["vim"].as_bool(), Some(true));
         assert!(doc["ui"].get("active_provider").is_none());
+    }
+
+    #[test]
+    fn a_second_account_sign_in_reuses_the_first_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        std::fs::write(
+            &path,
+            "active_provider = \"cursor\"\n\n[[providers]]\nname = \"grok\"\nkind = \"xaioauth\"\nbase_url = \"https://api.x.ai/v1\"\nmodel = \"grok-4.7\"\n",
+        )
+        .unwrap();
+        let name = upsert_provider(
+            &path,
+            &ProviderEntry::new(XAI_PROVIDER, XAI_KIND, XAI_BASE_URL, XAI_MODEL),
+        )
+        .unwrap();
+        assert_eq!(name, "grok");
+        let doc: toml_edit::DocumentMut = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert_eq!(doc["active_provider"].as_str(), Some("grok"));
+        let tables = doc["providers"].as_array_of_tables().unwrap();
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables.get(0).unwrap()["model"].as_str(), Some("grok-4.7"));
     }
 
     #[test]
@@ -1198,12 +1238,12 @@ mod tests {
         .unwrap();
         let detected = local.detect();
         assert_eq!(detected[0].source, CredentialSource::Wizard);
-        assert_eq!(detected[0].title, "Wizard is already signed in (xai-oauth)");
+        assert_eq!(detected[0].title, "Wizard is already signed in (xai)");
 
         let bundle = local.bundle_from(CredentialSource::Wizard).unwrap();
         let remote = tempfile::tempdir().unwrap();
         let remote_home = remote.path().join("wizard");
-        assert_eq!(apply(&bundle, &remote_home).unwrap(), "xai-oauth");
+        assert_eq!(apply(&bundle, &remote_home).unwrap(), "xai");
         assert_eq!(
             std::fs::read_to_string(remote_home.join(XAI_TOKEN_FILE)).unwrap(),
             std::fs::read_to_string(local.wizard.join(XAI_TOKEN_FILE)).unwrap(),

@@ -501,8 +501,7 @@ impl Homes {
                     }
                 };
                 ensure_private_dir(&self.wizard)?;
-                upsert_provider(&self.wizard.join(CONFIG_FILE), &entry)?;
-                Ok(name.to_string())
+                upsert_provider(&self.wizard.join(CONFIG_FILE), &entry)
             }
         }
     }
