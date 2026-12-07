@@ -24,9 +24,11 @@ unicode-segmentation.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 similar = { version = "2", features = ["inline", "unicode"] }
 base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 libc = "0.2"
 signal-hook = "0.3"
 toml_edit = "0.22"
 
 [dev-dependencies]
 vt100 = "0.15"
+tempfile = "3"
