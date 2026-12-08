@@ -56,7 +56,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::agent::dispatch::{DispatchOutcome, Dispatcher};
-use crate::config::{Config, StepBudget};
+use crate::config::{Config, ProviderConfig, StepBudget};
 use crate::ext::hooks::HookEngine;
 use crate::llm::provider::LlmProvider;
 use crate::llm::{ChatMessage, Role, ToolCall, ToolSpec};
@@ -1243,6 +1243,41 @@ fn first_clause(description: &str) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// Where a `model` argument to `spawn_subagent` sends the run.
+#[derive(Debug, PartialEq)]
+enum ModelTarget {
+    /// A tag for the parent's own provider.
+    Tag(String),
+    /// A configured provider (by index into the roster) and the tag to ask it for.
+    Provider(usize, String),
+}
+
+/// Read a `model` argument against the configured providers.
+///
+/// `name:tag` and a bare `name` pick a configured provider (the bare name runs
+/// its configured model). Anything else is a tag for the parent's provider.
+/// The prefix only counts when it names a provider, because Ollama tags like
+/// `llama3:8b` carry a colon of their own.
+fn resolve_model_spec(spec: &str, providers: &[ProviderConfig]) -> ModelTarget {
+    let spec = spec.trim();
+    let find = |name: &str| providers.iter().position(|p| p.name == name);
+    if let Some((name, tag)) = spec.split_once(':')
+        && let Some(idx) = find(name.trim())
+    {
+        let tag = tag.trim();
+        let tag = if tag.is_empty() {
+            providers[idx].model.clone()
+        } else {
+            tag.to_string()
+        };
+        return ModelTarget::Provider(idx, tag);
+    }
+    if let Some(idx) = find(spec) {
+        return ModelTarget::Provider(idx, providers[idx].model.clone());
+    }
+    ModelTarget::Tag(spec.to_string())
+}
+
 impl SpawnSubagentTool {
     pub fn new(
         configs: Vec<SubagentConfig>,
@@ -1312,6 +1347,43 @@ impl SpawnSubagentTool {
     fn active_model(&self) -> Option<String> {
         self.binding.model()
     }
+
+    /// The client and model a run asked for with `model`, or the parent's
+    /// own when it did not ask. The flag says whether the run left
+    /// the parent's provider, in which case it must not share its breaker.
+    async fn client_for(
+        &self,
+        spec: Option<&str>,
+    ) -> Result<(Arc<dyn LlmProvider>, Option<String>, bool), ToolError> {
+        let fail = |message: String| ToolError::InvalidArgs {
+            tool: SPAWN_SUBAGENT_TOOL_NAME.to_string(),
+            message,
+        };
+        let Some(spec) = spec.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok((Arc::clone(&self.client), self.active_model(), false));
+        };
+        let loaded = Config::load().unwrap_or_default();
+        match resolve_model_spec(spec, &loaded.providers) {
+            ModelTarget::Tag(tag) => Ok((Arc::clone(&self.client), Some(tag), false)),
+            ModelTarget::Provider(idx, tag) => {
+                let provider = &loaded.providers[idx];
+                if tag.is_empty() {
+                    return Err(fail(format!(
+                        "provider '{}' has no model configured; pass '{}:<model>'",
+                        provider.name, provider.name
+                    )));
+                }
+                provider
+                    .prepare(&tag)
+                    .await
+                    .map_err(|err| fail(format!("provider '{}': {err:#}", provider.name)))?;
+                let client = provider
+                    .build()
+                    .map_err(|err| fail(format!("provider '{}': {err:#}", provider.name)))?;
+                Ok((client, Some(tag), true))
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -1330,6 +1402,13 @@ impl Tool for SpawnSubagentTool {
             "properties": {
                 "subagent": { "type": "string", "description": "Name of the subagent to use" },
                 "task": { "type": "string", "description": "Self-contained task description with all needed context" },
+                "model": {
+                    "type": "string",
+                    "description": "Optional model for this run. A bare tag (`grok-4.7`) runs on \
+                        your current provider; `<provider>:<model>` or a configured provider \
+                        name runs on that provider. Omit to use your own model. Pick a cheaper \
+                        model for routine work and a stronger one for hard reasoning."
+                },
                 "background": {
                     "type": "boolean",
                     "description": "true: return at once; the report is added to your \
@@ -1346,6 +1425,8 @@ impl Tool for SpawnSubagentTool {
         struct Args {
             subagent: String,
             task: String,
+            #[serde(default)]
+            model: Option<String>,
             #[serde(default)]
             background: bool,
             /// Injected by the dispatcher while plan mode is on (not
@@ -1378,8 +1459,9 @@ impl Tool for SpawnSubagentTool {
         // through the subagent registry instead. Deciding here rather than in
         // `spawn` is what keeps that distinction visible at the place it is
         // actually made.
+        let (client, model, own_endpoint) = self.client_for(args.model.as_deref()).await?;
         let options = SpawnOptions {
-            model: self.active_model(),
+            model: model.clone(),
             scope: if args.plan_mode {
                 RunScope::ReadOnly
             } else {
@@ -1393,7 +1475,13 @@ impl Tool for SpawnSubagentTool {
             // The breaker, unlike the cancel handle, is shared by background
             // runs too: detaching a run from the *turn* is not detaching it
             // from the endpoint, and an outage is an outage whoever noticed.
-            breaker: self.binding.breaker().unwrap_or_default(),
+            // A run on another provider gets its own: that endpoint's outage
+            // is not the parent's.
+            breaker: if own_endpoint {
+                Default::default()
+            } else {
+                self.binding.breaker().unwrap_or_default()
+            },
             ..Default::default()
         };
 
@@ -1420,7 +1508,7 @@ impl Tool for SpawnSubagentTool {
             let name = config.name.clone();
             let config = config.clone();
             let task = args.task.clone();
-            let client = Arc::clone(&self.client);
+            let client = Arc::clone(&client);
             let registry = Arc::clone(&self.registry);
             let hooks = Arc::clone(&self.hooks);
             let fut_ctx = ctx.clone();
@@ -1468,8 +1556,14 @@ impl Tool for SpawnSubagentTool {
                 .await;
             }
             ctx.subagents.attach(id, fut);
+            let on = args
+                .model
+                .as_ref()
+                .and(model.as_ref())
+                .map(|m| format!(" on {m}"))
+                .unwrap_or_default();
             return Ok(ToolOutput::ok(format!(
-                "Delegated to subagent '{name}' (#{id}): {}.\nRunning in the background. Its \
+                "Delegated to subagent '{name}' (#{id}){on}: {}.\nRunning in the background. Its \
                  report is added to your context when it finishes. To wait for it, call \
                  subagent_status with id {id} and wait: true.",
                 args.task
@@ -1496,7 +1590,7 @@ impl Tool for SpawnSubagentTool {
             config.clone(),
             args.task.clone(),
             options.clone(),
-            Arc::clone(&self.client),
+            Arc::clone(&client),
             Arc::clone(&self.registry),
             Arc::clone(&self.hooks),
             ctx.clone(),
@@ -1976,6 +2070,71 @@ mod tests {
             requests[0].model, "switched-model",
             "the subagent ran on the parent's switched model, not the configured one"
         );
+    }
+
+    fn provider(name: &str, model: &str) -> ProviderConfig {
+        ProviderConfig {
+            name: name.to_string(),
+            model: model.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn model_spec_picks_a_provider_only_when_the_prefix_names_one() {
+        let roster = [provider("xai", "grok-4.7"), provider("ollama", "llama3:8b")];
+        assert_eq!(
+            resolve_model_spec("xai:grok-4.6", &roster),
+            ModelTarget::Provider(0, "grok-4.6".into())
+        );
+        // A bare provider name runs that provider's configured model.
+        assert_eq!(
+            resolve_model_spec("ollama", &roster),
+            ModelTarget::Provider(1, "llama3:8b".into())
+        );
+        assert_eq!(
+            resolve_model_spec(" xai: ", &roster),
+            ModelTarget::Provider(0, "grok-4.7".into())
+        );
+        // An Ollama tag's own colon is not a provider prefix.
+        assert_eq!(
+            resolve_model_spec("qwen3:32b", &roster),
+            ModelTarget::Tag("qwen3:32b".into())
+        );
+        assert_eq!(
+            resolve_model_spec("claude-sonnet-5", &roster),
+            ModelTarget::Tag("claude-sonnet-5".into())
+        );
+    }
+
+    /// A bare `model` tag runs the subagent on the parent's client with that tag,
+    /// over whatever the parent itself is on.
+    #[tokio::test]
+    async fn a_model_argument_overrides_the_parent_model() {
+        let tmp = TempDir::new();
+        let provider = ScriptedProvider::new(vec![vec![chunk("done", false, true)]]);
+        let client: Arc<dyn LlmProvider> = provider.clone();
+        let tool = SpawnSubagentTool::new(
+            vec![worker()],
+            Arc::clone(&client),
+            Arc::new(ToolRegistry::new()),
+            Arc::new(HookEngine::new(Vec::new(), tmp.0.clone(), "test".into())),
+        );
+        tool.model_handle().set_model("parent-model".to_string());
+
+        tool.execute(
+            serde_json::json!({
+                "subagent": worker().name,
+                "task": "report",
+                "model": "cheap-subagent-tag-not-a-provider",
+            }),
+            &ToolContext::new(&tmp.0),
+        )
+        .await
+        .expect("spawn ok");
+
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests[0].model, "cheap-subagent-tag-not-a-provider");
     }
 
     #[tokio::test]
