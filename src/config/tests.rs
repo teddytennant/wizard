@@ -210,6 +210,7 @@ fn full_file_round_trips() {
         gate_max_attempts: 4,
         gate_timeout_secs: 600,
         completion_review: Some(false),
+        background_wake: Some(false),
         review_model: Some("haiku".to_string()),
         self_check: true,
         token_profile: Some("lean".into()),

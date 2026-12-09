@@ -1896,6 +1896,12 @@ impl Agent {
             .count()
     }
 
+    /// Number of background subagent runs (`spawn_subagent` with
+    /// `background: true`, and `/fork`s) still in flight.
+    pub fn running_subagents(&self) -> usize {
+        self.ctx.subagents.pending_count()
+    }
+
     /// Snapshot of every background task this session has spawned (running
     /// and finished), oldest first, for `/bashes`.
     pub fn tasks(&self) -> Vec<crate::tools::tasks::Task> {

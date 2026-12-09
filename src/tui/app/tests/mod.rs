@@ -1709,6 +1709,33 @@ fn background_task_events_drive_the_live_status_bar_counter() {
 }
 
 #[test]
+fn a_wake_turn_waits_until_nothing_else_owns_the_next_turn() {
+    let mut app = app();
+    assert!(!app.can_wake(), "nothing finished, nothing to wake for");
+
+    app.wake_pending = true;
+    assert!(app.can_wake());
+
+    app.goal_turn_running = true;
+    assert!(!app.can_wake(), "a goal loop drives its own turns");
+    app.goal_turn_running = false;
+
+    app.goal_inflight = true;
+    assert!(!app.can_wake(), "the goal critic decides what runs next");
+    app.goal_inflight = false;
+
+    assert!(app.can_wake(), "the owed wake survives the wait");
+}
+
+#[test]
+fn background_wake_is_on_unless_config_turns_it_off() {
+    let config = crate::config::Config::default();
+    assert!(config.background_wake.unwrap_or(true));
+    let off: crate::config::Config = toml::from_str("background_wake = false").expect("parses");
+    assert_eq!(off.background_wake, Some(false));
+}
+
+#[test]
 fn failed_tool_cards_start_open_unless_long() {
     let mut app = app();
     app.handle_agent_event(AgentEvent::ToolStarted {

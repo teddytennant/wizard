@@ -710,6 +710,8 @@ impl Session {
         // Then the next prompt typed mid-turn. One per event: the turn's Done
         // comes back around and drains the rest.
         self.drain_message_queue();
+        // Last, background work that finished while nothing was running.
+        self.drain_wake();
     }
 
     /// Start one agent turn from a preprocessed prompt: take the agent out of its
@@ -730,6 +732,9 @@ impl Session {
         // A turn brings its own event forwarder; drop any idle collector so we
         // don't keep two pumps alive for the same surface.
         self.idle_fork_tx = None;
+        // Any turn sees the finished notes already sitting in history, so a
+        // wake that was waiting has nothing left to say.
+        self.app.wake_pending = false;
         self.app.status.busy = true;
         self.app.status.step = 0;
         self.app.transcript.commit();
@@ -844,6 +849,23 @@ impl Session {
                 "sending queued message ({remaining} still waiting)"
             ));
         }
+    }
+
+    /// Background work finished while the agent sat idle: its notes are in
+    /// history, but nothing reads them until a turn runs. Start one, the way a
+    /// finished task in Claude Code comes back to the model on its own. A
+    /// prompt the user queued goes first and sees the same notes.
+    fn drain_wake(&mut self) {
+        if self.app.status.busy
+            || self.app.rebuilding.is_some()
+            || self.agent_slot.is_none()
+            || !self.app.message_queue.is_empty()
+            || !self.app.can_wake()
+        {
+            return;
+        }
+        self.app.wake_pending = false;
+        self.start_turn(crate::commands::Preprocessed::text_only(super::WAKE_PROMPT));
     }
 
     /// Ensure a collector is pumping `AgentEvent`s into the main event loop while
@@ -1313,7 +1335,11 @@ impl Session {
         let Some(agent) = self.agent_slot.as_mut() else {
             return;
         };
-        for notification in agent.drain_finished_notifications() {
+        let notifications = agent.drain_finished_notifications();
+        if !notifications.is_empty() && self.app.config.background_wake.unwrap_or(true) {
+            self.app.wake_pending = true;
+        }
+        for notification in notifications {
             match notification {
                 FinishedNotification::Task(task) => {
                     self.app.handle_agent_event(AgentEvent::TaskFinished {
@@ -1333,6 +1359,11 @@ impl Session {
                 }
             }
         }
+        // The chip counts start and finish events, which miss work the agent
+        // lost (a rebuild drops its tasks) or never announced. Idle, the
+        // registry itself is the answer.
+        self.app.status.background_tasks = agent.running_tasks();
+        self.app.status.background_subagents = agent.running_subagents();
         // Keep the mid-turn snapshots current after any history injection.
         self.fork_snapshot = Some(agent.fork_context());
         self.side_question_snapshot = Some(agent.side_question_context());
