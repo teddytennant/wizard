@@ -642,6 +642,7 @@ async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Pat
                     project_root,
                     mcp: &mut mcp,
                     fusion: &mut fusion,
+                    goal_turn: None,
                 };
                 // Guarded for the same reason the turn is: a command runs
                 // arbitrary code (a `/reload` reconnecting MCP servers, a
@@ -657,6 +658,17 @@ async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Pat
                 // nothing; every one the dispatcher routes answers.
                 if !reply.trim().is_empty() {
                     send_reply(&*gateway, chat_id, &cap_reply(reply)).await;
+                }
+                // `/goal <text>`: the goal is the prompt, so it runs now,
+                // ahead of anything that arrived meanwhile.
+                if let Some(prompt) = ctx.goal_turn.take() {
+                    pump.queue.push_front(Queued {
+                        chat_id,
+                        what: Disposition::Turn {
+                            prompt,
+                            attachments: Vec::new(),
+                        },
+                    });
                 }
             }
             Disposition::Turn {
@@ -2657,8 +2669,32 @@ mod tests {
             project_root: cwd,
             mcp: &mut mcp,
             fusion: &mut fusion,
+            goal_turn: None,
         };
         command::apply_command(agent, &mut ctx, line).await
+    }
+
+    /// `/goal <text>` is the prompt, not just a saved note: it hands the
+    /// serve loop a turn to run, and does not tell the user to send a message.
+    #[tokio::test]
+    async fn goal_queues_its_text_as_the_next_turn() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut agent = test_agent(tmp.path());
+        let config = Config::default();
+        let mut mcp = crate::ext::mcp::McpManager::empty();
+        let mut fusion = false;
+        let mut ctx = command::GatewayCtx {
+            config: &config,
+            project_root: tmp.path(),
+            mcp: &mut mcp,
+            fusion: &mut fusion,
+            goal_turn: None,
+        };
+        let reply = command::apply_command(&mut agent, &mut ctx, "/goal ship the release").await;
+        assert!(reply.contains("standing goal set"), "{reply}");
+        assert!(!reply.contains("send a message"), "{reply}");
+        let turn = ctx.goal_turn.expect("goal queued a turn");
+        assert!(turn.contains("ship the release"), "{turn}");
     }
 
     /// The bug this file exists for: a command the menu offers runs, and comes

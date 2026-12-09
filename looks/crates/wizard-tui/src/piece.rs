@@ -22,6 +22,8 @@ pub enum Piece {
     Rows(Vec<Line>),
     /// The user's message.
     User(String),
+    /// An image the user sent, drawn under their message.
+    Image(std::path::PathBuf),
     Markdown(String),
     Call(Box<CallPiece>),
     /// Calls that only looked around, as one row.
@@ -52,6 +54,7 @@ impl Piece {
             Piece::Mark(raw) => vec![Line::mark(raw)],
             Piece::Rows(rows) => rows.iter().map(|l| l.clone().truncate(cols)).collect(),
             Piece::User(t) => transcript::user_short(t, cols, ctx.caps.semantic_prompts()),
+            Piece::Image(p) => crate::picture::rows(p, cols, crate::picture::supported(ctx.caps)),
             Piece::Markdown(src) => transcript::markdown(src, cols),
             Piece::Call(c) => {
                 let mut head =

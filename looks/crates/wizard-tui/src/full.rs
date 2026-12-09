@@ -45,6 +45,9 @@ pub struct Full {
     splash_at: Option<(usize, usize)>,
     /// One line centered under the picture, when there is a row free for it.
     pub note: Option<Line>,
+    /// Pictures laid out since the last frame, to send before it is drawn. Their rows are
+    /// placeholders that show them once they are there.
+    send: String,
 }
 
 impl Full {
@@ -69,6 +72,7 @@ impl Full {
             splash: None,
             splash_at: None,
             note: None,
+            send: String::new(),
         }
     }
 
@@ -107,7 +111,14 @@ impl Full {
         self.cursor_at = None;
     }
 
-    fn lay(piece: &Piece, w: usize, ctx: &Ctx) -> Vec<Line> {
+    fn lay(piece: &Piece, w: usize, ctx: &Ctx, send: &mut String) -> Vec<Line> {
+        // this view redraws, so a picture is placeholder cells for an image sent once
+        if let Piece::Image(p) = piece {
+            let (escape, rows) =
+                crate::picture::placeholders(p, w, crate::picture::supported(ctx.caps));
+            send.push_str(&escape);
+            return rows;
+        }
         // marks for the terminal have no row here: the alternate screen has no scrollback
         piece
             .render(w, ctx)
@@ -126,7 +137,7 @@ impl Full {
         for p in pieces {
             if self.laid_at == w {
                 // rows arrive below a reader who scrolled back: the anchor holds their place
-                self.lines.extend(Self::lay(&p, w, ctx));
+                self.lines.extend(Self::lay(&p, w, ctx, &mut self.send));
             }
             self.pieces.push(p);
         }
@@ -141,7 +152,7 @@ impl Full {
             self.lines = self
                 .pieces
                 .iter()
-                .flat_map(|p| Self::lay(p, w, ctx))
+                .flat_map(|p| Self::lay(p, w, ctx, &mut self.send))
                 .collect();
             // the same place, about, in the conversation laid out again
             self.anchor = self.anchor.map(|a| a * self.lines.len() / before);
@@ -311,10 +322,11 @@ impl Full {
             .filter(|&i| self.prev.get(i) != Some(&screen[i]))
             .collect();
         // a frame that changes nothing writes nothing
-        if changed.is_empty() && place == self.cursor_at {
+        if changed.is_empty() && place == self.cursor_at && self.send.is_empty() {
             return String::new();
         }
         let mut out = String::from("\x1b[?2026h\x1b[?25l");
+        out.push_str(&std::mem::take(&mut self.send));
         for i in changed {
             out.push_str(&format!("\x1b[{};1H\x1b[2K", i + 1));
             out.push_str(&screen[i]);

@@ -1708,6 +1708,7 @@ impl App {
                     self.close_fold();
                     self.commits.push(Piece::Blank);
                     self.commits.push(Piece::User(t.clone()));
+                    self.push_images(&t.clone());
                     self.commits.push(Piece::Blank);
                     self.last_block = Block::None;
                 }
@@ -1840,12 +1841,20 @@ impl App {
         self.send(Request::Steer(text));
     }
 
+    /// The images a message names, each under it.
+    fn push_images(&mut self, text: &str) {
+        for p in crate::picture::paths(text) {
+            self.commits.push(Piece::Image(p));
+        }
+    }
+
     pub fn echo_user(&mut self, text: &str) {
         self.log.push(LogEntry::User(text.to_string()));
         self.flush_text(true);
         self.close_fold();
         self.commits.push(Piece::Blank);
         self.commits.push(Piece::User(text.to_string()));
+        self.push_images(text);
         let mut gap = Line::blank();
         if self.caps.semantic_prompts() {
             gap.raw.push_str(termcap::mark_output());

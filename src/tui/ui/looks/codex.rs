@@ -667,6 +667,7 @@ fn transcript_stack(
         // what the terminal turned out to be able to draw.
         let live = summary
             || matches!(item, TranscriptItem::Images { .. })
+            || matches!(item, TranscriptItem::User { images, .. } if !images.is_empty())
             || matches!(item, TranscriptItem::Tool(tool) if tool.output.is_none());
         let key = (!live).then(|| crate::tui::ui::rows::Key {
             index,
@@ -707,8 +708,10 @@ fn cell(
 ) -> crate::tui::ui::rows::ItemRows {
     match item {
         TranscriptItem::TurnMarker { .. } => crate::tui::ui::rows::ItemRows::default(),
-        TranscriptItem::User { text, .. } => {
-            crate::tui::ui::rows::ItemRows::plain(user_cell(text, width))
+        TranscriptItem::User { text, images } => {
+            let mut out = crate::tui::ui::rows::ItemRows::plain(user_cell(text, width));
+            crate::tui::ui::push_user_images(&mut out, images, cache, budget);
+            out
         }
         TranscriptItem::Text(message) => {
             crate::tui::ui::rows::ItemRows::plain(agent_cell(message, width, false))

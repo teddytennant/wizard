@@ -12,6 +12,8 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 <!-- headline: /provider is one list now, with every provider and its state -->
 
+## [2026.12.7] - 2026-12-07
+
 ### Added
 
 - Under the hat, the Wizard TUI shows one dim line: what is new on the first launch after an update, otherwise the last session in this directory and how long ago it was (`/resume` opens it). A new directory still gets just the hat, and `[ui] splash = false` turns off both.

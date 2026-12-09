@@ -12,6 +12,7 @@ mod picker;
 mod program_status;
 mod prompts;
 mod recover;
+pub mod rex_tab;
 mod runtime;
 mod session;
 mod term;
@@ -74,6 +75,14 @@ const CLAUDE_ROW: &str = "claude:";
 /// How many user prompts may sit behind a running turn. Beyond this the next
 /// Enter is refused with a notice rather than growing without bound.
 const MESSAGE_QUEUE_CAP: usize = 32;
+
+/// The prompt for a turn the TUI starts on its own when background work
+/// finished while the agent was idle. The `[... finished]` notes it points at
+/// are already in history.
+pub(crate) const WAKE_PROMPT: &str = "[background work finished while you were idle; its \
+result is in the notes above. Pick up where you left off: if the task needs more \
+work, do it, otherwise tell the user the outcome in a line or two. Do not restart \
+anything that is still running.]";
 
 /// A paste longer than this many lines, or bytes, folds to one token in the composer.
 const PASTE_FOLD_LINES: usize = 10;
@@ -523,6 +532,9 @@ pub struct App {
     /// True while a background `/btw` is in flight, so a second one is refused
     /// rather than stacked.
     pub btw_inflight: bool,
+    /// Background work finished while the agent was idle and a turn should
+    /// start to read it. Cleared by any turn starting.
+    pub wake_pending: bool,
     /// The standing goal a critic-gated `/goal` loop is pursuing, or `None`
     /// when no loop is active. Set by `/goal`, and only ever cleared through
     /// the exits in [`goal`], so nothing can strand part of the loop.
@@ -750,6 +762,7 @@ impl App {
             compact_total: 0,
             pending_btw: None,
             btw_inflight: false,
+            wake_pending: false,
             active_goal: None,
             goal_since: None,
             goal_rounds: 0,
@@ -819,6 +832,17 @@ impl App {
         self.verb_rolls = self.verb_rolls.wrapping_add(1);
         let seed = self.tick.wrapping_add(self.verb_rolls);
         self.spinner_verb = self.config.ui.spinner_verb(seed).to_string();
+    }
+
+    /// Whether a wake turn may start now: one is owed, and nothing on screen
+    /// is waiting on the user (a plan to approve, an interview to answer) or
+    /// driving turns of its own (a goal loop).
+    pub fn can_wake(&self) -> bool {
+        self.wake_pending
+            && self.plan_review.is_none()
+            && self.interview.is_none()
+            && !self.goal_turn_running
+            && !self.goal_inflight
     }
 
     /// Append a system notice to the transcript.
@@ -4161,7 +4185,7 @@ impl App {
             inbox.push(crate::tools::subagent_tasks::FROM_USER, prepared.text);
             self.push_history(&input);
             self.clear_input();
-            self.record_prompt(input);
+            self.record_prompt(input, &[]);
             self.notice(if self.foreground_command() {
                 "queued: the agent reads it at its next step; ctrl+enter moves the running command to the background now"
             } else {
@@ -4180,7 +4204,7 @@ impl App {
             }
             self.push_history(&input);
             self.clear_input();
-            self.record_prompt(input);
+            self.record_prompt(input, &prepared.images);
             let position = self.message_queue.len() + 1;
             self.message_queue.push_back(prepared);
             self.notice(format!("queued: will send after this turn (#{position})"));
@@ -4188,21 +4212,19 @@ impl App {
         }
         self.push_history(&input);
         self.clear_input();
-        self.record_prompt(input);
+        self.record_prompt(input, &prepared.images);
         Some(AppAction::Submit(prepared))
     }
 
-    /// Record a prompt in the conversation and jump to it.
-    ///
-    /// Attachments are deliberately not passed along. A staged image is a
-    /// `PathBuf` at this point, not the
-    /// [`ImageRef`](crate::agent::images::ImageRef) a rendered row needs, and the TUI
-    /// has never drawn a thumbnail of what the *user* sent, only of what the
-    /// turn produced. Handing the model half a reference so the renderer could
-    /// ignore it would put a difference between a live turn and its replay
-    /// that no screen shows.
-    fn record_prompt(&mut self, text: String) {
-        self.transcript.user(text, Vec::new());
+    /// Record a prompt in the conversation and jump to it, with the images
+    /// attached to it, which the transcript draws under the message the same
+    /// way a resumed session replays them.
+    pub(super) fn record_prompt(&mut self, text: String, images: &[PathBuf]) {
+        let images = images
+            .iter()
+            .filter_map(|path| crate::agent::images::ImageRef::from_file(path))
+            .collect();
+        self.transcript.user(text, images);
         self.scroll_to_bottom();
     }
 
@@ -4223,7 +4245,7 @@ impl App {
             ));
             return;
         }
-        self.record_prompt(prompt.clone());
+        self.record_prompt(prompt.clone(), &[]);
         self.message_queue
             .push_back(crate::commands::Preprocessed::text_only(prompt));
     }

@@ -15,6 +15,7 @@ pub mod modal;
 pub mod motion;
 pub mod news;
 pub mod paste;
+pub mod picture;
 pub mod piece;
 pub mod pop;
 pub mod run;

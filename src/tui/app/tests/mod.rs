@@ -1709,6 +1709,33 @@ fn background_task_events_drive_the_live_status_bar_counter() {
 }
 
 #[test]
+fn a_wake_turn_waits_until_nothing_else_owns_the_next_turn() {
+    let mut app = app();
+    assert!(!app.can_wake(), "nothing finished, nothing to wake for");
+
+    app.wake_pending = true;
+    assert!(app.can_wake());
+
+    app.goal_turn_running = true;
+    assert!(!app.can_wake(), "a goal loop drives its own turns");
+    app.goal_turn_running = false;
+
+    app.goal_inflight = true;
+    assert!(!app.can_wake(), "the goal critic decides what runs next");
+    app.goal_inflight = false;
+
+    assert!(app.can_wake(), "the owed wake survives the wait");
+}
+
+#[test]
+fn background_wake_is_on_unless_config_turns_it_off() {
+    let config = crate::config::Config::default();
+    assert!(config.background_wake.unwrap_or(true));
+    let off: crate::config::Config = toml::from_str("background_wake = false").expect("parses");
+    assert_eq!(off.background_wake, Some(false));
+}
+
+#[test]
 fn failed_tool_cards_start_open_unless_long() {
     let mut app = app();
     app.handle_agent_event(AgentEvent::ToolStarted {
@@ -2084,6 +2111,38 @@ fn an_image_from_the_model_and_one_from_a_tool_both_render_with_their_file() {
         2,
         "each image's path stands alone on its own row:\n{text}"
     );
+}
+
+#[test]
+fn a_pasted_image_is_drawn_under_the_prompt_it_was_sent_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = red_png(dir.path());
+    let mut app = app();
+    app.welcome_dismissed = true;
+    app.project_root = dir.path().to_path_buf();
+
+    app.handle_paste(&image.path.display().to_string());
+    type_str(&mut app, " what is this");
+    let action = press(&mut app, KeyCode::Enter);
+    assert!(matches!(action, Some(AppAction::Submit(_))), "{action:?}");
+
+    assert!(
+        matches!(
+            app.transcript.items().last(),
+            Some(TranscriptItem::User { images, .. })
+                if images.len() == 1 && images[0].mime == "image/png"
+        ),
+        "{:?}",
+        app.transcript.items()
+    );
+
+    let buf = screen(&app, 80, 40);
+    let text: String = (0..buf.area.height)
+        .map(|y| row_text(&buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(pixel_rows(&buf).len(), 3, "one image block:\n{text}");
+    assert!(text.contains("Image #1 · image/png"), "{text}");
 }
 
 #[test]

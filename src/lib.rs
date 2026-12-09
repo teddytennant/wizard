@@ -536,6 +536,9 @@ async fn run_interactive(
     mut first_run: Option<tui::onboarding::FirstRun>,
 ) -> Result<i32> {
     print_company_announcement();
+    // Under Rex, the tab reads "Wizard" and then the session's title; its
+    // label goes back when this returns.
+    let _tab = tui::app::rex_tab::Tab::start(&cli);
     let env = std::env::var(tui::skin::ENV_SKIN).ok();
     let saved = tui::skin::resolve_name(config.ui.skin.as_deref(), env.as_deref());
     if let Some(gone) = tui::skin::retired(&saved) {

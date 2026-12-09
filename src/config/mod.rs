@@ -1199,6 +1199,11 @@ pub struct Config {
     /// money. Set it to `true` or `false` and that answer holds everywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_review: Option<bool>,
+    /// In the TUI, start a turn on its own when a background task or
+    /// background subagent finishes while the agent is idle, so it reads the
+    /// result without waiting for the next prompt. Unset means on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_wake: Option<bool>,
     /// The model the completion review runs on. Unset, the provider's small
     /// model when it names one (Haiku on `claudecode` and `anthropic`), else
     /// the run's own: the reviewer reads files and reruns checks, which does
@@ -1390,6 +1395,7 @@ impl Default for Config {
             gate_max_attempts: 3,
             gate_timeout_secs: 1_800,
             completion_review: None,
+            background_wake: None,
             review_model: None,
             self_check: false,
             token_profile: None,

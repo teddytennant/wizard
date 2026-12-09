@@ -62,6 +62,9 @@ pub struct GatewayCtx<'a> {
     pub mcp: &'a mut McpManager,
     /// Whether turns currently run through the fusion panel (`/fusion`).
     pub fusion: &'a mut bool,
+    /// The prompt `/goal` wants run as the next turn, taken by [`super::serve`]
+    /// after the reply goes out.
+    pub goal_turn: Option<String>,
 }
 
 /// Apply one slash command line to the gateway's live agent and return the
@@ -351,9 +354,10 @@ impl CommandSurface for GatewaySurface<'_, '_> {
 
     /// No composer to put a kickoff turn in: the chat sends the next message,
     /// and [`dispatch`] says so.
+    /// Queued by the caller as the next turn, right after this reply.
     async fn start_goal(&mut self, goal: String) -> bool {
-        let _ = goal;
-        false
+        self.ctx.goal_turn = Some(crate::agent::critic::goal_start_prompt(&goal));
+        true
     }
 
     /// Runs in the message's own slot, so the chat waits and then gets the

@@ -151,6 +151,8 @@ pub(super) struct AcpSurface<'a> {
     /// The user's config after `/provider add` or `remove`, already saved,
     /// for the parent to serve later sessions and the model menu from.
     pub base_change: Option<Config>,
+    /// The prompt `/goal` wants run as a turn once the command has answered.
+    pub goal_turn: Option<String>,
     /// Everything the command said, in order. This is the answer.
     pub out: String,
 }
@@ -413,8 +415,10 @@ impl CommandSurface for AcpSurface<'_> {
         }
     }
 
-    async fn start_goal(&mut self, _goal: String) -> bool {
-        false
+    /// The goal becomes this prompt's turn, run by the caller after the answer.
+    async fn start_goal(&mut self, goal: String) -> bool {
+        self.goal_turn = Some(crate::agent::critic::goal_start_prompt(&goal));
+        true
     }
 
     async fn evolve(&mut self, deep: bool, description: String) {
