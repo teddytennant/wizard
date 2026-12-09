@@ -284,6 +284,16 @@ pub fn goal_kickoff_prompt(goal: &str) -> String {
     )
 }
 
+/// The first turn of a goal on a surface with no critic loop (ACP): the same
+/// ask, without promising a critic that will never run.
+pub fn goal_start_prompt(goal: &str) -> String {
+    format!(
+        "A standing goal is set for this project:\n\n{goal}\n\nWork toward it now until it is \
+         achieved. Do not stop at a checkpoint to report progress; keep going. Stop when you \
+         have verified the goal is fully achieved."
+    )
+}
+
 /// The turn after one that ran out of steps.
 pub fn goal_continue_prompt(goal: &str) -> String {
     format!(

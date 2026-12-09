@@ -1121,14 +1121,20 @@ async fn run_prompt(
 ) -> Result<PromptResponse, acp::Error> {
     let session_id = args.session_id.clone();
     *state.prompting.lock().unwrap_or_else(|e| e.into_inner()) = Some(session_id.clone());
-    let text = prompt_text(&args.prompt);
+    let mut text = prompt_text(&args.prompt);
     start_extensions(state, &session_id, connection).await?;
     // `!cmd` typed in the client, marked `"_meta": {"wizard": {"shell": true}}`: run as the
     // user's own `execute` call, through the same permission rules and hooks as the model's.
     let shell = wizard_flag(args.meta.as_ref(), "shell");
+    // `/goal <text>` answers, then its goal is this prompt's turn.
+    let mut goal_turn = false;
     if !shell && let Some(line) = command::command_line(&text) {
         let save = saves_default(args.meta.as_ref());
-        return run_slash_command(state, &session_id, line, save, connection).await;
+        let (response, then) = slash_command(state, &session_id, line, save, connection).await?;
+        match then {
+            Some(prompt) => (text, goal_turn) = (prompt, true),
+            None => return Ok(response),
+        }
     }
 
     // Short borrow of the sessions map: clone out the agent cell and cancel
@@ -1159,7 +1165,7 @@ async fn run_prompt(
     let custom = crate::commands::load(&cwd);
     let answer_unknown = state.answer_unknown.load(Ordering::Relaxed);
     if let Some(name) =
-        crate::commands::unknown(&text, &custom).filter(|_| answer_unknown && !shell)
+        crate::commands::unknown(&text, &custom).filter(|_| answer_unknown && !shell && !goal_turn)
     {
         connection.send_notification(SessionNotification::new(
             session_id.clone(),
@@ -1169,7 +1175,7 @@ async fn run_prompt(
         ))?;
         return Ok(PromptResponse::new(StopReason::EndTurn));
     }
-    let prepared = if shell {
+    let prepared = if shell || goal_turn {
         crate::commands::Preprocessed::text_only(text)
     } else {
         crate::commands::preprocess(&text, &custom, &cwd)
@@ -1398,6 +1404,20 @@ async fn run_slash_command(
     save: bool,
     connection: &ConnectionTo<Client>,
 ) -> Result<PromptResponse, acp::Error> {
+    Ok(slash_command(state, session_id, line, save, connection)
+        .await?
+        .0)
+}
+
+/// [`run_slash_command`], plus the prompt the command wants run as a turn
+/// next (`/goal <text>`), for a caller that can run one.
+async fn slash_command(
+    state: &State,
+    session_id: &SessionId,
+    line: &str,
+    save: bool,
+    connection: &ConnectionTo<Client>,
+) -> Result<(PromptResponse, Option<String>), acp::Error> {
     let id = session_id.0.to_string();
     let (agent_cell, selection, cwd, session, fusion) = {
         let sessions = state.sessions.lock().await;
@@ -1411,12 +1431,15 @@ async fn run_slash_command(
         )
     };
     let Ok(mut agent) = agent_cell.try_lock() else {
-        return run_during_turn(state, session_id, line, save, connection).await;
+        return Ok((
+            run_during_turn(state, session_id, line, save, connection).await?,
+            None,
+        ));
     };
 
     let base = state.config();
     let mut providers_changed = false;
-    let (mut answer, mut next, fusion, model_change, mut pick) =
+    let (mut answer, mut next, fusion, model_change, mut pick, goal_turn) =
         match crate::commands::SlashCommand::parse(line) {
             Some(Ok(parsed)) => {
                 let mut surface = command::AcpSurface {
@@ -1430,6 +1453,7 @@ async fn run_slash_command(
                     model_change: None,
                     pick: None,
                     base_change: None,
+                    goal_turn: None,
                     out: String::new(),
                 };
                 crate::commands::surface::dispatch(parsed, &mut surface).await;
@@ -1443,11 +1467,12 @@ async fn run_slash_command(
                     surface.fusion,
                     surface.model_change,
                     surface.pick,
+                    surface.goal_turn,
                 )
             }
             // The parser's own words: a bad argument, a usage line.
-            Some(Err(message)) => (message, selection.clone(), fusion, None, None),
-            None => (String::new(), selection.clone(), fusion, None, None),
+            Some(Err(message)) => (message, selection.clone(), fusion, None, None, None),
+            None => (String::new(), selection.clone(), fusion, None, None, None),
         };
 
     // Still holding the old agent, so no turn starts on it mid-switch.
@@ -1520,7 +1545,7 @@ async fn run_slash_command(
             SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(options)),
         ))?;
     }
-    Ok(PromptResponse::new(StopReason::EndTurn))
+    Ok((PromptResponse::new(StopReason::EndTurn), goal_turn))
 }
 
 /// A `/command` typed while a turn holds the agent. The table in [`crate::commands`] says which
