@@ -1162,9 +1162,16 @@ impl App {
         };
         self.log.push(LogEntry::Notice(level, text.clone()));
         self.gap(Block::Notice);
-        self.commits.push(match text.contains("```") {
-            true => Piece::Markdown(text),
-            false => Piece::Notice(level, text),
+        // `/diff` answers with one diff fence: drawn like an edit, not as a code block
+        let diff = text
+            .trim()
+            .strip_prefix("```diff\n")
+            .and_then(|t| t.strip_suffix("```"))
+            .filter(|t| t.contains("diff --git ") && !t.contains("```"));
+        self.commits.push(match diff {
+            Some(d) => Piece::Diff(d.to_string()),
+            None if text.contains("```") => Piece::Markdown(text),
+            None => Piece::Notice(level, text),
         });
     }
 

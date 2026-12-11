@@ -25,6 +25,8 @@ pub enum Piece {
     /// An image the user sent, drawn under their message.
     Image(std::path::PathBuf),
     Markdown(String),
+    /// `git diff` output, drawn like an edit's diff.
+    Diff(String),
     Call(Box<CallPiece>),
     /// Calls that only looked around, as one row.
     Fold(Vec<ToolCall>),
@@ -56,6 +58,7 @@ impl Piece {
             Piece::User(t) => transcript::user_short(t, cols, ctx.caps.semantic_prompts()),
             Piece::Image(p) => crate::picture::rows(p, cols, crate::picture::supported(ctx.caps)),
             Piece::Markdown(src) => transcript::markdown(src, cols),
+            Piece::Diff(src) => transcript::unified_rows(src, cols),
             Piece::Call(c) => {
                 let mut head =
                     transcript::tool_header(&c.call, "●", c.elapsed, c.children, cols, ctx.cwd);

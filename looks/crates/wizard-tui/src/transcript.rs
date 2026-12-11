@@ -695,7 +695,8 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
 /// What an edit changed. What is not known of it is on its header.
 pub fn change_rows(call: &ToolCall, cols: usize, max: usize) -> Vec<Line> {
     let diff = call.diff.as_ref();
-    diff.map(|d| diff_rows_at(d, cols, max, edits::first_line(call)))
+    let from = edits::first_line(call).map(|n| (n, n));
+    diff.map(|d| diff_rows_at(d, cols, max, from))
         .unwrap_or_default()
 }
 
@@ -716,7 +717,152 @@ fn note_row(note: String, cols: usize) -> Line {
 
 /// A whole-file diff.
 pub fn diff_rows(d: &FileDiff, cols: usize, max: usize) -> Vec<Line> {
-    diff_rows_at(d, cols, max, Some(1))
+    diff_rows_at(d, cols, max, Some((1, 1)))
+}
+
+/// `git diff` output (what `/diff` answers with) in the same look as an edit's diff: a row
+/// naming each file with what it gained and lost, then its hunks, numbered as in the file.
+pub fn unified_rows(src: &str, cols: usize) -> Vec<Line> {
+    struct File {
+        path: String,
+        note: Option<&'static str>,
+        /// Each hunk's text before and after, and the lines both start on.
+        hunks: Vec<(String, String, usize, usize)>,
+        added: usize,
+        removed: usize,
+    }
+    let mut sections: Vec<(Option<String>, Vec<File>)> = vec![(None, Vec::new())];
+    // the answer was cut at its cap; that is said once, at the end
+    let mut cut = false;
+    for line in src.lines() {
+        if line == "… (truncated)" {
+            cut = true;
+            continue;
+        }
+        if let Some(rest) = line
+            .strip_prefix("# --- ")
+            .and_then(|r| r.strip_suffix(" ---"))
+        {
+            sections.push((Some(rest.to_string()), Vec::new()));
+            continue;
+        }
+        let files = &mut sections.last_mut().expect("starts with one").1;
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            // `a/x b/x`: the new name is the second half
+            let path = rest.rsplit(" b/").next().unwrap_or(rest).to_string();
+            files.push(File {
+                path,
+                note: None,
+                hunks: Vec::new(),
+                added: 0,
+                removed: 0,
+            });
+            continue;
+        }
+        let Some(f) = files.last_mut() else { continue };
+        if line.starts_with("new file mode") {
+            f.note = Some("new");
+        } else if line.starts_with("deleted file mode") {
+            f.note = Some("deleted");
+        } else if line.starts_with("Binary files") {
+            f.note = Some("binary");
+        } else if let Some(at) = line.strip_prefix("@@ ") {
+            let start = |sign: char| {
+                at.split_whitespace()
+                    .find_map(|w| w.strip_prefix(sign))
+                    .and_then(|w| w.split(',').next())
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .max(1)
+            };
+            f.hunks
+                .push((String::new(), String::new(), start('-'), start('+')));
+        } else if let Some((old, new, _, _)) = f.hunks.last_mut() {
+            // `---`/`+++` come before the first hunk, so a line here is the hunk's
+            let (sign, body) = line.split_at(line.len().min(1));
+            match sign {
+                "+" => {
+                    new.push_str(body);
+                    new.push('\n');
+                    f.added += 1;
+                }
+                "-" => {
+                    old.push_str(body);
+                    old.push('\n');
+                    f.removed += 1;
+                }
+                " " | "" => {
+                    for side in [&mut *old, &mut *new] {
+                        side.push_str(body);
+                        side.push('\n');
+                    }
+                }
+                // `\ No newline at end of file`
+                _ => {}
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    for (title, files) in sections {
+        if files.is_empty() {
+            continue;
+        }
+        if let Some(t) = title {
+            if !rows.is_empty() {
+                rows.push(Line::blank());
+            }
+            rows.push(Line::new(vec![
+                plain(" ".repeat(INDENT)),
+                span(t, style::dim()),
+            ]));
+        }
+        for f in files {
+            if !rows.is_empty() {
+                rows.push(Line::blank());
+            }
+            let mut head = Line::new(vec![
+                plain(" ".repeat(INDENT)),
+                span("● ", style::dim()),
+                span(f.path.clone(), style::bold()),
+                plain("  "),
+            ]);
+            if let Some(n) = f.note {
+                head.push(span(format!("{n} "), style::dim()));
+            }
+            if f.added + f.removed > 0 {
+                head.push(span(format!("+{}", f.added), style::ok()));
+                head.push(plain(" "));
+                head.push(span(format!("−{}", f.removed), style::err()));
+            }
+            rows.extend(wrap(&head, cols, INDENT + 2));
+            for (i, (old, new, from_old, from_new)) in f.hunks.into_iter().enumerate() {
+                if i > 0 {
+                    rows.push(Line::new(vec![
+                        plain(" ".repeat(INDENT + 1)),
+                        span("┄", style::dim()),
+                    ]));
+                }
+                let d = FileDiff {
+                    path: f.path.clone(),
+                    old: Some(old),
+                    new,
+                };
+                rows.extend(diff_rows_at(
+                    &d,
+                    cols,
+                    usize::MAX,
+                    Some((from_old, from_new)),
+                ));
+            }
+        }
+    }
+    if cut {
+        rows.push(Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span("… truncated", style::dim()),
+        ]));
+    }
+    rows
 }
 
 /// A line as it is shown, and for each of its characters whether it is in a word that changed.
@@ -750,14 +896,16 @@ fn mark(st: Style, band: Option<(Color, Color)>, word: bool) -> Style {
     }
 }
 
-/// A line diff that begins at line `from` of its file, or who knows where: a dim gutter of line numbers, `+`/`-` on the changed lines, unchanged lines dim
-/// as context, long unchanged runs folded.
-fn diff_rows_at(d: &FileDiff, cols: usize, max: usize, from: Option<usize>) -> Vec<Line> {
+/// A line diff whose old and new text begin at lines `from` of their files, or who knows
+/// where: a dim gutter of line numbers, `+`/`-` on the changed lines, unchanged lines dim as
+/// context, long unchanged runs folded.
+fn diff_rows_at(d: &FileDiff, cols: usize, max: usize, from: Option<(usize, usize)>) -> Vec<Line> {
     let old = d.old.as_deref().unwrap_or("");
     let diff = similar::TextDiff::from_lines(old, &d.new);
     let mut rows = Vec::new();
     let mut hidden = 0usize;
-    let numw = (d.new.lines().count().max(old.lines().count()) + from.unwrap_or(1))
+    let top = from.map_or(1, |(o, n)| o.max(n));
+    let numw = (d.new.lines().count().max(old.lines().count()) + top)
         .to_string()
         .len()
         .max(2);
@@ -773,25 +921,28 @@ fn diff_rows_at(d: &FileDiff, cols: usize, max: usize, from: Option<usize>) -> V
         for op in group {
             for change in diff.iter_inline_changes(&op) {
                 use similar::ChangeTag::{Delete, Equal, Insert};
-                let (sign, num, st, tints) = match change.tag() {
+                let (sign, num, old_side, st, tints) = match change.tag() {
                     Delete => (
                         "-",
                         change.old_index(),
+                        true,
                         style::err(),
                         Some((tint::REMOVED, tint::REMOVED_WORDS)),
                     ),
                     Insert => (
                         "+",
                         change.new_index(),
+                        false,
                         style::ok(),
                         Some((tint::ADDED, tint::ADDED_WORDS)),
                     ),
-                    Equal => (" ", change.new_index(), style::dim(), None),
+                    Equal => (" ", change.new_index(), false, style::dim(), None),
                 };
                 if rows.len() >= max {
                     hidden += 1;
                     continue;
                 }
+                let from = from.map(|(o, n)| if old_side { o } else { n });
                 let num = num.zip(from).map(|(n, from)| (n + from).to_string());
                 let num = num.unwrap_or_default();
                 let (body, words) = changed_words(
@@ -1028,6 +1179,55 @@ mod tests {
         assert!(rows.iter().any(|r| r.contains("- 20")));
         assert!(rows.iter().any(|r| r.contains("+ twenty")));
         assert!(rows.len() < 10, "unchanged lines folded: {rows:?}");
+    }
+
+    #[test]
+    fn a_git_diff_draws_like_an_edit() {
+        let src = "diff --git a/src/a.rs b/src/a.rs\n\
+                   index 1..2 100644\n\
+                   --- a/src/a.rs\n\
+                   +++ b/src/a.rs\n\
+                   @@ -10,3 +10,3 @@ fn f() {\n \
+                   let x = 1;\n\
+                   -let y = 2;\n\
+                   +let y = 3;\n \
+                   x + y\n\
+                   diff --git a/new.txt b/new.txt\n\
+                   new file mode 100644\n\
+                   --- /dev/null\n\
+                   +++ b/new.txt\n\
+                   @@ -0,0 +1 @@\n\
+                   +hello\n";
+        let rows: Vec<String> = unified_rows(src, 80).iter().map(Line::text).collect();
+        assert!(
+            rows.iter().any(|r| r.contains("src/a.rs  +1 −1")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| r.contains("new.txt  new +1 −0")),
+            "{rows:?}"
+        );
+        // line numbers come from the hunk header, not from 1
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("11") && r.contains("let y = 3;")),
+            "{rows:?}"
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.contains("index 1..2") || r.contains("+++")),
+            "{rows:?}"
+        );
+        // a diff cut at the answer cap says so once, at the end
+        let cut = format!("{src}… (truncated)\n");
+        let rows: Vec<String> = unified_rows(&cut, 80).iter().map(Line::text).collect();
+        assert_eq!(
+            rows.last().map(|r| r.trim()),
+            Some("… truncated"),
+            "{rows:?}"
+        );
+        assert!(!rows.iter().any(|r| r.contains("(truncated)")), "{rows:?}");
     }
 
     #[test]
