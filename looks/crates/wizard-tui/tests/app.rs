@@ -1137,6 +1137,10 @@ fn landed(calls: &[(&str, serde_json::Value, bool)]) -> (wizard_tui::feel::Landi
         }));
     }
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    let p = app.payout.as_mut().unwrap();
+    assert!(p.at.ends_with('M'), "a turn says when it ended: {:?}", p.at);
+    // what it adds up to, not what time it is
+    p.at.clear();
     let p = app.payout.as_ref().unwrap();
     (
         p.landing,

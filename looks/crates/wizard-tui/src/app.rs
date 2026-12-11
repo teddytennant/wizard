@@ -273,6 +273,8 @@ pub struct Payout {
     pub stop: StopReason,
     /// Waiting this long at most for the backend's usage before landing without it.
     pub usage_wait: bool,
+    /// The wall clock when it ended, `3:42 PM`, empty if the local time could not be read.
+    pub at: String,
 }
 
 /// The prompt the model is holding for an answer.
@@ -1597,6 +1599,7 @@ impl App {
                 ok,
                 stop,
                 usage_wait: true,
+                at: feel::clock_now(),
             });
         }
         if !self.focused && !turn.command {

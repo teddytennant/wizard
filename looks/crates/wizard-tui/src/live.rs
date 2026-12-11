@@ -565,7 +565,7 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
     if let Some(c) = p.cost.filter(|c| *c >= 0.005) {
         facts.push(vec![span(format!("${c:.2}"), style::dim())]);
     }
-    let row = |with_word: bool| {
+    let row = |with_word: bool, with_clock: bool| {
         let mut l = l.clone();
         if said_failing {
             l.push(span(lead.to_string(), style::err()));
@@ -581,13 +581,17 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
             l.push(span(" · ", style::dim()));
             l.spans.extend(f.iter().cloned());
         }
+        if with_clock && !p.at.is_empty() {
+            l.push(span(format!(" · {}", p.at), style::dim()));
+        }
         l
     };
-    // the word goes before any of the result does
-    let l = match row(true) {
-        l if l.width() <= cols => l,
-        _ => row(false),
-    };
+    // the clock goes first, then the word, before any of the result does
+    let l = [(true, true), (true, false), (false, false)]
+        .into_iter()
+        .map(|(word, clock)| row(word, clock))
+        .find(|l| l.width() <= cols)
+        .unwrap_or_else(|| row(false, false));
     let l = l.truncate(cols);
     // a jackpot: once the last reel lands, one bright band runs along the line
     match feel::sweep(ms, l.width(), jackpot && !reduced) {
@@ -1539,7 +1543,21 @@ mod tests {
             ok: true,
             stop: StopReason::EndTurn,
             usage_wait: false,
+            at: String::new(),
         }
+    }
+
+    #[test]
+    fn the_payout_says_when_it_ended() {
+        let mut p = payout(feel::Landing::Clean);
+        p.at = feel::clock(15, 4);
+        let l = payout_row(&p, u64::MAX, false, 100).text();
+        assert_eq!(l, "  ✦ Scried for 14s · 2 edits +12 −3 · 3:04 PM");
+        assert_eq!(feel::clock(0, 7), "12:07 AM");
+        assert_eq!(feel::clock(12, 0), "12:00 PM");
+        // a narrow window drops the clock before the word
+        let l = payout_row(&p, u64::MAX, false, 38).text();
+        assert_eq!(l, "  ✦ Scried for 14s · 2 edits +12 −3");
     }
 
     #[test]

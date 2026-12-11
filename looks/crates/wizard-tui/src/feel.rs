@@ -223,6 +223,30 @@ pub fn duration(d: Duration) -> String {
     }
 }
 
+/// The local time now as `3:42 PM`, or empty when it cannot be read.
+pub fn clock_now() -> String {
+    // SAFETY: time(NULL) and localtime_r into a zeroed tm we own
+    let tm = unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return String::new();
+        }
+        tm
+    };
+    clock(tm.tm_hour as u32, tm.tm_min as u32)
+}
+
+/// `hour` (0 to 23) and `min` as a twelve hour clock.
+pub fn clock(hour: u32, min: u32) -> String {
+    let h = match hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    let half = if hour < 12 { "AM" } else { "PM" };
+    format!("{h}:{min:02} {half}")
+}
+
 /// How a turn came out, said by the one glyph the payout lands on. The words beside it carry
 /// the facts; the glyph only says which kind of ending it was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
