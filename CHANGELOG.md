@@ -10,6 +10,8 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ## [Unreleased]
 
+## [2026.12.12] - 2026-12-12
+
 <!-- headline: /provider is one list now, with every provider and its state -->
 
 ## [2026.12.7] - 2026-12-07
