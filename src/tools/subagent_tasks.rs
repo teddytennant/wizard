@@ -515,6 +515,82 @@ struct SubagentKillArgs {
     id: u32,
 }
 
+/// Arguments for [`SubagentMessageTool`].
+#[derive(Debug, Deserialize)]
+struct SubagentMessageArgs {
+    id: u32,
+    message: String,
+}
+
+/// `subagent_message`, send a note to a running background subagent. It lands
+/// in the run's inbox and the child reads it at the top of its next step, as
+/// `[message from main]`, so it never cuts into a model call or a tool call in
+/// flight.
+pub struct SubagentMessageTool;
+
+#[async_trait]
+impl Tool for SubagentMessageTool {
+    fn name(&self) -> &str {
+        "subagent_message"
+    }
+
+    fn description(&self) -> &str {
+        "Message a running background subagent (from spawn_subagent background: true) \
+         without stopping it: steer it, correct it, add context, or tell it to wrap up. \
+         It reads the message at its next step, after any tool call it is in the middle of. \
+         A run that finishes first never sees it."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "integer", "description": "Background subagent id" },
+                "message": { "type": "string", "description": "What to tell it" }
+            },
+            "required": ["id", "message"]
+        })
+    }
+
+    /// It only queues text for a loop the session already runs; whatever the
+    /// child does next is still under its own tool permissions.
+    fn access(&self) -> ToolAccess {
+        ToolAccess::ReadOnly
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        let args: SubagentMessageArgs = parse_args(self.name(), args)?;
+        let message = args.message.trim();
+        if message.is_empty() {
+            return Ok(ToolOutput::error("message is empty"));
+        }
+        let Some(run) = ctx.subagents.get(args.id) else {
+            return Ok(ToolOutput::error(format!(
+                "no background subagent #{}",
+                args.id
+            )));
+        };
+        if run.result.is_some() {
+            return Ok(ToolOutput::error(format!(
+                "background subagent #{} already finished ({}), so nothing would read it",
+                args.id,
+                run.describe()
+            )));
+        }
+        let Some(inbox) = ctx.subagents.inbox_of(args.id) else {
+            return Ok(ToolOutput::error(format!(
+                "no background subagent #{}",
+                args.id
+            )));
+        };
+        inbox.push("main", message);
+        Ok(ToolOutput::ok(format!(
+            "Message sent to subagent #{} '{}'. It reads it at its next step.",
+            args.id, run.name
+        )))
+    }
+}
+
 /// `subagent_kill`, abort a running background subagent.
 pub struct SubagentKillTool;
 
@@ -816,6 +892,62 @@ mod tests {
             .unwrap();
         assert!(out.is_error);
         assert!(out.content.contains("no background subagent #999"));
+    }
+
+    #[tokio::test]
+    async fn message_tool_reaches_a_running_run_only() {
+        let registry = Arc::new(SubagentTaskRegistry::new());
+        let ctx = ToolContext {
+            subagents: Arc::clone(&registry),
+            ..ToolContext::new(std::env::temp_dir())
+        };
+        let id = registry.spawn("worker", "slow", async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            done("never", 1)
+        });
+
+        let out = SubagentMessageTool
+            .execute(
+                json!({ "id": id, "message": "  check cache.rs first  " }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("'worker'"), "{}", out.content);
+        let mail = registry.inbox_of(id).unwrap().take();
+        assert_eq!(
+            mail,
+            vec![InboxMessage {
+                from: "main".into(),
+                text: "check cache.rs first".into()
+            }]
+        );
+
+        let out = SubagentMessageTool
+            .execute(json!({ "id": id, "message": "   " }), &ctx)
+            .await
+            .unwrap();
+        assert!(out.is_error, "an empty message is refused");
+
+        registry.kill(id);
+        let out = SubagentMessageTool
+            .execute(json!({ "id": id, "message": "too late" }), &ctx)
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(out.content.contains("already finished"), "{}", out.content);
+        assert!(
+            registry.inbox_of(id).unwrap().take().is_empty(),
+            "nothing is queued for a run that will never read it"
+        );
+
+        let out = SubagentMessageTool
+            .execute(json!({ "id": 99, "message": "hi" }), &ctx)
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(out.content.contains("no background subagent #99"));
     }
 
     #[tokio::test]

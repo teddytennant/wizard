@@ -1309,7 +1309,8 @@ impl SpawnSubagentTool {
              Pass `background: true` unless you need the report in this same turn: the \
              call returns at once, the user sees the progress, and the report is added to \
              your context when the subagent finishes. With nothing else to do until then, \
-             call `subagent_status` with `wait: true`; don't sleep and check. Without \
+             call `subagent_status` with `wait: true`; don't sleep and check. To steer \
+             or correct a background run mid-flight, use `subagent_message`. Without \
              `background` the call blocks until the report is back. Don't delegate trivial \
              one-tool actions, work that needs the user mid-flight, or a task you can't \
              fully describe.\n\n\
@@ -1565,7 +1566,7 @@ impl Tool for SpawnSubagentTool {
             return Ok(ToolOutput::ok(format!(
                 "Delegated to subagent '{name}' (#{id}){on}: {}.\nRunning in the background. Its \
                  report is added to your context when it finishes. To wait for it, call \
-                 subagent_status with id {id} and wait: true.",
+                 subagent_status with id {id} and wait: true; to steer it, subagent_message.",
                 args.task
             )));
         }

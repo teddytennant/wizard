@@ -157,7 +157,7 @@ Base64 stays on the `ChatMessage` in history for vision models. A tool's images 
 | `memory` / `todo` | Durable project memory and working todo list |
 | `manual` | Read one section of the charter (`WIZARD.md`) in full; the system prompt carries only its index |
 | `task_output` / `task_kill` | Background shell task controls |
-| `subagent_status` / `subagent_kill` | Background subagent controls |
+| `subagent_status` / `subagent_message` / `subagent_kill` | Background subagent controls; `subagent_message` reaches a running child at its next step |
 | `run_command` | Queue a Wizard slash command for the attached surface ([commands.md](commands.md#what-the-agent-may-run)) |
 | `compact` | Summarize older history mid-turn on every surface ([usage.md](usage.md#agent-managed-context)) |
 | `spawn_subagent` | Fan out work to a named subagent (agent registry, not mcp-serve) |

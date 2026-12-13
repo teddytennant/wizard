@@ -142,6 +142,7 @@ const RESERVED_TOOL_NAMES: &[&str] = &[
     "task_output",
     "task_kill",
     "subagent_status",
+    "subagent_message",
     "subagent_kill",
     "run_command",
     "compact",

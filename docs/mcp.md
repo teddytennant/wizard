@@ -56,7 +56,7 @@ native tools:
 `read_file`, `write_file`, `edit_file`, `apply_patch`, `list_files`, `search_files`, `execute`,
 `git_status`, `git_diff`, `json_query`, `memory`, `turing`, `todo`, `manual`, `web_fetch`, `web_search`,
 `x_search`, `generate_image`, `publish`, `task_output`, `task_kill`, `subagent_status`,
-`subagent_kill`, `run_command` and `compact`.
+`subagent_message`, `subagent_kill`, `run_command` and `compact`.
 
 It needs no provider and never onboards or calls a model. It serves until
 stdin closes. Note that `run_command` is only useful inside an interactive

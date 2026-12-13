@@ -97,6 +97,7 @@ const NEEDS_AN_AGENT: &[&str] = &[
     "run_command",
     "compact",
     "subagent_status",
+    "subagent_message",
     "subagent_kill",
     "publish",
 ];

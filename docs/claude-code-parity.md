@@ -45,7 +45,7 @@ it registers none of them. A name an MCP server or a scripted tool already took 
 | `ReportFindings` | none | partial | Validates the shape (max 32, required fields) and returns the ranked list as text. There is no review panel to render it in. |
 | `ScheduleWakeup` | none | new | One-shot scheduler entry `wakeup-<id>` at now plus the delay (clamped to 60 to 3600 s, rounded up to a whole minute), replacing the last one for the directory. `stop: true` cancels it. Fires a headless session, not this one. |
 | `SendFeedback` | none | partial | Writes the text to `~/.wizard/feedback/feedback-<time>-<pid>.md` and says nothing was sent. |
-| `SendMessage` | none | partial | To `main` from a subagent, or to a running background subagent by `agent:<id>` or name, delivered at the recipient's next step. No teammates or other sessions. |
+| `SendMessage` | `subagent_message` (main to a background subagent) | partial | To `main` from a subagent, or to a running background subagent by `agent:<id>` or name, delivered at the recipient's next step. No teammates or other sessions. |
 | `SendUserFile` | none | partial | Checks the file and shows its path and caption as a session notice. Nothing is copied to a device. |
 | `Skill` | skills in the system prompt | new | Loads a skill's body by name from the same roots, with `args` appended. Unknown names get a "did you mean". |
 | `StructuredOutput` | none | partial | Given only to a workflow agent started with `agent(prompt, {schema})`. A wrong shape comes back as an error to fix; five bad calls fail the agent. |

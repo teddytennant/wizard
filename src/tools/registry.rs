@@ -24,7 +24,7 @@ use super::manual::ManualTool;
 use super::memory::MemoryTool;
 use super::patch::ApplyPatchTool;
 use super::shell::ExecuteTool;
-use super::subagent_tasks::{SubagentKillTool, SubagentStatusTool};
+use super::subagent_tasks::{SubagentKillTool, SubagentMessageTool, SubagentStatusTool};
 use super::tasks::{TaskKillTool, TaskOutputTool};
 use super::todo::TodoTool;
 use super::turing::TuringTool;
@@ -183,7 +183,8 @@ impl ToolRegistry {
     /// (`read_file`, `write_file`, `edit_file`, `apply_patch`, `list_files`,
     /// `search_files`, `execute`, `memory`,
     /// `todo`, `manual`, `generate_image`,
-    /// `task_output`, `task_kill`, `subagent_status`, `subagent_kill`,
+    /// `task_output`, `task_kill`, `subagent_status`, `subagent_message`,
+    /// `subagent_kill`,
     /// `run_command`, `compact`, `computer`).
     ///
     /// **Native is not the whole tool set.** `web_fetch`, `web_search` and
@@ -214,6 +215,7 @@ impl ToolRegistry {
         registry.register(Arc::new(TaskOutputTool));
         registry.register(Arc::new(TaskKillTool));
         registry.register(Arc::new(SubagentStatusTool));
+        registry.register(Arc::new(SubagentMessageTool));
         registry.register(Arc::new(SubagentKillTool));
         registry.register(Arc::new(RunCommandTool));
         registry.register(Arc::new(CompactTool));
@@ -683,13 +685,14 @@ mod tests {
                 "task_output",
                 "task_kill",
                 "subagent_status",
+                "subagent_message",
                 "subagent_kill",
                 "run_command",
                 "compact",
                 "computer",
             ]
         );
-        assert_eq!(registry.len(), 19);
+        assert_eq!(registry.len(), 20);
         assert!(!registry.is_empty());
 
         for spec in registry.specs() {
@@ -715,6 +718,8 @@ mod tests {
             "task_output",
             // `subagent_status` only reads registry state.
             "subagent_status",
+            // `subagent_message` only queues text in a child's inbox.
+            "subagent_message",
             // `compact` only rewrites conversation history.
             "compact",
         ] {
@@ -874,7 +879,7 @@ mod tests {
             registry.apply_description_overrides(&tmp.0.join("absent")),
             0
         );
-        assert_eq!(registry.len(), 19);
+        assert_eq!(registry.len(), 20);
     }
 
     /// A scripted tool cannot take a built-in's name.
