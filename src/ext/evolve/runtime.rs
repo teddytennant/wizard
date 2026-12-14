@@ -97,7 +97,7 @@ or, for a remote server:
 3. "scripted_tool" — a small LuaJIT script exposed as a tool. Wizard embeds LuaJIT (the just-in-time compiler); scripts run in-process, no external interpreter. Tool arguments arrive as the global Lua table `args`; the project root is the string `cwd`; helpers live under `wizard` (`wizard.read_file`, `wizard.write_file`, `wizard.json_encode`, `wizard.json_decode`, `wizard.runtime`). Print results with `print(...)` (or `return` a value). Prefer Lua. Only set an external `interpreter` (bash/python/…) when the job truly needs one:
 {"channel":"scripted_tool","name":"snake_case_name","description":"what it does","runtime":"luajit","script_name":"snake_case_name.lua","script_content":"-- LuaJIT tool\nlocal n = args.n or 0\nprint(n * 2)\n","parameters":{"type":"object","properties":{"n":{"type":"number","description":"..."}},"required":["n"]},"timeout_secs":120}
 
-4. "subagent" — a named, reusable sub-worker with its own prompt and tool scope (a 50-step ceiling by default; optional `max_steps` raises or lowers it, and 0 removes it entirely):
+4. "subagent" — a named, reusable sub-worker with its own prompt and tool scope (no step ceiling by default, it checks in with the parent every 50 steps instead; an optional positive `max_steps` sets a hard cap):
 {"channel":"subagent","name":"reviewer","description":"what it is for","system_prompt":"You are ...","tool_scope":["read_file","search_files","git_diff"]}
 
 Tool names available for "tool_scope": read_file, write_file, edit_file, list_files, search_files, execute, git_status, git_diff. Omit "tool_scope" (or use null) to grant the full set.
@@ -344,16 +344,12 @@ impl Evolver {
             description: proposal.description,
             system_prompt: proposal.system_prompt,
             tool_scope: proposal.tool_scope,
-            // A proposal that names no ceiling gets the same one a hand-written
-            // subagent file gets, because that is what the docs promise and
-            // what the four shipped specialists run under. Defaulting to 0
-            // here would not be "unset": SubagentConfig::max_steps is a
-            // transparent u32 with no skip_serializing_if, so the file this
-            // writes carries a literal `max_steps = 0`, the serde default never
-            // fires on it again, and an evolve-made subagent would be the only
-            // one that runs unbounded. An explicit 0 from the model still means
-            // unlimited, as it does in a file someone wrote by hand.
-            max_steps: StepBudget::new(proposal.max_steps.unwrap_or(DEFAULT_MAX_STEPS)),
+            // A proposal that names no ceiling gets the same default a
+            // hand-written file gets: none, with step check-ins to the parent
+            // instead. An explicit positive count is a hard cap.
+            max_steps: proposal
+                .max_steps
+                .map_or(DEFAULT_MAX_STEPS, StepBudget::new),
         };
         let dir = Config::wizard_dir()?.join("subagents");
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -469,6 +465,7 @@ fn script_extension(interpreter: Option<&str>) -> &'static str {
 mod tests {
     use super::*;
     use crate::tools::Tool;
+    use crate::tools::subagent_tasks::CHECK_IN_EVERY;
 
     #[test]
     fn slugify_normalizes_names() {
@@ -517,13 +514,9 @@ mod tests {
 
     #[test]
     fn an_evolved_subagent_gets_the_documented_step_ceiling() {
-        // A subagent proposal that names no `max_steps` must land on the same
-        // 50-step ceiling as a hand-written file, and it has to be *in the
-        // file*: `SubagentConfig::max_steps` serialises unconditionally, so the
-        // serde default that supplies 50 for an absent key never fires on
-        // anything evolve writes. Writing 0 here made `/evolve`-created
-        // subagents the only unbounded ones on the system, while
-        // docs/evolve.md promised the opposite.
+        // A subagent proposal that names no `max_steps` lands on the same
+        // default as a hand-written file (no ceiling), and an explicit count
+        // is written as a hard cap.
         let evolver = Evolver::new(Config::default());
         let outcome = evolver
             .add_subagent(SubagentProposal {
@@ -543,21 +536,16 @@ mod tests {
             .join(format!("{name}.toml"));
         let raw = std::fs::read_to_string(&path).unwrap();
         let written: SubagentConfig = toml::from_str(&raw).unwrap();
-        assert_eq!(
-            written.max_steps.cap(),
-            Some(DEFAULT_MAX_STEPS),
-            "an evolved subagent must be bounded:\n{raw}"
-        );
+        assert_eq!(written.max_steps, DEFAULT_MAX_STEPS, "{raw}");
 
-        // An explicit 0 still means unlimited, the same as in a file someone
-        // wrote by hand, the default is for silence, not an override.
+        // An explicit count is a hard cap.
         let outcome = evolver
             .add_subagent(SubagentProposal {
-                name: "marathon".into(),
-                description: "runs until done".into(),
-                system_prompt: "You keep going.".into(),
+                name: "sprinter".into(),
+                description: "stops early".into(),
+                system_prompt: "You stop early.".into(),
                 tool_scope: None,
-                max_steps: Some(0),
+                max_steps: Some(12),
             })
             .expect("write the subagent");
         let EvolveOutcome::SubagentAdded { name } = outcome else {
@@ -571,7 +559,7 @@ mod tests {
         )
         .unwrap();
         let written: SubagentConfig = toml::from_str(&raw).unwrap();
-        assert_eq!(written.max_steps.cap(), None, "{raw}");
+        assert_eq!(written.max_steps.cap(), Some(12), "{raw}");
     }
 
     #[test]
@@ -581,16 +569,17 @@ mod tests {
         // same number. A prompt that says "no step ceiling by default" while
         // the writer applies one (or the reverse) makes the model reach for an
         // explicit value to get the behaviour it already had.
-        let stated = format!("{DEFAULT_MAX_STEPS}-step ceiling by default");
+        assert_eq!(DEFAULT_MAX_STEPS.cap(), None);
+        let stated = format!("checks in with the parent every {CHECK_IN_EVERY} steps");
         assert!(
             TIER1_SYSTEM_PROMPT.contains(&stated),
-            "the evolve prompt must promise the ceiling add_subagent writes ({stated})"
+            "the evolve prompt must describe the default add_subagent writes ({stated})"
         );
         let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/evolve.md"))
             .expect("read docs/evolve.md");
         assert!(
-            doc.contains(&format!("default ceiling of {DEFAULT_MAX_STEPS} steps")),
-            "docs/evolve.md must state the same ceiling ({DEFAULT_MAX_STEPS})"
+            doc.contains("no step ceiling by default"),
+            "docs/evolve.md must state the same default"
         );
     }
 

@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -94,6 +94,50 @@ impl Inbox {
             }
             arrived.await;
         }
+    }
+}
+
+/// How a background run tells whoever started it that it is still going.
+///
+/// Subagents have no step ceiling by default. Instead, every
+/// [`CHECK_IN_EVERY`] steps a background run leaves a note in its parent's
+/// inbox, and the parent decides: leave it, steer it, kill it, or mute it.
+#[derive(Debug, Clone)]
+pub struct CheckIn {
+    /// The run's id in the parent's registry, which is how it is addressed.
+    pub id: u32,
+    /// Raised by `subagent_status` with `mute: true`.
+    pub muted: Arc<AtomicBool>,
+}
+
+/// Steps between two check-ins from one background run.
+pub const CHECK_IN_EVERY: u32 = 50;
+
+impl CheckIn {
+    /// The note for a run entering `step`, or `None` when no check-in is due
+    /// or the parent muted this run.
+    pub fn due(&self, step: u32, last_said: &str) -> Option<String> {
+        let done = step.checked_sub(1)?;
+        if done == 0 || done % CHECK_IN_EVERY != 0 || self.muted.load(Ordering::Relaxed) {
+            return None;
+        }
+        let said = last_said.split_whitespace().collect::<Vec<_>>().join(" ");
+        let said = if said.chars().count() > 300 {
+            said.chars().take(300).collect::<String>() + " …"
+        } else {
+            said
+        };
+        let said = if said.is_empty() {
+            String::new()
+        } else {
+            format!(" Last said: \"{said}\".")
+        };
+        Some(format!(
+            "still running, {done} steps in.{said} No action needed. To steer it use \
+             subagent_message, to stop it subagent_kill, to silence these check-ins \
+             subagent_status {{\"id\": {id}, \"mute\": true}}.",
+            id = self.id
+        ))
     }
 }
 
@@ -182,6 +226,8 @@ struct Entry {
     handle: Option<tokio::task::JoinHandle<()>>,
     /// Where `SendMessage` leaves mail for the run.
     inbox: Arc<Inbox>,
+    /// Silences the run's step check-ins.
+    muted: Arc<AtomicBool>,
 }
 
 impl Entry {
@@ -248,9 +294,34 @@ impl SubagentTaskRegistry {
                 reported: false,
                 handle: None,
                 inbox: Arc::new(Inbox::default()),
+                muted: Arc::default(),
             },
         );
         id
+    }
+
+    /// The check-in handle of run `id`, if it is registered.
+    pub fn check_in(&self, id: u32) -> Option<CheckIn> {
+        self.lock().get(&id).map(|entry| CheckIn {
+            id,
+            muted: Arc::clone(&entry.muted),
+        })
+    }
+
+    /// Silence (or with `muted` false, restore) step check-ins from run `id`,
+    /// or from every registered run without an id. Returns how many runs that
+    /// touched.
+    pub fn set_muted(&self, id: Option<u32>, muted: bool) -> usize {
+        let entries = self.lock();
+        let mut touched = 0;
+        for (_, entry) in entries
+            .iter()
+            .filter(|(key, _)| id.is_none_or(|id| **key == id))
+        {
+            entry.muted.store(muted, Ordering::Relaxed);
+            touched += 1;
+        }
+        touched
     }
 
     /// The inbox of run `id`, if it is registered.
@@ -416,6 +487,10 @@ struct SubagentStatusArgs {
     /// Block until the run (or, without an id, every run) has finished.
     #[serde(default)]
     wait: bool,
+    /// Silence (`true`) or restore (`false`) the run's step check-ins; without
+    /// an id, every run's.
+    #[serde(default)]
+    mute: Option<bool>,
 }
 
 /// Longest one `wait` blocks. The model can wait again; a tool call that
@@ -437,7 +512,9 @@ impl Tool for SubagentStatusTool {
          Without an id, lists them all with their state; with an id, returns that \
          run's state and (once finished) its report. Pass wait: true to block until \
          it has finished (without an id, until they all have) instead of sleeping \
-         and checking again."
+         and checking again. A long run checks in every 50 steps; pass mute: true \
+         to silence its check-ins (without an id, every run's), mute: false to \
+         restore them."
     }
 
     fn parameters(&self) -> Value {
@@ -446,7 +523,8 @@ impl Tool for SubagentStatusTool {
             "properties": {
                 "id": { "type": "integer", "description": "Background subagent id; omit to list all" },
                 "full": { "type": "boolean", "description": "Repeat a report the completion note already delivered" },
-                "wait": { "type": "boolean", "description": "Block until finished, up to 10 minutes; returns early if the user writes" }
+                "wait": { "type": "boolean", "description": "Block until finished, up to 10 minutes; returns early if the user writes" },
+                "mute": { "type": "boolean", "description": "true silences this run's step check-ins (all runs without an id); false restores them" }
             }
         })
     }
@@ -457,6 +535,20 @@ impl Tool for SubagentStatusTool {
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let args: SubagentStatusArgs = parse_args(self.name(), args)?;
+        let mut muted_note = String::new();
+        if let Some(mute) = args.mute {
+            let touched = ctx.subagents.set_muted(args.id, mute);
+            if let Some(id) = args.id
+                && touched == 0
+            {
+                return Ok(ToolOutput::error(format!("no background subagent #{id}")));
+            }
+            let what = if mute { "muted" } else { "unmuted" };
+            muted_note = match args.id {
+                Some(id) => format!("check-ins from #{id} {what}\n"),
+                None => format!("check-ins {what} for {touched} run(s)\n"),
+            };
+        }
         if args.wait {
             tokio::select! {
                 () = ctx.subagents.wait(args.id) => {}
@@ -470,7 +562,7 @@ impl Tool for SubagentStatusTool {
                 return Ok(ToolOutput::error(format!("no background subagent #{id}")));
             };
             let mut content = format!(
-                "Background subagent #{} '{}' [{}]: {}",
+                "{muted_note}Background subagent #{} '{}' [{}]: {}",
                 run.id,
                 run.name,
                 run.describe(),
@@ -505,7 +597,7 @@ impl Tool for SubagentStatusTool {
                 format!("#{} '{}' [{}]: {}", run.id, run.name, run.describe(), task)
             })
             .collect();
-        Ok(ToolOutput::ok(lines.join("\n")))
+        Ok(ToolOutput::ok(format!("{muted_note}{}", lines.join("\n"))))
     }
 }
 
@@ -982,5 +1074,81 @@ mod tests {
             .unwrap();
         assert!(out.is_error);
         assert!(out.content.contains("no background subagent #7"));
+    }
+
+    #[tokio::test]
+    async fn a_run_checks_in_every_fifty_steps_until_muted() {
+        let registry = Arc::new(SubagentTaskRegistry::new());
+        let id = registry.spawn("worker", "long", std::future::pending());
+        let check_in = registry.check_in(id).expect("registered run");
+
+        // `step` is the one about to start, so a note is due once 50 are done.
+        assert_eq!(check_in.due(1, "hi"), None);
+        assert_eq!(check_in.due(50, "hi"), None);
+        let note = check_in
+            .due(51, "reading   the\nparser")
+            .expect("due at 50 done");
+        assert!(note.contains("50 steps in"), "{note}");
+        assert!(note.contains("Last said: \"reading the parser\""), "{note}");
+        assert!(
+            note.contains(&format!("{{\"id\": {id}, \"mute\": true}}")),
+            "{note}"
+        );
+        assert_eq!(check_in.due(52, ""), None);
+        assert!(check_in.due(101, "").unwrap().contains("100 steps in"));
+
+        // A long last message is clipped, not pasted whole into the parent.
+        let long = "x".repeat(1000);
+        assert!(check_in.due(151, &long).unwrap().chars().count() < 600);
+
+        assert_eq!(registry.set_muted(Some(id), true), 1);
+        assert_eq!(check_in.due(201, "hi"), None);
+        assert_eq!(registry.set_muted(None, false), 1);
+        assert!(check_in.due(201, "hi").is_some());
+        registry.kill(id);
+    }
+
+    #[tokio::test]
+    async fn the_status_tool_mutes_one_run_or_all() {
+        let registry = Arc::new(SubagentTaskRegistry::new());
+        let ctx = ToolContext {
+            subagents: Arc::clone(&registry),
+            ..ToolContext::new(std::env::temp_dir())
+        };
+        let a = registry.spawn("worker", "a", std::future::pending());
+        let b = registry.spawn("worker", "b", std::future::pending());
+        let (ca, cb) = (registry.check_in(a).unwrap(), registry.check_in(b).unwrap());
+
+        let out = SubagentStatusTool
+            .execute(json!({ "id": a, "mute": true }), &ctx)
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains(&format!("check-ins from #{a} muted")),
+            "{}",
+            out.content
+        );
+        assert!(ca.due(51, "").is_none());
+        assert!(cb.due(51, "").is_some());
+
+        let out = SubagentStatusTool
+            .execute(json!({ "mute": true }), &ctx)
+            .await
+            .unwrap();
+        assert!(
+            out.content.contains("muted for 2 run(s)"),
+            "{}",
+            out.content
+        );
+        assert!(cb.due(51, "").is_none());
+
+        let out = SubagentStatusTool
+            .execute(json!({ "id": 99, "mute": true }), &ctx)
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        registry.kill(a);
+        registry.kill(b);
     }
 }

@@ -182,7 +182,7 @@ Wizard is both an MCP client and an MCP server:
 
 Isolated workers for parallel or decomposed work:
 
-- Each subagent gets its own history and tool scope, and a 50-step ceiling unless its file sets `max_steps` (`0` = no ceiling)
+- Each subagent gets its own history and tool scope, and no step ceiling unless its file sets `max_steps`. A background run leaves a check-in in the parent's inbox every 50 steps; `subagent_status` with `mute: true` silences them
 - Results return to the parent as one tool result
 - `spawn_subagent` can detach (`background: true`); the report lands when finished
 - Runs emit `SubagentRun*` events; the TUI demuxes them onto the [subagent rail](usage.md#the-subagent-rail)

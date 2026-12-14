@@ -15,8 +15,9 @@
 //! So a run ends on whichever of these comes first:
 //!
 //! - the model stops calling tools (the ordinary end),
-//! - [`SubagentConfig::max_steps`], which defaults to [`DEFAULT_MAX_STEPS`]
-//!   rather than to unlimited,
+//! - [`SubagentConfig::max_steps`], when a definition sets one (the default
+//!   is unlimited; a background run checks in with its parent every
+//!   [`CHECK_IN_EVERY`](crate::tools::subagent_tasks::CHECK_IN_EVERY) steps instead, see [`CheckIn`]),
 //! - [`SpawnOptions::deadline`], defaulting to [`DEFAULT_DEADLINE`],
 //! - [`SpawnOptions::cancel`], the turn's [`CancelHandle`], when the caller is
 //!   a foreground run that the user can interrupt,
@@ -60,7 +61,7 @@ use crate::config::{Config, ProviderConfig, StepBudget};
 use crate::ext::hooks::HookEngine;
 use crate::llm::provider::LlmProvider;
 use crate::llm::{ChatMessage, Role, ToolCall, ToolSpec};
-use crate::tools::subagent_tasks::SubagentRunResult;
+use crate::tools::subagent_tasks::{CheckIn, SubagentRunResult};
 use crate::tools::{
     CommandDispatch, Tool, ToolAccess, ToolContext, ToolError, ToolOutput, registry::ToolRegistry,
 };
@@ -72,19 +73,15 @@ use super::{CancelHandle, breaker, cancelled, context, prompts};
 /// plan-mode gate.
 pub const SPAWN_SUBAGENT_TOOL_NAME: &str = "spawn_subagent";
 
-/// Step ceiling a definition gets when it does not set one.
+/// Step ceiling a definition gets when it does not set one: none.
 ///
-/// Deliberately finite, not [`StepBudget::UNLIMITED`]. The
-/// parent turn is unlimited for a reason (a human is at the prompt and can
-/// interrupt it), and a subagent inherited that reason without inheriting the
-/// human: nobody is watching a background run, and a foreground one reports
-/// nothing until it is done, so a sub-loop that stops making progress is
-/// invisible until the bill arrives.
-///
-/// Fifty round trips is far past where a self-contained sub-task is still
-/// converging and far short of a budget worth reaching for on purpose. A
-/// specialist that genuinely needs more says so in its TOML.
-pub const DEFAULT_MAX_STEPS: u32 = 50;
+/// A fixed ceiling cut real work off mid-task and still said nothing to the
+/// parent until it fired. A long run is now visible instead of capped: a
+/// background run leaves a check-in in its parent's inbox every
+/// [`CHECK_IN_EVERY`](crate::tools::subagent_tasks::CHECK_IN_EVERY) steps, and the parent steers, kills or mutes it.
+/// [`DEFAULT_DEADLINE`] still bounds every run in time. A specialist that
+/// wants a hard cap sets `max_steps` in its TOML.
+pub const DEFAULT_MAX_STEPS: StepBudget = StepBudget::UNLIMITED;
 
 /// Wall-clock cap on one run when the caller names none.
 ///
@@ -194,16 +191,16 @@ pub struct SubagentConfig {
     /// Tool names this subagent may call. `None` = the parent's full set.
     #[serde(default)]
     pub tool_scope: Option<Vec<String>>,
-    /// Step ceiling for the sub-loop, defaulting to [`DEFAULT_MAX_STEPS`]. Set
-    /// `0` for [`StepBudget::UNLIMITED`] only when a specialist genuinely runs
-    /// until it is done and something else is going to end it.
+    /// Step ceiling for the sub-loop, defaulting to [`DEFAULT_MAX_STEPS`]
+    /// (unlimited). Set it when a specialist should be cut off hard at some
+    /// count rather than checking in.
     #[serde(default = "SubagentConfig::default_max_steps")]
     pub max_steps: StepBudget,
 }
 
 impl SubagentConfig {
     fn default_max_steps() -> StepBudget {
-        StepBudget::new(DEFAULT_MAX_STEPS)
+        DEFAULT_MAX_STEPS
     }
 }
 
@@ -462,6 +459,9 @@ pub struct SpawnOptions {
     /// Where `SendMessage` leaves mail for this run. Set for a background
     /// run, whose id is how it is addressed; a foreground run has none.
     pub inbox: Option<Arc<crate::tools::subagent_tasks::Inbox>>,
+    /// Step check-ins to the parent's inbox. Set for a background run; a
+    /// foreground run holds the parent's turn, so nobody could read them.
+    pub check_in: Option<CheckIn>,
 }
 
 impl Default for SpawnOptions {
@@ -478,6 +478,7 @@ impl Default for SpawnOptions {
             deadline: Some(DEFAULT_DEADLINE),
             breaker: breaker::LlmBreaker::new(),
             inbox: None,
+            check_in: None,
         }
     }
 }
@@ -776,6 +777,9 @@ struct SubRun<'a> {
     /// nothing to do with how full this run's context is. Behind a lock
     /// because the retry ladder bills an attempt through `&self`.
     last_prompt: std::sync::Mutex<Option<u64>>,
+    /// Set for a background run: who to tell, every [`CHECK_IN_EVERY`](crate::tools::subagent_tasks::CHECK_IN_EVERY)
+    /// steps, that it is still going.
+    check_in: Option<CheckIn>,
 }
 
 impl SubRun<'_> {
@@ -800,6 +804,17 @@ impl Host for SubRun<'_> {
 
     fn note_step(&self, step: u32) {
         self.steps.store(step, Ordering::Relaxed);
+        let (Some(check_in), Some(parent)) = (&self.check_in, &self.ctx.parent_inbox) else {
+            return;
+        };
+        let said = self
+            .said
+            .lock()
+            .map(|said| said.clone())
+            .unwrap_or_default();
+        if let Some(note) = check_in.due(step, &said) {
+            parent.push(format!("agent:{} {}", check_in.id, self.agent_name), note);
+        }
     }
 
     fn note_text(&self, text: &str) {
@@ -1140,6 +1155,7 @@ async fn run_loop(
         max_context_tokens: loaded.max_context_tokens,
         backoff: (loaded.retry_base_secs, loaded.retry_max_secs),
         last_prompt: std::sync::Mutex::new(None),
+        check_in: options.check_in.clone(),
     };
 
     let ran = match turn::run(&mut host, &policy, &sink).await {
@@ -1518,6 +1534,7 @@ impl Tool for SpawnSubagentTool {
             let id = ctx.subagents.reserve(&name, &args.task);
             let mut fut_options = options.clone();
             fut_options.inbox = ctx.subagents.inbox_of(id);
+            fut_options.check_in = ctx.subagents.check_in(id);
             let fut = async move {
                 as_run_result(
                     run_owned(
@@ -2740,10 +2757,8 @@ mod tests {
         assert_eq!(configs.len(), 1, "the bad manifest costs itself only");
         assert_eq!(configs[0].name, "helper");
         assert_eq!(
-            configs[0].max_steps,
-            crate::config::StepBudget::new(DEFAULT_MAX_STEPS),
-            "an omitted budget is the finite default, never unlimited: a manifest that says \
-             nothing must not produce a run nothing can end"
+            configs[0].max_steps, DEFAULT_MAX_STEPS,
+            "an omitted budget is the default: no ceiling, check-ins instead"
         );
     }
 
@@ -3997,11 +4012,8 @@ mod tests {
     /// The default is a run that *can* be ended: unlimited steps plus no
     /// deadline would be a run nothing in the process could stop.
     #[test]
-    fn the_default_run_is_bounded_in_steps_and_in_time() {
-        assert_eq!(
-            SubagentConfig::default_max_steps(),
-            crate::config::StepBudget::new(DEFAULT_MAX_STEPS)
-        );
+    fn the_default_run_is_bounded_in_time_not_steps() {
+        assert_eq!(SubagentConfig::default_max_steps().cap(), None);
         assert_eq!(SpawnOptions::default().deadline, Some(DEFAULT_DEADLINE));
         assert!(
             SpawnOptions::default().cancel.is_none(),

@@ -88,7 +88,7 @@ Any missing or empty file falls back to the compiled default, so a partial or br
 
 ### Subagents
 
-Configure a named, reusable subagent with its own prompt and tool scope, for fan-out or specialized sub-tasks. A subagent that names no `max_steps` takes the default ceiling of 50 steps; set a positive `max_steps` to raise or lower it, or `0` for no ceiling at all ([loadout.md](loadout.md#a-roster-of-subagents)).
+Configure a named, reusable subagent with its own prompt and tool scope, for fan-out or specialized sub-tasks. A subagent has no step ceiling by default. A background run checks in with the parent every 50 steps instead, and the parent can steer it, kill it, or mute the check-ins with `subagent_status` `mute: true`. Set a positive `max_steps` for a hard cap ([loadout.md](loadout.md#a-roster-of-subagents)).
 
 ```
 > /evolve add a "reviewer" subagent that audits diffs for security issues

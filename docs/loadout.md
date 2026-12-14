@@ -24,7 +24,7 @@ It requires **Node and `npx`** on your PATH. If Node is missing, the server fail
 
 ## A roster of subagents
 
-`~/.wizard/subagents/` ships four specialists the parent model can delegate to with the `spawn_subagent` tool. Each runs in an isolated context with its own tool scope and returns a single summary to the parent. None of them sets `max_steps`, so all four take the subagent default of 50 steps; add `max_steps` to a file to change that (`0` means no ceiling).
+`~/.wizard/subagents/` ships four specialists the parent model can delegate to with the `spawn_subagent` tool. Each runs in an isolated context with its own tool scope and returns a single summary to the parent. None of them sets `max_steps`, so none has a step ceiling; a background run checks in with the parent every 50 steps instead. Add a positive `max_steps` to a file for a hard cap.
 
 | Subagent | What it does | Tools it can use |
 |----------|--------------|------------------|
