@@ -3392,3 +3392,50 @@ fn a_reply_during_a_turn_is_buried_by_what_follows() {
         "{sb}"
     );
 }
+
+/// A list the model never finished is not drawn again on the next turn, only once it
+/// writes one, and it goes away when every item is done.
+#[test]
+fn a_task_list_shows_only_while_this_turn_is_working_through_it() {
+    use agent_core::{Todo, TodoStatus};
+    let (mut app, mut rx) = app();
+    ready_in(&mut app, "s");
+    let list = |done: bool| {
+        let status = if done {
+            TodoStatus::Completed
+        } else {
+            TodoStatus::InProgress
+        };
+        vec![
+            Todo {
+                text: "write it".into(),
+                status: TodoStatus::Completed,
+                ..Default::default()
+            },
+            Todo {
+                text: "ship it".into(),
+                status,
+                ..Default::default()
+            },
+        ]
+    };
+    let tasks = |app: &mut App| {
+        let (rows, ..) = wizard_tui::live::build(app);
+        rows.iter().any(|l| l.text().contains("tasks"))
+    };
+
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::Todos(list(false)));
+    assert!(tasks(&mut app), "a list written this turn is drawn");
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    sent(&mut rx);
+
+    typed(&mut app, "second");
+    key(&mut app, KeyCode::Enter);
+    assert!(!tasks(&mut app), "last turn's unfinished list stays hidden");
+    app.on_event(Event::Todos(list(false)));
+    assert!(tasks(&mut app), "until the model writes it again");
+    app.on_event(Event::Todos(list(true)));
+    assert!(!tasks(&mut app), "and a finished list goes away");
+}

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use agent_core::{StopReason, TodoStatus, ToolStatus};
+use agent_core::{StopReason, ToolStatus};
 use ratatui::style::{Modifier, Style};
 
 use crate::app::{questions, todo_rows, App, Block, Payout, Pick, Setting};
@@ -261,10 +261,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         }
         middle.push(row);
     }
-    if app.turn.is_some()
-        && !app.todos.is_empty()
-        && app.todos.iter().any(|t| t.status != TodoStatus::Completed)
-    {
+    if app.todos_live() {
         middle.push(Line::blank());
         middle.extend(todo_rows(&app.todos, cols, true));
     }

@@ -95,7 +95,9 @@ pub struct Turn {
     pub stopping: bool,
     pub tools: usize,
     pub usage_before: Usage,
-    pub todos_changed: bool,
+    /// The model wrote its task list during this turn. A list left over from an earlier
+    /// turn is not drawn: models often stop without ticking off the last item.
+    pub todos_written: bool,
     /// The backend is retrying: what to say about it, and its last full message.
     pub retry: Option<String>,
     pub retry_text: String,
@@ -136,7 +138,7 @@ impl Turn {
             stopping: false,
             tools: 0,
             usage_before: usage.clone(),
-            todos_changed: false,
+            todos_written: false,
             retry: None,
             retry_text: String::new(),
         }
@@ -981,10 +983,8 @@ impl App {
             }
             Event::Tool(call) => self.on_tool(call),
             Event::Todos(t) => {
-                if t != self.todos {
-                    if let Some(turn) = &mut self.turn {
-                        turn.todos_changed = true;
-                    }
+                if let Some(turn) = &mut self.turn {
+                    turn.todos_written = true;
                 }
                 self.todos = t;
                 if self.turn.is_some() && self.pending.is_none() {
@@ -1712,8 +1712,14 @@ impl App {
         (done * 100 / total) as u8
     }
 
+    /// The task list is worth showing: written this turn and not all done yet.
+    pub fn todos_live(&self) -> bool {
+        self.turn.as_ref().is_some_and(|t| t.todos_written)
+            && self.todos.iter().any(|t| t.status != TodoStatus::Completed)
+    }
+
     fn todo_progress(&self) -> Progress {
-        if self.todos.is_empty() || self.todos.iter().all(|t| t.status == TodoStatus::Completed) {
+        if !self.todos_live() {
             Progress::Busy
         } else {
             Progress::Percent(self.todo_percent().max(1))
