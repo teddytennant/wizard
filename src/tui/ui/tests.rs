@@ -2022,3 +2022,19 @@ fn search_scrolls_to_the_match_and_steps_between_matches() {
     assert!(app.find.is_none());
     assert!(shown(&app).2.is_some(), "Enter keeps the match in view");
 }
+
+#[test]
+fn markdown_links_show_short_and_skip_a_repeated_address() {
+    let long = "https://docs.example.com/guide/install/linux/nixos/flakes/home-manager.html";
+    let text = render_markdown_at(&format!("[docs]({long})"), 80);
+    assert_eq!(
+        flats(&text.lines)[0],
+        "docs (docs.example.com/guide/install/…/home-manager.html)"
+    );
+    let text = render_markdown_at("<https://example.com/a>", 80);
+    assert_eq!(flats(&text.lines)[0], "https://example.com/a");
+    let bare =
+        "https://example.com/some_long_path_with_underscores/and/more/parts/here_too?x=1&y=2";
+    let text = render_markdown_at(&format!("see {bare} now"), 200);
+    assert_eq!(flats(&text.lines)[0], "see example.com/…/here_too… now");
+}

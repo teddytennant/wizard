@@ -1668,11 +1668,11 @@ fn copy_app_selection(terminal: &mut Tui, app: &mut App) {
         let mut text = String::new();
         let drawn = present(terminal, |frame| {
             crate::tui::ui::draw(frame, app);
-            text = crate::tui::ui::selection_text(
+            text = super::link::expand(&crate::tui::ui::selection_text(
                 frame.buffer_mut(),
                 &selection,
                 &app.text_origins.borrow(),
-            );
+            ));
         });
         if let Err(err) = drawn {
             app.notice(format!("could not read the selection: {err}"));

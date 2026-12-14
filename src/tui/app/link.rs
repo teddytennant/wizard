@@ -3,7 +3,11 @@
 //! they open on the computer in front of the user, never on this one. Only http and https
 //! links with a plain host and plain, non-executable files are linked. The looks share the
 //! same rules in `looks/crates/tuikit/src/link.rs`.
+//!
+//! Long web links show shortened in the transcript ([`shorten`]). The short text is
+//! remembered, so a click still opens the whole address and a copy puts it back.
 
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::ops::Range;
 use std::path::Path;
@@ -12,6 +16,123 @@ use std::sync::Mutex;
 use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::Rect;
+
+/// Web links longer than this many characters show shortened.
+const SHORT_MAX: usize = 50;
+
+/// Shortened link texts and the addresses they stand for. `None` once two addresses
+/// shortened to the same text, so neither opens the wrong page.
+static SHORT: Mutex<BTreeMap<String, Option<String>>> = Mutex::new(BTreeMap::new());
+
+const OPENERS: [char; 6] = ['(', '[', '<', '"', '\'', '`'];
+
+/// `url` as the transcript shows it: unchanged up to [`SHORT_MAX`] characters, past that
+/// without the scheme, query or fragment and with the middle of the path cut out.
+pub(crate) fn shorten(url: &str) -> String {
+    let Some(short) = short(url) else {
+        return url.to_string();
+    };
+    let mut map = SHORT.lock().unwrap_or_else(|e| e.into_inner());
+    match map.get(&short) {
+        None => {
+            map.insert(short.clone(), Some(url.to_string()));
+        }
+        Some(Some(known)) if known != url => {
+            map.insert(short.clone(), None);
+        }
+        _ => {}
+    }
+    short
+}
+
+/// Every long web address in `text` replaced by its [`shorten`]ed form.
+pub(crate) fn shorten_all(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut copied, mut at) = (0, 0);
+    for word in text.split_whitespace() {
+        let start = at + text[at..].find(word).unwrap_or(0);
+        at = start + word.len();
+        let lower = word.to_ascii_lowercase();
+        let Some(s) = ["https://", "http://"]
+            .iter()
+            .filter_map(|p| lower.find(p))
+            .min()
+        else {
+            continue;
+        };
+        let url = trim_end(&word[s..]);
+        let short = shorten(url);
+        if short != url {
+            out.push_str(&text[copied..start + s]);
+            out.push_str(&short);
+            copied = start + s + url.len();
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// `text` with every shortened link put back to its whole address, for a copy.
+pub(crate) fn expand(text: &str) -> String {
+    let map = SHORT.lock().unwrap_or_else(|e| e.into_inner());
+    if map.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let (mut copied, mut at) = (0, 0);
+    for word in text.split_whitespace() {
+        let start = at + text[at..].find(word).unwrap_or(0);
+        at = start + word.len();
+        let lead = word.len() - word.trim_start_matches(OPENERS).len();
+        let bare = trim_end(&word[lead..]);
+        if let Some(Some(url)) = map.get(bare) {
+            out.push_str(&text[copied..start + lead]);
+            out.push_str(url);
+            copied = start + lead + bare.len();
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+fn short(url: &str) -> Option<String> {
+    if url.chars().count() <= SHORT_MAX || web(url).is_none() {
+        return None;
+    }
+    let rest = &url[url.find("://")? + 3..];
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    let cut = rest.find(['?', '#']).unwrap_or(rest.len());
+    let path = rest[..cut].trim_end_matches('/');
+    let more = cut < rest.len();
+    let budget = SHORT_MAX - usize::from(more);
+    let len = |s: &str| s.chars().count();
+    let mut out = if len(path) <= budget {
+        path.to_string()
+    } else {
+        let segs: Vec<&str> = path.split('/').collect();
+        let tail = format!("/…/{}", segs[segs.len() - 1]);
+        let mut head = segs[0].to_string();
+        if segs.len() < 3 || len(&head) + len(&tail) > budget {
+            // nothing in the middle to cut, or the host and last part alone are too long
+            let mut s: String = path.chars().take(budget - 1).collect();
+            s.push('…');
+            s
+        } else {
+            for seg in &segs[1..segs.len() - 1] {
+                if len(&head) + 1 + len(seg) + len(&tail) > budget {
+                    break;
+                }
+                head.push('/');
+                head.push_str(seg);
+            }
+            head + &tail
+        }
+    };
+    if more && !out.ends_with('…') {
+        out.push('…');
+    }
+    Some(out)
+}
 
 /// `url` if it is an http or https address with a plain host. Not other schemes, user info
 /// (`https://good@evil`), spaces, control characters, or hosts outside ASCII.
@@ -107,17 +228,17 @@ pub(crate) fn find(text: &str) -> Vec<(Range<usize>, String)> {
 }
 
 fn classify(word: &str) -> Option<(Range<usize>, String)> {
+    let lead = word.len() - word.trim_start_matches(OPENERS).len();
+    let bare = trim_end(&word[lead..]);
+    if let Some(url) = SHORT.lock().unwrap_or_else(|e| e.into_inner()).get(bare) {
+        return Some((lead..lead + bare.len(), web(url.as_deref()?)?));
+    }
     let lower = word.to_ascii_lowercase();
     let start = ["https://", "http://", "file://", "www."]
         .iter()
         .filter_map(|p| lower.find(p))
         .min()
-        .unwrap_or_else(|| {
-            word.len()
-                - word
-                    .trim_start_matches(['(', '[', '<', '"', '\'', '`'])
-                    .len()
-        });
+        .unwrap_or(lead);
     let end = start + trim_end(&word[start..]).len();
     let w = &word[start..end];
     let rest = &lower[start..];
@@ -448,5 +569,65 @@ mod tests {
         let mut links = Links::default();
         links.scan(&buf);
         assert!(written(&mut links).contains(&open("https://example.com")));
+    }
+
+    #[test]
+    fn long_links_show_short_and_short_ones_stay() {
+        let fits = "https://example.com/a/b";
+        assert_eq!(shorten(fits), fits);
+        assert_eq!(
+            short("https://github.com/teddytennant/wizard/pull/1234/files/abcdef0123456789?w=1"),
+            Some("github.com/teddytennant/wizard/…/abcdef0123456789…".into())
+        );
+        // the host and a 40 character sha do not fit around a cut, so the end goes
+        assert_eq!(
+            short(
+                "https://github.com/openclaw/openclaw/pull/48213/commits/0123456789abcdef0123456789abcdef01234567"
+            ),
+            Some("github.com/openclaw/openclaw/pull/48213/commits/0…".into())
+        );
+        assert_eq!(
+            short("https://www.example.com/search?q=a+very+long+query+string+that+goes+on+and+on"),
+            Some("example.com/search…".into())
+        );
+        assert_eq!(
+            short("https://docs.example.com/guide/install/linux/nixos/flakes/home-manager.html"),
+            Some("docs.example.com/guide/install/…/home-manager.html".into())
+        );
+        let one = format!("https://example.com/{}", "x".repeat(60));
+        let s = short(&one).unwrap();
+        assert_eq!(s.chars().count(), SHORT_MAX);
+        assert!(s.ends_with('…'));
+        assert_eq!(
+            short(&format!("ftp://example.com/{}", "x".repeat(60))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_short_link_opens_and_copies_the_whole_address() {
+        let url = "https://docs.example.com/guide/install/linux/nixos/flakes/home-manager.html";
+        let text = format!("see {url}, then");
+        let shown = shorten_all(&text);
+        assert_eq!(
+            shown,
+            "see docs.example.com/guide/install/…/home-manager.html, then"
+        );
+        assert_eq!(expand(&shown), text);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 70, 1));
+        buf.set_string(0, 0, format!("({})", shorten(url)), Style::default());
+        let mut links = Links::default();
+        links.scan(&buf);
+        assert!(written(&mut links).contains(&open(url)));
+    }
+
+    #[test]
+    fn two_addresses_with_one_short_text_open_neither() {
+        let a = format!("https://clash.example.com/{}a", "x".repeat(60));
+        let b = format!("https://clash.example.com/{}b", "x".repeat(60));
+        let (sa, sb) = (shorten(&a), shorten(&b));
+        assert_eq!(sa, sb);
+        assert_eq!(classify(&sa), None);
+        assert_eq!(expand(&sa), sa);
     }
 }

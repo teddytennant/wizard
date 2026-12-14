@@ -2446,7 +2446,8 @@ fn render_markdown_inner(source: &str, highlight: bool, width: usize) -> Text<'s
         // `$…$` / `$$…$$` emit InlineMath / DisplayMath so we can turn TeX
         // into Unicode instead of dumping raw backslash soup in the TUI.
         | Options::ENABLE_MATH;
-    for event in Parser::new_ext(source, options) {
+    // merged so a url split at `_` or `&` reaches `shorten_all` whole
+    for event in pulldown_cmark::TextMergeStream::new(Parser::new_ext(source, options)) {
         renderer.event(event);
     }
     renderer.finish()
@@ -2473,6 +2474,8 @@ struct MarkdownRenderer {
     lists: Vec<Option<u64>>,
     quote_depth: usize,
     link: Option<String>,
+    /// The text of the open link, to skip ` (url)` when it is the url already.
+    link_label: String,
     in_table: bool,
     /// Whether the open table closed a header row (always its first row).
     table_header: bool,
@@ -2500,6 +2503,7 @@ impl Default for MarkdownRenderer {
             lists: Vec::new(),
             quote_depth: 0,
             link: None,
+            link_label: String::new(),
             in_table: false,
             table_header: false,
             table_aligns: Vec::new(),
@@ -2588,8 +2592,13 @@ impl MarkdownRenderer {
                 }
             }
         } else {
-            self.current
-                .push(Span::styled(text.to_string(), self.style()));
+            if self.link.is_some() {
+                self.link_label.push_str(text);
+            }
+            self.current.push(Span::styled(
+                crate::tui::app::link::shorten_all(text),
+                self.style(),
+            ));
         }
     }
 
@@ -2705,7 +2714,10 @@ impl MarkdownRenderer {
             Tag::Emphasis => self.italic += 1,
             Tag::Strong => self.bold += 1,
             Tag::Strikethrough => self.strike += 1,
-            Tag::Link { dest_url, .. } => self.link = Some(dest_url.to_string()),
+            Tag::Link { dest_url, .. } => {
+                self.link = Some(dest_url.to_string());
+                self.link_label.clear();
+            }
             _ => {}
         }
     }
@@ -2767,9 +2779,15 @@ impl MarkdownRenderer {
             TagEnd::Strong => self.bold = self.bold.saturating_sub(1),
             TagEnd::Strikethrough => self.strike = self.strike.saturating_sub(1),
             TagEnd::Link => {
-                if let Some(url) = self.link.take() {
+                let label = std::mem::take(&mut self.link_label);
+                let shown = label.trim();
+                // `<https://…>` and `<a@b.c>` already show their address
+                if let Some(url) = self.link.take()
+                    && shown != url
+                    && url.strip_prefix("mailto:") != Some(shown)
+                {
                     self.current.push(Span::styled(
-                        format!(" ({url})"),
+                        format!(" ({})", crate::tui::app::link::shorten(&url)),
                         theme::style(Token::Link).underlined(),
                     ));
                 }

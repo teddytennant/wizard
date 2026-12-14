@@ -6,7 +6,7 @@ mod command;
 mod editor;
 pub(crate) mod feed;
 mod goal;
-mod link;
+pub(super) mod link;
 mod paste;
 mod picker;
 mod program_status;
