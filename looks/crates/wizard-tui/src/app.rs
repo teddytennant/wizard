@@ -343,6 +343,15 @@ impl Pending {
     }
 }
 
+/// A mouse selection in the composer, in bytes of the draft: where the press was, where the
+/// pointer is, and whether the button is still down.
+#[derive(Clone, Copy, Debug)]
+pub struct Pick {
+    pub anchor: usize,
+    pub head: usize,
+    pub held: bool,
+}
+
 pub struct App {
     pub caps: Caps,
     pub cwd: PathBuf,
@@ -479,6 +488,8 @@ pub struct App {
     /// Where the composer was drawn: its first row counted from the top of the pinned rows,
     /// the first row of the draft shown there, and how many are. `None` while it is hidden.
     pub composer_at: Option<(usize, usize, usize)>,
+    /// What the mouse is selecting or selected in the composer.
+    pub composer_pick: Option<Pick>,
     /// Scroll back to the end before the next frame.
     pub to_end: bool,
 }
@@ -649,6 +660,7 @@ impl App {
             fold: Vec::new(),
             commands_in_a_row: 0,
             composer_at: None,
+            composer_pick: None,
             to_end: false,
         }
     }

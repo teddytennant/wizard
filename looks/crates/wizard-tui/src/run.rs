@@ -515,12 +515,14 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
         TermEvent::Key(k) => {
             use crossterm::event::{KeyCode, KeyModifiers};
             // a key drops the selection, and Esc only does that: it must not also stop the turn
-            let dropped = k.kind != crossterm::event::KeyEventKind::Release
+            let press = k.kind != crossterm::event::KeyEventKind::Release;
+            let dropped = press
                 && match (&mut app.view, &mut *screen) {
                     (Some(v), _) => v.select.clear(),
                     (None, Render::Full(f)) => f.select.clear(),
                     _ => false,
                 };
+            let dropped = dropped | (press && app.composer_pick.take().is_some());
             if dropped && k.code == KeyCode::Esc {
                 return;
             }
@@ -622,12 +624,24 @@ fn mouse(app: &mut App, screen: &mut Render, m: crossterm::event::MouseEvent) {
     match m.kind {
         Kind::ScrollUp => f.scroll(3, 0),
         Kind::ScrollDown => f.scroll(-3, 0),
-        Kind::Down(Left) if row < f.window().rows => f.select.down(f.window(), row, col),
+        Kind::Down(Left) if row < f.window().rows => {
+            app.composer_pick = None;
+            f.select.down(f.window(), row, col)
+        }
         Kind::Down(Left) => {
             f.select.clear();
+            app.composer_pick = None;
             live::click(app, row - f.window().rows, col);
         }
+        Kind::Drag(Left) if app.composer_pick.is_some_and(|p| p.held) => {
+            live::drag(app, row as isize - f.window().rows as isize, col)
+        }
         Kind::Drag(Left) => f.drag(row, col),
+        Kind::Up(Left) if app.composer_pick.is_some_and(|p| p.held) => {
+            if let Some(text) = live::release(app) {
+                app.copy_selected(&text);
+            }
+        }
         Kind::Up(Left) if f.select.up() => {
             let text = f.selected();
             if text.trim().is_empty() {

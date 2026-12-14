@@ -6,7 +6,7 @@ use std::time::Duration;
 use agent_core::{StopReason, TodoStatus, ToolStatus};
 use ratatui::style::{Modifier, Style};
 
-use crate::app::{questions, todo_rows, App, Block, Payout, Setting};
+use crate::app::{questions, todo_rows, App, Block, Payout, Pick, Setting};
 use crate::feel;
 use crate::menu::{self, Kind};
 use crate::style;
@@ -633,20 +633,75 @@ fn sweep(l: Line, at: f64, reach: f64) -> Line {
     out
 }
 
-/// A click at a row of the pinned rows and a column: in the composer, it moves the cursor.
+/// A click at a row of the pinned rows and a column: in the composer, it moves the cursor
+/// and starts a selection there.
 pub fn click(app: &mut App, row: usize, col: usize) {
-    let Some((at, first, len)) = app.composer_at else {
+    let Some((at, _, len)) = app.composer_at else {
         return;
     };
-    if !(at..at + len).contains(&row) || app.editor.is_empty() {
+    if !(at..at + len).contains(&row) {
         return;
     }
-    let rows = app.editor.layout(app.cols.saturating_sub(2).max(1));
-    if let Some(r) = rows.get(first + row - at) {
-        let text = &app.editor.text()[r.start..r.end];
-        let to = r.start + text::take_cols(text, col.saturating_sub(2)).len();
+    if let Some(to) = composer_byte(app, row as isize, col) {
+        app.editor.set_cursor(to);
+        app.composer_pick = Some(Pick {
+            anchor: to,
+            head: to,
+            held: true,
+        });
+    }
+}
+
+/// The pointer moved with the button down, after a press in the composer: the selection
+/// follows it. Above the composer is its first row shown, below it the end of its last.
+pub fn drag(app: &mut App, row: isize, col: usize) {
+    let Some(to) = composer_byte(app, row, col) else {
+        return;
+    };
+    if let Some(p) = &mut app.composer_pick {
+        p.head = to;
         app.editor.set_cursor(to);
     }
+}
+
+/// The button came up after a press in the composer: what it selected, with pastes as their
+/// text. A click that selected nothing leaves no selection behind.
+pub fn release(app: &mut App) -> Option<String> {
+    let p = app.composer_pick.as_mut()?;
+    p.held = false;
+    let Some((a, b)) = picked(app) else {
+        app.composer_pick = None;
+        return None;
+    };
+    Some(app.pastes.expand(&app.editor.text()[a..b]))
+}
+
+/// The bytes of the draft the mouse selected, while they are still bytes of it.
+fn picked(app: &App) -> Option<(usize, usize)> {
+    let p = app.composer_pick?;
+    let (a, b) = (p.anchor.min(p.head), p.anchor.max(p.head));
+    let text = app.editor.text();
+    (a < b && b <= text.len() && text.is_char_boundary(a) && text.is_char_boundary(b))
+        .then_some((a, b))
+}
+
+/// The byte of the draft at a row of the pinned rows and a column of the composer.
+fn composer_byte(app: &App, row: isize, col: usize) -> Option<usize> {
+    let (at, first, len) = app.composer_at?;
+    if len == 0 || app.editor.is_empty() {
+        return None;
+    }
+    let rows = app.editor.layout(app.cols.saturating_sub(2).max(1));
+    let rel = row - at as isize;
+    if rel < 0 {
+        return rows.get(first).map(|r| r.start);
+    }
+    if rel >= len as isize {
+        return rows.get(first + len - 1).map(|r| r.end);
+    }
+    let r = rows.get(first + rel as usize)?;
+    let text = &app.editor.text()[r.start..r.end];
+    Some(r.start + text::take_cols(text, col.saturating_sub(2)).len())
 }
 
 /// Its rows, where the cursor goes among them, and which row of the draft is the first.
@@ -674,7 +729,7 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize), usize) {
         let l = Line::new(vec![span("› ", glyph_st), span(hint, style::dim())]).truncate(cols);
         return (vec![l], (0, 2), 0);
     }
-    let picked = crate::modal::selection(app);
+    let picked = crate::modal::selection(app).or_else(|| picked(app));
     let layout = app.editor.layout(inner);
     let cursor = app.editor.cursor();
     let mut crow = 0;
@@ -1572,5 +1627,51 @@ mod tests {
             first.chars().skip(3).collect::<String>(),
             landed.chars().skip(3).collect::<String>()
         );
+    }
+
+    fn composer(draft: &str) -> App {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            crate::termcap::Caps::from_lookup(&|_| None),
+            std::env::temp_dir(),
+            tx,
+        );
+        (app.cols, app.rows) = (40, 30);
+        app.editor.set_text(draft);
+        // the composer drawn from row 5, all of it shown
+        let rows = app.editor.layout(38).len();
+        app.composer_at = Some((5, 0, rows));
+        app
+    }
+
+    #[test]
+    fn a_drag_in_the_composer_selects_and_copies_it() {
+        let mut app = composer("hello world");
+        click(&mut app, 5, 2 + 6);
+        drag(&mut app, 5, 2 + 11);
+        assert_eq!(picked(&app), Some((6, 11)));
+        assert_eq!(release(&mut app).as_deref(), Some("world"));
+        // it stays shown after the button comes up
+        assert_eq!(picked(&app), Some((6, 11)));
+    }
+
+    #[test]
+    fn a_drag_past_the_composer_runs_to_its_ends() {
+        let mut app = composer("one\ntwo\nthree");
+        click(&mut app, 6, 2 + 1);
+        drag(&mut app, 20, 0);
+        assert_eq!(release(&mut app).as_deref(), Some("wo\nthree"));
+        click(&mut app, 6, 2 + 1);
+        drag(&mut app, 0, 0);
+        assert_eq!(release(&mut app).as_deref(), Some("one\nt"));
+    }
+
+    #[test]
+    fn a_click_selects_nothing() {
+        let mut app = composer("hello");
+        click(&mut app, 5, 2 + 3);
+        assert_eq!(release(&mut app), None);
+        assert!(app.composer_pick.is_none());
+        assert_eq!(app.editor.cursor(), 3);
     }
 }
