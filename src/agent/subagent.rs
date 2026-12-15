@@ -1234,8 +1234,15 @@ pub struct SpawnSubagentTool {
     /// Model client shared with the parent loop.
     client: Arc<dyn LlmProvider>,
     /// Parent tool set subagents scope down from. Built without the spawn
-    /// tool itself, so subagents cannot recurse.
+    /// tool itself; a run that may nest gets a copy of this tool one level
+    /// deeper on top (see [`Self::run_registry`]).
     registry: Arc<ToolRegistry>,
+    /// How deep the runs this tool starts sit: 1 for the session's own tool,
+    /// one more for each nested copy. Compared with `max_depth`.
+    depth: u32,
+    /// `subagent_max_depth` from the session's config. `1` (what [`Self::new`]
+    /// sets) means runs started here cannot delegate.
+    max_depth: u32,
     /// The parent's lifecycle hooks, applied to subagent tool calls too.
     hooks: Arc<HookEngine>,
     /// Tool description, including the roster of available subagents.
@@ -1350,7 +1357,85 @@ impl SpawnSubagentTool {
             hooks,
             description,
             binding: Arc::new(SubagentBinding::default()),
+            depth: 1,
+            max_depth: 1,
         }
+    }
+
+    /// Let runs nest up to `max` levels below the session (`subagent_max_depth`).
+    #[must_use]
+    pub fn with_max_depth(mut self, max: u32) -> Self {
+        self.max_depth = max.max(1);
+        self
+    }
+
+    /// The tool set one run gets: the parent's, plus a spawn tool one level
+    /// deeper when `subagent_max_depth` leaves room below it. A read-only or
+    /// inspect run never nests, and neither does a run whose own tool list
+    /// leaves `spawn_subagent` out. The nested tool inherits the run's model,
+    /// interrupt and breaker, so a foreground grandchild dies with its parent's
+    /// Esc and does not retry an endpoint the family already gave up on.
+    fn run_registry(
+        &self,
+        config: &SubagentConfig,
+        client: &Arc<dyn LlmProvider>,
+        options: &SpawnOptions,
+    ) -> Arc<ToolRegistry> {
+        let Some(nested) = self.nested(config, client, options) else {
+            return Arc::clone(&self.registry);
+        };
+        let mut registry = scoped_registry(&self.registry, None);
+        registry.register(Arc::new(nested));
+        Arc::new(registry)
+    }
+
+    /// The spawn tool one run gets, or `None` when it may not delegate.
+    fn nested(
+        &self,
+        config: &SubagentConfig,
+        client: &Arc<dyn LlmProvider>,
+        options: &SpawnOptions,
+    ) -> Option<Self> {
+        let wants = config
+            .tool_scope
+            .as_ref()
+            .is_none_or(|names| names.iter().any(|n| n == SPAWN_SUBAGENT_TOOL_NAME));
+        let max = self.max_depth;
+        if self.depth >= max || options.scope != RunScope::Full || !wants {
+            return None;
+        }
+        let binding = SubagentBinding::default();
+        if let Some(model) = options.model.clone().or_else(|| self.active_model()) {
+            binding.set_model(model);
+        }
+        if let Ok(mut slot) = binding.cancel.write() {
+            slot.clone_from(&options.cancel);
+        }
+        if let Ok(mut slot) = binding.breaker.write() {
+            *slot = Some(options.breaker.clone());
+        }
+        let depth = self.depth + 1;
+        let left = max - depth;
+        Some(Self {
+            configs: self.configs.clone(),
+            client: Arc::clone(client),
+            registry: Arc::clone(&self.registry),
+            hooks: Arc::clone(&self.hooks),
+            description: format!(
+                "{}\n\nYou are yourself a subagent. Runs you start sit at depth {depth} of \
+                 {max}{}. Your background runs are killed when you finish, so wait for \
+                 them with subagent_status before your final report.",
+                self.description,
+                if left == 0 {
+                    ", and cannot delegate further".to_string()
+                } else {
+                    format!(" and may delegate {left} more level(s)")
+                }
+            ),
+            binding: Arc::new(binding),
+            depth,
+            max_depth: max,
+        })
     }
 
     /// Handle the parent agent binds (see `Agent::bind_subagent_model`) so
@@ -1526,7 +1611,7 @@ impl Tool for SpawnSubagentTool {
             let config = config.clone();
             let task = args.task.clone();
             let client = Arc::clone(&client);
-            let registry = Arc::clone(&self.registry);
+            let registry = self.run_registry(&config, &client, &options);
             let hooks = Arc::clone(&self.hooks);
             let fut_ctx = ctx.clone();
             // Reserved before the future is built so the run can be handed the
@@ -1609,7 +1694,7 @@ impl Tool for SpawnSubagentTool {
             args.task.clone(),
             options.clone(),
             Arc::clone(&client),
-            Arc::clone(&self.registry),
+            self.run_registry(config, &client, &options),
             Arc::clone(&self.hooks),
             ctx.clone(),
         );
@@ -1953,6 +2038,115 @@ mod tests {
             .into_iter()
             .next()
             .expect("builtin worker")
+    }
+
+    /// A session's spawn tool with `subagent_max_depth = max` over a parent
+    /// registry holding one read-only `probe` tool.
+    fn spawner_at(tmp: &TempDir, max: u32) -> SpawnSubagentTool {
+        let client: Arc<dyn LlmProvider> = ScriptedProvider::new(Vec::new());
+        let mut parent = ToolRegistry::new();
+        parent.register(Arc::new(FakeTool {
+            name: "probe",
+            access: ToolAccess::ReadOnly,
+        }));
+        SpawnSubagentTool::new(vec![worker()], client, Arc::new(parent), test_hooks(tmp))
+            .with_max_depth(max)
+    }
+
+    /// The description of the spawn tool a run gets, if it gets one.
+    fn nested_spawner(tool: &SpawnSubagentTool, options: &SpawnOptions) -> Option<String> {
+        let registry = tool.run_registry(&worker(), &tool.client, options);
+        let spawn = registry.get(SPAWN_SUBAGENT_TOOL_NAME)?;
+        Some(spawn.spec().function.description)
+    }
+
+    #[test]
+    fn subagents_nest_up_to_the_depth_limit() {
+        let tmp = TempDir::new();
+        let full = SpawnOptions::default();
+
+        assert_eq!(
+            nested_spawner(&spawner_at(&tmp, 1), &full),
+            None,
+            "depth 1 is the old flat behaviour"
+        );
+        let unset = SpawnSubagentTool::new(
+            vec![worker()],
+            ScriptedProvider::new(Vec::new()),
+            Arc::new(ToolRegistry::new()),
+            test_hooks(&tmp),
+        );
+        assert_eq!(
+            nested_spawner(&unset, &full),
+            None,
+            "new() alone stays flat"
+        );
+
+        let two = nested_spawner(&spawner_at(&tmp, 2), &full).expect("a child may spawn at 2");
+        assert!(two.contains("You are yourself a subagent"), "{two}");
+        assert!(
+            two.contains("depth 2 of 2, and cannot delegate further"),
+            "{two}"
+        );
+        let three = nested_spawner(&spawner_at(&tmp, 3), &full).expect("a child may spawn at 3");
+        assert!(
+            three.contains("depth 2 of 3 and may delegate 1 more level(s)"),
+            "{three}"
+        );
+
+        let tool = spawner_at(&tmp, 3);
+        let registry = tool.run_registry(&worker(), &tool.client, &full);
+        assert!(
+            registry.get("probe").is_some(),
+            "the nested run keeps the parent's tools"
+        );
+
+        let read_only = SpawnOptions {
+            scope: RunScope::ReadOnly,
+            ..Default::default()
+        };
+        assert_eq!(
+            nested_spawner(&tool, &read_only),
+            None,
+            "plan-mode runs never delegate"
+        );
+
+        let mut scoped = worker();
+        scoped.tool_scope = Some(vec!["probe".to_string()]);
+        let registry = tool.run_registry(&scoped, &tool.client, &full);
+        assert!(
+            registry.get(SPAWN_SUBAGENT_TOOL_NAME).is_none(),
+            "a tool list without spawn_subagent opts the run out"
+        );
+    }
+
+    #[test]
+    fn a_nested_spawner_is_one_level_deeper_on_the_run_model() {
+        let tmp = TempDir::new();
+        let tool = spawner_at(&tmp, 3);
+        let options = SpawnOptions {
+            model: Some("child-model".to_string()),
+            ..Default::default()
+        };
+        let child = tool
+            .nested(&worker(), &tool.client, &options)
+            .expect("depth 1 of 3 may nest");
+        assert_eq!((child.depth, child.max_depth), (2, 3));
+        assert_eq!(
+            child.active_model().as_deref(),
+            Some("child-model"),
+            "a grandchild defaults to its parent's model"
+        );
+        let grandchild = child
+            .nested(&worker(), &tool.client, &SpawnOptions::default())
+            .expect("depth 2 of 3 may nest");
+        assert_eq!(grandchild.depth, 3);
+        assert!(
+            grandchild
+                .nested(&worker(), &tool.client, &SpawnOptions::default())
+                .is_none(),
+            "nothing past the limit"
+        );
     }
 
     #[test]

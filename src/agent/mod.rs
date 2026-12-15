@@ -2841,12 +2841,15 @@ pub async fn build_tool_registry(
     let base = Arc::new(base);
     let mut registry = subagent::scoped_registry(&base, None);
     let workflow_configs = subagent_configs.clone();
-    let spawn_tool = Arc::new(subagent::SpawnSubagentTool::new(
-        subagent_configs,
-        Arc::clone(client),
-        Arc::clone(&base),
-        Arc::clone(hooks),
-    ));
+    let spawn_tool = Arc::new(
+        subagent::SpawnSubagentTool::new(
+            subagent_configs,
+            Arc::clone(client),
+            Arc::clone(&base),
+            Arc::clone(hooks),
+        )
+        .with_max_depth(config.subagent_max_depth),
+    );
     let subagent_model = spawn_tool.model_handle();
     registry.register(spawn_tool);
     // Over `base`, like the spawn tool, so a workflow's agents cannot start

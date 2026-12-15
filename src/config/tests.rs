@@ -202,6 +202,7 @@ fn full_file_round_trips() {
         rollback_failed_cycles: true,
         max_consecutive_failures: 9,
         retry_base_secs: 10,
+        subagent_max_depth: 3,
         retry_max_secs: 600,
         cycle_pause_secs: 30,
         idle_backoff_secs: 45,
@@ -336,6 +337,7 @@ fn full_file_round_trips() {
     assert_eq!(parsed.plan_first, original.plan_first);
     assert_eq!(parsed.plan_each_cycle, original.plan_each_cycle);
     assert_eq!(parsed.retry_base_secs, original.retry_base_secs);
+    assert_eq!(parsed.subagent_max_depth, original.subagent_max_depth);
     assert_eq!(parsed.retry_max_secs, original.retry_max_secs);
     assert_eq!(parsed.cycle_pause_secs, original.cycle_pause_secs);
     assert_eq!(parsed.idle_backoff_secs, original.idle_backoff_secs);

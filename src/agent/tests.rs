@@ -3649,6 +3649,75 @@ async fn a_subagent_cannot_start_a_subagent() {
     );
 }
 
+#[tokio::test]
+async fn a_subagent_delegates_one_level_under_the_depth_limit() {
+    let tmp = TempDir::new();
+    // One provider serves the child and the grandchild, in call order.
+    let sub_provider = ScriptedProvider::new(vec![
+        vec![tool_call_chunk(
+            "spawn_subagent",
+            json!({"subagent": "worker", "task": "go deeper"}),
+        )],
+        vec![tool_call_chunk(
+            "spawn_subagent",
+            json!({"subagent": "worker", "task": "deeper still"}),
+        )],
+        vec![final_chunk("grandchild did it")],
+        vec![final_chunk("child relayed it")],
+    ]);
+    let sub_hooks = Arc::new(HookEngine::new(
+        Vec::new(),
+        tmp.0.clone(),
+        "sub-session".to_string(),
+    ));
+    let spawn_tool = subagent::SpawnSubagentTool::new(
+        subagent::builtin_configs(),
+        Arc::clone(&sub_provider) as _,
+        Arc::new(ToolRegistry::new()),
+        sub_hooks,
+    )
+    .with_max_depth(2);
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(spawn_tool));
+    let (mut agent, _provider) = test_agent_in(
+        &tmp,
+        vec![
+            vec![tool_call_chunk(
+                "spawn_subagent",
+                json!({"subagent": "worker", "task": "dig"}),
+            )],
+            vec![final_chunk("done")],
+        ],
+        Vec::new(),
+        registry,
+    );
+
+    let (tx, _rx) = mpsc::channel(256);
+    agent.run_turn("delegate this", tx).await.expect("turn ok");
+    let requests = sub_provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4, "child, grandchild twice, child again");
+    let child_tools = |i: usize| -> Vec<String> {
+        requests[i]
+            .tools
+            .iter()
+            .map(|t| t.function.name.clone())
+            .collect()
+    };
+    assert!(
+        child_tools(0).iter().any(|n| n == "spawn_subagent"),
+        "the child may delegate"
+    );
+    assert!(
+        !child_tools(1).iter().any(|n| n == "spawn_subagent"),
+        "the grandchild sits at the limit"
+    );
+    let last = format!("{:?}", requests[3].messages);
+    assert!(
+        last.contains("grandchild did it"),
+        "the child got its child's report"
+    );
+}
+
 /// A tool call during which the user types a message.
 struct TypedMeanwhile;
 

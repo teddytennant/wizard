@@ -1146,6 +1146,10 @@ pub struct Config {
     /// `.wizard/loop-control`, `--max-hours`, or a signal. It does not mean
     /// "give up immediately".
     pub max_consecutive_failures: u32,
+    /// How many levels of subagents may exist below a session. `1` keeps the
+    /// old behaviour (only the session delegates); the default `2` lets a
+    /// subagent start subagents of its own, which cannot delegate further.
+    pub subagent_max_depth: u32,
     /// Base seconds for exponential backoff when the LLM server is unreachable
     /// or rate-limited.
     pub retry_base_secs: u64,
@@ -1386,6 +1390,7 @@ impl Default for Config {
             plan_each_cycle: false,
             rollback_failed_cycles: false,
             max_consecutive_failures: 5,
+            subagent_max_depth: 2,
             retry_base_secs: 5,
             retry_max_secs: 300,
             cycle_pause_secs: 0,
