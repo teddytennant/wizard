@@ -150,6 +150,9 @@ rquickjs = { version = "0.12", default-features = false, features = ["bindgen"] 
 # Process-group kill for background tasks (`task_kill`, timeouts)
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# Pseudo-terminals for `execute` with `tty: true` and `write_stdin` (MIT). Unix
+# only: on Windows the tools report that PTY sessions are unsupported.
+portable-pty = "0.9"
 
 # macOS desktop control for the `computer` tool (`src/tools/computer/macos.rs`).
 # `highsierra` gates `CGEvent::new_scroll_event`; nothing else turns it on.
