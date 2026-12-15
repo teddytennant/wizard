@@ -1415,22 +1415,23 @@ impl SpawnSubagentTool {
             *slot = Some(options.breaker.clone());
         }
         let depth = self.depth + 1;
-        let left = max - depth;
+        let limit = if max == crate::config::UNLIMITED_SUBAGENT_DEPTH {
+            ", with no depth limit".to_string()
+        } else if max == depth {
+            format!(" of {max}, and cannot delegate further")
+        } else {
+            format!(" of {max} and may delegate {} more level(s)", max - depth)
+        };
         Some(Self {
             configs: self.configs.clone(),
             client: Arc::clone(client),
             registry: Arc::clone(&self.registry),
             hooks: Arc::clone(&self.hooks),
             description: format!(
-                "{}\n\nYou are yourself a subagent. Runs you start sit at depth {depth} of \
-                 {max}{}. Your background runs are killed when you finish, so wait for \
-                 them with subagent_status before your final report.",
+                "{}\n\nYou are yourself a subagent. Runs you start sit at depth \
+                 {depth}{limit}. Your background runs are killed when you finish, so wait \
+                 for them with subagent_status before your final report.",
                 self.description,
-                if left == 0 {
-                    ", and cannot delegate further".to_string()
-                } else {
-                    format!(" and may delegate {left} more level(s)")
-                }
             ),
             binding: Arc::new(binding),
             depth,
@@ -2118,6 +2119,21 @@ mod tests {
             registry.get(SPAWN_SUBAGENT_TOOL_NAME).is_none(),
             "a tool list without spawn_subagent opts the run out"
         );
+    }
+
+    #[test]
+    fn an_unlimited_depth_never_runs_out_of_levels() {
+        let tmp = TempDir::new();
+        let full = SpawnOptions::default();
+        let mut tool = spawner_at(&tmp, crate::config::UNLIMITED_SUBAGENT_DEPTH);
+        for level in 2..=40 {
+            tool = tool
+                .nested(&worker(), &tool.client, &full)
+                .unwrap_or_else(|| panic!("level {level} may still nest"));
+            assert_eq!(tool.depth, level);
+        }
+        let deep = nested_spawner(&tool, &full).expect("still delegates at 40");
+        assert!(deep.contains("depth 41, with no depth limit"), "{deep}");
     }
 
     #[test]

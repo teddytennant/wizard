@@ -90,7 +90,7 @@ Any missing or empty file falls back to the compiled default, so a partial or br
 
 Configure a named, reusable subagent with its own prompt and tool scope, for fan-out or specialized sub-tasks. A subagent has no step ceiling by default. A background run checks in with the parent every 50 steps instead, and the parent can steer it, kill it, or mute the check-ins with `subagent_status` `mute: true`. Set a positive `max_steps` for a hard cap ([loadout.md](loadout.md#a-roster-of-subagents)).
 
-A subagent can start subagents of its own. `subagent_max_depth` in `config.toml` (default `2`) is how many levels may exist below the session: at `2` a subagent delegates and its children do not, and `1` turns nesting off. A run whose `tools` list leaves out `spawn_subagent`, and any plan-mode run, never delegates. A run's own background subagents are killed when it finishes.
+A subagent can start subagents of its own. `subagent_max_depth` in `config.toml` (default `3`, the same as Claude Code) is how many levels may exist below the session: at `2` a subagent delegates and its children do not, `1` turns nesting off, and `"unlimited"` removes the cap. Without a cap, the step budget and run deadline are the only things that stop a chain of subagents. A run whose `tools` list leaves out `spawn_subagent`, and any plan-mode run, never delegates. A run's own background subagents are killed when it finishes.
 
 ```
 > /evolve add a "reviewer" subagent that audits diffs for security issues

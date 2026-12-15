@@ -356,6 +356,42 @@ fn default_compact() -> bool {
     true
 }
 
+/// `subagent_max_depth = "unlimited"`: subagents may nest without a cap.
+pub const UNLIMITED_SUBAGENT_DEPTH: u32 = u32::MAX;
+
+/// `subagent_max_depth` is a whole number or `"unlimited"`.
+mod subagent_depth {
+    use super::UNLIMITED_SUBAGENT_DEPTH;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Levels(u32),
+        Word(String),
+    }
+
+    pub fn serialize<S: Serializer>(depth: &u32, s: S) -> Result<S::Ok, S::Error> {
+        if *depth == UNLIMITED_SUBAGENT_DEPTH {
+            s.serialize_str("unlimited")
+        } else {
+            s.serialize_u32(*depth)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+        match Raw::deserialize(d)? {
+            Raw::Levels(n) => Ok(n),
+            Raw::Word(w) => match w.trim().to_ascii_lowercase().as_str() {
+                "unlimited" | "infinite" | "infinity" | "inf" => Ok(UNLIMITED_SUBAGENT_DEPTH),
+                other => Err(D::Error::custom(format!(
+                    "subagent_max_depth must be a whole number or \"unlimited\", not {other:?}"
+                ))),
+            },
+        }
+    }
+}
+
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
@@ -1147,8 +1183,10 @@ pub struct Config {
     /// "give up immediately".
     pub max_consecutive_failures: u32,
     /// How many levels of subagents may exist below a session. `1` keeps the
-    /// old behaviour (only the session delegates); the default `2` lets a
-    /// subagent start subagents of its own, which cannot delegate further.
+    /// old behaviour (only the session delegates); the default `3` matches
+    /// Claude Code. `"unlimited"` in the file removes the cap, stored as
+    /// [`UNLIMITED_SUBAGENT_DEPTH`].
+    #[serde(with = "subagent_depth")]
     pub subagent_max_depth: u32,
     /// Base seconds for exponential backoff when the LLM server is unreachable
     /// or rate-limited.
@@ -1390,7 +1428,7 @@ impl Default for Config {
             plan_each_cycle: false,
             rollback_failed_cycles: false,
             max_consecutive_failures: 5,
-            subagent_max_depth: 2,
+            subagent_max_depth: 3,
             retry_base_secs: 5,
             retry_max_secs: 300,
             cycle_pause_secs: 0,

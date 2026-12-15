@@ -1856,3 +1856,36 @@ fn signing_in_again_activates_the_existing_account_entry() {
     assert_eq!(config.adopt(keyed), "xai-key");
     assert_eq!(config.providers.len(), 3);
 }
+
+#[test]
+fn subagent_depth_takes_a_number_or_unlimited() {
+    use crate::config::UNLIMITED_SUBAGENT_DEPTH;
+    assert_eq!(
+        Config::default().subagent_max_depth,
+        3,
+        "matches Claude Code"
+    );
+    let config: Config = toml::from_str("subagent_max_depth = 5").expect("valid toml");
+    assert_eq!(config.subagent_max_depth, 5);
+    for word in ["unlimited", "Infinite", "infinity", "inf"] {
+        let config: Config =
+            toml::from_str(&format!("subagent_max_depth = \"{word}\"")).expect("valid toml");
+        assert_eq!(
+            config.subagent_max_depth, UNLIMITED_SUBAGENT_DEPTH,
+            "{word}"
+        );
+    }
+    assert!(toml::from_str::<Config>("subagent_max_depth = \"lots\"").is_err());
+
+    let config = Config {
+        subagent_max_depth: UNLIMITED_SUBAGENT_DEPTH,
+        ..Config::default()
+    };
+    let text = toml::to_string(&config).expect("serializes");
+    assert!(
+        text.contains("subagent_max_depth = \"unlimited\""),
+        "{text}"
+    );
+    let back: Config = toml::from_str(&text).expect("round trips");
+    assert_eq!(back.subagent_max_depth, UNLIMITED_SUBAGENT_DEPTH);
+}
