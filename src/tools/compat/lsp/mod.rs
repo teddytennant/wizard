@@ -11,6 +11,7 @@
 //! the system prompt before the next completion.
 
 mod client;
+pub(crate) mod diag;
 mod format;
 
 use std::collections::HashMap;
@@ -45,6 +46,23 @@ const OPERATIONS: &[&str] = &[
     "outgoingCalls",
 ];
 
+/// The servers to try for a file in `cwd`: `.lsp.json` in the project, then
+/// `~/.wizard/lsp.json`, then the built-in list.
+fn candidate_specs(cwd: &Path) -> Vec<ServerSpec> {
+    let mut out = Vec::new();
+    let mut files = vec![cwd.join(".lsp.json")];
+    if let Some(home) = dirs::home_dir() {
+        files.push(home.join(".wizard").join("lsp.json"));
+    }
+    for file in files {
+        if let Ok(text) = std::fs::read_to_string(file) {
+            out.extend(configured_servers(&text));
+        }
+    }
+    out.extend(builtin_servers());
+    out
+}
+
 /// Files past this size are not sent to a server.
 const MAX_FILE_BYTES: u64 = 10_000_000;
 
@@ -76,18 +94,7 @@ impl LspTool {
         if let Some(fixed) = &self.fixed {
             return fixed.clone();
         }
-        let mut out = Vec::new();
-        let mut files = vec![cwd.join(".lsp.json")];
-        if let Some(home) = dirs::home_dir() {
-            files.push(home.join(".wizard").join("lsp.json"));
-        }
-        for file in files {
-            if let Ok(text) = std::fs::read_to_string(file) {
-                out.extend(configured_servers(&text));
-            }
-        }
-        out.extend(builtin_servers());
-        out
+        candidate_specs(cwd)
     }
 
     /// The server for `path`, started if it is not running yet. The `Err` is
@@ -131,6 +138,15 @@ impl LspTool {
             .to_string();
         let root = project_root(path, cwd);
         let key = (spec.name.clone(), root.clone());
+        if self.fixed.is_none() {
+            // Shared with the diagnostics that follow an edit, so one server
+            // answers both.
+            let server = diag::global_pool()
+                .ensure(spec, &root)
+                .await
+                .map_err(|err| format!("Error performing {operation}: {err}"))?;
+            return Ok((server, language));
+        }
         let mut running = self.running.lock().await;
         if let Some(server) = running.get(&key) {
             return Ok((Arc::clone(server), language));

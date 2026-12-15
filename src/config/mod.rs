@@ -594,6 +594,49 @@ impl Default for ShellConfig {
     }
 }
 
+/// Diagnostics after an edit (`[diagnostics]` in `config.toml`).
+///
+/// After `write_file`, `edit_file` or `apply_patch` changes a file that has a
+/// language server, the server's new diagnostics for that file are appended
+/// to the tool result. Every key is read again at each edit, so changing one
+/// applies to the next edit without a restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiagnosticsConfig {
+    /// Master switch (default true).
+    pub enabled: bool,
+    /// The most an edit may wait for the server, in milliseconds (default
+    /// 2000). A server that has nothing to say about an edit costs this much
+    /// once per edit; lower it to make clean edits cheaper.
+    pub timeout_ms: u64,
+    /// The least severe diagnostic worth reporting: `"error"`, `"warning"`
+    /// (default), `"info"` or `"hint"`.
+    pub min_severity: String,
+    /// The most diagnostics listed for one edit (default 20); the rest are
+    /// counted.
+    pub max_items: usize,
+    /// Whether a diagnostic may start a language server (default true). When
+    /// false, only a server that is already running (the `LSP` tool started
+    /// it, or an earlier edit did) is used.
+    pub start_servers: bool,
+    /// Languages to leave out, by the language id the server is given
+    /// (`"rust"`, `"python"`, `"typescript"`, `"go"`, `"c"`, `"cpp"`, ...).
+    pub disabled_languages: Vec<String>,
+}
+
+impl Default for DiagnosticsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            timeout_ms: 2000,
+            min_severity: "warning".to_string(),
+            max_items: 20,
+            start_servers: true,
+            disabled_languages: Vec::new(),
+        }
+    }
+}
+
 /// Computer use settings (`[computer]` in `config.toml`).
 ///
 /// Off by default. The `computer` tool is not registered at all until
@@ -1323,6 +1366,9 @@ pub struct Config {
     /// is handed to the background task registry.
     #[serde(default)]
     pub shell: ShellConfig,
+    /// Language-server diagnostics appended to an edit's result.
+    #[serde(default)]
+    pub diagnostics: DiagnosticsConfig,
     /// Per-file checkpoint settings (snapshots powering `/rewind`).
     #[serde(default)]
     pub checkpoints: CheckpointConfig,
@@ -1454,6 +1500,7 @@ impl Default for Config {
             ui: UiConfig::default(),
             web: WebConfig::default(),
             shell: ShellConfig::default(),
+            diagnostics: DiagnosticsConfig::default(),
             checkpoints: CheckpointConfig::default(),
             fleet: FleetConfig::default(),
             update: UpdateConfig::default(),

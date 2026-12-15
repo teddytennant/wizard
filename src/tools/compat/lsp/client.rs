@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -18,6 +18,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot, watch};
 
+use super::diag::DiagStore;
 use crate::platform::process::ProcessGroupExt;
 
 /// How long `initialize` may take.
@@ -75,6 +76,10 @@ pub struct Server {
     activity: Arc<std::sync::Mutex<Activity>>,
     /// Open documents: uri to (version, text).
     open: Mutex<HashMap<String, (i64, String)>>,
+    /// What the server has published as diagnostics.
+    diags: Arc<DiagStore>,
+    /// False once the server's output has closed.
+    alive: Arc<AtomicBool>,
     started: Instant,
     ready: Mutex<bool>,
     /// The end of what the server wrote to stderr, for saying why it died.
@@ -170,12 +175,16 @@ impl Server {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "root".to_string());
         let folders = json!([{ "uri": root_uri, "name": name }]);
+        let diags: Arc<DiagStore> = Arc::default();
+        let alive = Arc::new(AtomicBool::new(true));
         tokio::spawn(read_loop(
             BufReader::new(stdout),
             Arc::clone(&stdin),
             Arc::clone(&pending),
             Arc::clone(&activity),
             folders.clone(),
+            Arc::clone(&diags),
+            Arc::clone(&alive),
         ));
         let server = Arc::new(Server {
             name: spec.name.clone(),
@@ -184,6 +193,8 @@ impl Server {
             next_id: AtomicI64::new(1),
             activity,
             open: Mutex::new(HashMap::new()),
+            diags,
+            alive,
             started: Instant::now(),
             ready: Mutex::new(false),
             stderr: stderr_tail,
@@ -200,7 +211,8 @@ impl Server {
             "capabilities": {
                 "general": { "positionEncodings": ["utf-16"] },
                 "textDocument": {
-                    "synchronization": { "didSave": false },
+                    "synchronization": { "didSave": true },
+                    "publishDiagnostics": { "versionSupport": true },
                     "definition": { "linkSupport": true },
                     "implementation": { "linkSupport": true },
                     "references": {},
@@ -331,10 +343,20 @@ impl Server {
 
     /// Make sure the server has the current text of `path`.
     pub async fn sync(&self, path: &Path, language: &str, text: String) -> Result<String, String> {
+        self.sync_doc(path, language, text).await.map(|(uri, _)| uri)
+    }
+
+    /// [`sync`](Self::sync), also saying the version the server now holds.
+    pub async fn sync_doc(
+        &self,
+        path: &Path,
+        language: &str,
+        text: String,
+    ) -> Result<(String, i64), String> {
         let uri = path_to_uri(path);
         let mut open = self.open.lock().await;
-        match open.get_mut(&uri) {
-            Some((_, have)) if *have == text => {}
+        let version = match open.get_mut(&uri) {
+            Some((version, have)) if *have == text => *version,
             Some((version, have)) => {
                 *version += 1;
                 *have = text.clone();
@@ -347,6 +369,7 @@ impl Server {
                     }),
                 )
                 .await?;
+                version
             }
             None => {
                 open.insert(uri.clone(), (1, text.clone()));
@@ -362,9 +385,35 @@ impl Server {
                     }),
                 )
                 .await?;
+                1
             }
-        }
-        Ok(uri)
+        };
+        Ok((uri, version))
+    }
+
+    /// Tell the server the document was saved (rust-analyzer runs `cargo
+    /// check` on this).
+    pub async fn did_save(&self, uri: &str) -> Result<(), String> {
+        self.notify(
+            "textDocument/didSave",
+            json!({ "textDocument": { "uri": uri } }),
+        )
+        .await
+    }
+
+    /// Whether the server has been shown `uri`.
+    pub async fn is_open(&self, uri: &str) -> bool {
+        self.open.lock().await.contains_key(uri)
+    }
+
+    /// The diagnostics the server has published.
+    pub fn diags(&self) -> &DiagStore {
+        &self.diags
+    }
+
+    /// False once the server has exited or closed its output.
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
     }
 }
 
@@ -433,6 +482,8 @@ async fn read_loop<R: AsyncBufReadExt + Unpin>(
     pending: Pending,
     activity: Arc<std::sync::Mutex<Activity>>,
     folders: Value,
+    diags: Arc<DiagStore>,
+    alive: Arc<AtomicBool>,
 ) {
     while let Some(message) = read_message(&mut reader).await {
         let method = message.get("method").and_then(Value::as_str);
@@ -458,6 +509,11 @@ async fn read_loop<R: AsyncBufReadExt + Unpin>(
                 )
                 .await;
             }
+            (Some("textDocument/publishDiagnostics"), None) => {
+                if let Some(params) = message.get("params") {
+                    diags.publish(params);
+                }
+            }
             (Some(method), None) => note(method, &message, &activity),
             (None, Some(id)) => {
                 let Some(id) = id.as_i64() else { continue };
@@ -480,6 +536,7 @@ async fn read_loop<R: AsyncBufReadExt + Unpin>(
         }
     }
     // The server is gone: nobody will answer what is still waiting.
+    alive.store(false, Ordering::SeqCst);
     pending.lock().unwrap().clear();
 }
 

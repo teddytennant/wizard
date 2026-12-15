@@ -257,6 +257,14 @@ fn full_file_round_trips() {
             timeout_secs: 45,
             program: None,
         },
+        diagnostics: DiagnosticsConfig {
+            enabled: false,
+            timeout_ms: 750,
+            min_severity: "error".to_string(),
+            max_items: 5,
+            start_servers: false,
+            disabled_languages: vec!["rust".to_string()],
+        },
         checkpoints: CheckpointConfig { keep_turns: 12 },
         fleet: FleetConfig {
             max_minutes: 45,
@@ -375,6 +383,7 @@ fn full_file_round_trips() {
         parsed.max_consecutive_failures,
         original.max_consecutive_failures
     );
+    assert_eq!(parsed.diagnostics, original.diagnostics);
     assert_eq!(parsed.checkpoints, original.checkpoints);
     assert_eq!(parsed.fleet, original.fleet);
     assert_eq!(parsed.update, original.update);

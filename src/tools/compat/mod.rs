@@ -27,7 +27,7 @@ pub mod board;
 mod cron;
 mod delivery;
 mod files;
-mod lsp;
+pub(crate) mod lsp;
 mod monitor;
 mod notebook;
 mod search;
