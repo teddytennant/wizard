@@ -304,15 +304,16 @@ pub(super) fn on_another_provider<'a>(tag: &'a str, config: &Config) -> Option<(
     other.then_some((name, model))
 }
 
-/// What another provider lists for the model picker, at most 60 and never
-/// nothing: its configured model is offered even when it does not answer.
+/// What another provider lists for the model picker, at most
+/// [`ProviderConfig::model_list_cap`] and never nothing: its configured model
+/// is offered even when it does not answer.
 pub(super) async fn models_of(provider: &ProviderConfig) -> Vec<String> {
     let listed = async { provider.build()?.list_models().await };
     let mut models = match tokio::time::timeout(std::time::Duration::from_secs(8), listed).await {
         Ok(Ok(models)) => models,
         _ => Vec::new(),
     };
-    models.truncate(60);
+    models.truncate(provider.model_list_cap());
     if !models.contains(&provider.model) && !provider.model.is_empty() {
         models.insert(0, provider.model.clone());
     }

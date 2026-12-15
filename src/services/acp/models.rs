@@ -68,10 +68,6 @@ const CATALOG_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 /// Bound on one provider's `list_models` during a refresh.
 const LIST_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// Most models offered per provider, so an aggregator's catalog of hundreds
-/// does not bury the configured ones.
-const MODELS_PER_PROVIDER: usize = 60;
-
 /// One provider's models, or `None` when it failed or did not answer within
 /// [`LIST_TIMEOUT`].
 pub(super) async fn fetch(provider: &ProviderConfig) -> Option<Vec<String>> {
@@ -307,8 +303,9 @@ pub(super) fn is_chat_model(tag: &str) -> bool {
 }
 
 /// Bumped when a stored list's meaning changes (2: lists are newest first; 3:
-/// Claude Code's are ids), so an older cache is refetched instead of shown.
-const CATALOG_VERSION: u32 = 3;
+/// Claude Code's are ids; 4: Cursor's are not cut at 60), so an older cache is
+/// refetched instead of shown.
+const CATALOG_VERSION: u32 = 4;
 
 /// Model tags per provider, as the providers themselves listed them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -416,7 +413,7 @@ impl Catalog {
     }
 
     /// Put what `provider` listed in the catalog: its chat models, newest
-    /// first, at most [`MODELS_PER_PROVIDER`].
+    /// first, at most [`ProviderConfig::model_list_cap`].
     pub fn record(&mut self, provider: &ProviderConfig, models: Vec<String>, fetched_at: u64) {
         let mut kept: Vec<String> = Vec::new();
         for tag in models {
@@ -424,7 +421,7 @@ impl Catalog {
                 kept.push(tag);
             }
         }
-        kept.truncate(MODELS_PER_PROVIDER);
+        kept.truncate(provider.model_list_cap());
         self.version = CATALOG_VERSION;
         self.providers.insert(
             provider.name.clone(),
@@ -879,6 +876,19 @@ mod tests {
         });
         let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
         assert_eq!(ids, ["xai/grok-4.7", "xai/grok-4.6", "xai/grok-legacy"]);
+    }
+
+    #[test]
+    fn cursor_keeps_every_model_it_lists() {
+        // `cursor-agent models` puts gpt-6.3-astra past row 150.
+        let listed: Vec<String> = (0..200).map(|i| format!("model-{i}")).collect();
+        let mut catalog = Catalog::default();
+        let cursor = provider("cursor", "cursor", "auto");
+        catalog.record(&cursor, listed.clone(), 1);
+        assert_eq!(catalog.providers["cursor"].models.len(), 200);
+        let router = provider("openrouter", "openai", "auto");
+        catalog.record(&router, listed, 1);
+        assert_eq!(catalog.providers["openrouter"].models.len(), 60);
     }
 
     #[test]

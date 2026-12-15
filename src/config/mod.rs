@@ -959,6 +959,17 @@ impl Default for ProviderConfig {
 }
 
 impl ProviderConfig {
+    /// Most models a picker offers from this provider, so an aggregator's
+    /// catalog of hundreds does not bury the configured ones. Cursor is not
+    /// capped: it lists every model in each effort and `-fast` variant, oldest
+    /// families first, so 60 rows stopped short of the newest GPT and Gemini.
+    pub fn model_list_cap(&self) -> usize {
+        match self.kind == ProviderKind::CURSOR {
+            true => usize::MAX,
+            false => 60,
+        }
+    }
+
     /// Follow the newest flagship Grok instead of the stored tag.
     ///
     /// An explicit pin wins. A missing pin follows only when the stored model
