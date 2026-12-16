@@ -314,7 +314,7 @@ impl LlmProvider for ClaudeCodeProvider {
         if !request.tools.is_empty() {
             return session::chat(cli, request, keyless).await;
         }
-        let (system, input) = encode(&request.messages);
+        let (system, input) = encode(&request.messages, "");
 
         let mut system_file =
             tempfile::NamedTempFile::new().context("writing the system prompt for Claude Code")?;
@@ -594,11 +594,12 @@ impl Turn {
 /// User messages alone go in as they are, one text block each. A history
 /// with replies in it becomes a labelled transcript, one text block per
 /// message, so a later call repeats the earlier blocks byte for byte and the
-/// prompt cache still matches them.
-fn encode(messages: &[ChatMessage]) -> (String, Value) {
+/// prompt cache still matches them. `prefix` is what the child's tool names
+/// start with, empty when it has no tools.
+fn encode(messages: &[ChatMessage], prefix: &str) -> (String, Value) {
     let (system, rest) = split_system(messages);
     let replied = rest.iter().any(|message| message.role != Role::User);
-    (system, user_line(rest, replied))
+    (system, user_line(rest, replied.then_some(prefix)))
 }
 
 fn split_system(messages: &[ChatMessage]) -> (String, &[ChatMessage]) {
@@ -615,16 +616,36 @@ fn split_system(messages: &[ChatMessage]) -> (String, &[ChatMessage]) {
     (system, rest)
 }
 
-/// `messages` as one `stream-json` user line, labelled by speaker when it is
-/// a `transcript` of several turns.
-fn user_line(messages: &[ChatMessage], transcript: bool) -> Value {
-    let mut content = Vec::new();
-    if transcript {
-        content.push(json!({"type": "text", "text": TRANSCRIPT_PREAMBLE}));
+/// What opens a transcript. A child with tools is also told how they are
+/// named, because the system prompt and the turns' own prose call them by
+/// their short names.
+fn preamble(prefix: &str) -> String {
+    if prefix.is_empty() {
+        return TRANSCRIPT_PREAMBLE.to_string();
     }
+    format!(
+        "{TRANSCRIPT_PREAMBLE} Your tools are the ones named {prefix}<name>. Where the \
+         instructions or this conversation name a tool by <name> alone, call {prefix}<name>."
+    )
+}
+
+/// `messages` as one `stream-json` user line. With `transcript` it is several
+/// turns labelled by speaker, and the tools in them carry that prefix.
+///
+/// Claude Code gives the child Wizard's `execute` as `mcp__wizard__execute`.
+/// A transcript that showed two hundred past calls as `execute` had the child
+/// call `execute`. Claude Code answers that itself with "No such tool
+/// available", the loop never sees the call, and the model told the user its
+/// tools were down.
+fn user_line(messages: &[ChatMessage], transcript: Option<&str>) -> Value {
+    let mut content = Vec::new();
+    if let Some(prefix) = transcript {
+        content.push(json!({"type": "text", "text": preamble(prefix)}));
+    }
+    let prefix = transcript.unwrap_or_default();
     for message in messages {
         let mut text = String::new();
-        if transcript {
+        if transcript.is_some() {
             let who = match message.role {
                 Role::System => "system",
                 Role::User => "user",
@@ -637,11 +658,14 @@ fn user_line(messages: &[ChatMessage], transcript: bool) -> Value {
             match block {
                 ContentBlock::Text(block) => text.push_str(&block.text),
                 ContentBlock::ToolUse(call) => text.push_str(
-                    &json!({"tool": call.function.name, "arguments": call.function.arguments})
-                        .to_string(),
+                    &json!({
+                        "tool": format!("{prefix}{}", call.function.name),
+                        "arguments": call.function.arguments,
+                    })
+                    .to_string(),
                 ),
                 ContentBlock::ToolResult(result) => text.push_str(&format!(
-                    "Tool result for `{}`:\n{}",
+                    "Tool result for `{prefix}{}`:\n{}",
                     result.name, result.content
                 )),
                 ContentBlock::Image(image) => {
@@ -965,15 +989,18 @@ mod tests {
 
     #[test]
     fn a_longer_history_goes_in_as_a_labelled_transcript() {
-        let (system, line) = encode(&[
-            ChatMessage::system("You are Wizard."),
-            ChatMessage::user("read it"),
-            ChatMessage::assistant(r#"{"tool": "read_file", "arguments": {"path": "a"}}"#),
-            ChatMessage::user_with_images(
-                "Tool result for `read_file`:\nshot",
-                vec![Image::new("AAAA", "image/png")],
-            ),
-        ]);
+        let (system, line) = encode(
+            &[
+                ChatMessage::system("You are Wizard."),
+                ChatMessage::user("read it"),
+                ChatMessage::assistant(r#"{"tool": "read_file", "arguments": {"path": "a"}}"#),
+                ChatMessage::user_with_images(
+                    "Tool result for `read_file`:\nshot",
+                    vec![Image::new("AAAA", "image/png")],
+                ),
+            ],
+            "",
+        );
 
         assert_eq!(system, "You are Wizard.");
         let content = line["message"]["content"].as_array().expect("blocks");
@@ -993,6 +1020,40 @@ mod tests {
         assert_eq!(
             content.last().expect("the image")["source"],
             json!({"type": "base64", "media_type": "image/png", "data": "AAAA"})
+        );
+    }
+
+    #[test]
+    fn a_transcript_for_a_child_with_tools_names_them_as_the_child_calls_them() {
+        let call = crate::llm::ToolCall::new("read_file", json!({"path": "a"}));
+        let id = call.id.clone();
+        let (_, line) = encode(
+            &[
+                ChatMessage::user("read it"),
+                ChatMessage::assistant_turn("", Vec::new(), vec![call]),
+                ChatMessage::tool_result(id, "read_file", "contents"),
+            ],
+            "mcp__wizard__",
+        );
+
+        let content = line["message"]["content"].as_array().expect("blocks");
+        let texts: Vec<&str> = content
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect();
+        assert!(texts[0].starts_with(TRANSCRIPT_PREAMBLE), "{}", texts[0]);
+        assert!(
+            texts[0].contains("call mcp__wizard__<name>"),
+            "{}",
+            texts[0]
+        );
+        let said: Value =
+            serde_json::from_str(texts[2].strip_prefix("[assistant]\n").expect("the label"))
+                .expect("the call");
+        assert_eq!(said["tool"], "mcp__wizard__read_file");
+        assert_eq!(
+            texts[3],
+            "[tool]\nTool result for `mcp__wizard__read_file`:\ncontents"
         );
     }
 

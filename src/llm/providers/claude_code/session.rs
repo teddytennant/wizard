@@ -86,7 +86,9 @@ pub async fn chat(cli: &Cli, request: ChatRequest, keyless: bool) -> Result<Chat
         None => {
             tracing::debug!(messages = request.messages.len(), "starting a claude child");
             let mut session = Session::open(cli, &request, &system, key, keyless).await?;
-            session.send(&encode(&request.messages).1).await?;
+            session
+                .send(&encode(&request.messages, TOOL_PREFIX).1)
+                .await?;
             session
         }
     };
@@ -300,7 +302,7 @@ impl Session {
             if added.iter().any(|message| message.role == Role::Tool) {
                 return None;
             }
-            return Some(Next::User(user_line(added, false)));
+            return Some(Next::User(user_line(added, None)));
         }
 
         let mut results: Vec<(String, Vec<Value>)> = Vec::new();
@@ -386,6 +388,10 @@ impl Session {
             return;
         };
         let Some(name) = name.strip_prefix(TOOL_PREFIX) else {
+            // Claude Code refuses this one itself and the loop never hears of it.
+            if block["type"] == "tool_use" {
+                tracing::warn!(tool = name, "claude called a tool it was not given");
+            }
             return;
         };
         if block["type"] != "tool_use" || self.calls.iter().any(|call| call.id == id) {
@@ -599,6 +605,35 @@ mod tests {
         assert_eq!(fake.read("starts").lines().count(), 2);
         let sent = fake.read("stdin");
         assert!(sent.lines().last().expect("a line").contains("[assistant]"));
+    }
+
+    #[tokio::test]
+    async fn a_new_child_reads_past_calls_by_the_names_it_can_call() {
+        let _serial = SERIAL.lock().await;
+        let fake = FakeClaude::signed_in();
+        fake.write("call-events", "");
+        fake.write("call", "{}");
+        fake.write("events", EVENTS);
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+
+        let call = ToolCall::new("read_file", json!({"path": "a"}));
+        let id = call.id.clone();
+        let compacted = [
+            ChatMessage::system("You are Wizard."),
+            ChatMessage::user("a summary of what came before"),
+            ChatMessage::assistant_turn("", Vec::new(), vec![call]),
+            ChatMessage::tool_result(id, "read_file", "contents"),
+        ];
+        reply(&cli, &compacted).await;
+
+        let sent = fake.read("stdin");
+        assert!(sent.contains("mcp__wizard__read_file\\\""), "{sent}");
+        assert!(
+            sent.contains("Tool result for `mcp__wizard__read_file`"),
+            "{sent}"
+        );
+        assert!(!sent.contains("`read_file`"), "{sent}");
+        close_idle();
     }
 
     /// An elision keeps every message where it was and only shortens an old
