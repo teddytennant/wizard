@@ -1,6 +1,6 @@
 # Maintainer: Teddy Tennant <teddytennant@icloud.com>
 pkgname=wizard-bin
-pkgver=2026.12.15
+pkgver=2026.12.16
 pkgrel=1
 pkgdesc="One line. Your sovereign agent. Self-extending. Bring any model"
 arch=('x86_64' 'aarch64')
@@ -14,8 +14,8 @@ source=("LICENSE-MIT-$pkgver::$url/raw/v$pkgver/LICENSE-MIT")
 source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/wizard-x86_64-unknown-linux-gnu.tar.gz")
 source_aarch64=("$pkgname-$pkgver-aarch64.tar.gz::$url/releases/download/v$pkgver/wizard-aarch64-unknown-linux-gnu.tar.gz")
 sha256sums=('74b073d5ef3b24eb791fccbded9fceffb34bc4dabc37fb0a0e2613fc6b705477')
-sha256sums_x86_64=('e9b3dd5f5ecaadb93a5317ddd329f2769c29f3efe6e56a3e639642e375e1a7a4')
-sha256sums_aarch64=('10f0ca5db672769d1d311d9310e548d038d4e15e70ba9f396a4e7bb564288908')
+sha256sums_x86_64=('01d390a4dd1a5db6ddd7f7e1399261bff091c55f5767b3be665c7fe1a27e3b81')
+sha256sums_aarch64=('7bf6cc1ec6d411a279628d403a9085c4bfb1cc8c10c512a0f0a6348af924eedc')
 
 package() {
   install -Dm755 wizard "$pkgdir/usr/bin/wizard"

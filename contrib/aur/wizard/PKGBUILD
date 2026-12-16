@@ -1,6 +1,6 @@
 # Maintainer: Teddy Tennant <teddytennant@icloud.com>
 pkgname=wizard
-pkgver=2026.12.15
+pkgver=2026.12.16
 pkgrel=1
 pkgdesc="One line. Your sovereign agent. Self-extending. Bring any model"
 arch=('x86_64' 'aarch64')
@@ -13,7 +13,7 @@ options=('!lto')
 # No check(): the suite runs in CI on every tag, and compiling the crate a second
 # time for the test profile more than doubles the build.
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('c8ed421cd7a37a252f2c7a0ca30338576407fab5273972e50ba4744894a343b5')
+sha256sums=('040827e06be7a01fc0b06f2ceb92d433a10547fcdf60e2e83472836fef18c8b9')
 
 prepare() {
   cd "$pkgname-$pkgver"
