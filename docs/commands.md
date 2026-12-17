@@ -42,6 +42,7 @@ tool ([below](#what-the-agent-may-run)).
 | `/fusion [config]` | Toggle model fusion, or configure the panel ([fusion.md](fusion.md)) | bare toggle |
 | `/ultra [config]` | Toggle mixture of agents, or configure the roster ([ultra.md](ultra.md)) | bare toggle |
 | `/provider` | Add, remove or switch providers; no argument opens the menu. `/providers` works too | no |
+| `/login [provider] [key] [model]` | Add a provider, same as `/provider add`. Bare `/login` opens the add list | no |
 | `/login xai [force]` | xAI OAuth sign-in. A live session is kept unless you pass `force`. ChatGPT, Claude and Cursor sign in from the shell with `wizard auth login <provider>` | no |
 | `/server [status\|start\|stop]` | Manage a model server running on this machine | no |
 

@@ -206,9 +206,24 @@ fn login_parses_with_a_provider_argument() {
             force: true,
         }))
     );
-    let parsed = SlashCommand::parse("/login").expect("is a slash command");
-    let message = parsed.expect_err("missing provider");
-    assert!(message.contains("/login xai"), "got: {message}");
+}
+
+#[test]
+fn login_adds_a_provider() {
+    assert_eq!(
+        SlashCommand::parse("/login"),
+        Some(Ok(SlashCommand::Provider(ProviderAction::Connect {
+            what: String::new(),
+            args: Vec::new(),
+        })))
+    );
+    assert_eq!(
+        SlashCommand::parse("/login openai sk-test gpt-x"),
+        Some(Ok(SlashCommand::Provider(ProviderAction::Connect {
+            what: "openai".to_string(),
+            args: vec!["sk-test".to_string(), "gpt-x".to_string()],
+        })))
+    );
 }
 
 #[test]

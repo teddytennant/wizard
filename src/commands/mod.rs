@@ -177,8 +177,9 @@ pub enum SlashCommand {
     Provider(ProviderAction),
     /// `/server ...`, status / start / stop the local llama-server.
     Server(ServerAction),
-    /// `/login <provider> [force]`: OAuth sign-in for providers that support it
-    /// (currently `xai`). `force` replaces a session already on disk.
+    /// `/login xai [force]`: OAuth sign-in for providers that support it
+    /// (currently `xai`). `force` replaces a session already on disk. Every
+    /// other `/login` form parses to [`ProviderAction::Connect`].
     Login {
         provider: String,
         force: bool,
@@ -675,16 +676,26 @@ impl SlashCommand {
                 )),
             },
             "server" => parse_server(&args),
+            // `/login` is the name people reach for to add a provider: bare it
+            // opens the add list, `/login <what> [key] [model]` is
+            // `/provider add`. Only `/login xai` stays the OAuth sign-in.
             "login" => match args.as_slice() {
-                [provider] => Ok(Self::Login {
-                    provider: (*provider).to_string(),
+                ["xai"] => Ok(Self::Login {
+                    provider: "xai".to_string(),
                     force: false,
                 }),
-                [provider, "force"] => Ok(Self::Login {
-                    provider: (*provider).to_string(),
+                ["xai", "force"] => Ok(Self::Login {
+                    provider: "xai".to_string(),
                     force: true,
                 }),
-                _ => Err("usage: /login xai [force]".to_string()),
+                [what, rest @ ..] => Ok(Self::Provider(ProviderAction::Connect {
+                    what: (*what).to_string(),
+                    args: rest.iter().map(|a| (*a).to_string()).collect(),
+                })),
+                [] => Ok(Self::Provider(ProviderAction::Connect {
+                    what: String::new(),
+                    args: Vec::new(),
+                })),
             },
             name if claude::is_compat(name) => Ok(Self::compat(
                 name,
@@ -1428,9 +1439,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "login",
-        args: "<xai> [force]",
-        description: "sign in to a provider account (xAI OAuth)",
-        takes_args: true,
+        args: "[provider] [key]",
+        description: "add a provider (/login xai signs in with OAuth)",
+        takes_args: false,
         tui: Execution::Ui,
         gui: Execution::Ui,
         // OAuth opens a browser and waits for a callback on the machine. The

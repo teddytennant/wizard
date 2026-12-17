@@ -1916,7 +1916,7 @@ impl App {
         match resolve(name, &self.extras) {
             Cmd::Wizard => match name {
                 "compact" => true,
-                "provider" | "providers" => {
+                "provider" | "providers" | "login" => {
                     agent_core::provider_flow::opens(&format!("/{name} {args}"))
                 }
                 "effort" => args.is_empty() && !self.config.efforts.is_empty(),

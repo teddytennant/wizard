@@ -1943,7 +1943,7 @@ impl App {
                 self.menu = Some(m);
                 true
             }
-            "provider" | "providers" if arg.is_empty() => {
+            "provider" | "providers" | "login" if arg.is_empty() => {
                 if self.turn.is_some() || self.pending.is_some() {
                     self.flash("finish or stop the turn first (esc)");
                     return true;

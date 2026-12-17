@@ -27,7 +27,7 @@ pub enum Key {
 pub fn opens(text: &str) -> bool {
     matches!(
         text.split_whitespace().collect::<Vec<_>>().as_slice(),
-        ["/provider" | "/providers"] | ["/provider" | "/providers", "list"]
+        ["/provider" | "/providers" | "/login"] | ["/provider" | "/providers", "list"]
     )
 }
 
@@ -597,6 +597,8 @@ mod tests {
         assert!(opens("/provider"));
         assert!(opens(" /providers "));
         assert!(opens("/provider list"));
+        assert!(opens("/login"));
+        assert!(!opens("/login xai"));
         assert!(!opens("/provider use xai"));
         assert!(!opens("/provider add openai sk-key"));
         assert!(!opens("/providers remove x"));
