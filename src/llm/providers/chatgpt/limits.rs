@@ -276,7 +276,12 @@ pub fn to_subscription(
         .and_then(|limits| limits.plan_type.clone())
         .or(signed_in_plan)
         .filter(|plan| plan != "unknown")
-        .map(|plan| plan_label(&plan));
+        .map(|plan| match plan.trim() {
+            "prolite" => "Pro".into(),
+            "pro" => "Pro (More)".into(),
+            "promax" => "Pro (Max)".into(),
+            other => plan_label(other),
+        });
     let mut subscription = Subscription {
         plan,
         ..Subscription::new("chatgpt", "ChatGPT")
@@ -476,9 +481,21 @@ mod tests {
     }
 
     #[test]
+    fn signed_in_pro_tiers_use_the_same_names_as_codex() {
+        for (raw, expected) in [
+            ("prolite", "Pro"),
+            ("pro", "Pro (More)"),
+            ("promax", "Pro (Max)"),
+        ] {
+            let block = to_subscription(Err("offline".into()), None, Some(raw.into()));
+            assert_eq!(block.plan.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
     fn the_endpoint_reading_becomes_a_block_with_the_live_plan() {
         let body = serde_json::json!({
-            "plan_type": "pro",
+            "plan_type": "prolite",
             "rate_limit": {
                 "primary_window": {"used_percent": 12, "limit_window_seconds": 18000, "reset_at": 1790550600},
                 "secondary_window": {"used_percent": 41, "limit_window_seconds": 604800, "reset_at": 1790985600}

@@ -35,8 +35,8 @@ pub async fn subscription() -> Option<Subscription> {
         let cli = Cli::find();
         let checked = cli.clone();
         let ready = tokio::task::spawn_blocking(move || super::ready(checked.as_ref())).await;
-        let cli = match (ready, cli) {
-            (Ok(Ok(())), Some(cli)) => cli,
+        let (cli, status) = match (ready, cli) {
+            (Ok(Ok(status)), Some(cli)) => (cli, status),
             (Ok(Err(err)), _) => return Some(unread(err.to_string())),
             _ => return Some(unread("the Claude Code check failed".to_string())),
         };
@@ -45,7 +45,7 @@ pub async fn subscription() -> Option<Subscription> {
             .unwrap_or_else(|_| Err("Claude Code did not answer".to_string()));
         Some(match usage {
             Ok(usage) => {
-                let plan = usage["subscription_type"].as_str().map(str::to_string);
+                let plan = subscription_plan(&usage, &status);
                 to_subscription(Ok(usage["rate_limits"].clone()), plan)
             }
             Err(reason) => to_subscription(Err(reason), None),
@@ -75,8 +75,15 @@ async fn fetch(cli: &Cli) -> Result<Value, String> {
     Ok(reply["response"].clone())
 }
 
-/// The block from what Claude Code said. `plan` is the subscription type the
-/// sign-in was made with, which is the only place Anthropic names the plan.
+fn subscription_plan(usage: &Value, status: &super::AuthStatus) -> Option<String> {
+    // `get_usage` calls both Max and Ultra "max". Only `auth status` gives the tier.
+    let plan = usage["subscription_type"].as_str()?.trim();
+    match (plan, status.plan_tier.as_deref()) {
+        ("max", Some("max_20x")) => Some("Ultra".into()),
+        _ => Some(plan.into()),
+    }
+}
+
 pub fn to_subscription(fetched: Result<Value, String>, plan: Option<String>) -> Subscription {
     let mut block = Subscription {
         plan: plan
@@ -196,6 +203,20 @@ mod tests {
                 ]
             }
         })
+    }
+
+    #[test]
+    fn only_max_20x_is_ultra() {
+        let usage = serde_json::json!({"subscription_type": "max"});
+        for (auth, expected) in [
+            (serde_json::json!({"planTier": "max_20x"}), "Ultra"),
+            (serde_json::json!({"planTier": "max_5x"}), "Max"),
+            (serde_json::json!({}), "Max"),
+        ] {
+            let status = serde_json::from_value(auth).unwrap();
+            let block = to_subscription(Ok(body()), subscription_plan(&usage, &status));
+            assert_eq!(block.plan.as_deref(), Some(expected));
+        }
     }
 
     #[test]

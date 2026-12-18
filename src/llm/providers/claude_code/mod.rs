@@ -87,6 +87,14 @@ pub struct Cli {
     program: PathBuf,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthStatus {
+    #[serde(default)]
+    logged_in: bool,
+    plan_tier: Option<String>,
+}
+
 impl Cli {
     pub fn find() -> Option<Self> {
         Self::find_in(std::env::var_os("PATH").as_deref(), dirs::home_dir())
@@ -139,15 +147,18 @@ impl Cli {
     }
 
     pub fn signed_in(&self) -> Result<bool> {
+        Ok(self.auth_status()?.logged_in)
+    }
+
+    fn auth_status(&self) -> Result<AuthStatus> {
         let output = self
             .command()
             .args(["auth", "status", "--json"])
             .stdin(Stdio::null())
             .output()
             .with_context(|| format!("running {}", self.program.display()))?;
-        let status: Value = serde_json::from_slice(&output.stdout)
-            .context("`claude auth status --json` did not print JSON")?;
-        Ok(status["loggedIn"].as_bool().unwrap_or(false))
+        serde_json::from_slice(&output.stdout)
+            .context("`claude auth status --json` did not print JSON")
     }
 
     /// Claude Code's own sign-in, on the terminal Wizard was given.
@@ -213,14 +224,14 @@ fn exported_key() -> Option<&'static str> {
         .find(|var| std::env::var_os(var).is_some_and(|value| !value.is_empty()))
 }
 
-/// What a run that cannot ask is told: one line naming the command to run.
-fn ready(cli: Option<&Cli>) -> Result<()> {
+fn ready(cli: Option<&Cli>) -> Result<AuthStatus> {
     let cli = cli.ok_or_else(not_installed)?;
     check_version(&cli.version()?)?;
-    if !cli.signed_in()? {
+    let status = cli.auth_status()?;
+    if !status.logged_in {
         bail!("Claude Code is not signed in. Run: {LOGIN_COMMAND}");
     }
-    Ok(())
+    Ok(status)
 }
 
 /// The row `wizard doctor` shows for Claude Code: where it is, its version,
@@ -254,7 +265,8 @@ impl LlmProvider for ClaudeCodeProvider {
         let cli = self.cli.clone();
         tokio::task::spawn_blocking(move || ready(cli.as_ref()))
             .await
-            .context("the Claude Code check panicked")?
+            .context("the Claude Code check panicked")??;
+        Ok(())
     }
 
     async fn supports_native_tools(&self, _model: &str) -> Result<bool> {
