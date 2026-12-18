@@ -2674,15 +2674,18 @@ impl Agent {
             return CallOutcome::ended("(not executed — turn ended early)", DoneReason::Stopped);
         }
 
-        let output = match serde_json::from_value::<Selection>(args.clone()) {
-            Err(_) if args.as_object().is_some_and(|a| a.is_empty()) => {
+        let output = match Selection::parse(args.clone()) {
+            None if args.as_object().is_some_and(|a| a.is_empty())
+                || *args == serde_json::json!({"action":"summarize"})
+                || *args == serde_json::json!({"action":"summarize","offset":0,"ids":[]}) =>
+            {
                 self.summarize_for_tool(sink).await
             }
-            Err(_) => ToolOutput::error(
+            None => ToolOutput::error(
                 "Expected {}, action=list with optional offset, or action=forget with ids.",
             ),
-            Ok(list @ Selection::List { .. }) => list.apply(&mut self.history),
-            Ok(forget) => {
+            Some(list @ Selection::List { .. }) => list.apply(&mut self.history),
+            Some(forget) => {
                 if self
                     .hooks
                     .pre_compact("auto", None, self.mode, None)

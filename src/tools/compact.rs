@@ -37,6 +37,21 @@ pub(crate) enum Selection {
 }
 
 impl Selection {
+    // Strict providers fill every property, even for actions that don't use it.
+    pub(crate) fn parse(mut args: Value) -> Option<Self> {
+        let fields = args.as_object_mut()?;
+        match fields.get("action")?.as_str()? {
+            "list" if fields.get("ids").is_some_and(|v| v == &json!([])) => {
+                fields.remove("ids");
+            }
+            "forget" if fields.get("offset").and_then(Value::as_u64) == Some(0) => {
+                fields.remove("offset");
+            }
+            _ => {}
+        }
+        serde_json::from_value(args).ok()
+    }
+
     /// Only native results in live history. Never parse user-role fallback
     /// text or touch a call, its pairing metadata, or the session on disk.
     pub(crate) fn apply(self, history: &mut [ChatMessage]) -> ToolOutput {
@@ -120,19 +135,19 @@ impl Tool for CompactTool {
     }
 
     fn description(&self) -> &str {
-        "With no arguments, summarize older history mid-turn only past 60% context. \
+        "With no arguments or action=summarize, summarize older history mid-turn only past 60% context. \
          At any fill, action=list shows native tool result ids, names and byte sizes \
          newest first (pass next_offset as offset for more). action=forget with ids \
-         replaces only those results with placeholders in live context, not on disk."
+         replaces only those results with placeholders in live context, not on disk. Use ids=[] except for forget, offset=0 except for pagination."
     }
 
     fn parameters(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["list", "forget"]},
+                "action": {"type": "string", "enum": ["list", "forget", "summarize"]},
                 "offset": {"type": "integer", "minimum": 0},
-                "ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": PAGE}
+                "ids": {"type": "array", "items": {"type": "string"}, "maxItems": PAGE}
             },
             "additionalProperties": false
         })
@@ -166,6 +181,19 @@ mod tests {
         let out = tool.execute(json!({}), &ctx).await.unwrap();
         assert!(out.is_error);
         assert!(out.content.contains("main agent loop"), "{}", out.content);
+    }
+
+    #[test]
+    fn strict_provider_defaults() {
+        assert!(matches!(
+            Selection::parse(json!({"action":"list","offset":0,"ids":[]})),
+            Some(Selection::List { offset: 0 })
+        ));
+        assert!(matches!(
+            Selection::parse(json!({"action":"forget","offset":0,"ids":["x"]})),
+            Some(Selection::Forget { .. })
+        ));
+        assert!(Selection::parse(json!({"action":"forget","offset":1,"ids":["x"]})).is_none());
     }
 
     #[test]
