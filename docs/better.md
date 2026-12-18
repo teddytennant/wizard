@@ -4,6 +4,42 @@ Try `WIZARD_DESCRIPTIVE_PROMPT=1` first. It keeps the tool surface and lets the 
 
 `compact` accepts `{"action":"list"}` and `{"action":"forget","ids":["call_123"]}`. Use the actual IDs from the list. This frees working context, not disk space. Resuming can restore the original results. Keep cached results unless space is tight. In three pairs of short probes, forgetting a 9 KB result cut average cache reads from 101k to 30k tokens and raised estimated cost from $0.275 to $0.299. The probes failed the strict sequence check, so treat that as a warning, not a controlled estimate. The traces confirmed all three forget operations after a fix for providers that populate unused fields.
 
+## Controlled rerun
+
+The stock comparison includes a change to the compact tool schema. To isolate the prompt, compare `100` with `000` on the same candidate binary (`1d1b9360`). To isolate the meter, compare `101` with `100`. Each arm passed all eight repairs on the same backend. These are means from one run per task, not a speed guarantee.
+
+| Arm | Seconds | Estimated dollars per task |
+| --- | ---: | ---: |
+| Stock | 37.9 | 0.1468 |
+| Control 000 | 36.4 | 0.1529 |
+| Prompt 100 | 34.6 | 0.1252 |
+| Prompt and meter 101 | 37.6 | 0.1394 |
+
+Control cost 4% more than stock. The prompt saved 18% against control. Adding the meter cost 11% more than the prompt alone. The older stock comparisons below measure the whole branch, not individual changes.
+
+### What forgetting costs
+
+`bench/better_cache.py` produces six 9 KB results, then asks the agent to keep all six or forget the oldest. `bench/better_review.py` extracts the next five matching echo calls. The traces diverged later, so the comparison stops there. The probes did not pass the end-to-end task check.
+
+Three pairs had a long cached suffix in both arms. On the first request after forgetting, cache reads fell to 4,886 tokens versus about 36,200 when keeping the result. Reads recovered to about 31,100 on the second request. The five calls cost $0.307 versus $0.120 on average. Pair 1 had a much shorter prefix in the forget run. Including it gives $0.246 versus $0.120. Don't rewrite early results just to save money.
+
+### Delegation and verification
+
+The held-out `ledger` task asks for an independent review across a CSV parser, reconciliation logic and a CLI. The grader tests all three in a separate directory. `--project-notes` adds a 47,831-byte CLAUDE.md from public docs rather than copying private instructions.
+
+Four of ten attempts timed out before the first response. Six passed. In a separate four-arm rerun, all four invoked the agent tool. Control and tools passed. Prompt and both exited with code 6, so neither counts as a pass. The sample is too small to compare reliability.
+
+| Rerun | First input tokens | Cost including delegation |
+| --- | ---: | ---: |
+| Control | 16,427 | $1.2255 |
+| Tools | 12,223 | $1.1133 |
+| Prompt | 15,905 | $1.3076 |
+| Both | 11,701 | $1.3469 |
+
+Deferral saved 4,204 tokens on the first request with either prompt. It didn't consistently reduce total cost. The result event already includes child usage: the totals matched the sum of the usage records in each isolated run. Don't add them twice.
+
+[All 54 follow-up attempts](../bench/better-review.jsonl) include timeouts and the five-call token windows in uncached input, cache read, cache write, output order.
+
 ## Same backend, eight Python repairs
 
 The 18 trials per harness repeat the same tasks, not 18 independent problems. The comparison uses the `gpt` backend in [the runner](../bench/better.py), low effort requested, Codex CLI 0.179.0, stock `91b4b9ad` and candidate `819985bd`. The later compact argument fix passed two further repair runs outside this table.
@@ -39,4 +75,4 @@ python3 bench/better.py /tmp/new-comparison --stock /path/to/stock --candidate /
   --models gpt --arms stock control prompt codex --workers 4 --timeout 210
 ```
 
-Use `--models gpt grok opus --arms stock prompt tools both meter all` for the switch comparison. The grader receives only the submitted `solution.py` in a new directory after each run.
+Use `--models gpt grok opus --arms stock prompt tools both meter all` for the switch comparison. The default suite grades only `solution.py`. Use `--tasks ledger --project-notes` for the three-file check. Pass run directories to `bench/better_review.py` to extract usage.

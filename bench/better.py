@@ -84,8 +84,18 @@ def run(args, job):
     root.mkdir(mode=0o700)
     work = root / "work"
     work.mkdir()
-    (work / "solution.py").write_text(starter)
-    prompt += "\nWork only in this directory. Use Python 3 standard library. Change only solution.py. Verify your work. No network."
+    files = starter if isinstance(starter, dict) else {"solution.py": starter}
+    for path, source in files.items():
+        (work / path).write_text(source)
+    if getattr(args, "project_notes", False):
+        docs = Path(__file__).resolve().parents[1] / "docs"
+        text = (
+            b"# Project reference, no actions required\n"
+            + (docs / "usage.md").read_bytes()
+            + (docs / "hooks.md").read_bytes()
+        )
+        (work / "CLAUDE.md").write_bytes(text[:47831].decode("utf8", "ignore").encode())
+    prompt += f"\nWork only in this directory. Use Python 3 standard library. Change only {', '.join(files)}. Verify your work. No network."
     env = {
         k: v
         for k, v in os.environ.items()
@@ -212,7 +222,10 @@ base_url = "{url}"
         else None
     )
     with tempfile.TemporaryDirectory() as d, (root / "grade").open("wb") as report:
-        shutil.copyfile(work / "solution.py", Path(d) / "solution.py")
+        for path in files:
+            src = work / path
+            if not src.is_symlink() and src.is_file():
+                shutil.copyfile(src, Path(d) / path)
         try:
             passed = (
                 sp.run(
@@ -276,9 +289,16 @@ if __name__ == "__main__":
         "--arms",
         nargs="+",
         choices=ARMS,
-        default=["stock", "prompt", "tools", "both", "codex"],
+        default=["stock", "control", "prompt", "meter", "tools", "both", "codex"],
     )
-    p.add_argument("--tasks", nargs="+", choices=TASKS, default=list(TASKS))
+    p.add_argument(
+        "--tasks", nargs="+", choices=TASKS, default=[t for t in TASKS if t != "ledger"]
+    )
+    p.add_argument(
+        "--project-notes",
+        action="store_true",
+        help="Include a 47.8 KB CLAUDE.md made from public docs",
+    )
     p.add_argument("--repeat", type=int, default=1)
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--timeout", type=int, default=180)
