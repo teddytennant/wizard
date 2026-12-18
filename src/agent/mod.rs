@@ -2316,7 +2316,9 @@ impl Agent {
             prompt.push('.');
         }
         let min = crate::agent::token_profile::current().min();
+        let descriptive = prompts::descriptive();
         if !min
+            && !descriptive
             && self
                 .dispatcher
                 .registry()
@@ -2330,7 +2332,9 @@ impl Agent {
         // are always on, and the agent should compact / reset deliberately
         // rather than wait for the window to overflow.
         prompt.push_str("\n\n");
-        prompt.push_str(if min {
+        prompt.push_str(if descriptive {
+            prompts::DESCRIPTIVE_CONTEXT
+        } else if min {
             prompts::MIN_CONTEXT_PROMPT
         } else {
             prompts::CONTEXT_PROMPT
@@ -2928,7 +2932,9 @@ fn apply_tool_deferral(
     if !profile.safe() {
         return;
     }
-    if !profile.lean() {
+    // Measure schema deferral without also changing prompt or output caps.
+    let minimal_tools = std::env::var("WIZARD_MINIMAL_TOOLS").as_deref() == Ok("1");
+    if !profile.lean() && !minimal_tools {
         // `safe` defers MCP tools only, and only when a server brought some:
         // one server can cost more than every native tool together.
         if !registry.has_mcp_tools() && !registry.has_default_deferred() {
@@ -2936,9 +2942,9 @@ fn apply_tool_deferral(
         }
     }
     let deferral = existing.unwrap_or_else(|| {
-        Arc::new(if !profile.lean() {
+        Arc::new(if !profile.lean() && !minimal_tools {
             crate::tools::registry::Deferral::mcp_only()
-        } else if profile.min() {
+        } else if profile.min() || minimal_tools {
             crate::tools::registry::Deferral::new(
                 tool_search::MIN_CORE,
                 tool_search::terse_core_specs(),

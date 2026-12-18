@@ -138,6 +138,33 @@ Rules:
 - Batch independent work: when you need several files, searches or commands, request them all in one response.
 - Be terse. No em dashes.";
 
+pub(super) fn descriptive() -> bool {
+    std::env::var("WIZARD_DESCRIPTIVE_PROMPT").as_deref() == Ok("1")
+}
+
+fn descriptive_personality(mode: Mode) -> String {
+    let role = match mode {
+        Mode::Genie => {
+            "You are Wizard, a coding agent in the user's terminal. Ask if the user's intent is unclear."
+        }
+        Mode::Sovereign => {
+            "You are Wizard, working autonomously. Finish without asking questions. Commit coherent changes after tests pass."
+        }
+        Mode::Chat => return CHAT_SYSTEM_PROMPT.to_owned(),
+    };
+    format!(
+        "{role} Respect tool permissions. Follow project instructions and preserve unrelated work. \
+        Run the relevant tests and check the result against the request, including edge cases. \
+        Report what changed, what you verified and any remaining gaps."
+    )
+}
+
+pub(super) const DESCRIPTIVE_CONTEXT: &str = "\
+You choose the workflow. You can batch independent calls, delegate work to subagents, \
+track tasks with todo, or write a temporary script to combine repeated operations \
+and return just the results you need. Wizard warns as context fills and automatically \
+summarizes older history near the limit. The compact tool can list and forget specific tool results, or summarize history earlier.";
+
 fn min_personality(mode: Mode) -> String {
     let lead = match mode {
         Mode::Genie => {
@@ -750,7 +777,9 @@ pub(super) fn base_system_prompt(mode: Mode) -> String {
         Mode::Sovereign => SOVEREIGN_SYSTEM_PROMPT,
         Mode::Chat => CHAT_SYSTEM_PROMPT,
     };
-    let default = if crate::agent::token_profile::current().min() {
+    let default = if descriptive() {
+        descriptive_personality(mode)
+    } else if crate::agent::token_profile::current().min() {
         min_personality(mode)
     } else {
         default.to_string()
@@ -1597,6 +1626,18 @@ mod tests {
                 "the rules are a lookup now, not a resident kilobyte"
             );
         }
+    }
+
+    #[test]
+    fn descriptive_prompt_keeps_modes_and_verification() {
+        for mode in [Mode::Genie, Mode::Sovereign] {
+            let text = descriptive_personality(mode);
+            assert!(text.contains("Run the relevant tests"));
+            assert_eq!(text.contains("Commit"), mode == Mode::Sovereign);
+        }
+        assert_eq!(descriptive_personality(Mode::Chat), CHAT_SYSTEM_PROMPT);
+        assert!(DESCRIPTIVE_CONTEXT.contains("temporary script"));
+        assert!(DESCRIPTIVE_CONTEXT.contains("subagents"));
     }
 
     /// The context-management block is a free-standing constant the agent loop
