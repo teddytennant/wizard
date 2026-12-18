@@ -2129,8 +2129,7 @@ async fn reasoning_tokens_reach_the_usage_record() {
     );
 }
 
-/// grok-4.7 is not in the price table, so without xAI's own bill the turn
-/// lands on the fallback rate. With it, the record carries the bill.
+/// The provider bill takes precedence over the local Grok rate.
 #[tokio::test]
 async fn a_billed_cost_wins_over_the_estimate_in_the_usage_record() {
     let tmp = TempDir::new();
@@ -2200,7 +2199,7 @@ async fn a_billed_cost_wins_over_the_estimate_in_the_usage_record() {
     );
     assert_eq!(
         records[1].price_source,
-        crate::llm::usage::PriceSource::Fallback
+        crate::llm::usage::PriceSource::Table
     );
     assert!(records[1].cost_usd.expect("a priced record") > billed);
 }
@@ -2727,6 +2726,79 @@ async fn compact_tool_runs_mid_turn_and_feeds_result_back() {
     assert!(saw_started, "ToolStarted for compact");
     assert!(saw_finished, "ToolFinished for compact");
     assert!(saw_context, "ContextSize after compact");
+}
+
+#[tokio::test]
+async fn compact_lists_then_forgets_only_selected_live_results() {
+    use crate::llm::ContentBlock;
+
+    let tmp = TempDir::new();
+    let a = ToolCall::new("read_file", json!({"path": "a"}));
+    let b = ToolCall::new("read_file", json!({"path": "b"}));
+    let provider = ScriptedProvider::new(vec![
+        vec![tool_call_chunk("compact", json!({"action": "list"}))],
+        vec![tool_call_chunk(
+            "compact",
+            json!({"action": "forget", "ids": [a.id]}),
+        )],
+        vec![final_chunk("done")],
+    ]);
+    let mut agent = test_agent_with(
+        &tmp,
+        provider,
+        Vec::new(),
+        ToolRegistry::with_native_tools(),
+    );
+    let user = "Tool result for `read_file`:\nsecret";
+    agent.push(ChatMessage::user(user));
+    agent.push(ChatMessage::assistant_turn(
+        "",
+        vec![],
+        vec![a.clone(), b.clone()],
+    ));
+    agent.push(ChatMessage::new(
+        Role::Tool,
+        vec![
+            ContentBlock::tool_result(&a.id, "read_file", "secret"),
+            ContentBlock::tool_result(&b.id, "read_file", "keep"),
+        ],
+    ));
+
+    let (tx, _rx) = mpsc::channel(64);
+    assert_eq!(
+        agent.run_turn("trim", tx).await.unwrap(),
+        DoneReason::Completed
+    );
+    let results: Vec<_> = agent
+        .history
+        .iter()
+        .flat_map(ChatMessage::tool_results)
+        .collect();
+    let page: Value = serde_json::from_str(&results[2].content).unwrap();
+    assert_eq!(
+        page["results"][1],
+        json!({"id": a.id, "tool": "read_file", "bytes": 6})
+    );
+    assert_eq!(results[0].tool_use_id, a.id);
+    assert_eq!(results[0].content, "[result forgotten]");
+    assert_eq!(results[1].tool_use_id, b.id);
+    assert_eq!(results[1].content, "keep");
+    assert!(
+        agent
+            .history
+            .iter()
+            .any(|m| m.role == Role::User && m.text() == user)
+    );
+    assert!(agent.history.iter().any(|m| m.tool_calls() == vec![&a, &b]));
+    let disk = agent.session.load_full_history().unwrap();
+    assert_eq!(
+        disk.iter()
+            .flat_map(ChatMessage::tool_results)
+            .next()
+            .unwrap()
+            .content,
+        "secret"
+    );
 }
 
 #[tokio::test]
