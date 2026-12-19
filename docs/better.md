@@ -4,6 +4,67 @@ Try `WIZARD_DESCRIPTIVE_PROMPT=1` first. It keeps the tool surface and lets the 
 
 `compact` accepts `{"action":"list"}` and `{"action":"forget","ids":["call_123"]}`. Use the actual IDs from the list. This frees working context, not disk space. Resuming can restore the original results. Keep cached results unless space is tight. In three pairs of short probes, forgetting a 9 KB result cut average cache reads from 101k to 30k tokens and raised estimated cost from $0.275 to $0.299. The probes failed the strict sequence check, so treat that as a warning, not a controlled estimate. The traces confirmed all three forget operations after a fix for providers that populate unused fields.
 
+## Fast profile
+
+`WIZARD_FAST=1 wizard -p 'Fix the failing test and verify the fix'` uses a shorter prompt and advertises `execute` and `tool_search` first. Other tools load on demand. Permissions and headless completion review are unchanged. The runner's `direct` arm adds the existing `--no-completion-review` flag, skipping the independent check.
+
+**Cost warning:** Headless `result.usage` formerly omitted completion reviewer tokens. It now includes them. Earlier Wizard costs with review, including R1, R2, R4 stock and the older comparisons below, are lower bounds. Wall time included review.
+
+### Fast ablations
+
+Each cell shows passes, mean wall seconds and mean estimated dollars per attempt, including graded failures. R1 to R3 ran `frames capped_split bind_sql stock_moves` once each. R4 and R5 ran four harder repairs twice each. All used `gpt` with low effort requested.
+
+| Round | Wizard change | Candidate | Stock | FreeHand | Codex |
+| --- | --- | --- | --- | --- | --- |
+| R1 | Initial fast | 4/4, 35.8s, $0.1124 | | 4/4, 22.9s, $0.0648 | 4/4, 26.9s, $0.0814 |
+| R2 | Fast introduces compact tool schemas | 4/4, 36.1s, $0.0601 | | | |
+| R3 | Direct: R2 without review | 4/4, 21.4s, $0.0540 | | 4/4, 23.4s, $0.0654 | 4/4, 25.0s, $0.0838 |
+| R4 | Same direct, harder tasks | 8/8, 46.4s, $0.1158 | 8/8, 75.6s, $0.2651 | 8/8, 51.3s, $0.1309 | 7/8, 50.2s, $0.1438 |
+| R5 | Direct, shorter prompt | 8/8, 45.4s, $0.1149 | | | |
+
+R1 also tested `prompt` and `key` (4/4 each), plus `light` and `route` (one timeout each). Codex failed one `edit_batch` grade in R4. R5 reran only Wizard. These small, repeated samples don't establish a winner.
+
+### R6 to R8: matched repairs
+
+The primary comparison pools R7 and R8: the same Wizard `direct` binary (`12f9cbfe`), Codex CLI 0.179.0 and FreeHand `3a712af` ran 11 distinct tasks three times each on `gpt` with low effort requested. R6 used an older Wizard alias policy, so its four tasks stay separate.
+
+| Round | Arm | Passed | Wall seconds (mean / median) | Estimated USD (mean / median) |
+| --- | --- | ---: | ---: | ---: |
+| R7 + R8 | Direct | 32/33 | 50.32 / 42.39 | $0.1062 / $0.1032 |
+| R7 + R8 | Codex | 33/33 | 44.90 / 45.49 | $0.1248 / $0.1228 |
+| R7 + R8 | FreeHand | 32/33 | 48.84 / 45.09 | $0.1188 / $0.1152 |
+| R6 | Direct | 12/12 | 39.76 / 37.86 | $0.0960 / $0.0928 |
+| R6 | Codex | 12/12 | 44.30 / 42.44 | $0.1182 / $0.1174 |
+| R6 | FreeHand | 12/12 | 43.65 / 42.09 | $0.1098 / $0.1102 |
+
+Pass counts and wall times include all [33 attempts per arm](../bench/better-fast.jsonl) in R7 + R8. FreeHand failed the R7 `trace_pack` grade on trial 0. On R8 `kiln_runs` trial 0, Wizard got stuck testing its own implementation and timed out at 240s without reporting final usage. For cost only, we excluded that trial from **all three arms**, leaving 32 complete matches by round, model, task and trial.
+
+Serially regrading all 99 saved outputs reproduced every verdict. The failed Wizard solution looped while reconstructing an infeasible result. Six completed responses cost an estimated $0.154641 before timeout, counted once per message ID. This is partial usage, not a final bill. The run also exposed a separate bug: `task_output` ignored `wait_secs: 30` with `wait: true`. The branch now honors that limit. These results predate the fix.
+
+Direct had the lowest matched cost and median wall time in R7 + R8, but the highest mean wall time. Only Codex passed every attempt. There was no overall winner.
+
+### Rerun the harder repairs
+
+Use a trusted local machine and trusted tasks only. The prompt's “No network” is not an isolation boundary. Agents have network access and credentials. Use Linux, bubblewrap, Git, Python 3.11+, uv, matching Wizard builds and the Codex CLI on PATH. Sign into ChatGPT in Wizard and Codex. The runner calls Microsoft FreeHand's CLI via its Responses provider with the current Codex access token.
+
+```sh
+d=$(mktemp -d)
+git clone https://github.com/microsoft/FreeHand "$d/FreeHand" && git -C "$d/FreeHand" checkout 3a712af
+(cd "$d/FreeHand" && uv export --frozen --no-dev --no-emit-project --no-hashes) > "$d/requirements.txt"
+uv pip install --python "$(command -v python3)" --target "$d/deps" -r "$d/requirements.txt"
+python3 bench/better.py "$d/results" --stock /path/to/stock --candidate /path/to/candidate \
+  --freehand "$d/FreeHand" --freehand-deps "$d/deps" --models gpt --arms direct stock freehand codex \
+  --tasks agenda batch_gate edit_batch overprint --repeat 2
+```
+
+Use the candidate binary from the round you want to repeat. For R5 use `--arms direct`. For R1 to R3 substitute the first task list and `--repeat 1`. Use `--arms fast freehand codex` for the R1 table, `--arms fast` for R2 and `--arms direct freehand codex` for R3.
+
+For R6 to R8 use a fresh output directory per round, `--arms direct freehand codex --repeat 3 --timeout 240` and one of these task lists:
+
+- R6: `--tasks rom_patch pulse_sheet iceberg take_history`
+- R7: `--tasks trace_pack render_slots bridge_works snapshot_feed merge_map`
+- R8: `--tasks crew_radius kiln_runs scope_search quota_log session_wire image_pump`
+
 ## Controlled rerun
 
 The stock comparison includes a change to the compact tool schema. To isolate the prompt, compare `100` with `000` on the same candidate binary (`1d1b9360`). To isolate the meter, compare `101` with `100`. Each arm passed all eight repairs on the same backend. These are means from one run per task, not a speed guarantee.

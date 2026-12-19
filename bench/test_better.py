@@ -1,0 +1,138 @@
+import json
+from pathlib import Path
+import subprocess as sp
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from better import GRADE_LOCK, grade, partial_usage, run, usage
+
+
+class UsageTests(unittest.TestCase):
+    def test_partial_usage_deduplicates_tools_and_ignores_truncated_tail(self):
+        log = Mock()
+        u = dict(
+            input_tokens=1,
+            cache_read_input_tokens=2,
+            cache_creation_input_tokens=0,
+            output_tokens=3,
+        )
+        log.read_bytes.return_value = (
+            "\n".join(
+                json.dumps(dict(type="assistant", message=dict(id=i, usage=u)))
+                for i in ("a", "a", "b")
+            )
+            + '\n{"type":'
+        ).encode()
+        self.assertEqual(partial_usage(log), [2, 4, 0, 6])
+        self.assertEqual(usage(log, "direct"), (None, False))
+
+    def parse(self, arm, *rows):
+        log = Mock()
+        log.read_bytes.return_value = "\n".join(map(json.dumps, rows)).encode()
+        return usage(log, arm)
+
+    def test_wizard_input_already_excludes_cache(self):
+        counts = dict(
+            input_tokens=2,
+            cache_read_input_tokens=8,
+            cache_creation_input_tokens=1,
+            output_tokens=3,
+        )
+        row = dict(type="result", is_error=False, usage=counts)
+        self.assertEqual(self.parse("stock", row), ([2, 8, 1, 3], True))
+        del counts["cache_creation_input_tokens"]
+        self.assertEqual(self.parse("stock", row), (None, True))
+
+    def test_latest_terminal_status_survives_missing_usage(self):
+        old = dict(type="result", is_error=False, usage=dict(input_tokens=5))
+        for value in (None, {}, [1]):
+            last = dict(type="result", is_error=True, usage=value)
+            self.assertEqual(self.parse("stock", old, last), (None, False))
+        self.assertEqual(self.parse("codex", {"type": "turn.completed"}), (None, True))
+        self.assertEqual(self.parse("freehand", old), (None, False))
+
+    def test_codex_optional_write_and_cache_sum(self):
+        counts = dict(input_tokens=10, cached_input_tokens=8, output_tokens=3)
+        row = dict(type="turn.completed", usage=counts)
+        self.assertEqual(self.parse("codex", row), ([2, 8, 0, 3], True))
+        for write in (None, 3, -1):
+            counts["cache_write_input_tokens"] = write
+            self.assertEqual(self.parse("codex", row), (None, True))
+
+    def test_freehand_counters(self):
+        counts = dict(input_tokens=10, cached_tokens=8, output_tokens=3)
+        row = dict(type="result", status="done", usage=counts)
+        self.assertEqual(self.parse("freehand", row), (None, True))
+        for write in (None, True, "1", 1.5, -1, 3):
+            counts["cache_write_tokens"] = write
+            self.assertEqual(self.parse("freehand", row), (None, True))
+        counts["cache_write_tokens"] = 2
+        self.assertEqual(self.parse("freehand", row), ([0, 8, 2, 3], True))
+
+
+class GradeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.report = self.work / "grade"
+
+    def test_isolated_grade(self):
+        (self.work / "solution.py").write_text("x = 1")
+        (self.work / "extra.py").write_text("x = 2")
+        (self.work / "link.py").symlink_to("extra.py")
+        files = ["solution.py", "link.py", "missing.py"]
+        tests = "import solution; assert solution.x == 1"
+
+        def check(cmd, *, env, timeout, stdout, stderr):
+            self.assertTrue(GRADE_LOCK.locked())
+            self.assertEqual(cmd[:2], ["bwrap", "--unshare-all"])
+            self.assertEqual(cmd[-4:], ["-E", "-s", "-c", tests])
+            check_dir = Path(cmd[cmd.index("/tmp/check") - 1])
+            self.assertEqual(list(check_dir.iterdir()), [check_dir / "solution.py"])
+            self.assertEqual((check_dir / "solution.py").read_text(), "x = 1")
+            self.assertEqual(env, {"LANG": "C"})
+            self.assertEqual(timeout, 15)
+            self.assertEqual(stderr, sp.STDOUT)
+            stdout.write(b"ok")
+            return sp.CompletedProcess(cmd, 0)
+
+        with (
+            patch("better.sp.run", side_effect=check),
+            patch("better.time.monotonic", side_effect=[1, 1.25]),
+        ):
+            result = grade(self.work, files, tests, {"LANG": "C"}, self.report)
+        self.assertEqual(result, (True, 0.25, False))
+        self.assertEqual(self.report.read_bytes(), b"ok")
+
+    def test_timeout_is_distinct_from_nonzero_exit(self):
+        outcomes = [sp.TimeoutExpired("bwrap", 15), sp.CompletedProcess("bwrap", 1)]
+        with patch("better.sp.run", side_effect=outcomes):
+            for expected_timeout in (True, False):
+                passed, seconds, timed_out = grade(self.work, [], "", {}, self.report)
+                self.assertFalse(GRADE_LOCK.locked())
+                self.assertFalse(passed)
+                self.assertGreaterEqual(seconds, 0)
+                self.assertEqual(timed_out, expected_timeout)
+
+    def test_row_separates_grade_from_incomplete_run(self):
+        args = Mock(out=self.work, project_notes=False)
+        with (
+            patch("better.TASKS", {"sample": ("prompt", "", "pass")}),
+            patch("better.sp.Popen") as process,
+            patch("better.grade", return_value=(True, 0.25, False)),
+            patch("builtins.print"),
+        ):
+            process.return_value.returncode = 0
+            run(args, ("gpt", "stock", "sample", 1))
+        row = json.loads((self.work / "gpt-stock-sample-1/result.json").read_bytes())
+        self.assertTrue(row["grade_passed"])
+        self.assertEqual(row["grade_seconds"], 0.25)
+        self.assertFalse(row["grade_timed_out"])
+        self.assertFalse(row["done"])
+        self.assertFalse(row["passed"])
+
+
+if __name__ == "__main__":
+    unittest.main()

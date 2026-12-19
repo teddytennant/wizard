@@ -1,4 +1,4 @@
-"""Run the same repair tasks under stock Wizard, candidate variants and Codex."""
+"""Run the same repair tasks under stock Wizard, candidate variants, Codex and FreeHand."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -11,9 +11,17 @@ import signal
 import subprocess as sp
 import sys
 import tempfile
+from threading import Lock
 import time
 
-from better_tasks import TASKS
+from better_tasks import TASKS as BASE
+from challenge_tasks import TASKS as CHALLENGE
+from final_tasks import TASKS as FINAL
+from holdout_tasks import TASKS as HOLDOUT
+from scale_tasks import TASKS as SCALE
+from state_tasks import TASKS as STATE
+
+TASKS = BASE | CHALLENGE | HOLDOUT | FINAL | SCALE | STATE
 
 # Uncached, read, write, output dollars per million short-context tokens.
 MODELS = {
@@ -29,6 +37,8 @@ MODELS = {
 }
 # Independent switches: descriptive prompt, deferred tools, resource meter.
 ARMS = {
+    "fast": "0001",
+    "direct": "0001",
     "stock": "000",
     "control": "000",
     "prompt": "100",
@@ -37,43 +47,139 @@ ARMS = {
     "meter": "101",
     "all": "111",
     "codex": "000",
+    "freehand": "000",
 }
-FLAGS = ["WIZARD_DESCRIPTIVE_PROMPT", "WIZARD_MINIMAL_TOOLS", "WIZARD_RESOURCE_METER"]
+FLAGS = [
+    "WIZARD_DESCRIPTIVE_PROMPT",
+    "WIZARD_MINIMAL_TOOLS",
+    "WIZARD_RESOURCE_METER",
+    "WIZARD_FAST",
+]
 
 
-def usage(log, codex):
-    rows = []
-    for line in log.read_bytes().splitlines():
+def usage(log, arm):
+    terminal = "turn.completed" if arm == "codex" else "result"
+    for line in reversed(log.read_bytes().splitlines()):
         try:
-            event = json.loads(line)
+            row = json.loads(line)
         except (ValueError, UnicodeError):
             continue
-        if isinstance(event, dict):
-            rows.append(event)
-    for row in reversed(rows):
-        u = row.get("usage")
-        if not u:
+        if not isinstance(row, dict) or row.get("type") != terminal:
             continue
-        if codex and row.get("type") == "turn.completed":
-            read = u.get("cached_input_tokens", 0)
+
+        # The last terminal event determines completion, even without metering.
+        if arm == "codex":
+            done = True
+        elif arm == "freehand":
+            done = row.get("status") == "done"
+        else:
+            done = not row.get("is_error")
+
+        u = row.get("usage")
+        if not isinstance(u, dict):
+            return None, done
+        if arm == "codex":
+            read = u.get("cached_input_tokens")
             write = u.get("cache_write_input_tokens", 0)
-            return [
-                u["input_tokens"] - read - write,
-                read,
-                write,
-                u["output_tokens"],
-            ], True
-        if not codex and row.get("type") == "result":
-            return [
-                u.get(k, 0)
-                for k in (
-                    "input_tokens",
-                    "cache_read_input_tokens",
-                    "cache_creation_input_tokens",
-                    "output_tokens",
-                )
-            ], not row.get("is_error")
+        elif arm == "freehand":
+            read = u.get("cached_tokens")
+            write = u.get("cache_write_tokens")
+        else:
+            read = u.get("cache_read_input_tokens")
+            write = u.get("cache_creation_input_tokens")
+
+        tokens = [u.get("input_tokens"), read, write, u.get("output_tokens")]
+        if any(type(n) is not int or not 0 <= n < 2**64 for n in tokens):
+            return None, done
+        # Only Wizard reports uncached input separately.
+        if arm in ("codex", "freehand"):
+            if read + write > tokens[0]:
+                return None, done
+            tokens[0] -= read + write
+        return tokens, done
     return None, False
+
+
+def partial_usage(log):
+    """Count completed Wizard responses once even when one contains multiple tools."""
+    calls = {}
+    for line in log.read_bytes().splitlines():
+        try:
+            row = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        if not isinstance(row, dict) or row.get("type") != "assistant":
+            continue
+        msg = row.get("message")
+        if not isinstance(msg, dict) or not isinstance(msg.get("id"), str):
+            continue
+        counts = msg.get("usage")
+        if not isinstance(counts, dict):
+            continue
+        tokens = [
+            counts.get(key)
+            for key in (
+                "input_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+                "output_tokens",
+            )
+        ]
+        if msg["id"] and all(type(n) is int and 0 <= n < 2**64 for n in tokens):
+            calls[msg["id"]] = tokens
+    return list(map(sum, zip(*calls.values()))) or None
+
+
+GRADE_LOCK = Lock()
+
+
+def grade(work, files, tests, env, report):
+    """Run isolated tests one job at a time, excluding lock wait from grade time."""
+    with GRADE_LOCK:
+        start = time.monotonic()
+        with tempfile.TemporaryDirectory() as d, report.open("wb") as out:
+            for path in files:
+                src = work / path
+                if not src.is_symlink() and src.is_file():
+                    shutil.copyfile(src, Path(d) / path)
+            timed_out = False
+            try:
+                result = sp.run(
+                    [
+                        "bwrap",
+                        "--unshare-all",
+                        "--ro-bind",
+                        "/",
+                        "/",
+                        "--tmpfs",
+                        "/home",
+                        "--tmpfs",
+                        "/tmp",
+                        "--proc",
+                        "/proc",
+                        "--dev",
+                        "/dev",
+                        "--ro-bind",
+                        d,
+                        "/tmp/check",
+                        "--chdir",
+                        "/tmp/check",
+                        sys.executable,
+                        "-E",
+                        "-s",
+                        "-c",
+                        tests,
+                    ],
+                    env=env,
+                    timeout=15,
+                    stdout=out,
+                    stderr=sp.STDOUT,
+                )
+                passed = result.returncode == 0
+            except sp.TimeoutExpired:
+                passed = False
+                timed_out = True
+        return passed, round(time.monotonic() - start, 2), timed_out
 
 
 def run(args, job):
@@ -126,8 +232,51 @@ def run(args, job):
         "--chdir",
         "/tmp/work",
     ]
-    codex = arm == "codex"
-    if codex:
+    secret = None
+    if arm == "freehand":
+        # FreeHand's own ChatGPT login is separate. Use its Responses provider
+        # with only the current Codex bearer, never the refresh token or API key.
+        if family != "gpt":
+            raise ValueError("FreeHand only supports the GPT subscription arm")
+        auth = json.loads((home / ".codex/auth.json").read_bytes())
+        if auth.get("auth_mode") != "chatgpt" or not auth["tokens"].get("access_token"):
+            raise ValueError("FreeHand requires an active ChatGPT Codex session")
+        secret = auth["tokens"]["access_token"].encode()
+        src = args.freehand / "src"
+        box += ["--ro-bind", src.resolve(strict=True), "/tmp/freehand"]
+        env["PYTHONPATH"] = "/tmp/freehand"
+        if args.freehand_deps:
+            box += ["--ro-bind", args.freehand_deps.resolve(strict=True), "/tmp/deps"]
+            env["PYTHONPATH"] += ":/tmp/deps"
+        # Receive the bearer after exec so it isn't in argv or /proc/*/environ.
+        # The settings and session live only in the sandbox's tmpfs.
+        cmd = [
+            sys.executable,
+            "-P",
+            "-c",
+            """
+import os, sys
+from freehand.cli import main
+from freehand.runtime.auth import home
+home().joinpath("config.json").write_text('{"shell_environment_policy":{"exclude":["CODEX_ACCESS_TOKEN"]}}')
+os.environ["CODEX_ACCESS_TOKEN"] = sys.stdin.read()
+sys.exit(main())
+""",
+            "--provider",
+            "openai-responses",
+            "--api-base",
+            url,
+            "--api-key-env",
+            "CODEX_ACCESS_TOKEN",
+            "--model",
+            model,
+            "--effort",
+            "low",
+            "--json",
+            "-p",
+            prompt,
+        ]
+    elif arm == "codex":
         box += [
             "--ro-bind",
             home / ".codex/auth.json",
@@ -196,6 +345,8 @@ base_url = "{url}"
             "--output-format",
             "stream-json",
         ]
+        if arm == "direct":
+            cmd.append("--no-completion-review")
     log = root / "events"
     start = time.monotonic()
     with log.open("wb") as out, (root / "err").open("wb") as err:
@@ -203,66 +354,28 @@ base_url = "{url}"
             box + cmd,
             cwd=work,
             env=env,
-            stdin=sp.DEVNULL,
+            stdin=sp.PIPE if secret else sp.DEVNULL,
             stdout=out,
             stderr=err,
             start_new_session=True,
         )
         try:
-            rc = proc.wait(timeout=args.timeout)
+            proc.communicate(input=secret, timeout=args.timeout)
+            rc = proc.returncode
         except sp.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
             rc = 124
     elapsed = round(time.monotonic() - start, 2)
-    tokens, done = usage(log, codex)
+    tokens, done = usage(log, arm)
     usd = (
         round(sum(x * y for x, y in zip(tokens, rates)) / 1e6, 6)
         if tokens and sum(tokens)
         else None
     )
-    with tempfile.TemporaryDirectory() as d, (root / "grade").open("wb") as report:
-        for path in files:
-            src = work / path
-            if not src.is_symlink() and src.is_file():
-                shutil.copyfile(src, Path(d) / path)
-        try:
-            passed = (
-                sp.run(
-                    [
-                        "bwrap",
-                        "--unshare-all",
-                        "--ro-bind",
-                        "/",
-                        "/",
-                        "--tmpfs",
-                        "/home",
-                        "--tmpfs",
-                        "/tmp",
-                        "--proc",
-                        "/proc",
-                        "--dev",
-                        "/dev",
-                        "--ro-bind",
-                        d,
-                        "/tmp/check",
-                        "--chdir",
-                        "/tmp/check",
-                        sys.executable,
-                        "-E",
-                        "-s",
-                        "-c",
-                        tests,
-                    ],
-                    env=env,
-                    timeout=15,
-                    stdout=report,
-                    stderr=sp.STDOUT,
-                ).returncode
-                == 0
-            )
-        except sp.TimeoutExpired:
-            passed = False
+    grade_passed, grade_seconds, grade_timed_out = grade(
+        work, files, tests, env, root / "grade"
+    )
     row = dict(
         model=family,
         arm=arm,
@@ -273,8 +386,18 @@ base_url = "{url}"
         usd=usd,
         rc=rc,
         done=done,
-        passed=passed and done and rc == 0,
+        grade_passed=grade_passed,
+        grade_seconds=grade_seconds,
+        grade_timed_out=grade_timed_out,
+        passed=grade_passed and done and rc == 0,
     )
+    if tokens is None and arm not in ("codex", "freehand"):
+        partial = partial_usage(log)
+        if partial:
+            row["partial_tokens"] = partial
+            row["partial_usd"] = round(
+                sum(x * y for x, y in zip(partial, rates)) / 1e6, 6
+            )
     (root / "result.json").write_text(json.dumps(row))
     print(json.dumps(row), flush=True)
 
@@ -284,6 +407,15 @@ if __name__ == "__main__":
     p.add_argument("out", type=Path)
     p.add_argument("--stock", type=Path, required=True)
     p.add_argument("--candidate", type=Path, required=True)
+    p.add_argument(
+        "--freehand",
+        type=Path,
+        default=Path(".wizard/gauntlet/bar/freehand"),
+        help="FreeHand repo root",
+    )
+    p.add_argument(
+        "--freehand-deps", type=Path, help="Directory of FreeHand Python dependencies"
+    )
     p.add_argument("--models", nargs="+", choices=MODELS, default=["gpt"])
     p.add_argument(
         "--arms",
@@ -292,7 +424,7 @@ if __name__ == "__main__":
         default=["stock", "control", "prompt", "meter", "tools", "both", "codex"],
     )
     p.add_argument(
-        "--tasks", nargs="+", choices=TASKS, default=[t for t in TASKS if t != "ledger"]
+        "--tasks", nargs="+", choices=TASKS, default=[t for t in BASE if t != "ledger"]
     )
     p.add_argument(
         "--project-notes",
@@ -311,7 +443,7 @@ if __name__ == "__main__":
         (m, a, t, n)
         for m in args.models
         for a in args.arms
-        if a != "codex" or m == "gpt"
+        if a not in ("codex", "freehand") or m == "gpt"
         for t in args.tasks
         for n in range(args.repeat)
     ]
