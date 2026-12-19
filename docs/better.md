@@ -1,5 +1,35 @@
 # Harness comparison
 
+## R17 to R23: project instructions and harder repairs
+
+Wizard direct finished faster and cost less on average than native Codex and Microsoft FreeHand. It passed one more trial than FreeHand and two more than Codex. That's too few failures to establish an accuracy lead.
+
+| 48 Python repairs, three trials each | Passed | Mean wall time | Estimated cost per attempt |
+| --- | ---: | ---: | ---: |
+| Wizard direct | 144/144 | 42.05s | $0.1138 |
+| Codex | 142/144 | 45.10s | $0.1315 |
+| FreeHand | 143/144 | 47.27s | $0.1243 |
+
+This combines batches, not one run of a single binary. It uses the first comparison on each task except the four `CLAUDE.md` repairs, where R23 repeats R13 after the cache fix. Using R13 instead gives Wizard 41.96s/$0.1276, Codex 45.15s/$0.1319 and FreeHand 47.30s/$0.1239. On that first look Wizard cost more than FreeHand. Pass counts didn't change. FreeHand returned zeros instead of the expected range totals on `tape_valuation` once. The two Codex failures are below.
+
+Resampling whole tasks with their repeats gives 95% intervals of 1.17 to 4.50 seconds saved against Codex and 3.52 to 6.69 against FreeHand. Estimated savings range from $0.0104 to $0.0239 and $0.0039 to $0.0162 respectively. Both pass-rate intervals include a tie. These intervals describe this task mix, not the effects of selecting a profile across rounds.
+
+### What changed
+
+In fast mode, ChatGPT subscription requests now send the project section as the first developer message if it's at least 8 KiB. Wizard marks it during prompt assembly, not by looking for a heading. Other system policies stay in `instructions`. The provider can reuse the project text across calls. This doesn't raise the existing file import limits. R17 included a failed wire-format experiment (four incomplete runs with no usage) and preliminary cache probes, not new repairs.
+
+* **Same notes for everyone:** R19 put domain rules near the end of a 32 KiB `AGENTS.md` with `--shared-notes`. FreeHand trusted only the temporary benchmark project. All three passed 12/12. R22 repeated these tasks with the final marker check and stock Wizard. All four passed 12/12. Direct averaged 34.01s/$0.1469, Codex 40.62s/$0.1964, FreeHand 37.03s/$0.1614 and stock 60.36s/$0.7686. Stock cost comes from reported usage, not a native dollar total.
+* **Unequal imports:** R23 kept the 47,831-byte `CLAUDE.md` with `--project-notes`. Wizard fell from $0.3214 to $0.1560 but still cost more than Codex ($0.1014) and FreeHand ($0.1023). Don't assume all three load this file. Excluding this condition entirely leaves 44 tasks: Wizard 132/132 at 43.22s/$0.1100, Codex 130/132 at 46.17s/$0.1342 and FreeHand 131/132 at 48.30s/$0.1263.
+
+R18 and R18b tested layout and transaction repairs on the R11 binary. R19 used the structured project split. R20 (codecs), R21 (incremental queries), R22 and R23 used `09ba14e2`. The new batches used matched blocks with randomized arm order. Serial regrading confirmed the outcomes, including after removing an undocumented list mutation and excluding measurement overhead in R21. The grader now checks that private assertions ran to completion, not just that Python exited successfully. No child agents ran in the new trials.
+
+[316 further attempts](../bench/better-context.jsonl) include the probes, failures and repeats. Recompute the table with:
+
+```sh
+python3 -B bench/paired_report.py bench/better-direct.jsonl bench/better-context.jsonl \
+  --batches r11data r11bdata r12data r16data r18data r18bdata r19data r20data r21data r23data
+```
+
 ## R9 to R16: direct mode
 
 Run `WIZARD_FAST=1 wizard --no-completion-review -p 'Fix the failing tests and verify the fix'` to try the measured profile. It keeps project instructions and skips the separate reviewer. Neither change to the workflow is a new default.

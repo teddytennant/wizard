@@ -9,7 +9,58 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from better import GRADE_LOCK, grade, job_blocks, partial_usage, run, usage
+from better import (
+    GRADE_LOCK,
+    freehand_setup,
+    grade,
+    job_blocks,
+    partial_usage,
+    run,
+    usage,
+    write_notes,
+)
+
+
+class NotesTests(unittest.TestCase):
+    def test_shared_notes_are_the_same_reference_within_all_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            write_notes(work, shared=True)
+            shared = (work / "AGENTS.md").read_bytes()
+            self.assertFalse((work / "CLAUDE.md").exists())
+            self.assertEqual(len(shared), 32 * 1024)
+            self.assertLessEqual(len(shared.decode()), 40000)
+            header = b"<!-- instructions from /tmp/work/AGENTS.md -->\n"
+            self.assertLessEqual(len(header) + len(shared) + 2, 40000)
+
+            write_notes(work, shared=False)
+            legacy = (work / "CLAUDE.md").read_bytes()
+            self.assertEqual(len(legacy), 47831)
+            self.assertTrue(legacy.startswith(shared))
+            self.assertTrue(
+                shared.startswith(b"# Project reference, no actions required\n")
+            )
+
+    def test_rules_survive_the_shared_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            rules = "Round to the nearest cent for € amounts."
+            write_notes(work, shared=True, rules=rules)
+            data = (work / "AGENTS.md").read_bytes()
+            self.assertEqual(len(data), 32768)
+            self.assertTrue(data.decode().endswith(rules))
+            with self.assertRaises(ValueError):
+                write_notes(work, shared=True, rules="€" * 12000)
+            with self.assertRaises(ValueError):
+                write_notes(work, shared=False, rules=rules)
+
+    def test_freehand_trust_is_opt_in_and_preserves_shell_policy(self):
+        default = freehand_setup(False)
+        self.assertNotIn("set_trust", default)
+        self.assertIn('"exclude":["CODEX_ACCESS_TOKEN"]', default)
+        shared = freehand_setup(True)
+        self.assertTrue(shared.startswith(default))
+        self.assertIn("session.set_trust(Path.cwd(), True)", shared)
 
 
 class ScheduleTests(unittest.TestCase):
@@ -131,10 +182,11 @@ class GradeTests(unittest.TestCase):
         files = ["solution.py", "link.py", "missing.py"]
         tests = "import solution; assert solution.x == 1"
 
-        def check(cmd, *, env, timeout, stdout, stderr):
+        def check(cmd, *, pass_fds, env, timeout, stdout, stderr):
             self.assertTrue(GRADE_LOCK.locked())
             self.assertEqual(cmd[:2], ["/host/bin/bwrap", "--unshare-all"])
-            self.assertEqual(cmd[-4:], ["-E", "-s", "-c", tests])
+            self.assertEqual(cmd[-4:-1], ["-E", "-s", "-c"])
+            self.assertTrue(cmd[-1].startswith(tests + "\n"))
             check_dir = Path(cmd[cmd.index("/tmp/check") - 1])
             self.assertEqual(list(check_dir.iterdir()), [check_dir / "solution.py"])
             self.assertEqual((check_dir / "solution.py").read_text(), "x = 1")
@@ -144,17 +196,49 @@ class GradeTests(unittest.TestCase):
             self.assertEqual(timeout, 15)
             self.assertEqual(stderr, sp.STDOUT)
             stdout.write(b"ok")
+            (fd,) = pass_fds
+            os.write(fd, b"done")
             return sp.CompletedProcess(cmd, 0)
 
         with (
             patch.dict(os.environ, WIZARD_FAST="1", PYTHONPATH="/tmp/freehand"),
             patch("better.shutil.which", return_value="/host/bin/bwrap"),
+            patch("better.os.urandom", return_value=b"done"),
             patch("better.sp.run", side_effect=check),
             patch("better.time.monotonic", side_effect=[1, 1.25]),
         ):
             result = grade(self.work, files, tests, self.report)
         self.assertEqual(result, (True, 0.25, False))
         self.assertEqual(self.report.read_bytes(), b"ok")
+
+    def test_grade_requires_finishing_checks_even_with_successful_exit(self):
+        # Exercise the real Python command on these fixtures without requiring bwrap.
+        real_run = sp.run
+
+        def run_checks(cmd, **kwargs):
+            check_dir = cmd[cmd.index("/tmp/check") - 1]
+            return real_run(cmd[-5:], cwd=check_dir, **kwargs)
+
+        tests = "import solution; assert solution.x == 1"
+        with (
+            patch("better.sp.run", side_effect=run_checks),
+            patch("better.os.urandom", return_value=b"done"),
+        ):
+            for code, expected in (
+                ("x = 1", True),
+                ("import sys; sys.exit(0)", False),
+                ("import os; os._exit(0)", False),
+            ):
+                with self.subTest(code=code):
+                    (self.work / "solution.py").write_text(
+                        "print('done', end='', flush=True)\n" + code
+                    )
+                    passed, _, timed_out = grade(
+                        self.work, ["solution.py"], tests, self.report
+                    )
+                    self.assertEqual(passed, expected)
+                    self.assertFalse(timed_out)
+                    self.assertEqual(self.report.read_bytes(), b"done")
 
     def test_timeout_is_distinct_from_nonzero_exit(self):
         outcomes = [sp.TimeoutExpired("bwrap", 15), sp.CompletedProcess("bwrap", 1)]
@@ -167,7 +251,7 @@ class GradeTests(unittest.TestCase):
                 self.assertEqual(timed_out, expected_timeout)
 
     def test_row_separates_grade_from_incomplete_run(self):
-        args = Mock(out=self.work, project_notes=False)
+        args = SimpleNamespace(out=self.work, stock=Path("wizard"), timeout=1)
         with (
             patch("better.TASKS", {"sample": ("prompt", "", "pass")}),
             patch("better.sp.Popen") as process,
@@ -176,7 +260,9 @@ class GradeTests(unittest.TestCase):
         ):
             process.return_value.returncode = 0
             run(args, ("gpt", "stock", "sample", 1))
-        row = json.loads((self.work / "gpt-stock-sample-1/result.json").read_bytes())
+        root = self.work / "gpt-stock-sample-1"
+        self.assertEqual(list((root / "work").iterdir()), [root / "work/solution.py"])
+        row = json.loads((root / "result.json").read_bytes())
         self.assertTrue(row["grade_passed"])
         self.assertEqual(row["grade_seconds"], 0.25)
         self.assertFalse(row["grade_timed_out"])

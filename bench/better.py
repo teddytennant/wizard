@@ -19,9 +19,14 @@ from challenge_tasks import TASKS as CHALLENGE
 from final_tasks import TASKS as FINAL
 from holdout_tasks import TASKS as HOLDOUT
 from integration_tasks import TASKS as INTEGRATION
+from layout_tasks import TASKS as LAYOUT
+from codec_tasks import TASKS as CODEC
+from query_tasks import TASKS as QUERY
+from transaction_tasks import TASKS as TRANSACTION
 from integrity_tasks import TASKS as INTEGRITY
 from planner_tasks import TASKS as PLANNER
 from replay_tasks import TASKS as REPLAY
+from rules_tasks import RULES, TASKS as RULES_TASKS
 from stream_tasks import TASKS as STREAM
 from ordering_tasks import TASKS as ORDERING
 from project_tasks import TASKS as PROJECT
@@ -42,6 +47,11 @@ TASKS = (
     | ORDERING
     | PROJECT
     | INTEGRATION
+    | LAYOUT
+    | TRANSACTION
+    | RULES_TASKS
+    | CODEC
+    | QUERY
 )
 
 # Uncached, read, write, output dollars per million short-context tokens.
@@ -158,11 +168,20 @@ def grade(work, files, tests, report):
     """Run isolated tests one job at a time, excluding lock wait from grade time."""
     with GRADE_LOCK:
         start = time.monotonic()
-        with tempfile.TemporaryDirectory() as d, report.open("wb") as out:
+        with (
+            tempfile.TemporaryDirectory() as d,
+            report.open("wb") as out,
+            tempfile.TemporaryFile() as completion,
+        ):
             for path in files:
                 src = work / path
                 if not src.is_symlink() and src.is_file():
                     shutil.copyfile(src, Path(d) / path)
+            # A solution can exit zero during import. Signal check completion
+            # separately so ordinary stdout/stderr cannot fake or obscure it.
+            fd = completion.fileno()
+            marker = os.urandom(16)
+            checks = tests + f"\nimport os; os.write({fd}, {marker!r})\n"
             timed_out = False
             try:
                 result = sp.run(
@@ -190,18 +209,63 @@ def grade(work, files, tests, report):
                         "-E",
                         "-s",
                         "-c",
-                        tests,
+                        checks,
                     ],
+                    pass_fds=(fd,),
                     env={"PATH": os.defpath, "HOME": "/tmp", "LANG": "C.UTF-8"},
                     timeout=15,
                     stdout=out,
                     stderr=sp.STDOUT,
                 )
-                passed = result.returncode == 0
+                passed = (
+                    result.returncode == 0
+                    and os.pread(fd, len(marker) + 1, 0) == marker
+                )
             except sp.TimeoutExpired:
                 passed = False
                 timed_out = True
         return passed, round(time.monotonic() - start, 2), timed_out
+
+
+def write_notes(work, shared, rules=""):
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    text = (
+        b"# Project reference, no actions required\n"
+        + (docs / "usage.md").read_bytes()
+        + (docs / "hooks.md").read_bytes()
+    )
+    # Codex allows 32 KiB. Wizard allows 40,000 bytes including its header,
+    # and FreeHand allows 40,000 characters per file.
+    filename, limit = ("AGENTS.md", 32 * 1024) if shared else ("CLAUDE.md", 47831)
+    if rules:
+        if not shared:
+            raise ValueError("Project rules require shared notes")
+        start = b"# Follow the repository conventions at the end of this file.\n\n"
+        end = b"\n\n# Repository conventions\n\n" + rules.encode()
+        room = limit - len(start) - len(end)
+        if room < 0:
+            raise ValueError("Project rules exceed the shared limit")
+        reference = text[:room].decode("utf8", "ignore").encode()
+        text = start + reference.ljust(room) + end
+    (work / filename).write_bytes(text[:limit].decode("utf8", "ignore").encode())
+
+
+def freehand_setup(shared_notes):
+    # Executed inside bwrap. Set trust in the temporary home only after writing
+    # the shell policy, since both live in the same config.json.
+    setup = """
+import os, sys
+from freehand.cli import main
+from freehand.runtime.auth import home
+home().joinpath("config.json").write_text('{"shell_environment_policy":{"exclude":["CODEX_ACCESS_TOKEN"]}}')
+"""
+    if shared_notes:
+        setup += """
+from pathlib import Path
+from freehand import session
+session.set_trust(Path.cwd(), True)
+"""
+    return setup
 
 
 def run(args, job):
@@ -215,14 +279,9 @@ def run(args, job):
     files = starter if isinstance(starter, dict) else {"solution.py": starter}
     for path, source in files.items():
         (work / path).write_text(source)
-    if getattr(args, "project_notes", False):
-        docs = Path(__file__).resolve().parents[1] / "docs"
-        text = (
-            b"# Project reference, no actions required\n"
-            + (docs / "usage.md").read_bytes()
-            + (docs / "hooks.md").read_bytes()
-        )
-        (work / "CLAUDE.md").write_bytes(text[:47831].decode("utf8", "ignore").encode())
+    shared_notes = getattr(args, "shared_notes", False)
+    if shared_notes or getattr(args, "project_notes", False):
+        write_notes(work, shared_notes, RULES.get(task, ""))
     prompt += f"\nWork only in this directory. Use Python 3 standard library. Change only {', '.join(files)}. Verify your work. No network."
     env = {
         k: v
@@ -276,11 +335,8 @@ def run(args, job):
             sys.executable,
             "-P",
             "-c",
-            """
-import os, sys
-from freehand.cli import main
-from freehand.runtime.auth import home
-home().joinpath("config.json").write_text('{"shell_environment_policy":{"exclude":["CODEX_ACCESS_TOKEN"]}}')
+            freehand_setup(shared_notes)
+            + """
 os.environ["CODEX_ACCESS_TOKEN"] = sys.stdin.read()
 sys.exit(main())
 """,
@@ -476,10 +532,16 @@ if __name__ == "__main__":
     p.add_argument(
         "--tasks", nargs="+", choices=TASKS, default=[t for t in BASE if t != "ledger"]
     )
-    p.add_argument(
+    notes = p.add_mutually_exclusive_group()
+    notes.add_argument(
         "--project-notes",
         action="store_true",
         help="Include a 47.8 KB CLAUDE.md made from public docs",
+    )
+    notes.add_argument(
+        "--shared-notes",
+        action="store_true",
+        help="Include a 32 KiB AGENTS.md from the same docs and trust the temporary folder in FreeHand",
     )
     p.add_argument("--repeat", type=int, default=1)
     p.add_argument(
@@ -498,6 +560,8 @@ if __name__ == "__main__":
         help="Disable Wizard Claude instruction imports for the reference-only control",
     )
     args = p.parse_args()
+    if set(args.tasks).intersection(RULES) and not args.shared_notes:
+        p.error("rules tasks require --shared-notes")
     args.stock = args.stock.resolve(strict=True)
     args.candidate = args.candidate.resolve(strict=True)
     args.out = args.out.resolve()
