@@ -23,11 +23,24 @@ const DEFAULT_MAX_RESULTS: usize = 5;
 
 pub struct ToolSearchTool {
     deferral: Arc<Deferral>,
+    // Native providers receive the schema on the very next request; the
+    // prompt-based JSON protocol still needs it in the tool result.
+    fast_native: bool,
 }
 
 impl ToolSearchTool {
     pub fn new(deferral: Arc<Deferral>) -> Self {
-        Self { deferral }
+        Self {
+            deferral,
+            fast_native: false,
+        }
+    }
+
+    pub(crate) fn fast(deferral: Arc<Deferral>, native_tools: bool) -> Self {
+        Self {
+            deferral,
+            fast_native: native_tools,
+        }
     }
 }
 
@@ -79,10 +92,23 @@ impl Tool for ToolSearchTool {
     }
 
     fn description(&self) -> &str {
+        if self.fast_native {
+            return "Load a tool by keyword (best match) or `select:name[,name]`. Its schema appears next call.";
+        }
         "Load deferred tools. `select:a,b` loads those by name; other text searches names and descriptions. Returns their schemas; they are callable from your next call."
     }
 
     fn parameters(&self) -> Value {
+        if self.fast_native {
+            return json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "max_results": {"type": "integer"}
+                },
+                "required": ["query"]
+            });
+        }
         json!({
             "type": "object",
             "properties": {
@@ -114,7 +140,12 @@ impl Tool for ToolSearchTool {
                 }
                 (found, missing)
             } else {
-                let limit = args.max_results.unwrap_or(DEFAULT_MAX_RESULTS).max(1);
+                let default = if self.fast_native {
+                    1
+                } else {
+                    DEFAULT_MAX_RESULTS
+                };
+                let limit = args.max_results.unwrap_or(default).max(1);
                 (
                     rank(&catalog, query).into_iter().take(limit).collect(),
                     Vec::new(),
@@ -132,7 +163,12 @@ impl Tool for ToolSearchTool {
         let mut out = String::new();
         for spec in &found {
             self.deferral.load(&spec.function.name);
-            out.push_str(&serde_json::to_string(&spec.function).unwrap_or_default());
+            if self.fast_native {
+                out.push_str("Loaded: ");
+                out.push_str(&spec.function.name);
+            } else {
+                out.push_str(&serde_json::to_string(&spec.function).unwrap_or_default());
+            }
             out.push('\n');
         }
         if !missing.is_empty() {
@@ -166,6 +202,26 @@ pub const MIN_CORE: &[&str] = &[
     TOOL_SEARCH_TOOL_NAME,
 ];
 
+/// Fast changes only the advertised surface, never the dispatch registry.
+pub(crate) fn fast_deferral() -> Deferral {
+    Deferral::new(&["execute", TOOL_SEARCH_TOOL_NAME], vec![terse_execute()])
+}
+
+fn terse_execute() -> ToolSpec {
+    ToolSpec::function(
+        "execute",
+        "Run a shell command in the project root (sh -c, pipefail). Returns stdout, stderr and exit code. A command still running after 120s becomes a background task; read it with task_output. run_in_background:true starts it as one.",
+        json!({
+            "type": "object",
+            "properties": {
+                "command": { "type": "string" },
+                "timeout_secs": { "type": "integer", "description": "only to wait longer than 120, max 600" }
+            },
+            "required": ["command"]
+        }),
+    )
+}
+
 /// Short specs for the `min` profile's core tools. Same argument names as
 /// the real tools, most of the prose dropped.
 ///
@@ -174,18 +230,7 @@ pub const MIN_CORE: &[&str] = &[
 /// `edit_file` and `"run_in_background":false` on nine `execute` calls in ten.
 pub fn terse_core_specs() -> Vec<ToolSpec> {
     vec![
-        ToolSpec::function(
-            "execute",
-            "Run a shell command in the project root (sh -c, pipefail). Returns stdout, stderr and exit code. A command still running after 120s becomes a background task; read it with task_output. run_in_background:true starts it as one.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "command": { "type": "string" },
-                    "timeout_secs": { "type": "integer", "description": "only to wait longer than 120, max 600" }
-                },
-                "required": ["command"]
-            }),
-        ),
+        terse_execute(),
         ToolSpec::function(
             "read_file",
             "Read a file's exact text, optionally a 1-based line range.",

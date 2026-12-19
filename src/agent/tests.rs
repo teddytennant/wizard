@@ -2521,6 +2521,74 @@ impl crate::tools::Tool for FakeMcp {
     }
 }
 
+/// Use a child so neither the environment nor the process-wide profile
+/// can race other agent tests.
+#[tokio::test]
+async fn fast_defers_even_stock_and_fixed_tools() {
+    if std::env::var_os("WIZARD_FAST_TEST_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("fast_defers_even_stock_and_fixed_tools")
+            .env("WIZARD_FAST_TEST_CHILD", "1")
+            .env("WIZARD_FAST", "1")
+            .env("WIZARD_TOKEN_PROFILE", "stock")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    token_profile::init(None);
+    let tmp = TempDir::new();
+    let fixed = Arc::new(ScriptedProvider {
+        fixed_tools: true,
+        ..Arc::into_inner(ScriptedProvider::new(vec![])).unwrap()
+    });
+    let mut registry = ToolRegistry::with_native_tools();
+    registry.register(Arc::new(FakeMcp("spawn_subagent")));
+    let mut agent = test_agent_with(&tmp, fixed, vec![], registry.snapshot());
+    agent.agents_md = Some("Keep the local test marker.".to_string());
+    let prompt = agent.compose_system_prompt();
+    assert!(prompt.contains("Keep the local test marker."));
+    assert!(prompt.contains("select:spawn_subagent"));
+    assert!(!prompt.contains("## More tools"));
+    let tools = agent.dispatcher.registry();
+    let specs = tools.advertised_specs();
+    assert_eq!(specs.len(), 2);
+    assert_eq!(specs[0].function.name, "execute");
+    assert_eq!(specs[1].function.name, "tool_search");
+    // Fast may add discovery, but no callable tools beyond stock's registry.
+    let assert_stock_tools = |tools: &ToolRegistry| {
+        assert!(tools.get("Bash").is_none());
+        for spec in tools.specs() {
+            let name = spec.function.name;
+            assert!(
+                registry.get(&name).is_some()
+                    || matches!(name.as_str(), "exit_plan" | "interview" | "tool_search"),
+                "unexpected tool: {name}"
+            );
+        }
+    };
+    assert_stock_tools(tools);
+    assert!(tools.is_deferred("list_files"));
+    assert!(agent.tool_names().iter().any(|name| name == "list_files"));
+    let search = |query| json!({"query":query});
+    let out = tools
+        .execute("tool_search", search("select:list_files"), &agent.ctx)
+        .await
+        .unwrap();
+    assert_eq!(out.content, "Loaded: list_files");
+    agent.set_registry(registry.snapshot());
+    assert_stock_tools(agent.dispatcher.registry());
+    assert!(!agent.dispatcher.registry().is_deferred("list_files"));
+    agent.set_model("json".to_string(), false);
+    let out = agent
+        .dispatcher
+        .registry()
+        .execute("tool_search", search("select:read_file"), &agent.ctx)
+        .await
+        .unwrap();
+    assert!(out.content.contains("parameters"));
+}
+
 /// A provider that keeps a conversation's tools from its first request is
 /// offered the deferred ones up front, so `tool_search` never has to change
 /// them mid-conversation.
