@@ -1,11 +1,57 @@
+from itertools import product
 import json
+import os
 from pathlib import Path
+import random
 import subprocess as sp
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from better import GRADE_LOCK, grade, partial_usage, run, usage
+from better import GRADE_LOCK, grade, job_blocks, partial_usage, run, usage
+
+
+class ScheduleTests(unittest.TestCase):
+    def setUp(self):
+        self.args = SimpleNamespace(
+            models=["gpt", "grok"],
+            arms=["stock", "direct", "codex", "freehand"],
+            tasks=["a", "b"],
+            repeat=3,
+            seed=91,
+            paired=False,
+        )
+        self.jobs = [
+            *product(["gpt"], self.args.arms, self.args.tasks, range(3)),
+            *product(["grok"], ["stock", "direct"], self.args.tasks, range(3)),
+        ]
+
+    def test_default_keeps_original_per_job_shuffle(self):
+        random.Random(91).shuffle(self.jobs)
+        self.assertEqual(job_blocks(self.args), [[job] for job in self.jobs])
+
+    def test_paired_shuffles_blocks_and_eligible_arms_reproducibly(self):
+        self.args.paired = True
+        blocks = job_blocks(self.args)
+        self.assertEqual(blocks, job_blocks(self.args))
+        self.assertCountEqual([job for block in blocks for job in block], self.jobs)
+
+        def orders(blocks):
+            result = {}
+            for block in blocks:
+                keys = {(m, t, n) for m, _, t, n in block}
+                self.assertEqual(len(keys), 1)
+                key = keys.pop()
+                self.assertNotIn(key, result)
+                result[key] = tuple(job[1] for job in block)
+            return result
+
+        first = orders(blocks)
+        self.args.seed += 1
+        second = orders(job_blocks(self.args))
+        self.assertNotEqual(list(first), list(second))
+        self.assertNotEqual(first, second)
 
 
 class UsageTests(unittest.TestCase):
@@ -87,22 +133,26 @@ class GradeTests(unittest.TestCase):
 
         def check(cmd, *, env, timeout, stdout, stderr):
             self.assertTrue(GRADE_LOCK.locked())
-            self.assertEqual(cmd[:2], ["bwrap", "--unshare-all"])
+            self.assertEqual(cmd[:2], ["/host/bin/bwrap", "--unshare-all"])
             self.assertEqual(cmd[-4:], ["-E", "-s", "-c", tests])
             check_dir = Path(cmd[cmd.index("/tmp/check") - 1])
             self.assertEqual(list(check_dir.iterdir()), [check_dir / "solution.py"])
             self.assertEqual((check_dir / "solution.py").read_text(), "x = 1")
-            self.assertEqual(env, {"LANG": "C"})
+            self.assertEqual(
+                env, {"PATH": os.defpath, "HOME": "/tmp", "LANG": "C.UTF-8"}
+            )
             self.assertEqual(timeout, 15)
             self.assertEqual(stderr, sp.STDOUT)
             stdout.write(b"ok")
             return sp.CompletedProcess(cmd, 0)
 
         with (
+            patch.dict(os.environ, WIZARD_FAST="1", PYTHONPATH="/tmp/freehand"),
+            patch("better.shutil.which", return_value="/host/bin/bwrap"),
             patch("better.sp.run", side_effect=check),
             patch("better.time.monotonic", side_effect=[1, 1.25]),
         ):
-            result = grade(self.work, files, tests, {"LANG": "C"}, self.report)
+            result = grade(self.work, files, tests, self.report)
         self.assertEqual(result, (True, 0.25, False))
         self.assertEqual(self.report.read_bytes(), b"ok")
 
@@ -110,7 +160,7 @@ class GradeTests(unittest.TestCase):
         outcomes = [sp.TimeoutExpired("bwrap", 15), sp.CompletedProcess("bwrap", 1)]
         with patch("better.sp.run", side_effect=outcomes):
             for expected_timeout in (True, False):
-                passed, seconds, timed_out = grade(self.work, [], "", {}, self.report)
+                passed, seconds, timed_out = grade(self.work, [], "", self.report)
                 self.assertFalse(GRADE_LOCK.locked())
                 self.assertFalse(passed)
                 self.assertGreaterEqual(seconds, 0)

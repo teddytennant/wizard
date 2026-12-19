@@ -1,5 +1,25 @@
 # Harness comparison
 
+## R9 to R16: direct mode
+
+Run `WIZARD_FAST=1 wizard --no-completion-review -p 'Fix the failing tests and verify the fix'` to try the measured profile. It keeps project instructions and skips the separate reviewer. Neither change to the workflow is a new default.
+
+We tested 28 previously unseen Python repairs three times per harness. Wizard used `4e454dca`, Codex CLI 0.179.0 and Microsoft FreeHand `3a712af` used their native harnesses. All requested the same GPT model and low effort. Means include failed attempts. Dollars estimate token costs, not subscription charges.
+
+| Harness | All 28: pass | Mean time | Mean cost | Without the four large-note tasks: pass | Mean time | Mean cost |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Wizard direct | 84/84 | 42.82s | $0.1379 | 72/72 | 45.27s | $0.1073 |
+| Codex | 82/84 | 45.46s | $0.1296 | 70/72 | 47.39s | $0.1334 |
+| FreeHand | 84/84 | 47.66s | $0.1198 | 72/72 | 49.55s | $0.1235 |
+
+Codex hit the 15s grading limit on `shift_flex` once and failed an assertion on `caption_rail` once. A serial regrade reproduced both failures. The 2.64s mean lead over Codex is uncertain: a paired 95% bootstrap interval spans -0.36 to +4.85s saved (10,000 draws, seed 91, resampling whole tasks with repeats). Against FreeHand the interval is +2.14 to +7.08s. Passing the hidden tests measures behavior, not maintainability.
+
+**Large project notes reversed the cost result.** R13 added a 47.8 KB `CLAUDE.md` of public reference material to four multi-file tasks. Wizard reread much of it at uncached rates. All three passed 12/12. Wizard averaged $0.3214, Codex $0.1065 and FreeHand $0.0978. R14 repeated them with `--no-claude-md` and Wizard fell to $0.0800. This diagnostic can drop real instructions. R15 kept the file and tried a subscription cache routing key. Wizard still averaged $0.3145, so the change was reverted. Neither repeat counts as unseen.
+
+[All 342 attempts](../bench/better-direct.jsonl) have complete usage. R9 and R10 used the old `kiln_runs` and `trace_pack` cases to tune verification. Both passed 6/6. A simpler repair prompt with three-second limits for small probes averaged 39.9s versus 57.0s. R11 added bounded draining of health responses for connection reuse. The live runs do not isolate its effect.
+
+To reproduce the table with the runner below, use `--models gpt --arms direct codex freehand --repeat 3 --timeout 240` and pass the task names from each batch in the JSONL to `--tasks`. R11 and R11b shuffled individual jobs. R12, R13 and R16 used `--paired` to shuffle the arms inside each task and trial. Only R13 used `--project-notes` in the table. All 252 saved outputs gave the same verdict on regrade with a common environment and the corrected replay workloads, which now fit their advertised call limits.
+
 Try `WIZARD_DESCRIPTIVE_PROMPT=1` first. It keeps the tool surface and lets the agent choose how to work, including writing temporary scripts. `WIZARD_MINIMAL_TOOLS=1` defers more tools. `WIZARD_RESOURCE_METER=1` shows live usage and elapsed time. Each switch defaults to off.
 
 `compact` accepts `{"action":"list"}` and `{"action":"forget","ids":["call_123"]}`. Use the actual IDs from the list. This frees working context, not disk space. Resuming can restore the original results. Keep cached results unless space is tight. In three pairs of short probes, forgetting a 9 KB result cut average cache reads from 101k to 30k tokens and raised estimated cost from $0.275 to $0.299. The probes failed the strict sequence check, so treat that as a warning, not a controlled estimate. The traces confirmed all three forget operations after a fix for providers that populate unused fields.

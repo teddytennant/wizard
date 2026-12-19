@@ -18,10 +18,31 @@ from better_tasks import TASKS as BASE
 from challenge_tasks import TASKS as CHALLENGE
 from final_tasks import TASKS as FINAL
 from holdout_tasks import TASKS as HOLDOUT
+from integration_tasks import TASKS as INTEGRATION
+from integrity_tasks import TASKS as INTEGRITY
+from planner_tasks import TASKS as PLANNER
+from replay_tasks import TASKS as REPLAY
+from stream_tasks import TASKS as STREAM
+from ordering_tasks import TASKS as ORDERING
+from project_tasks import TASKS as PROJECT
 from scale_tasks import TASKS as SCALE
 from state_tasks import TASKS as STATE
 
-TASKS = BASE | CHALLENGE | HOLDOUT | FINAL | SCALE | STATE
+TASKS = (
+    BASE
+    | CHALLENGE
+    | HOLDOUT
+    | FINAL
+    | SCALE
+    | STATE
+    | INTEGRITY
+    | PLANNER
+    | REPLAY
+    | STREAM
+    | ORDERING
+    | PROJECT
+    | INTEGRATION
+)
 
 # Uncached, read, write, output dollars per million short-context tokens.
 MODELS = {
@@ -133,7 +154,7 @@ def partial_usage(log):
 GRADE_LOCK = Lock()
 
 
-def grade(work, files, tests, env, report):
+def grade(work, files, tests, report):
     """Run isolated tests one job at a time, excluding lock wait from grade time."""
     with GRADE_LOCK:
         start = time.monotonic()
@@ -146,7 +167,8 @@ def grade(work, files, tests, env, report):
             try:
                 result = sp.run(
                     [
-                        "bwrap",
+                        # Find the launcher on the host, not on the grader's PATH.
+                        shutil.which("bwrap") or "bwrap",
                         "--unshare-all",
                         "--ro-bind",
                         "/",
@@ -170,7 +192,7 @@ def grade(work, files, tests, env, report):
                         "-c",
                         tests,
                     ],
-                    env=env,
+                    env={"PATH": os.defpath, "HOME": "/tmp", "LANG": "C.UTF-8"},
                     timeout=15,
                     stdout=out,
                     stderr=sp.STDOUT,
@@ -304,6 +326,8 @@ sys.exit(main())
         state = root / "state"
         state.mkdir(mode=0o700)
         env.update(zip(FLAGS, ARMS[arm]))
+        if getattr(args, "no_claude_md", False):
+            env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
         env["WIZARD_HOME"] = "/tmp/state"
         box += ["--bind", state, "/tmp/state"]
         (state / "config.toml").write_text(f'''active_provider = "{name}"
@@ -374,7 +398,7 @@ base_url = "{url}"
         else None
     )
     grade_passed, grade_seconds, grade_timed_out = grade(
-        work, files, tests, env, root / "grade"
+        work, files, tests, root / "grade"
     )
     row = dict(
         model=family,
@@ -400,6 +424,32 @@ base_url = "{url}"
             )
     (root / "result.json").write_text(json.dumps(row))
     print(json.dumps(row), flush=True)
+
+
+def job_blocks(args):
+    """Shuffle before dispatch so worker timing cannot affect the schedule."""
+    jobs = [
+        (m, a, t, n)
+        for m in args.models
+        for a in args.arms
+        if a not in ("codex", "freehand") or m == "gpt"
+        for t in args.tasks
+        for n in range(args.repeat)
+    ]
+    rng = random.Random(args.seed)
+    if not args.paired:
+        rng.shuffle(jobs)
+        return [[job] for job in jobs]
+
+    groups = {}
+    for job in jobs:
+        model, _, task, trial = job
+        groups.setdefault((model, task, trial), []).append(job)
+    blocks = list(groups.values())
+    rng.shuffle(blocks)
+    for block in blocks:
+        rng.shuffle(block)
+    return blocks
 
 
 if __name__ == "__main__":
@@ -432,21 +482,30 @@ if __name__ == "__main__":
         help="Include a 47.8 KB CLAUDE.md made from public docs",
     )
     p.add_argument("--repeat", type=int, default=1)
+    p.add_argument(
+        "--paired",
+        action="store_true",
+        help="Shuffle model/task/trial blocks; each worker runs a block's arms in random order",
+    )
+    p.add_argument(
+        "--seed", type=int, default=91, help="Job shuffle seed (default: 91)"
+    )
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--timeout", type=int, default=180)
+    p.add_argument(
+        "--no-claude-md",
+        action="store_true",
+        help="Disable Wizard Claude instruction imports for the reference-only control",
+    )
     args = p.parse_args()
     args.stock = args.stock.resolve(strict=True)
     args.candidate = args.candidate.resolve(strict=True)
     args.out = args.out.resolve()
     args.out.mkdir(mode=0o700)
-    jobs = [
-        (m, a, t, n)
-        for m in args.models
-        for a in args.arms
-        if a not in ("codex", "freehand") or m == "gpt"
-        for t in args.tasks
-        for n in range(args.repeat)
-    ]
-    random.Random(91).shuffle(jobs)
+
+    def run_block(block):
+        for job in block:
+            run(args, job)
+
     with ThreadPoolExecutor(args.workers) as pool:
-        list(pool.map(lambda job: run(args, job), jobs))
+        list(pool.map(run_block, job_blocks(args)))
