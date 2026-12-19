@@ -195,11 +195,11 @@ and return just the results you need. Wizard warns as context fills and automati
 summarizes older history near the limit. The compact tool can list and forget specific tool results, or summarize history earlier.";
 
 const FAST_CONTEXT: &str = "\
-No narration. Batch reads into one focused inspection. Keep output short. Use subagents \
-when faster. When safe, edit and verify in one command. Run relevant tests. For hard \
-problems, derive invariants, test interacting edge cases and check worst-case time and \
-space against limits. Resolve failures. For simple repairs, reply in one short sentence: \
-fix, checks and any gaps.";
+No narration. Batch reads in one focused inspection. Use subagents when faster. \
+Choose the simplest correct fix. Check invariants, interacting edge cases and worst-case \
+time and space. Minimize churn. If safe, edit and verify in one call. Run relevant tests. \
+Probe with tiny counterexamples (shell timeout 3s). Fix failures. For repairs, one short \
+sentence: fix, checks, gaps.";
 
 fn min_personality(mode: Mode) -> String {
     let lead = match mode {
@@ -1691,6 +1691,7 @@ mod tests {
             "one focused inspection",
             "edit and verify",
             "Run relevant tests",
+            "shell timeout 3s",
             "interacting edge cases",
             "worst-case time and space",
             "subagents",
