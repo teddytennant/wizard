@@ -678,7 +678,7 @@ impl Tool for TaskOutputTool {
                 "id": { "type": "integer", "description": "Background task id" },
                 "tail_bytes": { "type": "integer", "description": "How many bytes of the output tail to return (default 20000)" },
                 "wait": { "type": "boolean", "description": "Block until finished, up to 10 minutes; returns early if the user writes" },
-                "wait_secs": { "type": "integer", "description": "Block up to this many seconds for the task to finish (default 0, max 600)" }
+                "wait_secs": { "type": "integer", "description": "A positive limit also caps wait:true (max 600 seconds)" }
             },
             "required": ["id"]
         })
@@ -709,8 +709,8 @@ impl Tool for TaskOutputTool {
         // loop only checks between tool calls, which is too late for a call
         // that is deliberately parked.
         let limit = match args.wait_secs {
-            _ if args.wait => Some(MAX_WAIT),
             Some(secs) if secs > 0 => Some(Duration::from_secs(secs).min(MAX_WAIT)),
+            _ if args.wait => Some(MAX_WAIT),
             _ => None,
         }
         .map(crate::llm::warm::cap);
@@ -1031,7 +1031,7 @@ mod tests {
         let ctx = ctx_with(&registry);
 
         let out = TaskOutputTool
-            .execute(json!({ "id": id, "wait_secs": 1 }), &ctx)
+            .execute(json!({ "id": id, "wait": true, "wait_secs": 1 }), &ctx)
             .await
             .unwrap();
         assert!(!out.is_error, "{}", out.content);
