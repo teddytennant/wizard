@@ -881,7 +881,7 @@ impl PromptSection {
 
 /// The separator between assembled sections. Each section carries its own
 /// heading, so a blank line between them is all the structure needed.
-const SECTION_SEPARATOR: &str = "\n\n";
+pub(super) const SECTION_SEPARATOR: &str = "\n\n";
 
 /// The sections of the system prompt for `mode`, stable-first and
 /// volatile-last so a provider's prompt-cache breakpoint lands as late as

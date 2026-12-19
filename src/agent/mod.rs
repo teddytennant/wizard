@@ -53,7 +53,9 @@ use crate::config::{Config, Mode, ProviderConfig};
 use crate::ext::hooks::HookEngine;
 use crate::ext::mcp::{McpConfig, McpManager};
 use crate::llm::provider::LlmProvider;
-use crate::llm::{ChatMessage, ChatOptions, ChatRequest, FunctionCall, Image, Role, ToolCall};
+use crate::llm::{
+    ChatMessage, ChatOptions, ChatRequest, ContentBlock, FunctionCall, Image, Role, ToolCall,
+};
 use crate::tools::{CommandDispatch, ToolContext, registry::ToolRegistry};
 
 pub use context::{
@@ -1351,9 +1353,7 @@ impl Agent {
             agent.dispatcher.set_registry(registry);
         }
         agent.sync_chat_tools();
-        agent
-            .history
-            .push(ChatMessage::system(agent.compose_system_prompt()));
+        agent.history.push(agent.compose_system_prompt());
         agent.history.extend(prior);
         agent.bind_host(None);
         Ok(agent)
@@ -2309,9 +2309,9 @@ impl Agent {
         }
     }
 
-    fn compose_system_prompt(&self) -> String {
+    fn compose_system_prompt(&self) -> ChatMessage {
         if self.mode == Mode::Chat {
-            return self.compose_chat_prompt();
+            return ChatMessage::system(self.compose_chat_prompt());
         }
         let mut sections = prompts::system_prompt_sections(
             self.mode,
@@ -2323,7 +2323,26 @@ impl Agent {
         if let Some(routing) = &self.routing {
             routing::apply(&mut sections, &self.skills, routing);
         }
-        let mut prompt = prompts::join_sections(&sections);
+        // Keep the project boundary while we still have section names. Leave
+        // separators in the policy blocks so text() exactly matches join_sections,
+        // even if a skill or the project itself contains lookalike headings.
+        let fast = prompts::fast();
+        let mut content = Vec::new();
+        let mut prompt = String::new();
+        for (index, section) in sections.into_iter().enumerate() {
+            if index > 0 {
+                prompt.push_str(prompts::SECTION_SEPARATOR);
+            }
+            if fast
+                && section.name == "instructions"
+                && section.bytes() >= crate::llm::PROJECT_CACHE_MIN_BYTES
+            {
+                content.push(ContentBlock::text(std::mem::take(&mut prompt)));
+                content.push(ContentBlock::project_text(section.text));
+            } else {
+                prompt.push_str(&section.text);
+            }
+        }
         if !self.native_tools {
             prompt.push_str("\n\n");
             prompt.push_str(&prompts::render_tool_protocol(
@@ -2331,7 +2350,7 @@ impl Agent {
             ));
         }
         let registry = self.dispatcher.registry();
-        if prompts::fast() {
+        if fast {
             if registry.deferral().is_some()
                 && registry.get(subagent::SPAWN_SUBAGENT_TOOL_NAME).is_some()
             {
@@ -2384,7 +2403,8 @@ impl Agent {
                 prompt.push_str(prompts::OMAKASE_PROMPT);
             }
         }
-        prompt
+        content.push(ContentBlock::text(prompt));
+        ChatMessage::new(Role::System, content)
     }
 
     /// Chat mode's whole system prompt: the conversational personality, the
@@ -2406,8 +2426,8 @@ impl Agent {
         self.memory_index = read_memory_index(&self.ctx.cwd);
         let prompt = self.compose_system_prompt();
         match self.history.first_mut() {
-            Some(first) if first.role == Role::System => *first = ChatMessage::system(prompt),
-            _ => self.history.insert(0, ChatMessage::system(prompt)),
+            Some(first) if first.role == Role::System => *first = prompt,
+            _ => self.history.insert(0, prompt),
         }
     }
 

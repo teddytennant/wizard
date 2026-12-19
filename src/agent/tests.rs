@@ -2521,6 +2521,71 @@ impl crate::tools::Tool for FakeMcp {
     }
 }
 
+#[tokio::test]
+async fn project_cache_preserves_the_composed_prompt() {
+    // Run both modes without changing the environment of parallel tests.
+    if std::env::var_os("WIZARD_PROJECT_CACHE_CHILD").is_none() {
+        for fast in ["0", "1"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("project_cache_preserves_the_composed_prompt")
+                .env("WIZARD_PROJECT_CACHE_CHILD", "1")
+                .env("WIZARD_FAST", fast)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    }
+    let (mut agent, _, _tmp) = test_agent(vec![]);
+    agent.pin_mission("Keep the mission");
+    agent.set_plan_mode(true);
+    let heading = "## Project instructions\n\n";
+    for bytes in [8191, 8192] {
+        let mut rules = String::from("é\n\n## Memory\n\nStill project rules.");
+        rules.push_str(&"x".repeat(bytes - heading.len() - rules.len()));
+        agent.agents_md = Some(rules.clone());
+        agent.refresh_system_prompt();
+        assert_eq!(
+            agent.history[0].content,
+            agent.compose_system_prompt().content
+        );
+        agent.memory_index = Some("## Project instructions\n\nnot a project".repeat(300));
+        let message = agent.compose_system_prompt();
+        assert_eq!(message.role, Role::System);
+        let sections = prompts::system_prompt_sections(
+            agent.mode,
+            &agent.skills,
+            agent.agents_md.as_deref(),
+            agent.memory_index.as_deref(),
+            &agent.ui_theme,
+        );
+        assert!(
+            message
+                .text()
+                .starts_with(&prompts::join_sections(&sections))
+        );
+        if prompts::fast() && bytes == 8192 {
+            let [
+                ContentBlock::Text(prefix),
+                ContentBlock::Text(project),
+                ContentBlock::Text(suffix),
+            ] = message.content.as_slice()
+            else {
+                panic!("expected prefix, project and suffix");
+            };
+            assert!(prefix.text.ends_with("\n\n"));
+            assert!(!prefix.is_project && project.is_project && !suffix.is_project);
+            assert_eq!(project.text, format!("{heading}{rules}"));
+            assert!(suffix.text.starts_with("\n\n"));
+            assert!(suffix.text.contains("not a project"));
+            assert!(suffix.text.contains("Keep the mission"));
+            assert!(suffix.text.ends_with(prompts::PLAN_MODE_PROMPT));
+        } else {
+            assert_eq!(message.content.len(), 1);
+        }
+    }
+}
+
 /// Use a child so neither the environment nor the process-wide profile
 /// can race other agent tests.
 #[tokio::test]
@@ -2546,7 +2611,7 @@ async fn fast_defers_even_stock_and_fixed_tools() {
     registry.register(Arc::new(FakeMcp("spawn_subagent")));
     let mut agent = test_agent_with(&tmp, fixed, vec![], registry.snapshot());
     agent.agents_md = Some("Keep the local test marker.".to_string());
-    let prompt = agent.compose_system_prompt();
+    let prompt = agent.compose_system_prompt().text();
     assert!(prompt.contains("Keep the local test marker."));
     assert!(prompt.contains("select:spawn_subagent"));
     assert!(!prompt.contains("## More tools"));
@@ -5396,7 +5461,7 @@ async fn without_a_decision_model_every_request_is_what_it_was() {
     let unrouted = agent.history[0].text();
     assert_eq!(
         unrouted,
-        agent.compose_system_prompt(),
+        agent.compose_system_prompt().text(),
         "composing is unchanged with routing off"
     );
     assert!(unrouted.starts_with(prompts::SOVEREIGN_SYSTEM_PROMPT));
