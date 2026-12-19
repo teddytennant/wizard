@@ -382,16 +382,32 @@ impl ChatgptProvider {
 #[async_trait]
 impl LlmProvider for ChatgptProvider {
     async fn health(&self) -> Result<()> {
-        let response = self
+        let mut response = self
             .authed(self.http.get(self.models_url()))
             .await?
             .send()
             .await
             .with_context(|| format!("cannot reach {}", self.base_url))?;
-        if response.status().is_success() {
-            return Ok(());
+        if !response.status().is_success() {
+            return Err(self.http_failure(response).await);
         }
-        Err(self.http_failure(response).await)
+
+        // Headless startup keeps this client for /responses. Finish the body
+        // so HTTP/1.1 can reuse the socket, but health depends only on status.
+        const MAX_BYTES: u64 = 256 * 1024;
+        if response.content_length().is_none_or(|len| len <= MAX_BYTES) {
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(100), async {
+                let mut remaining = MAX_BYTES;
+                while let Ok(Some(chunk)) = response.chunk().await {
+                    if chunk.len() as u64 >= remaining {
+                        break;
+                    }
+                    remaining -= chunk.len() as u64;
+                }
+            })
+            .await;
+        }
+        Ok(())
     }
 
     async fn supports_native_tools(&self, _model: &str) -> Result<bool> {
@@ -1193,6 +1209,43 @@ mod tests {
 
     fn keyed() -> ChatgptProvider {
         ChatgptProvider::with_api_key("https://api.openai.com/v1/", "gpt-6-astra", "sk-test")
+    }
+
+    #[tokio::test]
+    async fn health_leaves_the_connection_reusable() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = keyed();
+        client.base_url = format!("http://{}", listener.local_addr().unwrap());
+        client.http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let server = async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            drop(listener); // Both probes must use this one socket.
+            let mut socket = BufReader::new(socket);
+            // Larger than the initial read buffer: dropping the response at
+            // the headers would leave unread data on the connection.
+            let body = vec![b' '; 128 * 1024];
+            for len in [body.len(), 0] {
+                let mut line = String::new();
+                while line != "\r\n" {
+                    line.clear();
+                    assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                }
+                let headers = format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\n");
+                socket.write_all(headers.as_bytes()).await.unwrap();
+                socket.write_all(&body[..len]).await.unwrap();
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(server, async {
+                client.health().await.unwrap();
+                client.health().await.unwrap();
+            });
+        })
+        .await
+        .expect("two health checks on one connection");
     }
 
     /// An API key is the bearer and nothing else: the Codex client identity
