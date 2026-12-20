@@ -32,7 +32,7 @@ python3 -B bench/paired_report.py bench/better-direct.jsonl bench/better-context
 
 ## R9 to R16: direct mode
 
-Run `WIZARD_FAST=1 wizard --no-completion-review -p 'Fix the failing tests and verify the fix'` to try the measured profile. It keeps project instructions and skips the separate reviewer. Neither change to the workflow is a new default.
+Run `WIZARD_FAST=1 wizard --no-completion-review -p 'Fix the failing tests and verify the fix'` to try the measured profile. It keeps project instructions and skips the separate reviewer. Fast mode is now the default. Skipping review still requires the flag. Use `WIZARD_FAST=0` to turn fast mode off.
 
 We tested 28 previously unseen Python repairs three times per harness. Wizard used `4e454dca`, Codex CLI 0.179.0 and Microsoft FreeHand `3a712af` used their native harnesses. All requested the same GPT model and low effort. Means include failed attempts. Dollars estimate token costs, not subscription charges.
 

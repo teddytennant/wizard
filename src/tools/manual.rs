@@ -251,6 +251,7 @@ mod tests {
     /// release, because no test crossed the seam. This one does.
     #[tokio::test]
     async fn the_manual_resolves_every_topic_the_system_prompt_names() {
+        crate::config::use_full_prompt();
         for mode in [Mode::Genie, Mode::Sovereign] {
             let mut named: Vec<String> = Vec::new();
             for section in compiled_prompt_sections(mode) {

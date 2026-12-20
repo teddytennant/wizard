@@ -2536,6 +2536,10 @@ async fn project_cache_preserves_the_composed_prompt() {
         }
         return;
     }
+    assert_eq!(
+        prompts::fast(),
+        std::env::var("WIZARD_FAST").as_deref() == Ok("1")
+    );
     let (mut agent, _, _tmp) = test_agent(vec![]);
     agent.pin_mission("Keep the mission");
     agent.set_plan_mode(true);
@@ -2594,7 +2598,7 @@ async fn fast_defers_even_stock_and_fixed_tools() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("fast_defers_even_stock_and_fixed_tools")
             .env("WIZARD_FAST_TEST_CHILD", "1")
-            .env("WIZARD_FAST", "1")
+            .env_remove("WIZARD_FAST")
             .env("WIZARD_TOKEN_PROFILE", "stock")
             .status()
             .unwrap();
@@ -2613,6 +2617,8 @@ async fn fast_defers_even_stock_and_fixed_tools() {
     agent.agents_md = Some("Keep the local test marker.".to_string());
     let prompt = agent.compose_system_prompt().text();
     assert!(prompt.contains("Keep the local test marker."));
+    assert!(prompt.contains("Run relevant tests."));
+    assert!(prompt.contains("Never fabricate success."));
     assert!(prompt.contains("select:spawn_subagent"));
     assert!(!prompt.contains("## More tools"));
     let tools = agent.dispatcher.registry();
@@ -2659,6 +2665,7 @@ async fn fast_defers_even_stock_and_fixed_tools() {
 /// them mid-conversation.
 #[tokio::test]
 async fn a_provider_with_fixed_tools_is_offered_them_up_front() {
+    crate::config::use_full_prompt();
     let tmp = TempDir::new();
     let mut registry = ToolRegistry::with_native_tools();
     registry.register(Arc::new(FakeMcp("browser_click")));
@@ -3232,6 +3239,7 @@ async fn todo_tool_stays_usable_in_plan_mode() {
 
 #[test]
 fn todo_instruction_appears_only_when_the_tool_is_registered() {
+    crate::config::use_full_prompt();
     let tmp = TempDir::new();
     let (agent, _provider) = test_agent_in(
         &tmp,
@@ -3253,6 +3261,7 @@ fn todo_instruction_appears_only_when_the_tool_is_registered() {
 /// registry (headless still auto-compacts and can use subagents/memory).
 #[test]
 fn context_management_instruction_is_always_injected() {
+    crate::config::use_full_prompt();
     let tmp = TempDir::new();
     for registry in [ToolRegistry::with_native_tools(), ToolRegistry::new()] {
         let (agent, _provider) = test_agent_in(&tmp, Vec::new(), Vec::new(), registry);
@@ -5456,6 +5465,7 @@ async fn routed_turn(agent: &mut Agent, input: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn without_a_decision_model_every_request_is_what_it_was() {
+    crate::config::use_full_prompt();
     let tmp = TempDir::new();
     let (mut agent, provider) = routed_agent(&tmp, None, 2);
     let unrouted = agent.history[0].text();
@@ -5482,6 +5492,7 @@ async fn without_a_decision_model_every_request_is_what_it_was() {
 
 #[tokio::test]
 async fn the_first_prompt_routes_the_system_prompt_and_later_ones_only_append() {
+    crate::config::use_full_prompt();
     let tmp = TempDir::new();
     let decisions = FakeDecisions::new(Some(vec![
         ("section_codebase", 0.97),
@@ -5653,6 +5664,7 @@ async fn a_failed_or_slow_decision_call_leaves_the_prompt_alone_for_good() {
 
 #[tokio::test]
 async fn genie_routes_skills_only_and_chat_is_never_routed() {
+    crate::config::use_full_prompt();
     let tmp = TempDir::new();
     let decisions = FakeDecisions::new(Some(vec![("skill_1", 0.9)]));
     let (mut agent, _provider) = routed_agent(&tmp, Some(Arc::clone(&decisions)), 2);

@@ -734,19 +734,24 @@ impl AcpSession {
 
     /// [`Self::start`] with `meta` as `initialize`'s `_meta`.
     fn start_with(tag: &str, meta: serde_json::Value) -> Self {
-        Self::start_in(tag, meta, |_| ())
+        Self::start_in(tag, meta, |_, _| ())
     }
 
     /// [`Self::start_with`], with `setup` run on the home directory before wizard starts.
-    fn start_in(tag: &str, meta: serde_json::Value, setup: impl FnOnce(&Path)) -> Self {
+    fn start_in(
+        tag: &str,
+        meta: serde_json::Value,
+        setup: impl FnOnce(&Path, &mut Command),
+    ) -> Self {
         let home = TempDir(
             std::env::temp_dir().join(format!("wizard-acp-itest-{tag}-{}", std::process::id())),
         );
         std::fs::create_dir_all(&home.0).expect("create temp dir");
         let (port, chats) = spawn_recording_ollama();
         write_config(&home.0, port);
-        setup(&home.0);
-        let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_wizard"));
+        setup(&home.0, &mut cmd);
+        let mut child = cmd
             .arg("acp")
             .env("HOME", &home.0)
             .env_remove("WIZARD_HOME")
@@ -1244,7 +1249,10 @@ fn acp_applies_the_configured_token_profile() {
     let min =
         "You are Wizard, a coding agent in the user's terminal. Tool calls are auto-approved.";
     let system_prompt_has_min = |tag: &str, profile: Option<&str>| {
-        let mut acp = AcpSession::start_in(tag, serde_json::Value::Null, |home| {
+        let mut acp = AcpSession::start_in(tag, serde_json::Value::Null, |home, cmd| {
+            // Fast mode has its own prompt regardless of token profile.
+            cmd.env("WIZARD_FAST", "0")
+                .env_remove("WIZARD_TOKEN_PROFILE");
             let path = home.join(".wizard/config.toml");
             let rest = std::fs::read_to_string(&path).unwrap();
             let top = profile.map_or(String::new(), |p| format!("token_profile = \"{p}\"\n"));
@@ -1508,7 +1516,7 @@ fn acp_an_extensions_message_is_sent_to_the_client() {
         };\n";
     for (opted, tag) in [(true, "message-yes"), (false, "message-no")] {
         let meta = serde_json::json!({"wizard": {"questions": opted}});
-        let mut acp = AcpSession::start_in(tag, meta, |home| {
+        let mut acp = AcpSession::start_in(tag, meta, |home, _| {
             let dir = home.join(".wizard/extensions");
             std::fs::create_dir_all(&dir).expect("create extensions dir");
             std::fs::write(dir.join("say.ts"), extension).expect("write the extension");
@@ -1549,7 +1557,7 @@ fn acp_an_extensions_command_works_as_the_first_prompt() {
     let mut acp = AcpSession::start_in(
         "command-first",
         serde_json::json!({"wizard": {"questions": true}}),
-        |home| {
+        |home, _| {
             let dir = home.join(".wizard/extensions");
             std::fs::create_dir_all(&dir).expect("create extensions dir");
             std::fs::write(dir.join("crit.ts"), extension).expect("write the extension");

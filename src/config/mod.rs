@@ -20,6 +20,30 @@ pub mod usersettings;
 use crate::llm::provider::LlmProvider;
 use crate::llm::registry;
 
+/// Short prompts and deferred tools, independent of Anthropic's paid `/fast` tier.
+pub(crate) fn fast_harness() -> bool {
+    #[cfg(test)]
+    if FULL_PROMPT.get() {
+        return false;
+    }
+    matches!(
+        std::env::var("WIZARD_FAST").as_deref(),
+        Ok("1") | Err(std::env::VarError::NotPresent)
+    )
+}
+
+// Tests of the full prompt run alongside tests of the default. Keep their
+// override on the test thread rather than changing the process environment.
+#[cfg(test)]
+thread_local! {
+    static FULL_PROMPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn use_full_prompt() {
+    FULL_PROMPT.set(true);
+}
+
 /// Personality mode. Genie and sovereign share tools and model and differ in
 /// prompting, temperature, step budget, and confirmation behavior; chat keeps
 /// only the web tools (`docs/modes.md`).

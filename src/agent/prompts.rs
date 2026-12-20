@@ -138,9 +138,7 @@ Rules:
 - Batch independent work: when you need several files, searches or commands, request them all in one response.
 - Be terse. No em dashes.";
 
-pub(super) fn fast() -> bool {
-    std::env::var("WIZARD_FAST").as_deref() == Ok("1")
-}
+pub(super) use crate::config::fast_harness as fast;
 
 // Fast shares the descriptive personality and skips the standalone todo guidance.
 pub(super) fn descriptive() -> bool {
@@ -149,17 +147,14 @@ pub(super) fn descriptive() -> bool {
 
 pub(super) fn descriptive_context() -> Option<&'static str> {
     select_descriptive_context(
-        std::env::var("WIZARD_FAST").ok().as_deref(),
+        fast(),
         std::env::var("WIZARD_DESCRIPTIVE_PROMPT").ok().as_deref(),
     )
 }
 
-fn select_descriptive_context(
-    fast: Option<&str>,
-    descriptive: Option<&str>,
-) -> Option<&'static str> {
+fn select_descriptive_context(fast: bool, descriptive: Option<&str>) -> Option<&'static str> {
     match (fast, descriptive) {
-        (Some("1"), _) => Some(FAST_CONTEXT),
+        (true, _) => Some(FAST_CONTEXT),
         (_, Some("1")) => Some(DESCRIPTIVE_CONTEXT),
         _ => None,
     }
@@ -426,7 +421,7 @@ when you ran it and saw the result.
 - Gates stay. Do not route around deep evolve's build, test and smoke gates, \
 or plan mode's read-only phase.
 - Write like a person: concise, plain, no AI-slop prose and no academic \
-padding. The full rules are `manual` topic `writing`.";
+padding. Read the full rules with the `manual` tool, topic `writing`.";
 
 /// Title given to the charter's preamble, which has no `##` header of its own.
 const OVERVIEW_TITLE: &str = "Overview";
@@ -1039,13 +1034,10 @@ fn min_sections(
         name: "personality",
         text: base,
     }];
-    // Fast's tool_search schema already explains how to load deferred tools.
-    if !fast {
-        sections.push(PromptSection {
-            name: "charter",
-            text: MIN_CHARTER.to_string(),
-        });
-    }
+    sections.push(PromptSection {
+        name: "charter",
+        text: if fast { CHARTER_ALWAYS_ON } else { MIN_CHARTER }.to_owned(),
+    });
     sections.push(PromptSection {
         name: "environment",
         text: format!(
@@ -1259,6 +1251,7 @@ mod tests {
     /// has no way to discover the id it was never told.
     #[test]
     fn system_prompt_contains_the_charter_digest() {
+        crate::config::use_full_prompt();
         let pages = manual_pages();
         assert!(
             pages.len() > 5,
@@ -1297,6 +1290,7 @@ mod tests {
     /// exact round trip this sentence exists to save.
     #[test]
     fn the_digest_points_browser_use_at_the_recipe_not_the_ladder() {
+        crate::config::use_full_prompt();
         let pages = manual_pages();
         let recipe = browser_recipe_page(&pages).expect("the charter has a browser recipe");
         assert!(
@@ -1339,6 +1333,7 @@ mod tests {
     /// ever fails because the full ladder came back, the diet has been undone.
     #[test]
     fn always_on_prompt_has_the_rung_names_but_not_the_ladder() {
+        crate::config::use_full_prompt();
         let prompt = build_system_prompt(Mode::Genie, &[], None, None);
 
         // Every rung the charter defines, by name.
@@ -1518,6 +1513,7 @@ mod tests {
     /// Skills and AGENTS.md appear after the charter.
     #[test]
     fn charter_comes_before_agents_md() {
+        crate::config::use_full_prompt();
         let prompt = build_system_prompt(Mode::Genie, &[], Some("# Project rules"), None);
         let charter_pos = prompt
             .find("## Wizard charter (WIZARD.md)")
@@ -1538,6 +1534,7 @@ mod tests {
     /// prompt, so it is also the path that would silently undo the whole diet.
     #[test]
     fn project_instructions_drop_bundled_charter_duplicate() {
+        crate::config::use_full_prompt();
         let fake_load = format!(
             "<!-- instructions from /tmp/proj/WIZARD.md -->\n{}",
             WIZARD_CHARTER.trim_end()
@@ -1626,6 +1623,7 @@ mod tests {
     /// the `memory` tool.
     #[test]
     fn memory_index_is_injected_when_present() {
+        crate::config::use_full_prompt();
         let index = "- [build-system](build-system.md) [project] — uses cargo with lto\n";
         let prompt = build_system_prompt(Mode::Genie, &[], None, Some(index));
         assert!(prompt.contains("## Memory"));
@@ -1647,6 +1645,7 @@ mod tests {
     /// manual, and the prompt has to say so, or the model never looks.
     #[test]
     fn memory_types_stay_resident_and_the_rules_become_a_lookup() {
+        crate::config::use_full_prompt();
         for index in [None, Some("- [x](x.md) [user] — y\n")] {
             let prompt = build_system_prompt(Mode::Genie, &[], None, index);
             for kind in crate::agent::memory::MemoryType::ALL {
@@ -1668,17 +1667,15 @@ mod tests {
     }
 
     #[test]
-    fn fast_is_opt_in_and_takes_precedence_over_descriptive() {
-        for off in [None, Some(""), Some("0"), Some("true")] {
-            assert_eq!(select_descriptive_context(off, None), None);
-            assert_eq!(
-                select_descriptive_context(off, Some("1")),
-                Some(DESCRIPTIVE_CONTEXT)
-            );
-        }
+    fn fast_takes_precedence_over_descriptive() {
+        assert_eq!(select_descriptive_context(false, None), None);
+        assert_eq!(
+            select_descriptive_context(false, Some("1")),
+            Some(DESCRIPTIVE_CONTEXT)
+        );
         for descriptive in [None, Some("0"), Some("1")] {
             assert_eq!(
-                select_descriptive_context(Some("1"), descriptive),
+                select_descriptive_context(true, descriptive),
                 Some(FAST_CONTEXT)
             );
         }
@@ -1784,6 +1781,7 @@ mod tests {
     /// between them: a test that fails on timing rather than on behavior.
     #[test]
     fn environment_names_the_shell_os_and_theme() {
+        crate::config::use_full_prompt();
         assert_eq!(DEFAULT_UI_THEME, crate::tui::theme::DEFAULT_THEME);
 
         let prompt = build_system_prompt(Mode::Genie, &[], None, None);
@@ -1913,6 +1911,7 @@ mod tests {
     /// prefix that changes and never hits.
     #[test]
     fn the_cache_breakpoint_is_the_stable_prefix() {
+        crate::config::use_full_prompt();
         let index = "- [build-system](build-system.md) [project] cargo with lto\n";
         let sections =
             system_prompt_sections(Mode::Genie, &[], None, Some(index), DEFAULT_UI_THEME);
@@ -1979,6 +1978,7 @@ mod tests {
 
     #[test]
     fn assembled_prompt_fits_the_token_ratchet() {
+        crate::config::use_full_prompt();
         for (mode, ceiling) in PROMPT_TOKEN_CEILING {
             // The working directory is as long as the checkout's path, which
             // is not the prompt's doing.

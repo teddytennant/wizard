@@ -500,15 +500,19 @@ fn the_init_line_reports_the_servers_that_connected_and_the_tools_on_offer() {
         "nowhere": {"command": "/nonexistent/wizard-test-server"},
     }})
     .to_string();
-    let out = home.run(&[
-        "-p",
-        "say hi",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--mcp-config",
-        &servers,
-    ]);
+    let out = home
+        .command(&[
+            "-p",
+            "say hi",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--mcp-config",
+            &servers,
+        ])
+        .env("WIZARD_FAST", "0")
+        .output()
+        .expect("binary runs");
     let init: Value = serde_json::from_str(text(&out.stdout).lines().next().unwrap()).unwrap();
     assert_eq!(init["subtype"], "init");
     let mut seen: Vec<(String, String)> = init["mcp_servers"]

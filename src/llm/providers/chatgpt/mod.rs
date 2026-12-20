@@ -286,8 +286,7 @@ impl ChatgptProvider {
     }
 
     fn build_request_body(&self, request: &ChatRequest) -> Value {
-        let cache_project = matches!(self.auth, Auth::Account(_))
-            && std::env::var("WIZARD_FAST").as_deref() == Ok("1");
+        let cache_project = matches!(self.auth, Auth::Account(_)) && crate::config::fast_harness();
         let (instructions, input) = build_input(&request.messages, cache_project);
         let mut body = json!({
             "model": request.model,
@@ -1429,7 +1428,7 @@ mod tests {
             format!("{}\n\n{}", req.messages[0].text(), later.text())
         );
         assert_eq!(plain["input"].as_array().unwrap().len(), 1);
-        if std::env::var("WIZARD_FAST").as_deref() == Ok("1") {
+        if crate::config::fast_harness() {
             assert_eq!(
                 body["instructions"],
                 format!("prefix\n\n\n\nsuffix\n\n{}", later.text())
