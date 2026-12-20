@@ -320,6 +320,9 @@ def run(args, job, prepare=None):
         "--chdir",
         "/tmp/work",
     ]
+    if getattr(args, "rust", None):
+        box += ["--ro-bind", args.rust, "/tmp/rust"]
+        env["PATH"] = "/tmp/rust/bin:" + env["PATH"]
     secret = None
     if arm == "freehand":
         # FreeHand's own ChatGPT login is separate. Use its Responses provider

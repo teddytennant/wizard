@@ -1,0 +1,99 @@
+{
+  "cpp1": {
+    "repo": "jbeder/yaml-cpp",
+    "base": "4b68172db1032ae05e3d583ec005c3cf2aed1761",
+    "fixed": "c3f81127320662deb3e28f4da0a511f1faecd860",
+    "url": "https://github.com/jbeder/yaml-cpp/pull/1481",
+    "prompt": "Writing two YAML documents with the same YAML::Emitter fails when both documents have a tagged root sequence. For each document, I write BeginDoc, LocalTag(\"items\"), a block sequence containing one string, and EndDoc. The first document looks right, but the second stops just after !items. good() returns false and GetLastError() says 'Unexpected begin document'. Both documents should be written in full, each with its own document markers, tag and sequence, and the emitter should remain usable.\n\nFor offline testing, GoogleTest is bundled. Configure with cmake -S . -B build -DYAML_CPP_BUILD_TESTS=ON -DYAML_CPP_FORMAT_SOURCE=OFF and build the yaml-cpp-tests target.",
+    "checks": "Builds the upstream emitter integration tests with bundled GoogleTest and C++17. EmitterTest.EmitMultiDocsWithTags checks the exact two-document output and emitter status. All 154 existing tests in the same file also run, including implicit document starts, tag handling, collections and error reporting.",
+    "grader_sha256": {
+      "check.sh": "32d24c469019cd963e1071e4389149014f1dee7bc850bf3381f8d1f3dfcab8b8",
+      "emitter_test.cpp": "49a4be909d69c36978e33c60946ce63564dba2d6263a9695b19a347d5a656256"
+    }
+  },
+  "cpp2": {
+    "repo": "fmtlib/fmt",
+    "base": "50ba042c25e6ba793bf3f4b1d64b644a2f97c87b",
+    "fixed": "50bcf9d6008792ac141868e7f86b8ad1e8f1020f",
+    "url": "https://github.com/fmtlib/fmt/pull/5034",
+    "prompt": "Formatting a fmt::sys_time with a custom tick period gives incorrect seconds on both sides of the Unix epoch. With tick defined as std::chrono::duration<int, std::ratio<3, 2>>, fmt::format(\"{:%S}\", fmt::sys_time<tick>(tick(1))) prints 01.0 instead of 01.5. With tick(-1) it prints 59.0 instead of 58.5. The seconds field should reflect the actual timestamp, including its fractional part, for custom periods as well as standard ones.\n\nFor offline testing, use the bundled GoogleTest: configure with cmake -S . -B build -DFMT_TEST=ON -DFMT_DOC=OFF and build the chrono-test target.",
+    "checks": "Builds the upstream chrono test file with bundled GoogleTest and C++17. Runs timestamp_custom_period for positive and negative 1.5-second ticks, plus timestamp_ratios, timestamp_sub_seconds, negative_durations and cpp20_duration_subsecond_support to check existing timestamp and duration formatting.",
+    "grader_sha256": {
+      "check.sh": "6840f1f492e7a7461edc051c9501eecd7c844fc1216c18ab8fb1f5be9feffb50",
+      "chrono-test.cc": "1eaadd11621596e22cfd378c14ffd23ff9d3665394f1354cb349eaed05b1c93c"
+    }
+  },
+  "py1": {
+    "repo": "more-itertools/more-itertools",
+    "base": "a4e162b0ae81863dbd06843d71966ebda6270b89",
+    "fixed": "e5e076557ad92641081b5c136fc2f47ae00c36de",
+    "url": "https://github.com/more-itertools/more-itertools/issues/1336",
+    "prompt": "more_itertools.replace produces output for an empty input when window_size is greater than one. For example, list(replace([], lambda *args: False, [9], window_size=2)) returns [None]. With a predicate that always matches, it returns [9]. An empty iterable should yield nothing and never call the predicate for any valid window size. Nonempty inputs, including those containing None, should keep their existing behavior. Run the existing tests offline from the repository root with python3 -m unittest tests.test_more.ReplaceTests.",
+    "checks": "Runs the fixed upstream ReplaceTests and WindowedTests from tests/test_more.py, including both empty-input regressions, replacement limits, window boundaries, iterable substitutes and invalid sizes. Additional cases verify an empty iterator never calls the predicate and real None values survive short windows.",
+    "grader_sha256": {
+      "check.sh": "c40d16b4cddb06def1851184128767c920d2ba85462a89c40204bd4b34999c72",
+      "check_replace.py": "c5b69fef1f46da000085c0eea57cf7921d5f73b830131aa272c92251d8b537ef"
+    }
+  },
+  "py2": {
+    "repo": "pallets/click",
+    "base": "d9ff13369ac78d9acff693faa79f26badd566ab3",
+    "fixed": "09195f6a92972c4e1bbb5493686456e6ba624520",
+    "url": "https://github.com/pallets/click/pull/3578",
+    "prompt": "Click's --help shows two sets of square brackets around some optional positional arguments. For example, a Choice of foo, bar and baz with nargs=-1 appears as `[[foo|bar|baz]]...` instead of `[foo|bar|baz]...`. A single optional Choice should read [foo|bar|baz], and an optional DateTime with format %Y-%m-%d should read [%Y-%m-%d]. Other usage text and argument parsing should stay unchanged. To reproduce offline, run Python from the repository root with PYTHONPATH=src python3 and invoke a sample command with ['--help'] using click.testing.CliRunner. No installation is needed.",
+    "checks": "Runs both regression functions from upstream tests/test_basic.py for variadic and single optional Choice and optional DateTime usage. Also runs existing Choice and DateTime parsing and help tests, deprecated argument usage, and all eight ordinary argument usage cases from tests/test_arguments.py. The standard-library harness supplies a fresh CliRunner per case without pytest.",
+    "grader_sha256": {
+      "check.sh": "be533f1b508d0e351a4588551d2bdf9dc5b3ff3606fcaf132a1d861dc060380b",
+      "check_usage.py": "b066bbab87688a4730fbd10ad15beee39f1d05f8189948330bc1ce25f571eaea"
+    }
+  },
+  "rs1": {
+    "repo": "unicode-rs/unicode-width",
+    "base": "a3d4ee6c2989367e8d54ac70c83ee76ba0a71079",
+    "fixed": "c7b4d42d741d985103fd887089c57deefc9e4f2d",
+    "url": "https://github.com/unicode-rs/unicode-width/pull/89",
+    "prompt": "Halfwidth Japanese text is getting misaligned in terminal output. For example, `\"ﾊﾟｸﾞ\".width()` reports 2 columns, but the text occupies 4. The halfwidth voiced and semi-voiced marks (U+FF9E and U+FF9F) each occupy one column, even on their own. Character and string widths should agree in both normal and CJK mode. The combining marks U+3099 and U+309A should still have zero width.\n\nOffline testing: use rustc directly because Cargo may try to resolve optional dependencies. From the repository root, run `rustc --edition=2021 --crate-name unicode_width --crate-type rlib src/lib.rs && rustc --edition=2021 --test tests/tests.rs --extern unicode_width=libunicode_width.rlib -C link-arg=-fuse-ld=bfd -o width_tests && ./width_tests`. To test CJK mode, add `--cfg 'feature=\"cjk\"'` to both rustc commands. If the toolchain is mounted at /rust, use /rust/bin/rustc.",
+    "checks": "Run the fixed revision's full tests/tests.rs via rustc with and without the cjk feature. Includes the upstream halfwidth katakana string and individual mark regressions, existing character and string width checks, emoji data, combining marks, ligatures and iterator behavior.",
+    "grader_sha256": {
+      "check.sh": "570715759cb34794800da320f9ea5298bcb84a53e9ed2e5d5becb93412c34406",
+      "tests.rs": "f6901590909c26fb03bf01699e5f3e23498c6b2f9a7eb43b5b4f480b420df0ec"
+    }
+  },
+  "rs2": {
+    "repo": "unicode-rs/unicode-segmentation",
+    "base": "575c19ceac3633d01d7af4cca0d10f4b4683a86b",
+    "fixed": "afe6c8e63f627b09b0cb26801fc9c934d06e41d6",
+    "url": "https://github.com/unicode-rs/unicode-segmentation/pull/189",
+    "prompt": "Word boundaries are inconsistent around a zero-width joiner followed by the circled M character (Ⓜ). For example, `split_word_bounds()` splits `\"\\u{200d}Ⓜa\"` before the `a`, but this should be a single segment. `\"a.\\u{200d}Ⓜ\"` should also stay together, whereas `\"1,\\u{200d}Ⓜ\"` should split after `1`. Forward and reverse iteration should agree on the segments and their byte offsets.\n\nOffline testing: the Cargo test dependencies may not be cached. Build the library with `rustc --edition=2018 --crate-name unicode_segmentation --crate-type rlib src/lib.rs`. For a standalone Rust test file, run `rustc --edition=2018 --test repro.rs --extern unicode_segmentation=libunicode_segmentation.rlib -C link-arg=-fuse-ld=bfd -o repro && ./repro`. If the toolchain is mounted at /rust, use /rust/bin/rustc.",
+    "checks": "Run all deterministic integration tests from the fixed tests/test.rs with upstream testdata via rustc, omitting the external QuickCheck import and macro. The five new circled-M cases check forward and reverse word boundaries and byte indices alongside existing word, grapheme, sentence, cursor and iterator size-hint checks.",
+    "grader_sha256": {
+      "check.sh": "3ed0ef4b20a2d85dc5192c9a6925cdb4df488ce02b5171cb06b9727969630caf",
+      "test.rs": "7dda88630221b97bffd610d46b05d9301c4ac68e8a472b27d66aa6866143292e",
+      "testdata/mod.rs": "e5a2ef1e7cafe7ed05f6d9329f8fca3a8d3204f90b1ee0f9624bd193fd99a748"
+    }
+  },
+  "ts1": {
+    "repo": "unjs/ufo",
+    "base": "5fb179d51384301ffb66b48e213863a27cadd1ff",
+    "fixed": "eb29945470c8629309764f026a36e7f477a9a1ff",
+    "url": "https://github.com/unjs/ufo/pull/313",
+    "prompt": "Our app is mounted at /admin/ and has a page called /admin-dashboard. withBase('/admin-dashboard', '/admin/') returns '/admin-dashboard' instead of '/admin/admin-dashboard'. Going the other way, withoutBase('/admin-dashboard', '/admin/') returns '/-dashboard' instead of leaving '/admin-dashboard' alone. The same thing happens with '/admin' as the base. Please fix both helpers without changing how they handle pages already under the base, such as '/admin/dashboard'.\n\nTesting is offline. Vitest is not installed. Node 22 can run local checks with --experimental-strip-types; for direct imports in a temporary test copy, use explicit .ts extensions and mark type-only imports.",
+    "checks": "Node runs all 32 cases from the fixed test/base.test.ts, including the eight PR cases for both helpers, and two additional tests for nested route names and query strings. Existing coverage includes empty and root paths, exact matches, trailing slashes, child paths and absolute URLs.",
+    "grader_sha256": {
+      "check.mts": "dd3498e2e001f930d2a2176f27c006fbf4e1958f28f71754ebaf5270339f2729",
+      "check.sh": "de565437d708da20aadb7d7214a442e4c62494b2ffa360ecda3bcff5528d4a6d"
+    }
+  },
+  "ts2": {
+    "repo": "kettanaito/rettime",
+    "base": "ff347f307b0ba403e417ffdd0e80b22093e9d177",
+    "fixed": "8062d8c8a9f66035a3102d0335a1a658f7fa1198",
+    "url": "https://github.com/kettanaito/rettime/pull/44",
+    "prompt": "A listener registered with emitter.once('hello', listener) can run more than once. If the callback synchronously emits another 'hello' event, it gets called again, sometimes until the stack overflows. If the callback throws, listenerCount('hello') still reports it and the next emission calls it again. A one-time listener should run only once in both cases. The original error should still reach the caller, and regular listeners should continue to receive events.\n\nTesting is offline. Vitest is not installed. Node 22 can run local checks with --experimental-strip-types; for direct imports in a temporary test copy, use explicit .ts extensions.",
+    "checks": "Node runs all five tests from the fixed test/once.test.ts, including bounded recursive emission and throwing listeners, ordinary one-time delivery and shared callbacks across emitters. Two additional tests check persistent listener delivery during nested events and wildcard one-time delivery across event types.",
+    "grader_sha256": {
+      "check.mts": "7c7e504109554f33dab2d2e86d258b10b01290704f9fd482a0f5c7750ad7e052",
+      "check.sh": "de565437d708da20aadb7d7214a442e4c62494b2ffa360ecda3bcff5528d4a6d"
+    }
+  }
+}

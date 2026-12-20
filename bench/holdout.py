@@ -12,6 +12,7 @@ import time
 import better
 
 
+RUST = Path(sp.check_output(["rustc", "--print", "sysroot"], text=True).strip())
 TASKS = ["cpp1", "cpp2", "py1", "py2", "rs1", "rs2", "ts1", "ts2"]
 ARMS = ["control", "direct", "codex", "freehand"]
 SUFFIX = "\nFix the bug in this checkout and verify your change. Work only in this directory. No network."
@@ -29,8 +30,14 @@ def check(tree, hidden, log):
                     "--die-with-parent",
                     "--unshare-all",
                     "--ro-bind",
-                    "/",
-                    "/",
+                    "/nix",
+                    "/nix",
+                    "--ro-bind",
+                    "/run/current-system",
+                    "/run/current-system",
+                    "--ro-bind",
+                    "/bin",
+                    "/bin",
                     "--tmpfs",
                     "/home",
                     "--tmpfs",
@@ -42,6 +49,9 @@ def check(tree, hidden, log):
                     "--bind",
                     copy,
                     "/work",
+                    "--ro-bind",
+                    RUST,
+                    "/rust",
                     "--ro-bind",
                     hidden,
                     "/hidden",
@@ -85,6 +95,7 @@ def main():
     args.cases = args.cases.resolve()
     args.out = args.out.resolve()
     args.candidate = args.candidate.resolve(strict=True)
+    args.rust = RUST
     args.timeout = 300
     args.models = ["gpt"]
     args.tasks = TASKS
