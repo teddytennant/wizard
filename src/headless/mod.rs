@@ -654,7 +654,19 @@ async fn run_completion_review(
     let notice = |message: String| async move {
         let _ = events.send(AgentEvent::Notice(message)).await;
     };
-    let verdict = match agent.review_completion(claim, budget).await {
+    // Review runs after the turn's usage record has closed. Meter its calls
+    // as they happen, without putting reviewer tools or text in the answer.
+    let (tx, mut rx) = mpsc::channel(32);
+    let review = async move { agent.critique_context(Some(tx)).review(claim, budget).await };
+    let meter = async {
+        while let Some(event) = rx.recv().await {
+            if matches!(event, AgentEvent::Usage { .. }) {
+                let _ = events.send(event).await;
+            }
+        }
+    };
+    let (reviewed, ()) = tokio::join!(review, meter);
+    let verdict = match reviewed {
         Ok(verdict) => verdict,
         Err(err) => {
             tracing::warn!("completion review could not run: {err:#}");
@@ -2135,6 +2147,53 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn completion_review_bills_the_result_without_publishing_its_transcript() {
+        use crate::agent::session::Session;
+        use crate::claude::stream::{ClaudeRun, RunInfo};
+        use crate::ext::hooks::HookEngine;
+        use crate::llm::{test_support::Recorded, wire::OpenAiProvider};
+        use crate::tools::registry::ToolRegistry;
+
+        let replay = Recorded::replay(concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"PASS\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":90,\"cached_tokens\":20,\"completion_tokens\":4}}\n\n",
+            "data: [DONE]\n\n",
+        ))
+        .await;
+        let tmp = TempProject::new();
+        let session = Session::create(&tmp.0).unwrap();
+        let hooks = HookEngine::new(vec![], tmp.0.clone(), session.id.clone());
+        let agent = Agent::new(
+            Arc::new(OpenAiProvider::new(replay.root, "test", "")),
+            ToolRegistry::new(),
+            Config::default(),
+            vec![],
+            tmp.0.clone(),
+            session,
+            true,
+            Arc::new(hooks),
+        )
+        .unwrap();
+        let (tx, mut rx) = mpsc::channel(32);
+        let claim = critic::Claim::Finished("check the file");
+        let reviewed = run_completion_review(&agent, claim, 1, None, &tx).await;
+        assert!(matches!(reviewed, Reviewed::Pass));
+        let mut run = ClaudeRun::new(RunInfo::default());
+        while let Ok(event) = rx.try_recv() {
+            assert!(matches!(
+                event,
+                AgentEvent::Usage { .. } | AgentEvent::Notice(_)
+            ));
+            run.on_event(&event);
+        }
+        let result = run.result("completed", Default::default());
+        assert_eq!(result["num_turns"], 1);
+        assert_eq!(result["usage"]["input_tokens"], 70);
+        assert_eq!(result["usage"]["cache_read_input_tokens"], 20);
+        assert_eq!(result["usage"]["output_tokens"], 4);
     }
 
     fn continuous_config() -> Config {

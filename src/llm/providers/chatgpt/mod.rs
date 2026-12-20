@@ -286,7 +286,9 @@ impl ChatgptProvider {
     }
 
     fn build_request_body(&self, request: &ChatRequest) -> Value {
-        let (instructions, input) = build_input(&request.messages);
+        let cache_project = matches!(self.auth, Auth::Account(_))
+            && std::env::var("WIZARD_FAST").as_deref() == Ok("1");
+        let (instructions, input) = build_input(&request.messages, cache_project);
         let mut body = json!({
             "model": request.model,
             "input": input,
@@ -382,16 +384,32 @@ impl ChatgptProvider {
 #[async_trait]
 impl LlmProvider for ChatgptProvider {
     async fn health(&self) -> Result<()> {
-        let response = self
+        let mut response = self
             .authed(self.http.get(self.models_url()))
             .await?
             .send()
             .await
             .with_context(|| format!("cannot reach {}", self.base_url))?;
-        if response.status().is_success() {
-            return Ok(());
+        if !response.status().is_success() {
+            return Err(self.http_failure(response).await);
         }
-        Err(self.http_failure(response).await)
+
+        // Headless startup keeps this client for /responses. Finish the body
+        // so HTTP/1.1 can reuse the socket, but health depends only on status.
+        const MAX_BYTES: u64 = 256 * 1024;
+        if response.content_length().is_none_or(|len| len <= MAX_BYTES) {
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(100), async {
+                let mut remaining = MAX_BYTES;
+                while let Ok(Some(chunk)) = response.chunk().await {
+                    if chunk.len() as u64 >= remaining {
+                        break;
+                    }
+                    remaining -= chunk.len() as u64;
+                }
+            })
+            .await;
+        }
+        Ok(())
     }
 
     async fn supports_native_tools(&self, _model: &str) -> Result<bool> {
@@ -571,14 +589,33 @@ impl ModelsResponse {
 /// use them, on every step of every multi-step turn, and the account is
 /// billed for those tokens every time. The request already asks for
 /// `reasoning.encrypted_content`; this is the half that spends it.
-fn build_input(messages: &[ChatMessage]) -> (String, Vec<Value>) {
+fn build_input(messages: &[ChatMessage], cache_project: bool) -> (String, Vec<Value>) {
     let mut instructions: Vec<String> = Vec::new();
     let mut input: Vec<Value> = Vec::new();
 
-    for message in messages {
+    for (index, message) in messages.iter().enumerate() {
         match message.role {
             Role::System => {
-                let text = message.text();
+                // The subscription can cache a long project section in input.
+                // Only move text marked by the agent, never infer it from layout.
+                let text = if cache_project
+                    && index == 0
+                    && let [
+                        ContentBlock::Text(prefix),
+                        ContentBlock::Text(project),
+                        ContentBlock::Text(suffix),
+                    ] = message.content.as_slice()
+                    && project.is_project
+                    && project.text.len() >= crate::llm::PROJECT_CACHE_MIN_BYTES
+                {
+                    input.push(json!({
+                        "type": "message", "role": "developer",
+                        "content": [{"type": "input_text", "text": project.text}],
+                    }));
+                    format!("{}{}", prefix.text, suffix.text)
+                } else {
+                    message.text()
+                };
                 if !text.is_empty() {
                     instructions.push(text);
                 }
@@ -1195,6 +1232,43 @@ mod tests {
         ChatgptProvider::with_api_key("https://api.openai.com/v1/", "gpt-6-astra", "sk-test")
     }
 
+    #[tokio::test]
+    async fn health_leaves_the_connection_reusable() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = keyed();
+        client.base_url = format!("http://{}", listener.local_addr().unwrap());
+        client.http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let server = async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            drop(listener); // Both probes must use this one socket.
+            let mut socket = BufReader::new(socket);
+            // Larger than the initial read buffer: dropping the response at
+            // the headers would leave unread data on the connection.
+            let body = vec![b' '; 128 * 1024];
+            for len in [body.len(), 0] {
+                let mut line = String::new();
+                while line != "\r\n" {
+                    line.clear();
+                    assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                }
+                let headers = format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\n");
+                socket.write_all(headers.as_bytes()).await.unwrap();
+                socket.write_all(&body[..len]).await.unwrap();
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(server, async {
+                client.health().await.unwrap();
+                client.health().await.unwrap();
+            });
+        })
+        .await
+        .expect("two health checks on one connection");
+    }
+
     /// An API key is the bearer and nothing else: the Codex client identity
     /// belongs to the subscription endpoint, and OpenAI's own API has no use
     /// for an account id it never issued.
@@ -1313,6 +1387,104 @@ mod tests {
     }
 
     #[test]
+    fn project_cache_only_moves_the_first_project_on_fast_subscriptions() {
+        let project = format!(
+            "## Project instructions\n\n{}\n\n## Memory\n\nmore rules",
+            "x".repeat(8192)
+        );
+        let system = |middle: &str| {
+            ChatMessage::new(
+                Role::System,
+                vec![
+                    ContentBlock::text("prefix\n\n"),
+                    ContentBlock::project_text(middle),
+                    ContentBlock::text("\n\nsuffix"),
+                ],
+            )
+        };
+        let later = system(&"later policy".repeat(800));
+        let req = request(
+            vec![
+                system(&project),
+                ChatMessage::user("question"),
+                later.clone(),
+            ],
+            vec![],
+        );
+        let flat = request(
+            vec![
+                ChatMessage::system(req.messages[0].text()),
+                ChatMessage::user("question"),
+                later.clone(),
+            ],
+            vec![],
+        );
+        let api = keyed();
+        assert_eq!(api.build_request_body(&req), api.build_request_body(&flat));
+        let subscription = provider();
+        let body = subscription.build_request_body(&req);
+        let plain = subscription.build_request_body(&flat);
+        assert_eq!(
+            plain["instructions"],
+            format!("{}\n\n{}", req.messages[0].text(), later.text())
+        );
+        assert_eq!(plain["input"].as_array().unwrap().len(), 1);
+        if std::env::var("WIZARD_FAST").as_deref() == Ok("1") {
+            assert_eq!(
+                body["instructions"],
+                format!("prefix\n\n\n\nsuffix\n\n{}", later.text())
+            );
+            assert_eq!(
+                body["input"],
+                json!([
+                    {"type":"message", "role":"developer", "content":[{"type":"input_text", "text":project}]},
+                    plain["input"][0]
+                ])
+            );
+        } else {
+            assert_eq!(body, plain);
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("project_cache_only_moves_the_first_project_on_fast_subscriptions")
+                .env("WIZARD_FAST", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let short = system(&"x".repeat(8191));
+        let (instructions, input) = build_input(std::slice::from_ref(&short), true);
+        assert_eq!(instructions, short.text());
+        assert!(input.is_empty());
+    }
+
+    #[test]
+    fn project_cache_keeps_unmarked_and_deserialized_policy_in_instructions() {
+        let policy = "x".repeat(8192);
+        let mut message = ChatMessage::new(
+            Role::System,
+            vec![
+                ContentBlock::text("prefix"),
+                ContentBlock::text(&policy),
+                ContentBlock::text("suffix"),
+            ],
+        );
+        let expected = (message.text(), vec![]);
+        assert_eq!(build_input(std::slice::from_ref(&message), true), expected);
+
+        let ordinary = message.content.clone();
+        message.content[1] = ContentBlock::project_text(&policy);
+        let mut session = json!(message);
+        assert_eq!(session["content"], json!(ordinary));
+        for forged in [false, true] {
+            if forged {
+                session["content"][1]["is_project"] = json!(true);
+            }
+            let restored: ChatMessage = serde_json::from_value(session.clone()).unwrap();
+            assert_eq!(restored.content, ordinary);
+            assert_eq!(build_input(&[restored], true), expected);
+        }
+    }
+
+    #[test]
     fn translates_messages_to_responses_input() {
         let mut assistant = ChatMessage::assistant("Reading it.");
         assistant.push_tool_call(ToolCall::new("read_file", json!({ "path": "src/main.rs" })));
@@ -1380,7 +1552,7 @@ mod tests {
         let mut results = ChatMessage::tool_result(&ids[0], "read_file", "contents of a");
         results.push_tool_result(&ids[1], "read_file", "contents of b");
 
-        let (_instructions, input) = build_input(&[assistant, results]);
+        let (_instructions, input) = build_input(&[assistant, results], false);
         assert_eq!(input.len(), 4, "two calls, then one output per result");
         assert_eq!(input[0]["type"], "function_call");
         assert_eq!(input[0]["call_id"], ids[0]);
@@ -1430,7 +1602,7 @@ mod tests {
         // loop accumulates (see `agent::turn`), and replayed.
         let mut results = ChatMessage::tool_result("call_a", "read_file", "contents of a");
         results.push_tool_result("call_b", "read_file", "contents of b");
-        let (_instructions, input) = build_input(&[assistant, results]);
+        let (_instructions, input) = build_input(&[assistant, results], false);
 
         assert_eq!(
             input.len(),
@@ -1489,11 +1661,14 @@ mod tests {
     /// here re-derives a `call_id` from the tool name or from position.
     #[test]
     fn a_tool_result_carries_its_own_call_id_with_no_call_in_sight() {
-        let (_instructions, input) = build_input(&[ChatMessage::tool_result(
-            "call_read_file",
-            "read_file",
-            "out",
-        )]);
+        let (_instructions, input) = build_input(
+            &[ChatMessage::tool_result(
+                "call_read_file",
+                "read_file",
+                "out",
+            )],
+            false,
+        );
         assert_eq!(input[0]["type"], "function_call_output");
         assert_eq!(input[0]["call_id"], "call_read_file");
     }
@@ -1526,11 +1701,14 @@ mod tests {
 
         // Step two of the same turn: the assistant turn goes back with the
         // answer to the call it made.
-        let (_instructions, input) = build_input(&[
-            ChatMessage::user("read it"),
-            assistant,
-            ChatMessage::tool_result("call_1", "read_file", "fn main() {}"),
-        ]);
+        let (_instructions, input) = build_input(
+            &[
+                ChatMessage::user("read it"),
+                assistant,
+                ChatMessage::tool_result("call_1", "read_file", "fn main() {}"),
+            ],
+            false,
+        );
 
         assert_eq!(input.len(), 4, "user, reasoning, call, output");
         assert_eq!(input[1]["type"], "reasoning");
@@ -1563,7 +1741,7 @@ mod tests {
         );
         assistant.push_tool_call(ToolCall::new("read_file", json!({ "path": "a" })));
 
-        let (_instructions, input) = build_input(&[assistant]);
+        let (_instructions, input) = build_input(&[assistant], false);
         assert_eq!(input.len(), 1, "only the call survives");
         assert_eq!(input[0]["type"], "function_call");
     }
@@ -1580,7 +1758,7 @@ mod tests {
                 data: Some("gAAAAAB-opaque".to_string()),
             })],
         );
-        let (_instructions, input) = build_input(&[assistant]);
+        let (_instructions, input) = build_input(&[assistant], false);
         assert!(
             input.is_empty(),
             "an orphaned reasoning item is a 400, not a saving: {input:?}"

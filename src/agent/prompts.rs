@@ -138,6 +138,69 @@ Rules:
 - Batch independent work: when you need several files, searches or commands, request them all in one response.
 - Be terse. No em dashes.";
 
+pub(super) fn fast() -> bool {
+    std::env::var("WIZARD_FAST").as_deref() == Ok("1")
+}
+
+// Fast shares the descriptive personality and skips the standalone todo guidance.
+pub(super) fn descriptive() -> bool {
+    descriptive_context().is_some()
+}
+
+pub(super) fn descriptive_context() -> Option<&'static str> {
+    select_descriptive_context(
+        std::env::var("WIZARD_FAST").ok().as_deref(),
+        std::env::var("WIZARD_DESCRIPTIVE_PROMPT").ok().as_deref(),
+    )
+}
+
+fn select_descriptive_context(
+    fast: Option<&str>,
+    descriptive: Option<&str>,
+) -> Option<&'static str> {
+    match (fast, descriptive) {
+        (Some("1"), _) => Some(FAST_CONTEXT),
+        (_, Some("1")) => Some(DESCRIPTIVE_CONTEXT),
+        _ => None,
+    }
+}
+
+fn descriptive_personality(mode: Mode, fast: bool) -> String {
+    let role = match mode {
+        Mode::Genie => {
+            "You are Wizard, a coding agent in the user's terminal. Ask if the user's intent is unclear."
+        }
+        Mode::Sovereign => {
+            "You are Wizard, working autonomously. Finish without asking questions. Commit coherent changes after tests pass."
+        }
+        Mode::Chat => return CHAT_SYSTEM_PROMPT.to_owned(),
+    };
+    let mut prompt = format!(
+        "{role} Respect tool permissions. Follow project instructions and preserve unrelated work."
+    );
+    // Fast keeps verification and reporting in the non-overridable context below.
+    if !fast {
+        prompt.push_str(
+            " Run the relevant tests and check the result against the request, including edge cases. \
+            Report what changed, what you verified and any remaining gaps.",
+        );
+    }
+    prompt
+}
+
+pub(super) const DESCRIPTIVE_CONTEXT: &str = "\
+You choose the workflow. You can batch independent calls, delegate work to subagents, \
+track tasks with todo, or write a temporary script to combine repeated operations \
+and return just the results you need. Wizard warns as context fills and automatically \
+summarizes older history near the limit. The compact tool can list and forget specific tool results, or summarize history earlier.";
+
+const FAST_CONTEXT: &str = "\
+No narration. Batch reads in one focused inspection. Use subagents when faster. \
+Choose the simplest correct fix. Check invariants, interacting edge cases and worst-case \
+time and space. Minimize churn. If safe, edit and verify in one call. Run relevant tests. \
+Probe with tiny counterexamples (shell timeout 3s). Fix failures. For repairs, one short \
+sentence: fix, checks, gaps.";
+
 fn min_personality(mode: Mode) -> String {
     let lead = match mode {
         Mode::Genie => {
@@ -750,7 +813,9 @@ pub(super) fn base_system_prompt(mode: Mode) -> String {
         Mode::Sovereign => SOVEREIGN_SYSTEM_PROMPT,
         Mode::Chat => CHAT_SYSTEM_PROMPT,
     };
-    let default = if crate::agent::token_profile::current().min() {
+    let default = if descriptive() {
+        descriptive_personality(mode, fast())
+    } else if crate::agent::token_profile::current().min() {
         min_personality(mode)
     } else {
         default.to_string()
@@ -816,7 +881,7 @@ impl PromptSection {
 
 /// The separator between assembled sections. Each section carries its own
 /// heading, so a blank line between them is all the structure needed.
-const SECTION_SEPARATOR: &str = "\n\n";
+pub(super) const SECTION_SEPARATOR: &str = "\n\n";
 
 /// The sections of the system prompt for `mode`, stable-first and
 /// volatile-last so a provider's prompt-cache breakpoint lands as late as
@@ -860,8 +925,9 @@ fn sections_from_base(
     memory_index: Option<&str>,
     ui_theme: &str,
 ) -> Vec<PromptSection> {
-    if crate::agent::token_profile::current().min() {
-        return min_sections(base, skills, agents_md, memory_index);
+    let fast = fast();
+    if fast || crate::agent::token_profile::current().min() {
+        return min_sections(base, skills, agents_md, memory_index, fast);
     }
     let mut sections = vec![
         PromptSection {
@@ -967,26 +1033,28 @@ fn min_sections(
     skills: &[Skill],
     agents_md: Option<&str>,
     memory_index: Option<&str>,
+    fast: bool,
 ) -> Vec<PromptSection> {
-    let mut sections = vec![
-        PromptSection {
-            name: "personality",
-            text: base,
-        },
-        PromptSection {
+    let mut sections = vec![PromptSection {
+        name: "personality",
+        text: base,
+    }];
+    // Fast's tool_search schema already explains how to load deferred tools.
+    if !fast {
+        sections.push(PromptSection {
             name: "charter",
             text: MIN_CHARTER.to_string(),
-        },
-        PromptSection {
-            name: "environment",
-            text: format!(
-                "Shell: {}. OS: {} ({}).",
-                crate::platform::shell::name(),
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            ),
-        },
-    ];
+        });
+    }
+    sections.push(PromptSection {
+        name: "environment",
+        text: format!(
+            "Shell: {}. OS: {} ({}).",
+            crate::platform::shell::name(),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+    });
     let skills_line = min_skills_line(skills);
     if !skills_line.is_empty() {
         sections.push(PromptSection {
@@ -1597,6 +1665,69 @@ mod tests {
                 "the rules are a lookup now, not a resident kilobyte"
             );
         }
+    }
+
+    #[test]
+    fn fast_is_opt_in_and_takes_precedence_over_descriptive() {
+        for off in [None, Some(""), Some("0"), Some("true")] {
+            assert_eq!(select_descriptive_context(off, None), None);
+            assert_eq!(
+                select_descriptive_context(off, Some("1")),
+                Some(DESCRIPTIVE_CONTEXT)
+            );
+        }
+        for descriptive in [None, Some("0"), Some("1")] {
+            assert_eq!(
+                select_descriptive_context(Some("1"), descriptive),
+                Some(FAST_CONTEXT)
+            );
+        }
+    }
+
+    #[test]
+    fn fast_context_keeps_verification_and_delegation() {
+        for rule in [
+            "No narration",
+            "one focused inspection",
+            "edit and verify",
+            "Run relevant tests",
+            "shell timeout 3s",
+            "interacting edge cases",
+            "worst-case time and space",
+            "subagents",
+            "one short sentence",
+        ] {
+            assert!(FAST_CONTEXT.contains(rule), "missing {rule}");
+        }
+        assert!(FAST_CONTEXT.len() <= DESCRIPTIVE_CONTEXT.len());
+    }
+
+    #[test]
+    fn fast_sections_keep_mode_and_project_rules_without_duplicate_tool_guidance() {
+        for mode in [Mode::Genie, Mode::Sovereign] {
+            let base = descriptive_personality(mode, true);
+            let sections = min_sections(base, &[], Some("Project rule"), Some("Memory item"), true);
+            let prompt = join_sections(&sections);
+            assert_eq!(prompt.contains("Commit"), mode == Mode::Sovereign);
+            assert!(prompt.contains("Project rule"));
+            assert!(prompt.contains("Memory item"));
+            assert!(!prompt.contains(MIN_CHARTER));
+        }
+    }
+
+    #[test]
+    fn descriptive_prompt_keeps_modes_and_verification() {
+        for mode in [Mode::Genie, Mode::Sovereign] {
+            let text = descriptive_personality(mode, false);
+            assert!(text.contains("Run the relevant tests"));
+            assert_eq!(text.contains("Commit"), mode == Mode::Sovereign);
+        }
+        assert_eq!(
+            descriptive_personality(Mode::Chat, false),
+            CHAT_SYSTEM_PROMPT
+        );
+        assert!(DESCRIPTIVE_CONTEXT.contains("temporary script"));
+        assert!(DESCRIPTIVE_CONTEXT.contains("subagents"));
     }
 
     /// The context-management block is a free-standing constant the agent loop

@@ -598,6 +598,16 @@ impl ModelPrice {
 const PRICES: &[(&str, ModelPrice)] = &[
     ("claude-fable-5", ModelPrice::per_mtok(10.0, 50.0)),
     ("claude-mythos-5", ModelPrice::per_mtok(10.0, 50.0)),
+    // Opus 5.5 charges 5% for reads and 125% for five-minute writes.
+    (
+        "claude-opus-5-5",
+        ModelPrice {
+            input: 4.,
+            output: 20.,
+            cache_read: 0.2,
+            cache_write: 5.,
+        },
+    ),
     ("claude-opus-5", ModelPrice::per_mtok(5.0, 25.0)),
     ("claude-opus-4-8", ModelPrice::per_mtok(5.0, 25.0)),
     ("claude-opus-4-7", ModelPrice::per_mtok(5.0, 25.0)),
@@ -635,6 +645,7 @@ const PRICES: &[(&str, ModelPrice)] = &[
     // (under-200k-request) tier; see hazard 3. Cached input is 0.15x to 0.25x
     // here rather than the 0.1x `per_mtok` would have assumed, so these rates
     // are the published ones, not derived.
+    ("grok-4.7", ModelPrice::per_mtok_cached(2.0, 6.0, 0.5)),
     ("grok-4.6", ModelPrice::per_mtok_cached(2.0, 6.0, 0.5)),
     ("grok-4.5", ModelPrice::per_mtok_cached(2.0, 6.0, 0.3)),
     ("grok-4.3", ModelPrice::per_mtok_cached(1.25, 2.5, 0.2)),
@@ -948,6 +959,16 @@ fn api_host(base_url: &str) -> Option<String> {
 /// only a tie, where it is the strictly better-informed row.
 fn lookup_price(model: &str, endpoint: &str) -> Option<ModelPrice> {
     let id = model.trim().to_ascii_lowercase();
+    // Short context, 30-minute writes. Only match the exact id until
+    // llm-prices includes Astra. Do not guess the price of a variant.
+    if id == "gpt-6.3-astra" {
+        return Some(ModelPrice {
+            input: 8.,
+            output: 40.,
+            cache_read: 0.4,
+            cache_write: 10.,
+        });
+    }
     let host = api_host(endpoint);
     let open = PRICES.iter().map(|(key, price)| (*key, *price, false));
     let sellers = SELLER_PRICES
@@ -1969,6 +1990,18 @@ mod tests {
             (priced.usd - expected).abs() < 1e-9,
             "{what}: expected ${expected}, got {priced:?}"
         );
+    }
+
+    #[test]
+    fn short_context_meter_rates() {
+        for (model, rates) in [
+            ("gpt-6.3-astra", (8., 40., 0.4, 10.)),
+            ("grok-4.7", (2., 6., 0.5, 2.)),
+            ("claude-opus-5-5", (4., 20., 0.2, 5.)),
+        ] {
+            let p = lookup_price(model, "").unwrap();
+            assert_eq!((p.input, p.output, p.cache_read, p.cache_write), rates);
+        }
     }
 
     #[test]

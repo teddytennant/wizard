@@ -261,6 +261,9 @@ pub enum ContentBlock {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextBlock {
     pub text: String,
+    /// Set by prompt composition only; session data cannot designate project instructions.
+    #[serde(skip)]
+    pub(crate) is_project: bool,
 }
 
 /// A [`ContentBlock::ToolResult`] payload: one tool's answer, bound to the
@@ -314,7 +317,17 @@ pub(super) const IMAGE_TOKEN_ALLOWANCE: u64 = 1_000;
 impl ContentBlock {
     /// A text block.
     pub fn text(text: impl Into<String>) -> Self {
-        Self::Text(TextBlock { text: text.into() })
+        Self::Text(TextBlock {
+            text: text.into(),
+            is_project: false,
+        })
+    }
+
+    pub(crate) fn project_text(text: impl Into<String>) -> Self {
+        Self::Text(TextBlock {
+            text: text.into(),
+            is_project: true,
+        })
     }
 
     /// A tool-result block answering the call with id `tool_use_id`.
@@ -378,6 +391,11 @@ impl ContentBlock {
         }
     }
 }
+
+/// In fast mode the first system message can carry three text blocks:
+/// policy prefix, project instructions (at least this many bytes), policy suffix.
+/// Providers that don't cache the middle block separately use `ChatMessage::text`.
+pub(crate) const PROJECT_CACHE_MIN_BYTES: usize = 8 * 1024;
 
 /// A single chat message. Session files and in-memory history use this shape;
 /// provider adapters translate it to each backend's wire format.

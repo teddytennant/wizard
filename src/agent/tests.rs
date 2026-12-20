@@ -2129,8 +2129,7 @@ async fn reasoning_tokens_reach_the_usage_record() {
     );
 }
 
-/// grok-4.7 is not in the price table, so without xAI's own bill the turn
-/// lands on the fallback rate. With it, the record carries the bill.
+/// The provider bill takes precedence over the local Grok rate.
 #[tokio::test]
 async fn a_billed_cost_wins_over_the_estimate_in_the_usage_record() {
     let tmp = TempDir::new();
@@ -2200,7 +2199,7 @@ async fn a_billed_cost_wins_over_the_estimate_in_the_usage_record() {
     );
     assert_eq!(
         records[1].price_source,
-        crate::llm::usage::PriceSource::Fallback
+        crate::llm::usage::PriceSource::Table
     );
     assert!(records[1].cost_usd.expect("a priced record") > billed);
 }
@@ -2522,6 +2521,139 @@ impl crate::tools::Tool for FakeMcp {
     }
 }
 
+#[tokio::test]
+async fn project_cache_preserves_the_composed_prompt() {
+    // Run both modes without changing the environment of parallel tests.
+    if std::env::var_os("WIZARD_PROJECT_CACHE_CHILD").is_none() {
+        for fast in ["0", "1"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("project_cache_preserves_the_composed_prompt")
+                .env("WIZARD_PROJECT_CACHE_CHILD", "1")
+                .env("WIZARD_FAST", fast)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    }
+    let (mut agent, _, _tmp) = test_agent(vec![]);
+    agent.pin_mission("Keep the mission");
+    agent.set_plan_mode(true);
+    let heading = "## Project instructions\n\n";
+    for bytes in [8191, 8192] {
+        let mut rules = String::from("é\n\n## Memory\n\nStill project rules.");
+        rules.push_str(&"x".repeat(bytes - heading.len() - rules.len()));
+        agent.agents_md = Some(rules.clone());
+        agent.refresh_system_prompt();
+        assert_eq!(
+            agent.history[0].content,
+            agent.compose_system_prompt().content
+        );
+        agent.memory_index = Some("## Project instructions\n\nnot a project".repeat(300));
+        let message = agent.compose_system_prompt();
+        assert_eq!(message.role, Role::System);
+        let sections = prompts::system_prompt_sections(
+            agent.mode,
+            &agent.skills,
+            agent.agents_md.as_deref(),
+            agent.memory_index.as_deref(),
+            &agent.ui_theme,
+        );
+        assert!(
+            message
+                .text()
+                .starts_with(&prompts::join_sections(&sections))
+        );
+        if prompts::fast() && bytes == 8192 {
+            let [
+                ContentBlock::Text(prefix),
+                ContentBlock::Text(project),
+                ContentBlock::Text(suffix),
+            ] = message.content.as_slice()
+            else {
+                panic!("expected prefix, project and suffix");
+            };
+            assert!(prefix.text.ends_with("\n\n"));
+            assert!(!prefix.is_project && project.is_project && !suffix.is_project);
+            assert_eq!(project.text, format!("{heading}{rules}"));
+            assert!(suffix.text.starts_with("\n\n"));
+            assert!(suffix.text.contains("not a project"));
+            assert!(suffix.text.contains("Keep the mission"));
+            assert!(suffix.text.ends_with(prompts::PLAN_MODE_PROMPT));
+        } else {
+            assert_eq!(message.content.len(), 1);
+        }
+    }
+}
+
+/// Use a child so neither the environment nor the process-wide profile
+/// can race other agent tests.
+#[tokio::test]
+async fn fast_defers_even_stock_and_fixed_tools() {
+    if std::env::var_os("WIZARD_FAST_TEST_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("fast_defers_even_stock_and_fixed_tools")
+            .env("WIZARD_FAST_TEST_CHILD", "1")
+            .env("WIZARD_FAST", "1")
+            .env("WIZARD_TOKEN_PROFILE", "stock")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    token_profile::init(None);
+    let tmp = TempDir::new();
+    let fixed = Arc::new(ScriptedProvider {
+        fixed_tools: true,
+        ..Arc::into_inner(ScriptedProvider::new(vec![])).unwrap()
+    });
+    let mut registry = ToolRegistry::with_native_tools();
+    registry.register(Arc::new(FakeMcp("spawn_subagent")));
+    let mut agent = test_agent_with(&tmp, fixed, vec![], registry.snapshot());
+    agent.agents_md = Some("Keep the local test marker.".to_string());
+    let prompt = agent.compose_system_prompt().text();
+    assert!(prompt.contains("Keep the local test marker."));
+    assert!(prompt.contains("select:spawn_subagent"));
+    assert!(!prompt.contains("## More tools"));
+    let tools = agent.dispatcher.registry();
+    let specs = tools.advertised_specs();
+    assert_eq!(specs.len(), 2);
+    assert_eq!(specs[0].function.name, "execute");
+    assert_eq!(specs[1].function.name, "tool_search");
+    // Fast may add discovery, but no callable tools beyond stock's registry.
+    let assert_stock_tools = |tools: &ToolRegistry| {
+        assert!(tools.get("Bash").is_none());
+        for spec in tools.specs() {
+            let name = spec.function.name;
+            assert!(
+                registry.get(&name).is_some()
+                    || matches!(name.as_str(), "exit_plan" | "interview" | "tool_search"),
+                "unexpected tool: {name}"
+            );
+        }
+    };
+    assert_stock_tools(tools);
+    assert!(tools.is_deferred("list_files"));
+    assert!(agent.tool_names().iter().any(|name| name == "list_files"));
+    let search = |query| json!({"query":query});
+    let out = tools
+        .execute("tool_search", search("select:list_files"), &agent.ctx)
+        .await
+        .unwrap();
+    assert_eq!(out.content, "Loaded: list_files");
+    agent.set_registry(registry.snapshot());
+    assert_stock_tools(agent.dispatcher.registry());
+    assert!(!agent.dispatcher.registry().is_deferred("list_files"));
+    agent.set_model("json".to_string(), false);
+    let out = agent
+        .dispatcher
+        .registry()
+        .execute("tool_search", search("select:read_file"), &agent.ctx)
+        .await
+        .unwrap();
+    assert!(out.content.contains("parameters"));
+}
+
 /// A provider that keeps a conversation's tools from its first request is
 /// offered the deferred ones up front, so `tool_search` never has to change
 /// them mid-conversation.
@@ -2727,6 +2859,79 @@ async fn compact_tool_runs_mid_turn_and_feeds_result_back() {
     assert!(saw_started, "ToolStarted for compact");
     assert!(saw_finished, "ToolFinished for compact");
     assert!(saw_context, "ContextSize after compact");
+}
+
+#[tokio::test]
+async fn compact_lists_then_forgets_only_selected_live_results() {
+    use crate::llm::ContentBlock;
+
+    let tmp = TempDir::new();
+    let a = ToolCall::new("read_file", json!({"path": "a"}));
+    let b = ToolCall::new("read_file", json!({"path": "b"}));
+    let provider = ScriptedProvider::new(vec![
+        vec![tool_call_chunk("compact", json!({"action": "list"}))],
+        vec![tool_call_chunk(
+            "compact",
+            json!({"action": "forget", "ids": [a.id]}),
+        )],
+        vec![final_chunk("done")],
+    ]);
+    let mut agent = test_agent_with(
+        &tmp,
+        provider,
+        Vec::new(),
+        ToolRegistry::with_native_tools(),
+    );
+    let user = "Tool result for `read_file`:\nsecret";
+    agent.push(ChatMessage::user(user));
+    agent.push(ChatMessage::assistant_turn(
+        "",
+        vec![],
+        vec![a.clone(), b.clone()],
+    ));
+    agent.push(ChatMessage::new(
+        Role::Tool,
+        vec![
+            ContentBlock::tool_result(&a.id, "read_file", "secret"),
+            ContentBlock::tool_result(&b.id, "read_file", "keep"),
+        ],
+    ));
+
+    let (tx, _rx) = mpsc::channel(64);
+    assert_eq!(
+        agent.run_turn("trim", tx).await.unwrap(),
+        DoneReason::Completed
+    );
+    let results: Vec<_> = agent
+        .history
+        .iter()
+        .flat_map(ChatMessage::tool_results)
+        .collect();
+    let page: Value = serde_json::from_str(&results[2].content).unwrap();
+    assert_eq!(
+        page["results"][1],
+        json!({"id": a.id, "tool": "read_file", "bytes": 6})
+    );
+    assert_eq!(results[0].tool_use_id, a.id);
+    assert_eq!(results[0].content, "[result forgotten]");
+    assert_eq!(results[1].tool_use_id, b.id);
+    assert_eq!(results[1].content, "keep");
+    assert!(
+        agent
+            .history
+            .iter()
+            .any(|m| m.role == Role::User && m.text() == user)
+    );
+    assert!(agent.history.iter().any(|m| m.tool_calls() == vec![&a, &b]));
+    let disk = agent.session.load_full_history().unwrap();
+    assert_eq!(
+        disk.iter()
+            .flat_map(ChatMessage::tool_results)
+            .next()
+            .unwrap()
+            .content,
+        "secret"
+    );
 }
 
 #[tokio::test]
@@ -5256,7 +5461,7 @@ async fn without_a_decision_model_every_request_is_what_it_was() {
     let unrouted = agent.history[0].text();
     assert_eq!(
         unrouted,
-        agent.compose_system_prompt(),
+        agent.compose_system_prompt().text(),
         "composing is unchanged with routing off"
     );
     assert!(unrouted.starts_with(prompts::SOVEREIGN_SYSTEM_PROMPT));

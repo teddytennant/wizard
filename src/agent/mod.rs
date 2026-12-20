@@ -53,7 +53,9 @@ use crate::config::{Config, Mode, ProviderConfig};
 use crate::ext::hooks::HookEngine;
 use crate::ext::mcp::{McpConfig, McpManager};
 use crate::llm::provider::LlmProvider;
-use crate::llm::{ChatMessage, ChatOptions, ChatRequest, FunctionCall, Image, Role, ToolCall};
+use crate::llm::{
+    ChatMessage, ChatOptions, ChatRequest, ContentBlock, FunctionCall, Image, Role, ToolCall,
+};
 use crate::tools::{CommandDispatch, ToolContext, registry::ToolRegistry};
 
 pub use context::{
@@ -1252,10 +1254,9 @@ impl Agent {
         registry.register(Arc::new(crate::tools::interview::InterviewTool::new(
             Arc::clone(&omakase),
         )));
-        crate::tools::compat::install(&mut registry, Arc::clone(&plan_mode));
-        apply_tool_deferral(&mut registry, None);
+        apply_tool_deferral(&mut registry, None, Arc::clone(&plan_mode), native_tools);
         if let Some(deferral) = registry.deferral() {
-            deferral.suspend(client.fixed_tools());
+            deferral.suspend(client.fixed_tools() && !prompts::fast());
         }
 
         // The agent's token counters, shared into the tool context so a
@@ -1352,9 +1353,7 @@ impl Agent {
             agent.dispatcher.set_registry(registry);
         }
         agent.sync_chat_tools();
-        agent
-            .history
-            .push(ChatMessage::system(agent.compose_system_prompt()));
+        agent.history.push(agent.compose_system_prompt());
         agent.history.extend(prior);
         agent.bind_host(None);
         Ok(agent)
@@ -1794,8 +1793,8 @@ impl Agent {
     }
 
     /// Names of the tools this agent can call, for the stream-json init line:
-    /// the ones every request carries, then the ones only named in the system
-    /// prompt, which `tool_search` or a plain call loads on demand. Claude
+    /// the ones every request carries, then those available on demand, even
+    /// when Fast omits their names from the system prompt. Claude
     /// Code's init lists its deferred tools the same way.
     pub fn tool_names(&self) -> Vec<String> {
         let registry = self.dispatcher.registry();
@@ -1849,13 +1848,14 @@ impl Agent {
         registry.register(Arc::new(crate::tools::interview::InterviewTool::new(
             Arc::clone(&self.omakase),
         )));
-        crate::tools::compat::install(&mut registry, Arc::clone(&self.plan_mode));
         apply_tool_deferral(
             &mut registry,
             self.dispatcher.registry().deferral().cloned(),
+            Arc::clone(&self.plan_mode),
+            self.native_tools,
         );
         if let Some(deferral) = registry.deferral() {
-            deferral.suspend(self.client.fixed_tools());
+            deferral.suspend(self.client.fixed_tools() && !prompts::fast());
         }
         // Stash `run_code` if this registry has one, and keep the old stash if
         // it does not: a registry built without code mode legitimately omits it,
@@ -2091,10 +2091,10 @@ impl Agent {
         // In chat mode the registry with the deferral is the stashed one.
         let stashed = self.chat_stash.as_ref().and_then(ToolRegistry::deferral);
         if let Some(deferral) = self.dispatcher.registry().deferral().or(stashed) {
-            deferral.suspend(client.fixed_tools());
+            deferral.suspend(client.fixed_tools() && !prompts::fast());
         }
         self.client = client;
-        self.native_tools = native_tools;
+        self.set_tool_protocol(native_tools);
         // A new endpoint starts with a clean breaker, not the previous
         // provider's failure count.
         self.llm_breaker = breaker::LlmBreaker::new();
@@ -2236,6 +2236,29 @@ impl Agent {
         self.refresh_system_prompt();
     }
 
+    // A switch to the JSON fallback must restore inline search results,
+    // including when the coding registry is parked during chat.
+    fn set_tool_protocol(&mut self, native_tools: bool) {
+        if self.native_tools != native_tools && prompts::fast() {
+            let update = |registry: &mut ToolRegistry| {
+                if let Some(deferral) = registry.deferral().cloned() {
+                    registry.register(Arc::new(crate::tools::tool_search::ToolSearchTool::fast(
+                        deferral,
+                        native_tools,
+                    )));
+                }
+            };
+            if let Some(registry) = &mut self.chat_stash {
+                update(registry);
+            } else {
+                let mut registry = self.dispatcher.registry().snapshot();
+                update(&mut registry);
+                self.dispatcher.set_registry(registry);
+            }
+        }
+        self.native_tools = native_tools;
+    }
+
     /// Switch models mid-session (`/model`) without resetting conversation
     /// context. `native_tools` is the new model's tool-calling capability
     /// (probe with `OllamaClient::supports_native_tools`); the system
@@ -2264,7 +2287,7 @@ impl Agent {
             handle.set_model(model.clone());
         }
         self.model = model;
-        self.native_tools = native_tools;
+        self.set_tool_protocol(native_tools);
         self.refresh_system_prompt();
         self.sync_code_mode();
         self.bind_host(None);
@@ -2286,9 +2309,9 @@ impl Agent {
         }
     }
 
-    fn compose_system_prompt(&self) -> String {
+    fn compose_system_prompt(&self) -> ChatMessage {
         if self.mode == Mode::Chat {
-            return self.compose_chat_prompt();
+            return ChatMessage::system(self.compose_chat_prompt());
         }
         let mut sections = prompts::system_prompt_sections(
             self.mode,
@@ -2300,23 +2323,54 @@ impl Agent {
         if let Some(routing) = &self.routing {
             routing::apply(&mut sections, &self.skills, routing);
         }
-        let mut prompt = prompts::join_sections(&sections);
+        // Keep the project boundary while we still have section names. Leave
+        // separators in the policy blocks so text() exactly matches join_sections,
+        // even if a skill or the project itself contains lookalike headings.
+        let fast = prompts::fast();
+        let mut content = Vec::new();
+        let mut prompt = String::new();
+        for (index, section) in sections.into_iter().enumerate() {
+            if index > 0 {
+                prompt.push_str(prompts::SECTION_SEPARATOR);
+            }
+            if fast
+                && section.name == "instructions"
+                && section.bytes() >= crate::llm::PROJECT_CACHE_MIN_BYTES
+            {
+                content.push(ContentBlock::text(std::mem::take(&mut prompt)));
+                content.push(ContentBlock::project_text(section.text));
+            } else {
+                prompt.push_str(&section.text);
+            }
+        }
         if !self.native_tools {
             prompt.push_str("\n\n");
             prompt.push_str(&prompts::render_tool_protocol(
                 &self.dispatcher.registry().advertised_specs(),
             ));
         }
-        let deferrable = deferred_tool_listing(self.dispatcher.registry());
-        if !deferrable.is_empty() {
-            prompt.push_str(
-                "\n\n## More tools\n\nCall these by name, or fetch a schema first with `tool_search` (`select:name`, or keywords): ",
-            );
-            prompt.push_str(&deferrable.join(", "));
-            prompt.push('.');
+        let registry = self.dispatcher.registry();
+        if fast {
+            if registry.deferral().is_some()
+                && registry.get(subagent::SPAWN_SUBAGENT_TOOL_NAME).is_some()
+            {
+                prompt
+                    .push_str("\n\nFor delegation use `tool_search` with `select:spawn_subagent`.");
+            }
+        } else {
+            let deferrable = deferred_tool_listing(registry);
+            if !deferrable.is_empty() {
+                prompt.push_str(
+                    "\n\n## More tools\n\nCall these by name, or fetch a schema first with `tool_search` (`select:name`, or keywords): ",
+                );
+                prompt.push_str(&deferrable.join(", "));
+                prompt.push('.');
+            }
         }
         let min = crate::agent::token_profile::current().min();
+        let descriptive = prompts::descriptive_context();
         if !min
+            && descriptive.is_none()
             && self
                 .dispatcher
                 .registry()
@@ -2330,7 +2384,9 @@ impl Agent {
         // are always on, and the agent should compact / reset deliberately
         // rather than wait for the window to overflow.
         prompt.push_str("\n\n");
-        prompt.push_str(if min {
+        prompt.push_str(if let Some(context) = descriptive {
+            context
+        } else if min {
             prompts::MIN_CONTEXT_PROMPT
         } else {
             prompts::CONTEXT_PROMPT
@@ -2347,7 +2403,8 @@ impl Agent {
                 prompt.push_str(prompts::OMAKASE_PROMPT);
             }
         }
-        prompt
+        content.push(ContentBlock::text(prompt));
+        ChatMessage::new(Role::System, content)
     }
 
     /// Chat mode's whole system prompt: the conversational personality, the
@@ -2369,8 +2426,8 @@ impl Agent {
         self.memory_index = read_memory_index(&self.ctx.cwd);
         let prompt = self.compose_system_prompt();
         match self.history.first_mut() {
-            Some(first) if first.role == Role::System => *first = ChatMessage::system(prompt),
-            _ => self.history.insert(0, ChatMessage::system(prompt)),
+            Some(first) if first.role == Role::System => *first = prompt,
+            _ => self.history.insert(0, prompt),
         }
     }
 
@@ -2916,19 +2973,38 @@ fn deferred_tool_listing(registry: &ToolRegistry) -> Vec<String> {
     listing
 }
 
-/// Put tools behind `tool_search`: MCP tools under `safe`, everything outside
-/// the core set under `lean` and `min`. `existing` carries a session's loaded
-/// set across a `/reload`. A no-op under `stock`.
+/// Only the token profile enables compatibility tools. Fast changes their
+/// visibility, not permissions. `existing` carries loaded tools across a `/reload`.
+/// Fast opts into deferral even under stock and on fixed-tool providers
+/// (a lookup there can start a new child with the expanded tool set).
 fn apply_tool_deferral(
     registry: &mut ToolRegistry,
     existing: Option<Arc<crate::tools::registry::Deferral>>,
+    plan_mode: Arc<std::sync::atomic::AtomicBool>,
+    native_tools: bool,
 ) {
     use crate::tools::tool_search::{self, ToolSearchTool};
+    crate::tools::compat::install(registry, plan_mode);
+    if prompts::fast() {
+        let deferral = existing.unwrap_or_else(|| Arc::new(tool_search::fast_deferral()));
+        registry.register(Arc::new(ToolSearchTool::fast(
+            Arc::clone(&deferral),
+            native_tools,
+        )));
+        // An explicit --tools list can exclude tool_search. Do not make the
+        // permitted tools invisible when there is no way to load them.
+        if registry.get(tool_search::TOOL_SEARCH_TOOL_NAME).is_some() {
+            registry.set_deferral(deferral);
+        }
+        return;
+    }
     let profile = crate::agent::token_profile::current();
     if !profile.safe() {
         return;
     }
-    if !profile.lean() {
+    // Measure schema deferral without also changing prompt or output caps.
+    let minimal_tools = std::env::var("WIZARD_MINIMAL_TOOLS").as_deref() == Ok("1");
+    if !profile.lean() && !minimal_tools {
         // `safe` defers MCP tools only, and only when a server brought some:
         // one server can cost more than every native tool together.
         if !registry.has_mcp_tools() && !registry.has_default_deferred() {
@@ -2936,9 +3012,9 @@ fn apply_tool_deferral(
         }
     }
     let deferral = existing.unwrap_or_else(|| {
-        Arc::new(if !profile.lean() {
+        Arc::new(if !profile.lean() && !minimal_tools {
             crate::tools::registry::Deferral::mcp_only()
-        } else if profile.min() {
+        } else if profile.min() || minimal_tools {
             crate::tools::registry::Deferral::new(
                 tool_search::MIN_CORE,
                 tool_search::terse_core_specs(),
