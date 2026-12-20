@@ -268,21 +268,28 @@ session.set_trust(Path.cwd(), True)
     return setup
 
 
-def run(args, job):
+def run(args, job, prepare=None):
     family, arm, task, trial = job
-    name, kind, model, url, rates = MODELS[family]
-    prompt, starter, tests = TASKS[task]
     root = args.out / f"{family}-{arm}-{task}-{trial}"
     root.mkdir(mode=0o700)
     work = root / "work"
-    work.mkdir()
-    files = starter if isinstance(starter, dict) else {"solution.py": starter}
-    for path, source in files.items():
-        (work / path).write_text(source)
+    if prepare is None:
+        prompt, starter, tests = TASKS[task]
+        work.mkdir()
+        files = starter if isinstance(starter, dict) else {"solution.py": starter}
+        for path, source in files.items():
+            (work / path).write_text(source)
+        shared_notes = getattr(args, "shared_notes", False)
+        if shared_notes or getattr(args, "project_notes", False):
+            write_notes(work, shared_notes, RULES.get(task, ""))
+        prompt += f"\nWork only in this directory. Use Python 3 standard library. Change only {', '.join(files)}. Verify your work. No network."
+
+        def evaluate():
+            return grade(work, files, tests, root / "grade")
+    else:
+        prompt, evaluate = prepare(task, work)
     shared_notes = getattr(args, "shared_notes", False)
-    if shared_notes or getattr(args, "project_notes", False):
-        write_notes(work, shared_notes, RULES.get(task, ""))
-    prompt += f"\nWork only in this directory. Use Python 3 standard library. Change only {', '.join(files)}. Verify your work. No network."
+    name, kind, model, url, rates = MODELS[family]
     env = {
         k: v
         for k, v in os.environ.items()
@@ -453,9 +460,7 @@ base_url = "{url}"
         if tokens and sum(tokens)
         else None
     )
-    grade_passed, grade_seconds, grade_timed_out = grade(
-        work, files, tests, root / "grade"
-    )
+    grade_passed, grade_seconds, grade_timed_out = evaluate()
     row = dict(
         model=family,
         arm=arm,
