@@ -19,6 +19,7 @@ use crate::{keys, live};
 const BURST: Duration = Duration::from_millis(10);
 
 pub enum Msg {
+    Reference(crate::reference::Edit),
     Backend(Box<Event>),
     Found(crate::finder::Found),
     /// The terminal said what its colors are: the next frame has them.
@@ -198,6 +199,11 @@ pub async fn run(
     };
     app.cols = screen.row_cols();
     app.rows = rows as usize;
+    let _draft = app
+        .caps
+        .in_rex()
+        .then(|| crate::reference::listen(msg_tx.clone()))
+        .and_then(Result::ok);
     let found = msg_tx.clone();
     let answer = move |f| found.send(Msg::Found(f)).is_ok();
     app.finder = Some(crate::finder::spawn(app.cwd.clone(), answer));
@@ -569,6 +575,7 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
             termcap::emit(crate::tint::QUERY);
         }
         TermEvent::FocusLost => app.focused = false,
+        TermEvent::Msg(Msg::Reference(edit)) => edit.apply(app),
         TermEvent::Msg(Msg::Backend(e)) => app.on_event(*e),
         TermEvent::Msg(Msg::Found(f)) => keys::on_found(app, f),
         TermEvent::Msg(Msg::Stop) => app.effects.push(Effect::Suspend),

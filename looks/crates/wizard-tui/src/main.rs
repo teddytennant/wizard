@@ -256,6 +256,15 @@ fn wizard_version() -> Option<String> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--rex-reference")) {
+        return match wizard_tui::reference::send(&std::env::args().skip(2).collect::<Vec<_>>()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     // Before the runtime: it edits the environment, and `wizard` may be dead already.
     #[cfg(unix)]
     agent_core::parent::exit_with_parent();

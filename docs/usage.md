@@ -6,7 +6,9 @@ instructions. Every `/command` is in [commands.md](commands.md).
 
 ## The interface
 
-For the native [Rex chat block](../contrib/rex/README.md), see the plugin setup. The keys below are for the terminal.
+In a Rex terminal, run `wizard` as usual. With the optional [Rex plugin](../contrib/rex/README.md),
+press Ctrl+Alt+D to open or refocus a read-only Git diff. Select a hunk with `[` or `]` and
+press Enter to insert its `path:line` into your draft without sending it.
 
 Wizard opens in its own TUI and can wear another coding agent's chrome. `/ui` lists the
 looks and `/ui <name>` switches:

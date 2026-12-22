@@ -1,75 +1,55 @@
 # Wizard in Rex
 
-A chat block that talks to `wizard acp` on the Rex server. No shell or terminal
-process sits between the editor and Wizard. The ordinary Wizard TUI still works
-on older versions of Rex.
+Run `wizard` as usual in a Rex terminal. The optional plugin adds a read-only
+Git review split. Chat, tools and approvals stay in the Wizard TUI.
 
 ## Install
 
-Tested with Rex Server 1.1.0-preview.2 and Wizard 2026.12.18. The Lua block API
-is experimental. Put `wizard` on the server's PATH and copy the Lua modules next
-to its `init.lua`. From this checkout on Linux:
+Use the default Wizard TUI on the Rex server host. Enter needs the matching
+`wizard-tui` binary beside `wizard` or on the server's `PATH`. For a source
+build, see [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
+Copy `wizard*.lua` beside the Rex server's `init.lua`. From the repository
+root, for the default Linux config:
 
 ```sh
 mkdir -p ~/.config/rex
 cp contrib/rex/wizard*.lua ~/.config/rex/
 ```
 
-Add this once to the server's `init.lua`:
+Add this line to `init.lua` **in place of** the old
+`rex.plugin{name='com.wizard', module='wizard'}` registration:
 
 ```lua
-rex.plugin{name='com.wizard', module='wizard'}
+require('wizard_keys')
 ```
 
-Check `rex config check` and `rex block types`. If the server hasn't picked up
-the plugin, restart it when it's safe to interrupt your sessions.
+## Review changes
 
-## Open a chat
+Reload the Rex server config with `rex config reload`. From your project, run
+`wizard` and press **Ctrl+Alt+D** to open or refocus
+**Changes**. The shortcut only works when Rex can match Wizard's program
+status to the foreground `wizard` process.
 
-From a project in a Rex terminal, using `sh` and `jq`:
+The split shows tracked Git changes under Wizard's working directory,
+including edits made outside Wizard. Working lists untracked names without
+reading their contents. Changes marks truncated lists and patches.
+
+- Click a hunk or use `[` and `]` to select one. Use `n` and `p` to jump files.
+- Press Enter to return to Wizard and insert the hunk's `path:line` at the
+  cursor as one undoable edit. Nothing is sent.
+  Deleted files and some paths have no reference.
+  Answer any pending Wizard prompt first.
+- Press `s` to switch between unstaged and staged changes, `r` to refresh,
+  `?` for keys or `q` to close.
+  The split also refreshes on focus and when Wizard finishes,
+  reports an error or waits for input.
+
+## Optional standalone review
+
+From a Rex shell with `jq`, open a repository-wide review without a Wizard
+session. Enter cannot insert references in this mode.
 
 ```sh
-project=$(jq -cn --arg cwd "$PWD" '{cwd:$cwd}')
-chat=$(rex block new com.wizard.chat "$project")
+rex block new com.wizard.diff "$(jq -cn --arg cwd "$PWD" '{cwd:$cwd}')"
 ```
-
-Enter sends exactly what you typed. Shift+Enter adds a line, Up in an empty
-prompt recalls the last submission, and Ctrl+U clears the draft. Type `/` for
-commands and Tab to complete. Esc dismisses suggestions or stops a running
-turn. You can draft during a reply. Send it when the reply ends.
-
-From a script, use `rex send --submit -b "$chat" < prompt.txt`. Plain
-`rex send` can drop characters in long prompts on Rex preview.2.
-
-Page Up leaves the live tail. End returns to it. Ctrl+R searches up to 50
-recent sessions in this directory. Enter opens the selection, Ctrl+N starts a
-new conversation. Drafts stay with the conversation while the block is open.
-The view keeps the latest 256 messages within a roughly 2 MiB text budget.
-Wizard stores the conversation, not the unsent drafts.
-
-Ctrl+O shows tools and agents. Enter inspects a row. Ctrl+B asks Wizard to
-background a running tool. For permission requests, review the whole request,
-then Ctrl+Y allows it once. Esc denies. Closing the chat stops its ACP process.
-
-## Optional splits
-
-Run either command from the same shell. Activity follows the chat. Changes
-shows the tracked Git patch for the project, including edits outside Wizard.
-
-```sh
-rex block new -b "$chat" com.wizard.activity "$(jq -cn --arg chat "$chat" '{chat:$chat}')"
-rex block new -b "$chat" com.wizard.diff "$project"
-```
-
-Changes is read-only. Press `s` to switch between staged and unstaged, `r` to
-refresh, `n` or `p` to jump files, and the arrow keys to scroll. Large patches
-are marked truncated at 256 KiB or 4,096 lines.
-
-`rex block call -b "$chat" status` returns the model, session ID, turn state
-and agents. Pass the ID as `session` alongside `cwd` to reopen a saved chat.
-
-## Test
-
-`python3 contrib/rex/test.py` runs a private Rex server, a real Wizard ACP
-process and a local streaming HTTP fixture. Set `REX` to the preview binary if
-it's not the default. No provider credentials are needed.

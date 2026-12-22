@@ -50,8 +50,8 @@ impl Pop {
 
 /// The socket a viewer connects to. Dropping it takes it away.
 pub struct Listener {
-    path: PathBuf,
-    task: tokio::task::JoinHandle<()>,
+    pub(crate) path: PathBuf,
+    pub(crate) task: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for Listener {
@@ -62,7 +62,7 @@ impl Drop for Listener {
 }
 
 /// Sockets of viewers that were killed and could not take them away.
-fn sweep(dir: &Path) {
+pub(crate) fn sweep(dir: &Path) {
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = f.file_name().to_string_lossy().into_owned();
         let pid = name.split('-').next().and_then(|p| p.parse::<i32>().ok());
@@ -101,7 +101,7 @@ impl Listener {
 }
 
 /// The first connection from this user.
-async fn accept(socket: &UnixListener) -> Option<UnixStream> {
+pub(crate) async fn accept(socket: &UnixListener) -> Option<UnixStream> {
     loop {
         let (stream, _) = socket.accept().await.ok()?;
         // SAFETY: geteuid has no preconditions.

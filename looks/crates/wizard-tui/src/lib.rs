@@ -18,6 +18,7 @@ pub mod paste;
 pub mod picture;
 pub mod piece;
 pub mod pop;
+pub mod reference;
 pub mod run;
 pub mod screen;
 pub mod select;
