@@ -103,7 +103,7 @@ fn uses_claude_code(config: &Config) -> bool {
 
 /// Start the background updater for this process, when `config` asks for it.
 /// Returns at once; the task ends with the process.
-pub fn spawn(config: &Config) {
+pub fn spawn(config: &Config, on_update: fn(&[String])) {
     if !config.update.claude_code || !uses_claude_code(config) {
         return;
     }
@@ -132,7 +132,7 @@ pub fn spawn(config: &Config) {
             match &outcome {
                 Outcome::Updated(from, to) => {
                     tracing::info!("updated Claude Code from {from} to {to}");
-                    crate::services::acp::forget_cached_models(&names);
+                    on_update(&names);
                 }
                 Outcome::Current(version) => {
                     tracing::debug!("Claude Code {version} is current");

@@ -269,7 +269,6 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         // Sovereign is headless and skips both (handled in the match below).
         platform::update::print_startup_notice(&config.update);
         platform::update::maybe_check_on_startup(&config.update).await;
-        llm::providers::claude_code::autoupdate::spawn(&config);
         return run_interactive(config, cli, first_run).await;
     }
 
@@ -283,7 +282,6 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         Mode::Genie => {
             platform::update::print_startup_notice(&config.update);
             platform::update::maybe_check_on_startup(&config.update).await;
-            llm::providers::claude_code::autoupdate::spawn(&config);
             run_interactive(config, cli, first_run).await
         }
         // `/sovereign` in the TUI saves the mode, so a saved sovereign is not a
@@ -299,7 +297,6 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         {
             platform::update::print_startup_notice(&config.update);
             platform::update::maybe_check_on_startup(&config.update).await;
-            llm::providers::claude_code::autoupdate::spawn(&config);
             run_interactive(config, cli, first_run).await
         }
         Mode::Sovereign => headless::run(config, cli).await,
@@ -310,7 +307,6 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         Mode::Chat => {
             platform::update::print_startup_notice(&config.update);
             platform::update::maybe_check_on_startup(&config.update).await;
-            llm::providers::claude_code::autoupdate::spawn(&config);
             run_interactive(config, cli, first_run).await
         }
     }
@@ -539,6 +535,7 @@ async fn run_interactive(
     mut cli: cli::Cli,
     mut first_run: Option<tui::onboarding::FirstRun>,
 ) -> Result<i32> {
+    llm::providers::claude_code::autoupdate::spawn(&config, services::acp::forget_cached_models);
     print_company_announcement();
     // Under Rex, the tab reads "Wizard" and then the session's title; its
     // label goes back when this returns.
