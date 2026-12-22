@@ -234,7 +234,10 @@ local function connect(self, id)
   local s
   local function changed()
     if c.s ~= s then return end
-    if s.status == 'ready' then self.state.session = s.id end
+    -- Wizard only persists a new session after its first prompt.
+    if s.status == 'ready' or s.status == 'working' then
+      self.state.session = (id or #s.messages > 0) and s.id or ''
+    end
     self:redraw()
     for _,view in pairs(c.views) do view:redraw() end
   end
@@ -334,7 +337,8 @@ rex.block_type {
     c.folder = c.cwd:match('([^/]+)/?$') or '/'
     c.views,c.input,c.choice,c.drafts = {},input.new(),1,{}
     clients[self.id]=c
-    start(self,self.state.session or self.options.session)
+    local saved = self.state.session or self.options.session
+    start(self,saved ~= '' and saved or nil)
   end,
   close=function(self)
     local c = self.cache
