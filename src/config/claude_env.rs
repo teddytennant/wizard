@@ -201,6 +201,7 @@ pub fn apply(config: &mut Config, get: Get) {
     {
         config.update.auto = false;
         config.update.notify = false;
+        config.update.claude_code = false;
     }
     if let Some(window) =
         value(get, "CLAUDE_CODE_AUTO_COMPACT_WINDOW").and_then(|v| v.parse::<u32>().ok())

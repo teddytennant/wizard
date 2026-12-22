@@ -18,6 +18,7 @@
 //! child cannot be replayed as turns. It goes in as one user message
 //! instead: see [`encode`].
 
+pub mod autoupdate;
 mod bridge;
 pub mod cloudroute;
 pub mod limits;

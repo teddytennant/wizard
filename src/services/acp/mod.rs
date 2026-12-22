@@ -86,6 +86,20 @@ use crate::agent::permissions::PermissionMode;
 use crate::tui::skin::handoff::Handoff;
 use models::{Catalog, Selection};
 
+/// Drop the cached model lists of the providers named, so the next
+/// `/model` asks them again: after `claude update`, say, which can bring new
+/// models.
+pub fn forget_cached_models(names: &[String]) {
+    let mut catalog = Catalog::load();
+    let mut changed = false;
+    for name in names {
+        changed |= catalog.forget(name);
+    }
+    if changed && let Err(err) = catalog.save() {
+        tracing::warn!("could not save the model catalog: {err:#}");
+    }
+}
+
 /// Cap on a tool result's text streamed to the editor, so a huge file read or
 /// command output does not flood the transcript.
 const TOOL_OUTPUT_CAP: usize = 8_192;

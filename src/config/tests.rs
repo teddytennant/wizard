@@ -110,6 +110,8 @@ fn update_config_defaults() {
     assert!(!update.auto);
     assert_eq!(update.repo, "teddytennant/wizard");
     assert_eq!(update.interval_hours, 24);
+    assert!(update.claude_code);
+    assert_eq!(update.claude_code_interval_hours, 6);
 }
 
 #[test]
@@ -267,6 +269,8 @@ fn full_file_round_trips() {
             auto: true,
             repo: "acme/wizard".to_string(),
             interval_hours: 6,
+            claude_code: false,
+            claude_code_interval_hours: 12,
         },
         sync: SyncConfig {
             source: Some("https://example.com/wizard-sync.tar.gz".to_string()),

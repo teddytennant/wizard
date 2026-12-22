@@ -439,6 +439,12 @@ impl Catalog {
         self.providers.retain(|name, _| names.contains(name));
     }
 
+    /// Drop `name`'s list, so the next refresh asks that provider again.
+    /// Returns whether there was one.
+    pub fn forget(&mut self, name: &str) -> bool {
+        self.providers.remove(name).is_some()
+    }
+
     #[cfg(test)]
     fn with(mut self, provider: &ProviderConfig, fetched_at: u64, models: &[&str]) -> Self {
         self.providers.insert(

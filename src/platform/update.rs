@@ -97,6 +97,18 @@ pub struct UpdateConfig {
     /// `~/.wizard/update-check.json` throttles network calls to this cadence.
     #[serde(default = "default_update_interval_hours")]
     pub interval_hours: u64,
+    /// Keep Claude Code current by running its own updater (`claude update`)
+    /// in the background while a `claude-code` provider is configured
+    /// (default true). New Claude models reach the `/model` list only through
+    /// a newer `claude`, so a stale one hides them.
+    #[serde(default = "default_update_claude_code")]
+    pub claude_code: bool,
+    /// Hours between `claude update` runs (default 6); Claude Code ships
+    /// several times a week. Throttled through
+    /// `~/.wizard/claude-update-check.json`, and repeated for as long as a
+    /// session stays open.
+    #[serde(default = "default_claude_code_interval_hours")]
+    pub claude_code_interval_hours: u64,
 }
 
 fn default_update_notify() -> bool {
@@ -115,6 +127,14 @@ fn default_update_interval_hours() -> u64 {
     24
 }
 
+fn default_update_claude_code() -> bool {
+    true
+}
+
+fn default_claude_code_interval_hours() -> u64 {
+    6
+}
+
 impl Default for UpdateConfig {
     fn default() -> Self {
         Self {
@@ -122,6 +142,8 @@ impl Default for UpdateConfig {
             auto: default_update_auto(),
             repo: default_update_repo(),
             interval_hours: default_update_interval_hours(),
+            claude_code: default_update_claude_code(),
+            claude_code_interval_hours: default_claude_code_interval_hours(),
         }
     }
 }

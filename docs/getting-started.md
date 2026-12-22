@@ -272,7 +272,7 @@ The keys most people change:
 | `[ui] vim` | `true` starts the composer in vim mode |
 | `[ui] splash` | `false` turns off the hat that `wizard-tui` draws in an empty session. It plays once, only on a new session in a window with room, and holds still; the pointer can turn it and a click pokes it. `WIZARD_REDUCED_MOTION` shows the still and nothing else |
 | `[ui] spinner_verbs` | Words shown beside the busy spinner, one picked per turn, such as `["Pondering", "Musing"]` |
-| `[update]` | `notify` (default `true`), `auto` (default `false`), `repo`, `interval_hours` (default `24`). See [Updating](#updating) |
+| `[update]` | `notify` (default `true`), `auto` (default `false`), `repo`, `interval_hours` (default `24`), `claude_code` (default `true`), `claude_code_interval_hours` (default `6`). See [Updating](#updating) |
 
 `[[providers]]` entries take `name`, `kind`, `base_url`, `model`, `api_key_env` and, for `kind = "llamacpp"`, `gguf_path`. To move your config, skills and subagents to another machine, see [Sync](sync.md).
 
@@ -324,6 +324,8 @@ If Homebrew, pacman or Nix installed the binary, `wizard update` prints that man
 In a root-owned directory such as `/usr/local/bin`, `wizard update` runs `sudo` twice from a terminal: once to copy the old binary to `<name>.bak`, once to install. Without a terminal it prints the `sudo install` command instead.
 
 At startup Wizard checks for a new release every `interval_hours` (cached in `~/.wizard/update-check.json`) and prints a notice. With `auto = true` under `[update]` it downloads and installs the release in the background instead, for the next launch; that is skipped when the install directory needs `sudo`, and it never builds from source.
+
+With a `claude-code` provider configured, Wizard also keeps Claude Code current: every `claude_code_interval_hours` (tracked in `~/.wizard/claude-update-check.json`) it runs `claude update` in the background, and again while a session stays open, then refreshes the claude-code model list so a new Claude model shows up in `/model`. Set `claude_code = false` under `[update]`, or export `DISABLE_AUTOUPDATER=1`, to leave Claude Code alone.
 
 Re-running the installer also updates, and leaves `~/.wizard/config.toml` alone. Add `WIZARD_VERSION=<tag>` to install or roll back to a specific release.
 
