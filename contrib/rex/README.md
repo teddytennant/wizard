@@ -38,6 +38,9 @@ prompt recalls the last submission, and Ctrl+U clears the draft. Type `/` for
 commands and Tab to complete. Esc dismisses suggestions or stops a running
 turn. You can draft during a reply. Send it when the reply ends.
 
+From a script, use `rex send --submit -b "$chat" < prompt.txt`. Plain
+`rex send` can drop characters in long prompts on Rex preview.2.
+
 Page Up leaves the live tail. End returns to it. Ctrl+R searches up to 50
 recent sessions in this directory. Enter opens the selection, Ctrl+N starts a
 new conversation. Drafts stay with the conversation while the block is open.

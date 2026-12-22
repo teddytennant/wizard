@@ -35,7 +35,7 @@ end
 -- Keep the tail in view until the user scrolls away. Only wrap the messages
 -- in view. Repainting the composer shouldn't reflow a whole conversation.
 local function transcript(c, f, bottom)
-  local s, w = c.s, f.width - 4
+  local s, w = c.restore or c.s, f.width - 4
   local top = f.height < 10 and 1 or 2
   local h = bottom - top
   c.viewport = h
@@ -43,7 +43,13 @@ local function transcript(c, f, bottom)
   for i = #s.messages, 1, -1 do
     local m = s.messages[i]
     local tool, user = m.kind == 'tool', m.kind == 'user'
-    local body = tool and m.status..'  '..m.text or m.text
+    local body = m.text
+    if tool then
+      -- Shell commands can fill several screens. Keep the full command in Activity.
+      local summary = clean(body):gsub('%s+', ' ')
+      body = m.status..'  '..summary
+      if width(body) > w then body = cut(body, max(1,w-1))..'…' end
+    end
     if m.body ~= body or m.width ~= w then
       m.body, m.width = body, w
       m.lines = text.wrap(clean(body):gsub('\n+$', ''), w)
@@ -81,14 +87,14 @@ local function activity(s)
   for i = #s.messages, 1, -1 do
     local m = s.messages[i]
     if m.kind == 'tool' then
-      items[#items+1] = {name=m.text, status=m.status, detail=m.detail}
+      items[#items+1] = {name=m.text, status=m.status, detail=m.text..'\n\n'..(m.detail or '')}
     end
   end
   return items
 end
 
 local function items(c)
-  if c.page == 'Activity' then return activity(c.s) end
+  if c.page == 'Activity' then return activity(c.restore or c.s) end
   local list = {}
   local query = c.search.text:lower()
   for _, entry in ipairs(c.s.sessions or {}) do
@@ -118,7 +124,8 @@ local function picker(c, f)
   if c.search then
     line(f, 2, '/', accent)
     local _, box = f:row(2):cut_left(3)
-    box:field(c.search,{focused=true,placeholder='Filter sessions'})
+    box:field(c.search,{focused=true})
+    if c.search.text == '' then line(f,2,'Filter sessions',quiet,5) end
   end
   c.top = max(1,c.index-h+1)
   for i = c.top,min(#list,c.top+h-1) do
@@ -128,11 +135,13 @@ local function picker(c, f)
     if item.status and item.status ~= '' and f.width >= 26 then
       line(f,y,item.status,item.status == 'failed' and bad or quiet,4)
       line(f,y,item.name,selected and strong or nil,16)
+    elseif item.status == 'current' then
+      line(f,y,'• '..item.name,selected and strong or nil,4)
     else line(f,y,item.name,selected and strong or nil,4) end
   end
   if not c.search and #list == 0 then line(f,3,'No tools or agents yet.',quiet) end
   if c.search and #list == 0 then line(f,4,c.s.sessions and 'No matching sessions' or 'Loading…',quiet) end
-  if c.search then line(f,f.height,'Ctrl+N new   Enter open',quiet)
+  if c.search then line(f,f.height,f.width < 25 and '^N new  Enter open' or 'Ctrl+N new   Enter open',quiet)
   elseif #list > 0 then line(f,f.height,'Enter inspect',quiet) end
 end
 
@@ -182,7 +191,7 @@ local function draw(self,f)
   if c.companion then
     local owner = clients[self.options.chat]
     if not owner then return line(f,1,'Chat closed',quiet) end
-    c.s, c.folder, s = owner.s, owner.folder, owner.s
+    c.s, c.folder, s = owner.restore or owner.s, owner.folder, owner.s
   elseif s.permission then
     local p = s.permission
     if w < 24 or h < 7 then return line(f,1,'Enlarge to review',warn) end
@@ -198,7 +207,7 @@ local function draw(self,f)
   local idle = s.status == 'ready'
   local title = 'Wizard  '..c.folder
   bar(f, 1, title, s.model, strong)
-  local footer = idle and (w < 36 and '^R sessions  ^O tools' or 'Ctrl+R sessions   Ctrl+O activity') or s.status
+  local footer = idle and (w < 23 and '^R chats  ^O tools' or w < 36 and '^R sessions  ^O tools' or 'Ctrl+R sessions   Ctrl+O activity') or s.status
   if s.status == 'error' then footer = 'Ctrl+R retry   Ctrl+N new' end
   if s.status == 'working' then
     footer = c.waiting and 'Wait for reply   Esc stop' or 'Working   Esc stop'
@@ -234,42 +243,65 @@ local function connect(self, id)
   local s
   local function changed()
     if c.s ~= s then return end
-    -- Wizard only persists a new session after its first prompt.
+    if c.restore and s.status == 'starting' then return end
+    if c.restore and s.status == 'ready' then
+      -- Replay omits local commands and live agent details.
+      s.messages,s.agents,s.sessions = c.restore.messages,c.restore.agents,c.restore.sessions or {}
+      c.restore=nil
+      if c.page == 'Sessions' then s:list() end
+    elseif s.status == 'error' then c.restore=nil end
     if s.status == 'ready' or s.status == 'working' then
-      self.state.session = (id or #s.messages > 0) and s.id or ''
+      self.state.session = s.saved or ''
     end
     self:redraw()
     for _,view in pairs(c.views) do view:redraw() end
   end
   s = acp.new(function(msg) return c.pipe:send(msg) end,c.cwd,changed)
-  c.s,c.scroll,c.offset,c.anchor = s,0,0,nil
+  c.s = s
+  if not c.restore then c.scroll,c.offset,c.anchor = 0,0,nil end
   local proc,err = pipe.start(c.cwd,function(msg) s:receive(msg) end,function(why) s:fail(why) end)
   c.pipe = proc
   if proc then s:start(id) else s:fail(err) end
 end
 
--- Rex scopes processes to their callback. Share one supervisor across chats.
+-- A timer owns its child processes. Rex charges all its wakeups against
+-- one second of Lua time. Renew while idle, before it kills the callback.
 local running = false
+local function supervise()
+  while next(clients) do
+    local idle = true
+    for _,chat in pairs(clients) do
+      if chat.launch then
+        local launch=chat.launch
+        chat.launch=nil
+        launch()
+      elseif chat.pipe then chat.pipe:poll() end
+      if chat.s.status ~= 'ready' and chat.s.status ~= 'error' then idle=false end
+    end
+    if idle and rex.time_left() < 0.3 then
+      for _,chat in pairs(clients) do
+        if chat.s.status == 'ready' then
+          chat.pipe:close()
+          chat.restart()
+        end
+      end
+      rex.after(0.01,supervise)
+      return
+    end
+    rex.sleep(idle and 0.5 or 0.25)
+  end
+  running=false
+end
+
 local function start(self,id)
   local c=self.cache
   c.launch=function() connect(self,id) end
   c.s={status='starting',messages={},model='',agents={}}
-  c.scroll=0
-  if running then return end
-  running=true
-  rex.after(0.01,function()
-    while next(clients) do
-      for _,chat in pairs(clients) do
-        if chat.launch then
-          local launch=chat.launch
-          chat.launch=nil
-          launch()
-        elseif chat.pipe then chat.pipe:poll() end
-      end
-      rex.sleep(0.05)
-    end
-    running=false
-  end)
+  if not c.restore then c.scroll=0 end
+  if not running then
+    running=true
+    rex.after(0.01,supervise)
+  end
 end
 
 local function key(self,e)
@@ -336,6 +368,10 @@ rex.block_type {
     c.cwd = self.options.cwd or os.getenv('HOME')
     c.folder = c.cwd:match('([^/]+)/?$') or '/'
     c.views,c.input,c.choice,c.drafts = {},input.new(),1,{}
+    c.restart=function()
+      c.restore=c.s
+      start(self,c.s.saved)
+    end
     clients[self.id]=c
     local saved = self.state.session or self.options.session
     start(self,saved ~= '' and saved or nil)

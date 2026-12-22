@@ -88,7 +88,7 @@ function M.new(send, cwd, changed)
 
   local function open(id)
     -- session/load sends the replay *before* its response, which has no id.
-    s.status, s.id, s.model = 'starting', id, ''
+    s.status, s.id, s.model, s.saved = 'starting', id, '', id
     s.messages, s.agents, s.commands = {}, {}, {}
     local servers = rex.json.array({})
     return request(id and 'session/load' or 'session/new', {
@@ -138,6 +138,15 @@ function M.new(send, cwd, changed)
 
   function s:prompt(text)
     if s.status ~= 'ready' or not string_value(text) or not text:find('%S') then return false end
+    -- Local commands such as /status leave no conversation to restore.
+    local command = text:match('^%s*/(%S+)')
+    local local_only = false
+    if command and command ~= 'goal' then
+      for _, item in ipairs(s.commands) do
+        if item.name == command then local_only = not item.custom; break end
+      end
+    end
+    if not local_only then s.saved = s.id end
     add('user', text)
     s.status, seen = 'working', {}
     local ok, err = request('session/prompt', {
@@ -240,7 +249,8 @@ function M.new(send, cwd, changed)
         local name = string_value(object(command).name)
         if name and #name <= 256 then
           s.commands[#s.commands + 1] = {
-            name = name, description = clip(string_value(command.description) or '', 512),
+            name = name, custom = object(command._meta).custom == true,
+            description = clip(string_value(command.description) or '', 512),
           }
         end
         if #s.commands == 256 then break end

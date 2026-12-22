@@ -86,6 +86,16 @@ def smoke(rex, work, model):
                 raise AssertionError(f'Expected {texts}, {absent=}, {rows=}; last frame:\n{frame}')
             time.sleep(.04)
 
+    def renew():
+        # Force the supervisor's next idle check to run out of time.
+        marker = work / 'renew'
+        marker.touch()
+        deadline = time.monotonic() + 8
+        while marker.exists():
+            if time.monotonic() >= deadline:
+                raise AssertionError('supervisor never renewed')
+            time.sleep(.04)
+
     call('resize', columns=96, rows=26)
     expect('Wizard', 'smoke-test')  # model arrives with the session/new response
     keys(*'/status')
@@ -96,8 +106,10 @@ def smoke(rex, work, model):
     draft = 'draft café'
     rex('send', '-b', block, data=draft)
     expect(draft)
+    renew()  # /status has no conversation file to load.
+    expect(draft, 'provider: offline', 'Ctrl+R sessions')
     keys('ctrl+r')
-    expect('Sessions')
+    expect('Sessions', 'Filter sessions')
     keys('escape')
     expect(draft, absent='Sessions')
     for columns, rows in [(32, 7), (124, 32)]:
@@ -118,6 +130,11 @@ def smoke(rex, work, model):
     rex('send', '-b', block, data='old draft')
     keys('ctrl+r')
     expect('Sessions', 'current')
+    renew()
+    expect('Sessions', 'current')
+    call('resize', columns=21, rows=9)
+    expect('• Replay-long', '^N new  Enter open')
+    call('resize', columns=124, rows=32)
     keys('ctrl+n')
     empty = expect(ready, absent='LONG-END')
     assert 'old draft' not in empty
@@ -129,7 +146,7 @@ def smoke(rex, work, model):
     keys('ctrl+u')
     assert call('status')['session'] == session_id
 
-    multiline = 'first line\n  indented second'
+    multiline = '水aé☃' * 256 + 'first line\n  indented second'
     prompt(multiline)
     expect('ANSWER', ready)
     assert any(m['content'] == ''.join(LONG) for m in model.history[1])
@@ -165,8 +182,16 @@ def main(root, model):
         f'base_url="http://127.0.0.1:{model.server_port}/v1"\napi_key_env=""\n')
     for name in ('wizard.lua', 'wizard_pipe.lua', 'wizard_acp.lua', 'wizard_diff.lua', 'wizard_input.lua'):
         (root / name).symlink_to(Path(__file__).resolve().with_name(name).resolve(strict=True))
+    (root / 'budget.lua').write_text("""
+local remaining = rex.time_left
+rex.time_left = function()
+  if os.remove(os.getenv('HOME')..'/../work/renew') then return 0 end
+  return remaining()
+end
+require('wizard')
+""")
     init = root / 'init.lua'
-    init.write_text("rex.plugin{name='com.wizard',module='wizard'}\n")
+    init.write_text("rex.plugin{name='com.wizard',module='budget'}\n")
     env = dict(PATH=os.environ['PATH'], HOME=str(home), TMPDIR=str(root), SHELL='/bin/sh', LANG='C.UTF-8',
                TERM='xterm-256color', XDG_RUNTIME_DIR=str(root), REX_CONFIG=str(init))
     address = f'unix://{root}/sock'
