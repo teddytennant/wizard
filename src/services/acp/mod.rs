@@ -62,7 +62,7 @@ use agent_client_protocol::{
 };
 use anyhow::{Context, Result};
 use serde_json::Value;
-use tokio::sync::{Mutex, mpsc, watch};
+use tokio::sync::{Mutex, OnceCell, mpsc, watch};
 
 use crate::agent::session::{self, Session};
 use crate::agent::{
@@ -127,13 +127,11 @@ pub async fn run(config: Config) -> Result<()> {
     let refresh_due = catalog.needs_refresh(&config, models::now_secs());
     let (catalog_done, catalog_ready) = watch::channel(!refresh_due);
 
-    // Connect MCP once and share it across every session (a per-session connect
-    // would spawn a duplicate of every server).
     let state = Arc::new(State {
         config: std::sync::RwLock::new(Arc::new(config)),
         handoff: std::sync::Mutex::new(Handoff::from_env()),
         sign_in: std::sync::Mutex::new(None),
-        mcp: Arc::new(agent::connect_mcp().await),
+        mcp: OnceCell::new(),
         sessions: Mutex::new(HashMap::new()),
         next_call_id: Arc::new(AtomicU64::new(0)),
         catalog: std::sync::Mutex::new(catalog),
@@ -471,7 +469,8 @@ struct State {
     /// Cancels the OAuth sign-in in flight, if any, so a newer one can bind
     /// the callback port.
     sign_in: std::sync::Mutex<Option<llm::oauth_callback::Canceller>>,
-    mcp: Arc<McpManager>,
+    /// Shared by all sessions. The `/resume` listing connection never needs tools.
+    mcp: OnceCell<McpManager>,
     sessions: Mutex<HashMap<String, SessionEntry>>,
     /// Monotonic across the whole connection so every tool call gets a unique
     /// ACP `toolCallId`.
@@ -497,6 +496,10 @@ struct State {
 }
 
 impl State {
+    async fn mcp(&self) -> &McpManager {
+        self.mcp.get_or_init(agent::connect_mcp).await
+    }
+
     fn config(&self) -> Arc<Config> {
         Arc::clone(&self.config.read().unwrap_or_else(|e| e.into_inner()))
     }
@@ -736,9 +739,10 @@ async fn build_session_agent(
     // starting does not: one whose provider is down is where `/provider`
     // gets typed to leave it.
     let must_answer = replacing.is_some();
-    let mut agent = agent::build_agent_for_session(&config, cwd, session, &state.mcp, must_answer)
-        .await
-        .map_err(internal)?;
+    let mut agent =
+        agent::build_agent_for_session(&config, cwd, session, state.mcp().await, must_answer)
+            .await
+            .map_err(internal)?;
     // The user's `/command` prompts are dispatched by `run_slash_command`; the
     // model's `run_command` tool stays off, so it refuses cleanly rather than
     // queueing a command nothing on this surface drains.
@@ -1218,7 +1222,8 @@ async fn run_prompt(
         .map_err(|_| acp::Error::internal_error())?;
     if stale_tools {
         let (client, hooks) = (Arc::clone(agent.client()), Arc::clone(agent.hooks()));
-        match agent::build_tool_registry(&state.config(), &client, &hooks, &state.mcp).await {
+        match agent::build_tool_registry(&state.config(), &client, &hooks, state.mcp().await).await
+        {
             Ok((registry, subagent_model)) => {
                 agent.set_registry(registry);
                 agent.bind_subagent_model(subagent_model);
@@ -1461,7 +1466,7 @@ async fn slash_command(
                     base: &base,
                     config: selection.apply(&base),
                     selection: selection.clone(),
-                    mcp: &state.mcp,
+                    mcp: state.mcp().await,
                     cwd: cwd.clone(),
                     fusion,
                     model_change: None,

@@ -550,16 +550,9 @@ fn acp_sessions_offer_model_options_and_probes_leave_no_file() {
     assert_eq!(files(), 0, "an unprompted session leaves no file");
 }
 
-/// Start `wizard acp` in `home`, initialize it and ask for a session:
-/// the server, its pipes, and the reply to `session/new`.
-fn new_session_in(
+fn initialized_server(
     home: &TempDir,
-) -> (
-    Server,
-    std::process::ChildStdin,
-    mpsc::Receiver<String>,
-    serde_json::Value,
-) {
+) -> (Server, std::process::ChildStdin, mpsc::Receiver<String>) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
         .arg("acp")
         .env("HOME", &home.0)
@@ -585,7 +578,6 @@ fn new_session_in(
     });
     let mut server = Server(child);
     let mut stdin = server.0.stdin.take().expect("piped stdin");
-    let cwd = home.0.display().to_string();
 
     request(
         &mut stdin,
@@ -594,6 +586,59 @@ fn new_session_in(
         "initialize",
         serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
     );
+    (server, stdin, lines)
+}
+
+#[cfg(unix)]
+#[test]
+fn listing_sessions_skips_mcp() {
+    let home = TempDir::new();
+    write_config(&home.0, spawn_fake_ollama());
+    std::fs::write(
+        home.0.join(".wizard/mcp.toml"),
+        r#"[[server]]
+name = "probe"
+transport = "stdio"
+command = "sh"
+args = ["-c", "touch mcp-started"]
+"#,
+    )
+    .unwrap();
+    let (_server, mut stdin, lines) = initialized_server(&home);
+    let cwd = &home.0;
+    let list = request(
+        &mut stdin,
+        &lines,
+        2,
+        "session/list",
+        serde_json::json!({"cwd": cwd}),
+    );
+    assert!(list["result"]["sessions"].is_array(), "{list}");
+    let marker = cwd.join("mcp-started");
+    assert!(!marker.exists(), "listing sessions started a tool server");
+    let new = request(
+        &mut stdin,
+        &lines,
+        3,
+        "session/new",
+        serde_json::json!({"cwd": cwd, "mcpServers": []}),
+    );
+    assert!(new["result"]["sessionId"].is_string(), "{new}");
+    assert!(marker.exists(), "a real session must still connect MCP");
+}
+
+/// Start `wizard acp` in `home`, initialize it and ask for a session:
+/// the server, its pipes, and the reply to `session/new`.
+fn new_session_in(
+    home: &TempDir,
+) -> (
+    Server,
+    std::process::ChildStdin,
+    mpsc::Receiver<String>,
+    serde_json::Value,
+) {
+    let (server, mut stdin, lines) = initialized_server(home);
+    let cwd = home.0.display().to_string();
     let session = request(
         &mut stdin,
         &lines,
