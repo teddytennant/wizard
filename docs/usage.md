@@ -6,6 +6,8 @@ instructions. Every `/command` is in [commands.md](commands.md).
 
 ## The interface
 
+For the native [Rex chat block](../contrib/rex/README.md), see the plugin setup. The keys below are for the terminal.
+
 Wizard opens in its own TUI and can wear another coding agent's chrome. `/ui` lists the
 looks and `/ui <name>` switches:
 
