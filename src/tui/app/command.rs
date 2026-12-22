@@ -1549,6 +1549,11 @@ impl CommandContext<'_> {
             self.app.pending_setup = setup;
             return;
         }
+        // The ChatGPT subscription signs in through the browser; once that
+        // lands, the provider is added and switched to.
+        if what == "chatgpt" && !providers::chatgpt_signed_in() {
+            return self.start_login(what, false);
+        }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let planned = providers::plan_add(&what, &args, &self.app.config, &providers::process_env);
         let mut add = match planned {
@@ -1692,13 +1697,17 @@ impl CommandContext<'_> {
         self.app.notice(message);
     }
 
-    /// `/login <provider> [force]`: run an OAuth sign-in in the background,
+    /// `/login xai|chatgpt [force]`: run an OAuth sign-in in the background,
     /// streaming progress (including the URL to open) into the transcript as
-    /// notices. A live session is left alone unless `force` is set.
+    /// notices. A live xAI session is left alone unless `force` is set.
     fn start_login(&mut self, provider: String, force: bool) {
-        let _ = provider;
         let notify = self.events.sender();
-        if !force && crate::llm::xai_oauth::signed_in() {
+        let chatgpt = provider == "chatgpt";
+        if chatgpt {
+            self.app.notice(
+                "starting the ChatGPT sign-in; your browser should open shortly (esc cancels)",
+            );
+        } else if !force && crate::llm::xai_oauth::signed_in() {
             self.app
                 .notice("already signed in to xAI; run `/login xai force` to replace the session");
         } else {
@@ -1722,18 +1731,31 @@ impl CommandContext<'_> {
             // has no channel here; `login` still reports how to forward the
             // callback port, which is the way through from a remote session.
             let paste = crate::llm::oauth_callback::PasteChannel::Disabled;
-            match crate::llm::xai_oauth::login(progress, paste, force).await {
+            let (signed_in, provider, who) = if chatgpt {
+                use crate::llm::providers::chatgpt::oauth;
+                (
+                    oauth::login(progress, paste).await,
+                    oauth::provider_config(),
+                    "ChatGPT",
+                )
+            } else {
+                (
+                    crate::llm::xai_oauth::login(progress, paste, force).await,
+                    crate::llm::xai_oauth::provider_config(),
+                    "xAI",
+                )
+            };
+            match signed_in {
                 Ok(()) => {
                     // Auto-add the OAuth provider and switch to it; the main
                     // loop owns the config + agent slot.
-                    let provider = crate::llm::xai_oauth::provider_config();
                     let _ = notify
                         .send(Event::ProviderActivated(Box::new(provider)))
                         .await;
                 }
                 Err(err) => {
                     let _ = notify
-                        .send(Event::Notice(format!("xAI sign-in failed: {err:#}")))
+                        .send(Event::Notice(format!("{who} sign-in failed: {err:#}")))
                         .await;
                 }
             }

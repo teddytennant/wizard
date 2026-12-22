@@ -219,15 +219,18 @@ fn account_state(kind: &ProviderKind) -> State {
     if *kind == ProviderKind::CURSOR && crate::llm::providers::cursor::Cli::find().is_none() {
         return State::NotInstalled;
     }
-    if *kind == ProviderKind::CHATGPT_OAUTH
-        && !crate::llm::providers::chatgpt::oauth::token_path().is_ok_and(|path| path.exists())
-    {
+    if *kind == ProviderKind::CHATGPT_OAUTH && !chatgpt_signed_in() {
         return State::SignedOut;
     }
     if *kind == ProviderKind::XAI_OAUTH && !xai_oauth::signed_in() {
         return State::SignedOut;
     }
     State::Ready
+}
+
+/// Whether a ChatGPT sign-in is on disk (`~/.wizard/chatgpt_oauth.json`).
+pub fn chatgpt_signed_in() -> bool {
+    crate::llm::providers::chatgpt::oauth::token_path().is_ok_and(|path| path.exists())
 }
 
 /// Whether anything on this machine accepts a connection on `port`.
@@ -270,7 +273,7 @@ pub struct Found {
 }
 
 /// What is here and not yet configured: exported keys, a running Ollama, an
-/// installed `claude` or `cursor-agent`, an xAI sign-in.
+/// installed `claude` or `cursor-agent`, an xAI or ChatGPT sign-in.
 pub fn found(config: &Config, env: &dyn Fn(&str) -> Option<String>) -> Vec<Found> {
     let has = |kind: &ProviderKind| config.providers.iter().any(|p| &p.kind == kind);
     let named = |name: &str| config.providers.iter().any(|p| p.name == name);
@@ -304,6 +307,16 @@ pub fn found(config: &Config, env: &dyn Fn(&str) -> Option<String>) -> Vec<Found
         found.push(Found {
             add: "cursor",
             why: "cursor-agent is installed".to_string(),
+        });
+    }
+    if registry::installed(&ProviderKind::CHATGPT_OAUTH).is_some()
+        && !has(&ProviderKind::CHATGPT_OAUTH)
+        && !named("chatgpt")
+        && chatgpt_signed_in()
+    {
+        found.push(Found {
+            add: "chatgpt",
+            why: "signed in to ChatGPT".to_string(),
         });
     }
     if !has(&ProviderKind::XAI_OAUTH)
@@ -392,6 +405,11 @@ pub fn addable(config: &Config, env: &dyn Fn(&str) -> Option<String>) -> Vec<Add
         "Claude subscription",
     );
     keyless(&ProviderKind::CURSOR, "cursor", "Cursor subscription");
+    keyless(
+        &ProviderKind::CHATGPT_OAUTH,
+        "chatgpt",
+        "ChatGPT subscription",
+    );
     keyless(&ProviderKind::OLLAMA, "ollama", "Ollama");
     if installed.contains(&ProviderKind::OPENAI) {
         rows.push(Addable {
@@ -556,17 +574,17 @@ pub fn add_usage() -> String {
         .collect();
     format!(
         "usage: /provider add <name> [key] [model]\n\
-         names: {}, ollama, claude-code, cursor\n\
+         names: {}, ollama, claude-code, cursor, chatgpt\n\
          or any OpenAI-compatible server: /provider add <base url> [key] [model]",
         names.join(", ")
     )
 }
 
 /// Resolve `/provider add <what> [args]` to an entry. `what` is a name from
-/// the key list, `ollama`, `claude-code`, `cursor`, or the base URL of an
-/// OpenAI-compatible server. `args` are `[key] [model]`, with `-` for no
-/// key; Ollama takes only a model, and Cloudflare takes `<token> <account
-/// id>`.
+/// the key list, `ollama`, `claude-code`, `cursor`, `chatgpt`, or the base
+/// URL of an OpenAI-compatible server. `args` are `[key] [model]`, with `-`
+/// for no key; Ollama and ChatGPT take only a model, and Cloudflare takes
+/// `<token> <account id>`.
 ///
 /// A key that is not given comes from the provider's exported variable. A
 /// model that is not given is the list's default, or for a server the first
@@ -630,6 +648,23 @@ pub fn plan_add(
             provider: crate::llm::providers::cursor::provider_config(),
             key: None,
         }),
+        "chatgpt" if registry::installed(&ProviderKind::CHATGPT_OAUTH).is_some() => {
+            if !chatgpt_signed_in() {
+                return Err(
+                    "not signed in to ChatGPT: run `/login chatgpt` (or `wizard --login \
+                     chatgpt`), then add it again"
+                        .to_string(),
+                );
+            }
+            let mut provider = crate::llm::providers::chatgpt::oauth::provider_config();
+            if let Some(model) = arg(0) {
+                provider.model = model;
+            }
+            Ok(Add {
+                provider,
+                key: None,
+            })
+        }
         "cloudflare" if registry::installed(&ProviderKind::CLOUDFLARE).is_some() => {
             let (Some(token), Some(account)) = (arg(0), arg(1)) else {
                 return Err("usage: /provider add cloudflare <api token> <account id>".to_string());
@@ -1033,6 +1068,11 @@ mod tests {
         assert_eq!(needs("openai"), Some(Needs::Key));
         assert_eq!(needs(SERVER), Some(Needs::Url));
         assert_eq!(needs("cloudflare"), Some(Needs::AccountAndKey));
+        if registry::installed(&ProviderKind::CHATGPT_OAUTH).is_some() {
+            assert_eq!(needs("chatgpt"), Some(Needs::Nothing));
+            let row = rows.iter().find(|row| row.id == "chatgpt").unwrap();
+            assert_eq!(row.label, "ChatGPT subscription");
+        }
         let text = add_menu(&Config::default(), &env);
         assert!(
             text.starts_with("providers to add:\n- groq · Groq · nothing · $GROQ_API_KEY is set\n"),

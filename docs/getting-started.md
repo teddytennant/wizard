@@ -214,7 +214,7 @@ Wizard opens the browser, catches the callback on localhost, stores the tokens i
 
 ### Signing in with a ChatGPT account
 
-`wizard --login chatgpt` signs in to OpenAI's Codex backend (not the public API), stores tokens in `~/.wizard/chatgpt_oauth.json` (mode 0600) and adds a `chatgptoauth` provider. A 403 or a failed exchange usually means the plan isn't eligible.
+`wizard --login chatgpt` (or `/login chatgpt` in the TUI, or the "ChatGPT subscription" row of `/provider add`) signs in to OpenAI's Codex backend (not the public API), stores tokens in `~/.wizard/chatgpt_oauth.json` (mode 0600) and adds a `chatgptoauth` provider and switches to it. Once signed in, `/provider add` lists it as found. A 403 or a failed exchange usually means the plan isn't eligible.
 
 ### Using a Claude subscription
 

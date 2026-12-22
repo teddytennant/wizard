@@ -177,9 +177,9 @@ pub enum SlashCommand {
     Provider(ProviderAction),
     /// `/server ...`, status / start / stop the local llama-server.
     Server(ServerAction),
-    /// `/login xai [force]`: OAuth sign-in for providers that support it
-    /// (currently `xai`). `force` replaces a session already on disk. Every
-    /// other `/login` form parses to [`ProviderAction::Connect`].
+    /// `/login xai|chatgpt [force]`: OAuth sign-in for providers that
+    /// support it. `force` replaces a session already on disk. Every other
+    /// `/login` form parses to [`ProviderAction::Connect`].
     Login {
         provider: String,
         force: bool,
@@ -678,14 +678,15 @@ impl SlashCommand {
             "server" => parse_server(&args),
             // `/login` is the name people reach for to add a provider: bare it
             // opens the add list, `/login <what> [key] [model]` is
-            // `/provider add`. Only `/login xai` stays the OAuth sign-in.
+            // `/provider add`. Only `/login xai` and `/login chatgpt` stay
+            // the OAuth sign-in.
             "login" => match args.as_slice() {
-                ["xai"] => Ok(Self::Login {
-                    provider: "xai".to_string(),
+                [who @ ("xai" | "chatgpt")] => Ok(Self::Login {
+                    provider: (*who).to_string(),
                     force: false,
                 }),
-                ["xai", "force"] => Ok(Self::Login {
-                    provider: "xai".to_string(),
+                [who @ ("xai" | "chatgpt"), "force"] => Ok(Self::Login {
+                    provider: (*who).to_string(),
                     force: true,
                 }),
                 [what, rest @ ..] => Ok(Self::Provider(ProviderAction::Connect {
@@ -1440,7 +1441,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "login",
         args: "[provider] [key]",
-        description: "add a provider (/login xai signs in with OAuth)",
+        description: "add a provider (/login xai or /login chatgpt signs in with OAuth)",
         takes_args: false,
         tui: Execution::Ui,
         gui: Execution::Ui,
@@ -2692,6 +2693,25 @@ mod tests {
     fn write(dir: &Path, name: &str, content: &str) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join(name), content).unwrap();
+    }
+
+    #[test]
+    fn login_signs_in_to_xai_and_chatgpt_and_adds_anything_else() {
+        let login = |provider: &str, force: bool| SlashCommand::Login {
+            provider: provider.to_string(),
+            force,
+        };
+        let parse = |input: &str| SlashCommand::parse(input).unwrap().unwrap();
+        assert_eq!(parse("/login chatgpt"), login("chatgpt", false));
+        assert_eq!(parse("/login chatgpt force"), login("chatgpt", true));
+        assert_eq!(parse("/login xai"), login("xai", false));
+        assert_eq!(
+            parse("/login groq k"),
+            SlashCommand::Provider(ProviderAction::Connect {
+                what: "groq".to_string(),
+                args: vec!["k".to_string()],
+            })
+        );
     }
 
     // --- the built-in table ---

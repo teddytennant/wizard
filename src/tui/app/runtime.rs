@@ -565,10 +565,15 @@ pub async fn run_tui(
             Event::StarterPrompts(prompts) => s.app.starter_prompts = prompts,
             // A background sign-in succeeded: add and switch to the provider.
             Event::ProviderActivated(cfg) => {
+                let who = if cfg.kind == crate::config::ProviderKind::CHATGPT_OAUTH {
+                    "ChatGPT"
+                } else {
+                    "xAI"
+                };
                 s.commands()
                     .add_provider_config(
                         *cfg,
-                        "signed in to xAI: provider added and active".to_string(),
+                        format!("signed in to {who}: provider added and active"),
                     )
                     .await;
             }
