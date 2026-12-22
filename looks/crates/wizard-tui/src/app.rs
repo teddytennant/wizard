@@ -1565,7 +1565,7 @@ impl App {
         // a refusal whose call never came back is not the next turn's
         self.denials = 0;
         let ok = stop == StopReason::EndTurn;
-        if !ok && !turn.retry_text.is_empty() {
+        if stop == StopReason::Error && !turn.retry_text.is_empty() {
             self.gap(Block::Notice);
             self.commits
                 .push(Piece::Notice(NoticeLevel::Warn, turn.retry_text.clone()));

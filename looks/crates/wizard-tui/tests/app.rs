@@ -362,6 +362,26 @@ fn retries_stay_on_the_reel_line_unless_the_turn_fails() {
 }
 
 #[test]
+fn ctrl_c_does_not_print_an_earlier_retry_as_a_failure() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::TurnStart);
+    app.on_event(Event::Notice {
+        level: agent_core::NoticeLevel::Warn,
+        text: "LLM unavailable (the model stream produced nothing for 600s); sleeping 5.0s then retrying (attempt 1)".into(),
+    });
+    app.on_event(Event::TextDelta("back online".into()));
+    keys::on_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+    );
+    assert!(sent(&mut rx).contains(&Request::Cancel));
+    app.on_event(Event::TurnEnd(StopReason::Cancelled));
+    let sb = scrollback(&mut app);
+    assert!(sb.contains("back online"), "{sb}");
+    assert!(!sb.contains("LLM unavailable"), "{sb}");
+}
+
+#[test]
 fn a_retry_replaces_the_partial_answer_and_a_give_up_has_no_retry_after_it() {
     let (mut app, _rx) = app();
     app.on_event(Event::TurnStart);
