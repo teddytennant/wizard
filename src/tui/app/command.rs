@@ -1249,6 +1249,7 @@ impl CommandContext<'_> {
                 restore_ultra(self.app, &mut agent);
                 *self.agent_slot = Some(agent);
                 self.app.status.model = model_label;
+                self.app.status.served_by = None;
                 self.app.notice(summary);
             }
             Err(err) => {

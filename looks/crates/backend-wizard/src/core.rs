@@ -20,6 +20,7 @@ use crate::wire::{self, str_of};
 const MAX_LIST_PAGES: u16 = 400;
 
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)] // handled as soon as it is made, never stored in bulk
 pub enum Action {
     /// One JSON-RPC message to write to the child's stdin.
     Send(Value),
@@ -137,6 +138,8 @@ pub struct Core {
     pending: HashMap<u64, Pending>,
     session: Option<String>,
     options: Vec<Value>,
+    /// The model that was picked and the one answering in its place, from `session_info_update`.
+    served_by: Option<(String, String)>,
     commands: Vec<SlashCommand>,
     /// The user's own commands among them: a prompt naming one is a model turn.
     custom: Vec<String>,
@@ -188,6 +191,7 @@ impl Core {
             pending: HashMap::new(),
             session: None,
             options: Vec::new(),
+            served_by: None,
             commands: Vec::new(),
             custom: Vec::new(),
             tools: HashMap::new(),
@@ -245,7 +249,14 @@ impl Core {
     }
 
     pub fn config(&self) -> Config {
-        wire::build_config(&self.options, &self.cwd, &self.backend)
+        let mut c = wire::build_config(&self.options, &self.cwd, &self.backend);
+        // a model picked since then has not been replaced
+        if let Some((picked, served)) = &self.served_by {
+            if *picked == c.model {
+                c.served_by = served.clone();
+            }
+        }
+        c
     }
 
     fn take(&mut self) -> Vec<Action> {
@@ -1092,6 +1103,7 @@ impl Core {
     }
 
     fn enter_session(&mut self, result: &Value) {
+        self.served_by = None;
         self.prompts.clear();
         self.rewind_turns.clear();
         if let Some(o) = result.get("configOptions").and_then(Value::as_array) {
@@ -1308,6 +1320,14 @@ impl Core {
                 }
                 let c = self.config();
                 self.emit(Event::ConfigChanged(c));
+            }
+            "session_info_update" => {
+                if let Some(served) = update.pointer("/_meta/wizard/servedBy") {
+                    let picked = self.config().model;
+                    self.served_by = served.as_str().map(|s| (picked, s.to_string()));
+                    let c = self.config();
+                    self.emit(Event::ConfigChanged(c));
+                }
             }
             "usage_update" => {
                 // Not sent by wizard 3.7.1; the ACP draft shape is {used, size}.

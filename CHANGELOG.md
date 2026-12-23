@@ -12,6 +12,8 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Added
 
+- Wizard says when Claude's safeguards flag a request. On a Claude subscription, where Claude Code can answer with another model, a notice names both models and the reason, and the Wizard TUI's footer shows the model that took over (`claude-opus-4-8 (fallback from Fable 5.2)`) until the chosen one is back. With an Anthropic API key, where nothing takes over, the notice gives the reason, and the request is no longer sent three more times ([docs/getting-started.md](docs/getting-started.md#using-a-claude-subscription)).
+
 - The ChatGPT subscription is in `/provider add` as "ChatGPT subscription": picking it opens the browser sign-in, then adds the provider and switches to it. `/login chatgpt [force]` does the same, and a sign-in already on disk shows up as found ([docs/getting-started.md](docs/getting-started.md)).
 
 - Wizard keeps Claude Code current. With a `claude-code` provider configured it runs `claude update` in the background every 6 hours (`[update] claude_code_interval_hours`), at startup and through a long session, and refreshes the claude-code model list when the version changes, so a new Claude model reaches `/model` without updating `claude` by hand. `[update] claude_code = false` or `DISABLE_AUTOUPDATER=1` turns it off ([docs/getting-started.md](docs/getting-started.md#updating)).

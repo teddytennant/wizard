@@ -947,7 +947,7 @@ fn footer(app: &App) -> Line {
             None => now.to_string(),
         }
     };
-    let model = said(&shown_model(app, &app.cfg.model), Setting::Model);
+    let model = said(&answering_model(app), Setting::Model);
     let effort = said(&app.cfg.effort, Setting::Effort);
     let chat = match app.cfg.mode.as_str() {
         "genie" => "",
@@ -1110,6 +1110,22 @@ fn shown_model(app: &App, id: &str) -> String {
         Some(name) if !name.is_empty() && !name.starts_with(&tag) => name.to_string(),
         _ => tag,
     }
+}
+
+/// The model in use: the one picked, or the one that took over when safeguards flagged a
+/// request, and what it took over from.
+fn answering_model(app: &App) -> String {
+    let picked = shown_model(app, &app.cfg.model);
+    let served = &app.cfg.served_by;
+    if served.is_empty() {
+        return picked;
+    }
+    // wizard names it without the provider, which is the picked model's
+    let id = match app.cfg.model.rsplit_once('/') {
+        Some((provider, _)) => format!("{provider}/{served}"),
+        None => served.clone(),
+    };
+    format!("{} (fallback from {picked})", shown_model(app, &id))
 }
 
 fn permission_rows(app: &App, room: usize) -> Vec<Line> {

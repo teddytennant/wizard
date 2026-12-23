@@ -76,6 +76,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::llm::provider::LlmProvider;
+use crate::llm::refusal::{is_refusal, refused};
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::{
     CacheTokens, ChatChunk, ChatMessage, ChatOptions, ChatRequest, ChatStream, ContentBlock,
@@ -1014,6 +1015,17 @@ struct MessageDeltaBody {
     /// "end_turn", "max_tokens", "tool_use", "stop_sequence", ...
     #[serde(default)]
     stop_reason: Option<String>,
+    /// Why safeguards declined, sent with a `refusal` stop.
+    #[serde(default)]
+    stop_details: Option<StopDetails>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StopDetails {
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    explanation: Option<String>,
 }
 
 /// Per-index accumulator for a streamed `tool_use` block.
@@ -1099,6 +1111,8 @@ struct SseState<S> {
     eval_count: Option<u64>,
     /// `stop_reason` from `message_delta` ("end_turn", "max_tokens", ...).
     done_reason: Option<String>,
+    /// What to tell the user about a `refusal` stop.
+    notice: Option<String>,
     /// Saw `message_stop` or EOF: drain, then emit the final chunk.
     saw_stop: bool,
     /// The API *said* the message was over, `message_stop`, or the
@@ -1184,6 +1198,7 @@ fn build_final<S>(state: &SseState<S>) -> ChatChunk {
         message,
         done: true,
         done_reason: state.done_reason.clone(),
+        notice: state.notice.clone(),
         eval_count: state.eval_count,
         prompt_eval_count: state.prompt_tokens.total(),
         cache: state.prompt_tokens.split(),
@@ -1206,6 +1221,7 @@ where
         prompt_tokens: PromptTokens::default(),
         eval_count: None,
         done_reason: None,
+        notice: None,
         saw_stop: false,
         terminated: false,
         failure: None,
@@ -1297,7 +1313,21 @@ where
                         BlockDelta::Other => {}
                     },
                     Event::MessageDelta { delta, usage } => {
-                        if let Some(reason) = delta.and_then(|d| d.stop_reason) {
+                        if let Some((reason, details)) =
+                            delta.and_then(|d| Some((d.stop_reason?, d.stop_details)))
+                        {
+                            if is_refusal(Some(&reason)) {
+                                let (category, explanation) = details
+                                    .map(|details| (details.category, details.explanation))
+                                    .unwrap_or_default();
+                                state.notice = Some(refused(
+                                    None,
+                                    category.as_deref(),
+                                    explanation.as_deref(),
+                                ));
+                                // A declined reply's calls are not to be run.
+                                state.tool_calls.clear();
+                            }
                             state.done_reason = Some(reason);
                             // A `stop_reason` is the API stating why the reply
                             // ended; a `message_stop` that never arrives after
@@ -2334,6 +2364,30 @@ mod tests {
         );
 
         assert!(chunks.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_refusal_says_why_and_drops_its_calls() {
+        let events = [
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"execute"}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber","explanation":null}},"usage":{"output_tokens":1}}"#,
+            r#"{"type":"message_stop"}"#,
+        ];
+        let parts: Vec<Result<Vec<u8>>> = events
+            .iter()
+            .map(|event| Ok(format!("data: {event}\n\n").into_bytes()))
+            .collect();
+        let last = decode_sse(stream::iter(parts))
+            .next()
+            .await
+            .expect("final")
+            .expect("ok");
+        assert_eq!(last.done_reason.as_deref(), Some("refusal"));
+        assert_eq!(
+            last.notice.as_deref(),
+            Some("safeguards flagged this request (cyber), and the model did not answer it")
+        );
+        assert!(last.message.is_none(), "{:?}", last.message);
     }
 
     #[tokio::test]

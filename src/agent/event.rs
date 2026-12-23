@@ -196,6 +196,10 @@ pub enum AgentEvent {
         #[serde(default)]
         cache_write_tokens: u64,
     },
+    /// Another model is answering in place of the chosen one, because
+    /// safeguards flagged a request, or (`None`) the chosen one is back. Sent
+    /// when it changes; the [`AgentEvent::Notice`] ahead of it says why.
+    ServedBy(Option<String>),
     /// Tokens that will load into the next model call after history shrank
     /// (`/compact`, auto-compaction). Replaces the context meter without
     /// touching session lifetime totals.
@@ -397,6 +401,7 @@ impl AgentEvent {
             | Self::OmakaseProceeding { .. }
             | Self::Usage { .. }
             | Self::ContextSize { .. }
+            | Self::ServedBy(_)
             | Self::UltraGuidance { .. }
             | Self::TodoUpdated(_)
             | Self::UserMessageRead(_)

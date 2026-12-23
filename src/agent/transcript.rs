@@ -665,6 +665,7 @@ impl TranscriptModel {
             AgentEvent::StepCompleted { .. }
             | AgentEvent::ToolDenied { .. }
             | AgentEvent::Usage { .. }
+            | AgentEvent::ServedBy(_)
             | AgentEvent::ContextSize { .. }
             | AgentEvent::TodoUpdated(_)
             | AgentEvent::UserMessageRead(_)

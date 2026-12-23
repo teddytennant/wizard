@@ -52,8 +52,8 @@ use agent_client_protocol::schema::v1::{
     LoadSessionRequest, LoadSessionResponse, Meta, NewSessionRequest, NewSessionResponse,
     PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
     PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
-    SessionCapabilities, SessionConfigOption, SessionId, SessionInfo, SessionListCapabilities,
-    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+    SessionCapabilities, SessionConfigOption, SessionId, SessionInfo, SessionInfoUpdate,
+    SessionListCapabilities, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
     SetSessionConfigOptionResponse, StopReason, ToolCall, ToolCallContent, ToolCallId,
     ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
@@ -2059,6 +2059,15 @@ impl Translator {
             }
             AgentEvent::Error(message) => self.send(wizard_chunk(&message, "error")),
             AgentEvent::Notice(message) => self.send(wizard_chunk(&message, "info")),
+            // The model option still says what was picked, so what answers in
+            // its place goes beside it, for a client that shows both.
+            AgentEvent::ServedBy(model) => {
+                let mut meta = Meta::new();
+                meta.insert("wizard".into(), serde_json::json!({ "servedBy": model }));
+                self.send(SessionUpdate::SessionInfoUpdate(
+                    SessionInfoUpdate::new().meta(meta),
+                ));
+            }
             // A dead stream is re-generated from scratch, and the deltas above
             // have already left the building: an ACP client paints each chunk
             // as it arrives, so there is no partial buffer here to discard.

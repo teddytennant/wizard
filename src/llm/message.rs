@@ -948,6 +948,14 @@ pub struct ChatChunk {
     /// only). Wins over any price Wizard would estimate from the counts.
     #[serde(default)]
     pub billed_ticks: Option<u64>,
+    /// Something the provider wants the user told, such as a request its
+    /// safeguards flagged. Not part of the reply.
+    #[serde(default)]
+    pub notice: Option<String>,
+    /// The model that is answering in place of the one asked for, after a
+    /// safeguard fallback (final chunk only).
+    #[serde(default)]
+    pub served_by: Option<String>,
 }
 
 impl ChatChunk {

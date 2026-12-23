@@ -655,6 +655,7 @@ impl App {
         vim.set_enabled(config.ui.vim);
         let status = StatusLine {
             model: config.active().model,
+            served_by: None,
             mode,
             step: 0,
             max_steps: config.max_steps,
@@ -4629,6 +4630,7 @@ impl App {
             AgentEvent::StepCompleted { step } => {
                 self.status.step = step;
             }
+            AgentEvent::ServedBy(model) => self.status.served_by = model,
             AgentEvent::PlanReady { plan, gate } => {
                 // Claim the verdict channel before anything else can: the modal
                 // below is what answers this gate, and the turn stays parked

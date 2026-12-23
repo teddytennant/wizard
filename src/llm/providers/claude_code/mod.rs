@@ -44,6 +44,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::ProviderConfig;
 use crate::llm::provider::LlmProvider;
+use crate::llm::refusal;
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::{
     CacheTokens, ChatChunk, ChatMessage, ChatRequest, ChatStream, ContentBlock, Role,
@@ -373,6 +374,7 @@ impl LlmProvider for ClaudeCodeProvider {
             stderr,
             _system_file: system_file,
             done: false,
+            served_by: None,
         };
         Ok(Box::pin(stream::try_unfold(turn, |mut turn| async move {
             Ok(turn.next().await?.map(|chunk| (chunk, turn)))
@@ -576,6 +578,7 @@ struct Turn {
     stderr: JoinHandle<String>,
     _system_file: tempfile::NamedTempFile,
     done: bool,
+    served_by: Option<String>,
 }
 
 impl Turn {
@@ -587,7 +590,7 @@ impl Turn {
             let Ok(event) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            if let Some(chunk) = decode(&event)? {
+            if let Some(chunk) = decode(&event, &mut self.served_by)? {
                 self.done = chunk.done;
                 return Ok(Some(chunk));
             }
@@ -705,21 +708,53 @@ fn push_text(content: &mut Vec<Value>, text: String) {
 /// One `stream-json` event as a chunk. Text and thinking deltas stream live;
 /// the `result` event closes the turn and carries the usage Claude Code
 /// counted. Everything else on the stream is Claude Code's own bookkeeping.
-fn decode(event: &Value) -> Result<Option<ChatChunk>> {
+fn decode(event: &Value, served_by: &mut Option<String>) -> Result<Option<ChatChunk>> {
     match event["type"].as_str() {
+        Some("system") => Ok(refusal_notice(event, served_by)),
         Some("stream_event") => Ok(delta_chunk(&event["event"])),
         Some("result") => {
             if event["is_error"].as_bool().unwrap_or(false) {
                 return Err(turn_error(event));
             }
-            Ok(Some(final_chunk(
-                &event["usage"],
-                event["stop_reason"].as_str(),
-                None,
-            )))
+            Ok(Some(ChatChunk {
+                served_by: served_by.clone(),
+                ..final_chunk(&event["usage"], event["stop_reason"].as_str(), None)
+            }))
         }
         _ => Ok(None),
     }
+}
+
+/// Claude Code's word that safeguards flagged a request, as a chunk for the
+/// user. `served_by` follows a fallback that lasts for the session.
+///
+/// Releases that send no `scope` only ever swapped the session's model, and
+/// only they send a `direction` other than `retry`.
+fn refusal_notice(event: &Value, served_by: &mut Option<String>) -> Option<ChatChunk> {
+    let category = event["api_refusal_category"].as_str();
+    let explanation = event["api_refusal_explanation"].as_str();
+    let original = event["original_model"].as_str();
+    let notice = match event["subtype"].as_str()? {
+        "model_refusal_no_fallback" => refusal::refused(original, category, explanation),
+        "model_refusal_fallback" => {
+            if event["direction"] == "revert" {
+                *served_by = None;
+                return None;
+            }
+            let fallback = event["fallback_model"].as_str()?;
+            let sticks = event["scope"] != "local";
+            if sticks {
+                *served_by = Some(fallback.to_string());
+            }
+            let original = original.unwrap_or("the chosen model");
+            refusal::fell_back(original, fallback, category, explanation, sticks)
+        }
+        _ => return None,
+    };
+    Some(ChatChunk {
+        notice: Some(notice),
+        ..ChatChunk::default()
+    })
 }
 
 /// A failed `result` event, in Claude Code's words. It carries the API's HTTP
@@ -935,6 +970,31 @@ mod tests {
         );
         assert_eq!(last.eval_count, Some(7));
         assert_eq!(last.reasoning_eval_count, Some(3));
+    }
+
+    #[test]
+    fn refusal_events_become_notices() {
+        let mut served_by = None;
+        let mut said = |event: Value| {
+            let notice = refusal_notice(&event, &mut served_by).and_then(|chunk| chunk.notice);
+            (notice, served_by.clone())
+        };
+        let local = json!({"type": "system", "subtype": "model_refusal_fallback",
+            "direction": "retry", "scope": "local", "original_model": "a", "fallback_model": "b"});
+        let (notice, served) = said(local);
+        assert_eq!(
+            notice.as_deref(),
+            Some("safeguards flagged this request: switched from a to b for this reply")
+        );
+        assert_eq!(served, None);
+        let none = json!({"type": "system", "subtype": "model_refusal_no_fallback",
+            "original_model": "a", "api_refusal_category": "bio",
+            "api_refusal_explanation": "Try the docs."});
+        assert_eq!(
+            said(none).0.as_deref(),
+            Some("safeguards flagged this request (bio), and a did not answer it. Try the docs.")
+        );
+        assert_eq!(said(json!({"type": "system", "subtype": "init"})).0, None);
     }
 
     #[tokio::test]

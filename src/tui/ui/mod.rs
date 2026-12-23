@@ -505,10 +505,15 @@ pub(super) fn mode_span(mode: Mode) -> Span<'static> {
 /// `draw_status_bar`, because unlike fusion it does not
 /// change the model string this label renders.
 pub(super) fn model_span(app: &App) -> Span<'static> {
+    let model = &app.status.model;
+    let label = match &app.status.served_by {
+        Some(served) => format!("{served} (fallback from {model})"),
+        None => model.clone(),
+    };
     if app.fusion_active || app.ultra.is_some() {
-        Span::styled(app.status.model.clone(), accent().bold())
+        Span::styled(label, accent().bold())
     } else {
-        Span::styled(app.status.model.clone(), muted())
+        Span::styled(label, muted())
     }
 }
 

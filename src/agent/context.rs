@@ -2908,6 +2908,7 @@ mod tests {
                 cache: CacheTokens::NONE,
                 reasoning_eval_count: None,
                 billed_ticks: None,
+                ..ChatChunk::default()
             };
             Ok(Box::pin(futures_util::stream::once(
                 async move { Ok(chunk) },

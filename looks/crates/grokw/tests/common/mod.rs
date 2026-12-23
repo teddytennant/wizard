@@ -34,6 +34,7 @@ pub fn config() -> Config {
     };
     Config {
         model: "xai/grok-4.7".into(),
+        served_by: String::new(),
         models: vec![
             m("xai/grok-4.7", "Grok 4.7"),
             m("xai/grok-4.7-fast", "Grok 4.7 Fast"),

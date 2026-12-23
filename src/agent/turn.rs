@@ -39,6 +39,7 @@ use crate::agent::dispatch::DispatchOutcome;
 use crate::agent::images::ImageStore;
 use crate::ext::hooks::PromptSubmit;
 use crate::llm::provider::LlmProvider;
+use crate::llm::refusal::is_refusal;
 use crate::llm::{
     CacheTokens, ChatMessage, ChatOptions, ChatRequest, ContentBlock, Image, Role, ThinkingBlock,
     ToolCall, ToolResultBlock, ToolSpec, TruncatedToolCall, is_length_cutoff,
@@ -660,6 +661,10 @@ pub(super) trait Host: Send {
     /// dropped. A turn has no such caller; the default does nothing.
     fn note_step(&self, _step: u32) {}
 
+    /// Which model answered this step in place of the one asked for, if one
+    /// did. A turn passes a change on to its surface.
+    async fn note_served_by(&mut self, _model: Option<String>, _sink: &Sink) {}
+
     /// Publish what the model just said on its way to calling a tool, for the
     /// same reason: a stopped sub-run can still hand back what it had found.
     fn note_text(&self, _text: &str) {}
@@ -957,6 +962,8 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         while empty_retries < EMPTY_RETRY_LIMIT
             && streamed.images.is_empty()
             && completion_is_empty(&streamed.content, &streamed.tool_calls)
+            // Asked again, a flagged request is only flagged again.
+            && !is_refusal(streamed.done_reason.as_deref())
         {
             empty_retries += 1;
             match nudge_once(host, policy, sink, step).await? {
@@ -966,6 +973,8 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                 }
             }
         }
+
+        host.note_served_by(streamed.served_by.take(), sink).await;
 
         let Streamed {
             content,
@@ -980,6 +989,11 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             // having no final text. A turn has nobody above it to say so, and
             // "Completed" here would make a headless run exit 0 on no answer.
             if matches!(sink, Sink::Turn(_)) {
+                if is_refusal(done_reason.as_deref()) {
+                    anyhow::bail!(
+                        "the model declined the request; rephrase it or switch with /model"
+                    );
+                }
                 anyhow::bail!(
                     "the model returned an empty response {} times in a row",
                     EMPTY_RETRY_LIMIT + 1
@@ -1785,6 +1799,8 @@ pub(super) struct Streamed {
     /// The provider's finish reason, verbatim. Load-bearing: see
     /// [`truncated_tool_call`].
     pub done_reason: Option<String>,
+    /// The model that answered in place of the one asked for, if one did.
+    pub served_by: Option<String>,
     pub usage: StepUsage,
 }
 
@@ -1847,6 +1863,12 @@ async fn stream(
         // earlier, so the last one seen wins.
         if chunk.done_reason.is_some() {
             streamed.done_reason.clone_from(&chunk.done_reason);
+        }
+        if chunk.served_by.is_some() {
+            streamed.served_by = chunk.served_by;
+        }
+        if let Some(notice) = chunk.notice {
+            sink.notice(notice).await;
         }
         // Images the model generated (see `ChatChunk::images`). They are
         // collected here and taken in by `absorb_images` once the reply is
@@ -2216,6 +2238,13 @@ impl Host for TurnHost<'_> {
         self.agent
             .context_window
             .store(window, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    async fn note_served_by(&mut self, model: Option<String>, sink: &Sink) {
+        if self.agent.served_by != model {
+            self.agent.served_by.clone_from(&model);
+            sink.turn_event(AgentEvent::ServedBy(model)).await;
+        }
     }
 
     fn ctx(&self) -> &ToolContext {

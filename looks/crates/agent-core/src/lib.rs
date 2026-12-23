@@ -292,6 +292,10 @@ pub enum HistoryItem {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Config {
     pub model: String,
+    /// The model answering in place of `model`, after safeguards flagged a request. Empty when
+    /// `model` itself is.
+    #[serde(default)]
+    pub served_by: String,
     pub models: Vec<ModelOption>,
     /// Reasoning effort / thought level, e.g. `high`. Empty if unsupported.
     pub effort: String,

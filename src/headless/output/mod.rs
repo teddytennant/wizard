@@ -375,6 +375,8 @@ impl EventSink for TextSink {
             }
             // Context-meter update (TUI only); headless has no live meter.
             AgentEvent::ContextSize { .. } => {}
+            // The notice that came with it already said so.
+            AgentEvent::ServedBy(_) => {}
             AgentEvent::TodoUpdated(items) => {
                 self.note(&crate::tools::todo::summary_line(&items));
             }

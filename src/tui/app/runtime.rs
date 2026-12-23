@@ -938,6 +938,7 @@ impl Session {
                 self.app.config.model = model.clone();
             }
             self.app.status.model = model;
+            self.app.status.served_by = None;
         }
         if let Some(mut agent) = rebuild.agent {
             // A rebuilt agent starts with plan mode off; restore the

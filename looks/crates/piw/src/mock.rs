@@ -27,6 +27,7 @@ pub fn config() -> Config {
     }
     Config {
         model: "fake/fake-model".into(),
+        served_by: String::new(),
         models,
         effort: "medium".into(),
         efforts: ["low", "medium", "high", "xhigh"]

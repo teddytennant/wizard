@@ -5,7 +5,7 @@ mod common;
 use agent_core::*;
 use backend_wizard::wire;
 use common::{chunk, last_id, ready};
-use serde_json::json;
+use serde_json::{json, Value};
 
 fn drain(run: &mut common::Run) -> Vec<Event> {
     std::mem::take(&mut run.events)
@@ -51,6 +51,25 @@ fn prompt_during_a_turn_waits_for_it() {
         .filter(|e| **e == Event::TurnStart)
         .count();
     assert_eq!((starts, ends), (2, 1));
+}
+
+/// Wizard says which model took over after a safeguard fallback, and when the picked one is back.
+#[test]
+fn a_fallback_model_reaches_the_config() {
+    let mut run = ready();
+    drain(&mut run);
+    let mut served = |model: Value| {
+        run.line(
+            &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
+            "sessionUpdate":"session_info_update","_meta":{"wizard":{"servedBy":model}}}}}),
+        );
+        match drain(&mut run).as_slice() {
+            [Event::ConfigChanged(c)] => c.served_by.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(served(json!("claude-opus-4-8")), "claude-opus-4-8");
+    assert_eq!(served(Value::Null), "");
 }
 
 /// A command wizard says runs beside a turn goes out at once and gets no turn of its own; what it

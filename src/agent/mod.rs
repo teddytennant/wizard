@@ -952,6 +952,8 @@ pub struct Agent {
     /// Active model tag (from `config.active().model`); switched by
     /// [`Agent::set_model`].
     model: String,
+    /// The model that last answered in place of `model`, if one did.
+    served_by: Option<String>,
     /// Tool-call pipeline; owns the registry and the failure breakers.
     dispatcher: Dispatcher,
     /// Lifecycle hooks; the dispatcher and the subagent spawner share it.
@@ -1299,6 +1301,7 @@ impl Agent {
             context_window: Arc::default(),
             llm_breaker: breaker::LlmBreaker::new(),
             model,
+            served_by: None,
             dispatcher: Dispatcher::new(
                 registry,
                 config.mode,

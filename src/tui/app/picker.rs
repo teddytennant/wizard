@@ -305,6 +305,8 @@ pub(super) fn split_target(value: &str) -> Option<(crate::ext::pi::Target, Strin
 #[derive(Debug, Default)]
 pub struct StatusLine {
     pub model: String,
+    /// The model answering in place of `model` after a safeguard fallback.
+    pub served_by: Option<String>,
     pub mode: Mode,
     /// Current step within the running turn (0 when idle).
     pub step: u32,

@@ -24,7 +24,10 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::task::JoinHandle;
 
 use super::bridge::{Bridge, SERVER, TOOL_PREFIX};
-use super::{Cli, delta_chunk, encode, final_chunk, push_text, split_system, user_line};
+use super::{
+    Cli, delta_chunk, encode, final_chunk, push_text, refusal_notice, split_system, user_line,
+};
+use crate::llm::refusal::is_refusal;
 use crate::llm::{
     ChatChunk, ChatMessage, ChatRequest, ChatStream, ContentBlock, FunctionCall, Role, ToolCall,
 };
@@ -59,6 +62,9 @@ pub struct Session {
     said: String,
     usage: Value,
     used: Instant,
+    /// The model the child fell back to when safeguards flagged a request. It
+    /// stays on it for as long as it lives.
+    served_by: Option<String>,
 }
 
 /// What a request adds to a live session.
@@ -257,6 +263,7 @@ impl Session {
             said: String::new(),
             usage: Value::Null,
             used: Instant::now(),
+            served_by: None,
         })
     }
 
@@ -347,11 +354,18 @@ impl Session {
                     }
                     if inner["type"] == "message_delta" {
                         self.usage = inner["usage"].clone();
+                        // The retry on the fallback model makes its own calls.
+                        if is_refusal(inner["delta"]["stop_reason"].as_str()) {
+                            self.calls.clear();
+                        }
                         if inner["delta"]["stop_reason"] == "tool_use" && !self.calls.is_empty() {
                             let calls = std::mem::take(&mut self.calls);
                             self.pending = calls.iter().map(|call| call.id.clone()).collect();
                             let message = ChatMessage::assistant_turn("", Vec::new(), calls);
-                            return Ok(final_chunk(&self.usage, Some("tool_use"), Some(message)));
+                            return Ok(ChatChunk {
+                                served_by: self.served_by.clone(),
+                                ..final_chunk(&self.usage, Some("tool_use"), Some(message))
+                            });
                         }
                     }
                 }
@@ -359,6 +373,11 @@ impl Session {
                     let blocks = event["message"]["content"].as_array();
                     for block in blocks.into_iter().flatten() {
                         self.note_call(block);
+                    }
+                }
+                Some("system") => {
+                    if let Some(notice) = refusal_notice(&event, &mut self.served_by) {
+                        return Ok(notice);
                     }
                 }
                 Some("result") => {
@@ -370,7 +389,10 @@ impl Session {
                     } else {
                         &self.usage
                     };
-                    return Ok(final_chunk(usage, event["stop_reason"].as_str(), None));
+                    return Ok(ChatChunk {
+                        served_by: self.served_by.clone(),
+                        ..final_chunk(usage, event["stop_reason"].as_str(), None)
+                    });
                 }
                 _ => {}
             }
@@ -424,6 +446,8 @@ mod tests {
 {"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":3,"cache_creation_input_tokens":20,"cache_read_input_tokens":100,"output_tokens":4}}}
 {"type":"result","is_error":false,"stop_reason":"end_turn","usage":{"input_tokens":5,"cache_creation_input_tokens":120,"cache_read_input_tokens":100,"output_tokens":13}}
 "#;
+
+    const FALLBACK: &str = r#"{"type":"system","subtype":"model_refusal_fallback","trigger":"refusal","direction":"retry","scope":"session","original_model":"claude-fable-5-2","fallback_model":"claude-opus-4-8","api_refusal_category":"cyber","content":"x"}"#;
 
     fn request(messages: Vec<ChatMessage>) -> ChatRequest {
         ChatRequest {
@@ -520,6 +544,41 @@ mod tests {
         let args = fake.read("args");
         assert!(args.lines().any(|arg| arg == "--mcp-config"), "{args}");
         assert!(args.lines().any(|arg| arg == "mcp__wizard"), "{args}");
+    }
+
+    /// The child stays on the model it fell back to, so every later reply it
+    /// gives says so, and only the switch itself is announced.
+    #[tokio::test]
+    async fn a_safeguard_fallback_is_announced_and_lasts_with_the_child() {
+        let _serial = SERIAL.lock().await;
+        let fake = FakeClaude::signed_in();
+        fake.write("call-events", "");
+        fake.write("call", "");
+        fake.write("events", &format!("{FALLBACK}\n{EVENTS}"));
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+        let mut messages = vec![ChatMessage::user("fallback, please")];
+
+        let stream = chat(&cli, request(messages.clone()), false)
+            .await
+            .expect("starts");
+        let chunks: Vec<ChatChunk> = stream.map(|chunk| chunk.expect("chunk")).collect().await;
+        let notices: Vec<&str> = chunks.iter().filter_map(|c| c.notice.as_deref()).collect();
+        assert_eq!(
+            notices,
+            [
+                "safeguards flagged this request (cyber): switched from claude-fable-5-2 to claude-opus-4-8"
+            ]
+        );
+        let last = chunks.last().expect("a final chunk");
+        assert_eq!(last.served_by.as_deref(), Some("claude-opus-4-8"));
+
+        fake.write("events", EVENTS);
+        messages.push(ChatMessage::assistant("Plinth."));
+        messages.push(ChatMessage::user("Again?"));
+        let (_, last) = reply(&cli, &messages).await;
+        assert_eq!(fake.read("starts").lines().count(), 1);
+        assert_eq!(last.served_by.as_deref(), Some("claude-opus-4-8"));
+        assert_eq!(last.notice, None);
     }
 
     /// The loop ends every request with notes that change each step (how

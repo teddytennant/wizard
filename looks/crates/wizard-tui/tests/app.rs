@@ -3169,6 +3169,21 @@ fn the_footer_names_the_model() {
     }
 }
 
+#[test]
+fn the_footer_names_the_model_that_took_over() {
+    let (mut app, _rx) = app();
+    app.cfg.models = vec![agent_core::ModelOption {
+        id: "claude/claude-fable-5-2".into(),
+        name: "Fable 5.2".into(),
+        ..Default::default()
+    }];
+    app.cfg.model = "claude/claude-fable-5-2".into();
+    app.cfg.served_by = "claude-opus-4-8".into();
+    let (live, ..) = wizard_tui::live::build(&mut app);
+    let footer = live.last().expect("a footer").text();
+    assert_eq!(footer.trim(), "claude-opus-4-8 (fallback from Fable 5.2)");
+}
+
 /// Each subagent run has a live row above the composer: its name, what it is doing and for
 /// how long, then how it ended. The rows go when the runs do.
 #[test]

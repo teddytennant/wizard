@@ -110,6 +110,7 @@ pub fn config() -> Config {
     };
     Config {
         model: "xai-oauth/grok-4.6".into(),
+        served_by: String::new(),
         models: vec![
             m("xai-oauth", "grok-4.6"),
             m("xai-oauth", "grok-4.6-fast"),
