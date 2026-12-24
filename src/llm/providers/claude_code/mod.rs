@@ -24,7 +24,7 @@ pub mod cloudroute;
 pub mod limits;
 mod session;
 
-pub use session::close_idle;
+pub use session::{close_idle, keep_up_to};
 pub mod setup;
 
 use std::collections::HashMap;
@@ -563,6 +563,7 @@ fn child_env(command: &mut tokio::process::Command, keyless: bool) -> &mut tokio
     if short {
         crate::llm::warm::hold(KEEP_WARM);
     }
+    crate::llm::providers::tie(command);
     if keyless {
         for var in KEY_VARS {
             command.env_remove(var);

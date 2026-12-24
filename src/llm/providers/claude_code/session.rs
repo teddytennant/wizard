@@ -14,6 +14,7 @@
 use std::hash::{Hash, Hasher};
 use std::process::Stdio;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -35,6 +36,7 @@ use crate::llm::{
 /// Idle children kept for the conversations most likely to come back: the
 /// main loop and a few subagents.
 const KEPT: usize = 4;
+static KEEP: AtomicUsize = AtomicUsize::new(KEPT);
 const IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 
 // Each turn builds a fresh provider, so the pool of idle children cannot live on it.
@@ -181,6 +183,13 @@ pub fn close_idle() {
     drop(idle);
 }
 
+/// Keep up to `count` idle children, for a run that holds that many
+/// conversations open at once. With fewer, each step of the others would
+/// start a new child and replay its history uncached.
+pub fn keep_up_to(count: usize) {
+    KEEP.store(count, Ordering::Relaxed);
+}
+
 /// Park `session` for its conversation's next call. Past [`KEPT`], the oldest
 /// child whose turn has ended goes first: one waiting on tool results is
 /// mid-turn and certain to be asked again, while a finished subagent's may
@@ -191,7 +200,7 @@ fn keep(mut session: Session) {
     session.used = Instant::now();
     let mut idle = IDLE.lock().expect("session lock");
     idle.push(session);
-    while idle.len() > KEPT {
+    while idle.len() > KEEP.load(Ordering::Relaxed) {
         let ended = idle.iter().position(|session| session.pending.is_empty());
         idle.remove(ended.unwrap_or(0));
     }
