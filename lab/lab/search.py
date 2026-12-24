@@ -14,7 +14,6 @@ import os
 import random
 import shlex
 import shutil
-import signal
 import subprocess
 import tempfile
 import threading
@@ -23,8 +22,9 @@ from pathlib import Path
 
 from . import core
 from .attempts import together
+from .box import private_mounts
 from .run import CHECK_TIMEOUT, Driver, create
-from .store import LabError, home
+from .store import LabError, home, python
 
 
 def tasks(folder: str, names=()) -> list:
@@ -83,42 +83,35 @@ def trial(task: Path, model: str, spec: dict, source, provider="", **limits) -> 
 def outside(task: Path, model: str, command: str, max_secs=0.0, **_) -> dict:
     """The same trial for any other agent: `command` is run in the copy with the task on stdin. A JSON reply's cost is read.
 
-    It gets the time any run gets. What it spends is only known at the end, so `--max-usd` can't stop it.
+    It gets the time any run gets, and can't see the task's folder either. What it spends is only known at the end, so `--max-usd`
+    can't stop it.
     """
     work = copy(task)
     env, start = {**os.environ, "MODEL": model}, time.monotonic()
-    code, output = bash(command, work, env, (task / "task.md").read_text().strip(), max_secs or CHECK_TIMEOUT)
-    secs = time.monotonic() - start
+    hide = "" if private_mounts() else str(task.resolve().parent)
+    code, output = finish(command, hide, work, env, (task / "task.md").read_text().strip(), max_secs or CHECK_TIMEOUT)
+    secs, reply = time.monotonic() - start, {}
     try:
         reply = json.loads(output.strip().split("\n")[-1])
-        usd, steps = float(reply.get("total_cost_usd", reply.get("cost_usd")) or 0), int(reply.get("num_turns") or 0)
+        usd, steps = float(reply.get("total_cost_usd", reply.get("cost_usd"))), int(reply.get("num_turns") or 0)
     except (ValueError, IndexError, AttributeError, TypeError):
-        reply, usd, steps = {}, 0.0, 0
+        reply, usd, steps = reply if isinstance(reply, dict) else {}, None, 0
     info = {"id": work.name, "dir": str(work), "usd": usd, "secs": round(secs, 1), "steps": steps, "trial": task.name}
     if code and (reply.get("api_error_status") or reply.get("subtype") == "error_during_execution"):  # no answer from the provider
         return {**info, "status": "model error", "passed": None, "error": str(reply.get("result") or reply.get("errors") or "")[:300]}
-    checked, _ = bash(f"bash {shlex.quote(str((task / 'check.sh').resolve()))}", work, {**env, "TASK": str(task.resolve())}, "", CHECK_TIMEOUT)
+    checked, _ = finish(f"bash {shlex.quote(str((task / 'check.sh').resolve()))}", "", work, {**env, "TASK": str(task.resolve())}, "", CHECK_TIMEOUT)
     return {**info, "status": "out of time" if code is None else f"exit {code}" if code else "done", "passed": checked == 0}
 
 
-def bash(command: str, cwd: Path, env: dict, given: str, timeout: float) -> tuple:
-    """The exit code (None when it ran out of time) and stdout. Whatever it started goes with it."""
+def finish(command: str, hide: str, cwd: Path, env: dict, given: str, timeout: float) -> tuple:
+    """The exit code (None when it ran out of time) and stdout."""
     with tempfile.TemporaryFile("w+", errors="replace") as out, tempfile.TemporaryFile("w+") as told:
         told.write(given)
         told.seek(0)
-        proc = subprocess.Popen(["bash", "-c", command], cwd=cwd, env=env, stdin=told, stdout=out, stderr=subprocess.DEVNULL, start_new_session=True)
-        try:
-            code = proc.wait(timeout)
-        except subprocess.TimeoutExpired:
-            code = None
-        finally:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait()
+        code = subprocess.run([*python("from lab.box import behind; behind()"), str(timeout), hide, command], cwd=cwd, env=env, stdin=told, stdout=out,
+                              stderr=subprocess.DEVNULL).returncode
         out.seek(0)
-        return code, out.read()
+        return None if code == 124 else code, out.read()
 
 
 SERIAL = itertools.count(1)
@@ -172,6 +165,7 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
     the file `log` are not run again.
     """
     kept, digests = Kept(log, model, getattr(source, "provider", ""), limits, seed), {path: digest(path) for path in paths}
+    words = {key: value for key, value in core.DATA.items() if key != "harness"}  # what the model is told that no harness can change
     order, rng = [], random.Random(seed)
     for k in range(n):
         for path in rng.sample(paths, len(paths)):
@@ -182,13 +176,13 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
         if budget and spent[0] >= budget:
             return None
         spec = arms[arm]  # a harness, or a command that runs some other agent
-        key = kept.key(path.name, digests[path], spec if isinstance(spec, str) else core.lower(spec, model), k)
+        key = kept.key(path.name, digests[path], spec if isinstance(spec, str) else [core.lower(spec, model), words], k)
         if key in kept.rows:
             return {**kept.rows[key], "arm": arm}
         info = {**(outside(path, model, spec, **limits) if isinstance(spec, str) else trial(path, model, spec, source, **limits)), "arm": arm, "k": k}
         kept.add(key, info)
         with guard:
-            spent[0] += info["usd"]
+            spent[0] += info["usd"] or 0
         report(info)
         return info
 
@@ -209,8 +203,8 @@ def left_out(info: dict) -> str:
 def by_task(rows: list, arm: str, key) -> dict:
     out = {}
     for row in rows:
-        if row["arm"] == arm:
-            out.setdefault(row["trial"], []).append(key(row))
+        if row["arm"] == arm and (value := key(row)) is not None:
+            out.setdefault(row["trial"], []).append(value)
     return {task: sum(values) / len(values) for task, values in out.items()}
 
 
@@ -218,7 +212,8 @@ def compare(rows: list, base: str, other: str, key, draws=20000) -> dict:
     """`other` minus `base`, task by task: the mean difference, its 95% interval, and how often chance alone does as well.
 
     Trials of one task are not independent, so the task is the unit. The p-value flips the sign of whole tasks, the interval
-    resamples them.
+    resamples them. For `passed` the interval is never narrower than one for as many trials: five passes out of five each don't
+    show that two harnesses solve as many.
     """
     a, b = by_task(rows, base, key), by_task(rows, other, key)
     diffs = [b[t] - a[t] for t in sorted(a.keys() & b.keys())]
@@ -233,14 +228,29 @@ def compare(rows: list, base: str, other: str, key, draws=20000) -> dict:
         hits = sum(abs(sum(d if rng.random() < 0.5 else -d for d in moved)) >= abs(sum(diffs)) - 1e-12 for _ in range(draws))
         p = (hits + 1) / (draws + 1)
     means = sorted(sum(rng.choices(diffs, k=len(diffs))) / len(diffs) for _ in range(2000))
-    return {"diff": mean, "low": means[49], "high": means[1949], "p": p, "tasks": len(diffs)}
+    low, high = means[49], means[1949]
+    if key is passed:
+        less, more = spread(*([sum(key(r) for r in rows if r["arm"] == arm), sum(r["arm"] == arm for r in rows)] for arm in (base, other)))
+        low, high = min(low, less), max(high, more)
+    return {"diff": mean, "low": low, "high": high, "p": p, "tasks": len(diffs)}
+
+
+def spread(a: tuple, b: tuple) -> tuple:
+    """The 95% interval of the difference between two pass rates, each (passes, trials): Newcombe's, from the Wilson score of each."""
+    def score(k, n, z=1.96):
+        rate, scale = k / n, 1 + z * z / n
+        middle, half = (rate + z * z / (2 * n)) / scale, z / scale * math.sqrt(rate * (1 - rate) / n + z * z / (4 * n * n))
+        return rate, max(middle - half, 0), min(middle + half, 1)
+    (p, p_low, p_high), (q, q_low, q_high) = score(*a), score(*b)
+    return q - p - math.hypot(q - q_low, p_high - p), q - p + math.hypot(q_high - q, p - p_low)
 
 
 def passed(row) -> float:
     return float(bool(row["passed"]))
 
 
-def price(row) -> float:
+def price(row):
+    """None if nobody knows: another agent that was killed, or doesn't say."""
     return row["usd"]
 
 
@@ -272,6 +282,9 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
     held = [p for p in paths if held_out(p.name)]
     if len(held) < 6:
         raise LabError(f"only {len(held)} held-out tasks of {len(paths)}: no result on so few could be told from chance (6 is the least)")
+    if spread((len(held) * n,) * 2, (len(held) * n,) * 2)[0] <= -MARGIN:
+        least = next(k for k in itertools.count(1) if spread((k, k), (k, k))[0] > -MARGIN)
+        say(f"with {len(held)} held-out tasks, a harness that only costs less can't be shown to solve as many below -n {math.ceil(least / len(held))}")
     spent, rows, trials = 0.0, [], max(1, n // 2)
 
     def heard(info):

@@ -22,6 +22,7 @@ from pathlib import Path
 from .store import LabError, python
 
 LINUX = sys.platform == "linux"
+GRACE = 10  # seconds an agent that ran out of time gets to stop by itself
 MOST = 1 << 30  # bytes a command may print before it is killed: `yes` fills a disk in a minute
 
 
@@ -131,7 +132,7 @@ def arrange(setup: dict):
             overlay(os.path.join(setup["files"], layer["path"]), layer["lower"], layer["upper"], layer["work"])
     mount(setup["tmp"], "/tmp", None, BIND | REC)
     for target, fd in held.items():
-        if target != keep[target] or target.startswith("/tmp/"):
+        if target != keep[target] or target.startswith("/tmp/") or target == home and setup["files"] != setup["dir"] and Path(home).is_relative_to(setup["dir"]):
             source = f"/proc/self/fd/{fd}"
             if os.path.isdir(source):
                 os.makedirs(target, exist_ok=True)
@@ -145,6 +146,34 @@ def arrange(setup: dict):
             empty = os.path.join(home, "empty")
             os.makedirs(empty, exist_ok=True)
             mount(empty, path, None, BIND)
+
+
+def behind():
+    """Run a command, given as its time limit, a folder it should find empty (or "") and its text. Nothing it started is left after
+    it, not even if we are killed. Past the limit it is asked to stop, and has a moment to say what it spent. Exit code 124 then.
+    """
+    limit, folder, command = sys.argv[1:]
+    signal.signal(signal.SIGTERM, leave)
+    if folder:
+        isolate()
+        mount("tmpfs", folder, "tmpfs")
+    if LINUX:
+        syscall("prctl", 1, signal.SIGTERM, 0, 0, 0)  # PR_SET_PDEATHSIG, which entering a namespace clears
+        syscall("prctl", 36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+    proc = subprocess.Popen(["bash", "-c", command], start_new_session=True)
+    code = 124
+    try:
+        code = proc.wait(float(limit))
+    except (subprocess.TimeoutExpired, EOFError):
+        os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(GRACE)
+        except (subprocess.TimeoutExpired, EOFError):
+            pass
+    kill(proc)
+    if LINUX:
+        reap()
+    sys.exit(code if code >= 0 else 128 - code)
 
 
 def children(pid: int) -> list:
