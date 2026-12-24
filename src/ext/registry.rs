@@ -3011,7 +3011,8 @@ type = "string"
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
             let chunk = vec![b'x'; 1 << 20];
             // No last chunk: only a limit checked on the way in can answer.
-            loop {
+            // Bounded, so a client that buffers it all fails and nothing more.
+            for _ in 0..8 {
                 if write!(stream, "{:x}\r\n", chunk.len())
                     .and_then(|()| stream.write_all(&chunk))
                     .and_then(|()| stream.write_all(b"\r\n"))
@@ -3020,6 +3021,7 @@ type = "string"
                     return;
                 }
             }
+            std::thread::sleep(Duration::from_secs(60));
         });
         let fetch = client_at(&base);
         let err = tokio::time::timeout(Duration::from_secs(30), fetch.fetch(&base))
