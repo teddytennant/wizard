@@ -12,7 +12,7 @@
   lab ls, wait, stop, rm, forget
   lab bench, search       measure harnesses on a set of tasks, or find the best one for a model
   lab harness, verify     print a harness as compiled for a model, or check another implementation of it
-  lab acp                 serve runs to an editor or TUI
+  lab tui, acp            the same runs in Wizard's interface, or in an editor
 
 `lab COMMAND -h` has the options. The result is on stdout; --json gives it as JSON.
 Exit code: 0 it worked, 1 the task failed (its check did, or it ran out of steps, time or money), 2 it could not be done.
@@ -138,7 +138,7 @@ def summary(info: dict) -> str:
 def code(info: dict) -> int:
     if info["status"] in ("model error", "died"):
         return BROKE
-    good = info["passed"] if info["passed"] is not None else info["status"] in ("done", "running")
+    good = info["passed"] if info["passed"] is not None else info["status"] in ("done", "running", "open")
     return WORKED if good else FAILED
 
 
@@ -241,6 +241,8 @@ def outcome(winner, infos: list) -> list:
     lines = [f"  {summary(i)}" + ("  <- kept" if winner and i["id"] == winner["id"] else "") for i in infos]
     if winner:
         names = [f"{status} {path}" for status, path in winner["changed"]]
+        if sum(bool(i["passed"]) for i in infos) > 1:
+            lines.append("`lab apply ID` takes another one instead")
         lines.append("changed: " + (", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "") if names else "nothing"))
     return lines
 
@@ -739,6 +741,11 @@ def cmd_acp(args) -> int:
     return acp.main(args)
 
 
+def cmd_tui(args) -> int:
+    from . import acp
+    return acp.tui(args)
+
+
 # The command line
 
 def parser() -> argparse.ArgumentParser:
@@ -850,6 +857,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--fuzz", type=number(int, 0), default=200, metavar="N", help="made-up logs to try as well (200)")
     p.add_argument("--seed", type=int, default=0)
     command("acp", cmd_acp, "Speak the Agent Client Protocol on stdin and stdout.", which, where, change, alter)
+    p = command("tui", cmd_tui, "Open Wizard's interface on a new run, or on an old one.", which)
+    p.add_argument("id", nargs="?")
     return top
 
 

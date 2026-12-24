@@ -15,6 +15,14 @@ class Refused(LabError):
     """The provider answered with an error that trying again will not fix."""
 
 
+def binary() -> str:
+    # `lab tui` puts itself where the interface looks for wizard, and says here where the real one is.
+    found = os.environ.get("LAB_WIZARD") or os.environ.get("WIZARD_BIN") or shutil.which("wizard")
+    if not found:
+        raise Refused("no wizard on PATH to reach a model with (or set WIZARD_BIN)")
+    return found
+
+
 class Wizard:
     """`wizard sample`: one process, any provider, many conversations at once."""
 
@@ -24,14 +32,12 @@ class Wizard:
         self.proc = None
 
     def start(self):
-        binary = os.environ.get("WIZARD_BIN") or shutil.which("wizard")
-        if not binary:
-            raise Refused("no wizard on PATH to reach a model with (or set WIZARD_BIN)")
+        path = binary()
         try:
-            self.proc = subprocess.Popen([binary, "sample"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            self.proc = subprocess.Popen([path, "sample"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                          text=True, start_new_session=True)
         except OSError as error:
-            raise Refused(f"can't start {binary}: {error.strerror}") from None
+            raise Refused(f"can't start {path}: {error.strerror}") from None
         self.errors = []
         threading.Thread(target=lambda: self.errors.extend(self.proc.stderr), daemon=True).start()
         threading.Thread(target=self.read, daemon=True).start()

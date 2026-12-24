@@ -57,10 +57,13 @@ class Run:
                 n += 1
         (path / "tmp").mkdir()
         (path / "log.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events))
-        write(path / "harness.json", json.dumps(harness, indent=1, ensure_ascii=False) + "\n")
         head = {"id": path.name, "created": int(time.time()), "harness": core.sha(harness)[:12], **head}
-        write(path / "head.json", json.dumps(head, indent=1, ensure_ascii=False) + "\n")
+        write(path / "harness.json", json.dumps(harness, indent=1, ensure_ascii=False) + "\n")
+        write(path / "head.json", json.dumps(head, indent=1, ensure_ascii=False) + "\n")  # last: with it the run exists
         return cls(path.name)
+
+    def save_harness(self):
+        write(self.path / "harness.json", json.dumps(self.harness, indent=1, ensure_ascii=False) + "\n")
 
     def update(self, **head):
         self.head.update(head)
@@ -143,14 +146,15 @@ class Run:
             elif kind == "check":
                 out["passed"] = e["exit"] == 0
         if self.running():
-            out["status"] = "running"
+            out["status"] = "open" if log and log[-1]["kind"] == "end" else "running"  # an interface keeps it open between turns
         # What a fork inherited was paid for once, by its parent.
         out["own_usd"] = round(out["usd"] - self.head.get("inherited_usd", 0), 6)
         out["usd"], out["secs"] = round(out["usd"], 6), round(out["secs"], 1)
         return out
 
 
-def runs() -> list:
+def runs(after=0) -> list:
+    """Every run, oldest first, or those with a number above `after`."""
     root = home() / "runs"
-    ids = [p.name for p in root.iterdir() if (p / "head.json").exists()] if root.exists() else []
+    ids = [p.name for p in root.iterdir() if int(p.name[1:]) > after and (p / "head.json").exists()] if root.exists() else []
     return [Run(id) for id in sorted(ids, key=lambda id: int(id[1:]))]

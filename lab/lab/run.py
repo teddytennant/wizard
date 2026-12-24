@@ -179,7 +179,7 @@ class Driver:
     def execute(self, calls: list):
         for n, call in enumerate(calls):
             name, args = call["function"]["name"], call["function"]["arguments"]
-            self.listen({"kind": "start", "name": name, "arguments": args})
+            self.listen({"kind": "start", "id": call["id"], "name": name, "arguments": args})
             try:
                 words, code, secs = getattr(self, f"tool_{name}")(args, f"{self.state.step}.{n + 1}") if name in self.run.harness["tools"] \
                     else (f"There is no tool '{name}'.", None, 0.0)
@@ -298,7 +298,7 @@ def create(task: str, dir: str, model: str, spec: dict, provider="", plain=False
     run = Run.create({"dir": str(work), "files": str(work), "model": model, "provider": provider, "private": not why, "snapshots": True, "why_plain": why,
                       "max_usd": max_usd, "max_secs": max_secs,
                       "named": [p for p in named(f"{task}\n{check}") if not Path(p).is_relative_to(work)]},
-                     core.lower(spec, model), [{"kind": "user", "text": task}])
+                     core.lower(spec, model), [{"kind": "user", "text": task}] if task else [])
     files = Files(run.path / "files.git", work, run.path / "tmp")
     if files.too_big():
         run.update(snapshots=False)

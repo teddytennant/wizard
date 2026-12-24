@@ -559,6 +559,111 @@ class Measuring(Lab):
         self.assertEqual(spec.read_text(), before)
 
 
+class Protocol(Lab):
+    """The Agent Client Protocol, as an editor speaks it."""
+
+    def setUp(self):
+        super().setUp()
+        self.proc = self.start_server()
+        self.count = 0
+
+    def start_server(self):
+        proc = subprocess.Popen([sys.executable, "-m", "lab", "acp"], cwd=self.work, env=self.env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (proc.stdin.close(), proc.wait(20), proc.stdout.close()))
+        return proc
+
+    def send(self, method, wait=True, **params):
+        self.count += 1
+        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": method, "params": params, **({"id": self.count} if wait else {})}) + "\n")
+        self.proc.stdin.flush()
+        return self.count
+
+    def reply(self, id):
+        """The answer to a request, and the updates sent before it."""
+        updates = []
+        while True:
+            message = json.loads(self.proc.stdout.readline())
+            if message.get("id") == id:
+                return message, updates
+            if "params" in message:
+                updates.append(message["params"].get("update", message["params"]))
+
+    def ask(self, method, **params):
+        return self.reply(self.send(method, **params))
+
+    def prompt(self, text, wait=True, **more):
+        id = self.send("session/prompt", sessionId=self.session, prompt=[{"type": "text", "text": text}], **more)
+        return self.reply(id) if wait else id
+
+    def open(self):
+        self.ask("initialize", protocolVersion=1)
+        self.session = self.ask("session/new", cwd=str(self.work), mcpServers=[])[0]["result"]["sessionId"]
+
+    def test_a_turn(self):
+        self.open()
+        answer, updates = self.prompt("$ echo hi\n$ false\n= all done")
+        self.assertEqual(answer["result"], {"stopReason": "end_turn"})
+        kinds = [u["sessionUpdate"] for u in updates]
+        self.assertEqual([k for k in kinds if k.startswith("tool")], ["tool_call", "tool_call_update"] * 2)
+        ends = [u for u in updates if u["sessionUpdate"] == "tool_call_update"]
+        self.assertEqual([(u["status"], u["content"][0]["content"]["text"]) for u in ends], [("completed", "hi"), ("failed", "[exit 1]")])
+        self.assertIn("usage_update", kinds)
+        self.assertEqual(self.info("show", self.session)["status"], "open")
+        # Again in the same session, then from another process.
+        self.assertIn("result", self.prompt("= second")[0])
+        self.proc.stdin.close()
+        self.proc.wait(20)
+        self.proc = self.start_server()
+        listed = self.ask("session/list", cwd=str(self.work))[0]["result"]["sessions"]
+        self.assertEqual([s["sessionId"] for s in listed], ["r1"])
+        _, updates = self.ask("session/load", sessionId="r1", cwd=str(self.work))
+        self.assertEqual([u["content"]["text"][:2] for u in updates if u["sessionUpdate"] == "user_message_chunk"], ["$ ", "= "])
+        self.assertIn("result", self.prompt("= third")[0])
+
+    def test_cancel_then_go_on(self):
+        self.open()
+        id = self.prompt("$ touch go; sleep 68.5\n= x", wait=False)
+        self.until((self.work / "go").exists, "the command")
+        self.assertIn("running", self.ask("session/prompt", sessionId=self.session, prompt=[{"type": "text", "text": "hey"}])[0]["error"]["message"])
+        self.send("session/cancel", wait=False, sessionId=self.session)
+        self.assertEqual(self.reply(id)[0]["result"], {"stopReason": "cancelled"})
+        self.assertEqual(alive("sleep\x0068.5"), [])
+        self.assertEqual(self.prompt("= still here")[0]["result"], {"stopReason": "end_turn"})
+
+    def test_steering(self):
+        self.open()
+        id = self.prompt("$ touch go; sleep 1\n$ echo no\n= x", wait=False)
+        self.until((self.work / "go").exists, "the command")
+        self.send("_wizard/steer", wait=False, sessionId=self.session, text="= as you wish")
+        updates = self.reply(id)[1]
+        self.assertIn("= as you wish", [u["content"]["text"] for u in updates if u["sessionUpdate"] == "user_message_chunk"])
+
+    def test_errors_are_answers(self):
+        self.open()
+        self.assertIn("not signed in", self.prompt("! not signed in")[0]["error"]["message"])
+        self.assertIn("no method", self.ask("nope")[0]["error"]["message"])
+        self.assertIn("error", self.ask("session/prompt")[0])
+        self.assertIn("no run r99", self.ask("session/load", sessionId="r99")[0]["error"]["message"])
+        self.proc.stdin.write("not json\n")
+        self.assertIn("result", self.prompt("= fine")[0])
+
+    @unittest.skipIf(NO_FORKS, NO_FORKS)
+    def test_copies_are_shown_as_subagents(self):
+        self.open()
+        call = json.dumps({"command": "lab try -n 2 --all --check true", "timeout": 900})
+        _, updates = self.prompt(f"$ {call}\n$ sleep 1.2\n= x")
+        rows = [u["subagents"] for u in updates if "subagents" in u][-1]
+        self.assertEqual([r["name"] for r in rows], ["r2", "r3"])
+        self.assertTrue(all(r["ended"] and not r["failed"] for r in rows))
+
+    def test_an_unused_session_leaves_nothing(self):
+        self.open()
+        self.proc.stdin.close()
+        self.proc.wait(20)
+        self.assertEqual(self.lab("ls"), "")
+
+
 class Verifying(Lab):
     def test_agrees_with_itself_and_catches_a_change(self):
         self.lab("run", "$ echo é\n= x")
