@@ -568,7 +568,7 @@ class Verifying(Lab):
         wrong.mkdir()
         shutil.copytree(HERE.parent / "lab", wrong / "lab")
         source = (wrong / "lab/core.py").read_text()
-        for old, new in {"SMALL = 400": "SMALL = 401", "NUDGES = 2": "NUDGES = 1", "* 4 >= self.tokens": "* 4 > self.tokens + 900", "int(saved * per)": "round(saved * per)",
+        for old, new in {'SMALL = DATA["small"]': "SMALL = 401", 'NUDGES = DATA["nudges"]': "NUDGES = 1", "* 4 >= self.tokens": "* 4 > self.tokens + 900", "int(saved * per)": "round(saved * per)",
                          "self.step - self.harness": "self.step - 1 - self.harness", "ensure_ascii=False, sep": "ensure_ascii=True, sep",
                          "(len(p), p)": "(p, len(p))", "self.turn >= h": "self.turn > h", "self.turn, self.finished": "self.turn, self.nope",
                          "and not self.finished": "and self.nudges", "size += len(canonical(block))": "size += len(str(block))", "not text(last).strip()": "not text(last)",

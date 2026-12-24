@@ -121,7 +121,7 @@ class Run:
         """Everything worth a line in a listing, computed from the log."""
         log = self.log() if log is None else log
         out = {"id": self.id, "status": "died", "passed": None, "steps": 0, "usd": 0.0, "secs": 0.0,
-               "model": self.head["model"], "dir": self.head["dir"], "parent": self.head.get("parent"), "task": "", "answer": "", "error": ""}
+               "model": self.head["model"], "dir": self.head["dir"], "parent": self.head.get("parent"), "task": "", "answer": "", "error": "", "copies": 0}
         for e in log:
             kind = e["kind"]
             if kind == "user":
@@ -138,6 +138,8 @@ class Run:
                 out["usd"] += e["usd"]
             elif kind == "end":
                 out["status"], out["error"] = e["status"], e.get("why", "")
+                out["copies"] = e.get("copies", 0)
+                out["secs"] += e.get("secs", 0)
             elif kind == "check":
                 out["passed"] = e["exit"] == 0
         if self.running():
