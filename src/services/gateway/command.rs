@@ -241,6 +241,10 @@ impl CommandSurface for GatewaySurface<'_, '_> {
     /// Swapped in place, as the window does it: the conversation is the point
     /// of a long-lived chat, and rebuilding onto a fresh session would drop it.
     async fn set_model(&mut self, tag: String) {
+        // The panel picks its own models and ignores this one.
+        if *self.ctx.fusion {
+            return self.say("fusion is on; send /fusion to turn it off, then switch models");
+        }
         let native = match self.ctx.config.active().build() {
             Ok(client) => crate::llm::provider::probe_native_tools(client.as_ref(), &tag).await,
             Err(err) => {
