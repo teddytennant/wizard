@@ -29,6 +29,7 @@ use std::ffi::OsStr;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -60,6 +61,7 @@ const DEFAULT_MODEL: &str = "auto";
 /// Idle children kept for the conversations most likely to come back: the
 /// main loop and a few subagents.
 const KEPT: usize = 4;
+static KEEP: AtomicUsize = AtomicUsize::new(KEPT);
 const IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 
 /// Calls the model makes together reach the bridge within a few milliseconds
@@ -91,6 +93,12 @@ static IDLE: Mutex<Vec<Session>> = Mutex::new(Vec::new());
 pub fn close_idle() {
     let idle = std::mem::take(&mut *IDLE.lock().unwrap_or_else(|e| e.into_inner()));
     drop(idle);
+}
+
+/// Keep up to `count` idle sessions, for a run that holds that many
+/// conversations open at once.
+pub fn keep_up_to(count: usize) {
+    KEEP.store(count, Ordering::Relaxed);
 }
 
 /// The entry `/provider` writes. The zero rates are what keep `/cost` from
@@ -313,6 +321,7 @@ impl Session {
             .arg(workspace.path())
             .args(["--model", &request.model])
             .current_dir(workspace.path());
+        crate::llm::providers::tie(&mut command);
         let mut child = without_api_keys(&mut command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -559,7 +568,7 @@ fn take(key: u64, messages: &[ChatMessage]) -> Option<(Session, Results)> {
 fn keep(mut session: Session) {
     session.used = Instant::now();
     let mut idle = IDLE.lock().expect("session lock");
-    if idle.len() == KEPT {
+    while idle.len() >= KEEP.load(Ordering::Relaxed) {
         idle.remove(0);
     }
     idle.push(session);

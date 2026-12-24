@@ -26,6 +26,7 @@
 //! prompt assembly, the compactor, the tool registry, usage recording, stays
 //! in [`super`] and its siblings.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -51,7 +52,7 @@ use super::budget::{self, TimeBudget};
 use super::{
     Agent, AgentEvent, CONTEXT_PRESSURE_HEADING, DoneReason, EMPTY_COMPLETION_NUDGE, ImageSource,
     LoopControl, PressureLevel, absorb_images, breaker, clear_loop_control, completion_is_empty,
-    context, drafts, emit, parse_json_tool_call, read_loop_control, retry, ultra,
+    context, drafts, emit, parse_json_tool_call, read_loop_control, retry, sample, ultra,
 };
 
 /// Where a running loop reports what it is doing.
@@ -77,6 +78,9 @@ pub(crate) enum Sink {
         name: String,
         events: Option<mpsc::Sender<AgentEvent>>,
     },
+    /// One `wizard sample` request: only the reply's deltas and the waits
+    /// between attempts have anywhere to go.
+    Sample(mpsc::UnboundedSender<sample::Update>),
 }
 
 impl Sink {
@@ -87,6 +91,17 @@ impl Sink {
         match self {
             Sink::Turn(events) => Some(events),
             Sink::Run { events, .. } => events.as_ref(),
+            Sink::Sample(_) => None,
+        }
+    }
+
+    /// The ladder is about to sit out `delay` because of `err`.
+    pub(super) fn retrying(&self, delay: Duration, err: String) {
+        if let Sink::Sample(updates) = self {
+            let _ = updates.send(sample::Update::Retry {
+                in_secs: delay.as_secs_f64(),
+                error: err,
+            });
         }
     }
 
@@ -106,6 +121,7 @@ impl Sink {
                 }
                 true
             }
+            Sink::Sample(_) => true,
         }
     }
 
@@ -117,6 +133,14 @@ impl Sink {
         match self {
             Sink::Turn(events) => emit(events, event).await,
             Sink::Run { .. } => true,
+            Sink::Sample(updates) => {
+                let update = match event {
+                    AgentEvent::TextDelta(text) => sample::Update::Text(text),
+                    AgentEvent::ThinkingDelta(text) => sample::Update::Thinking(text),
+                    _ => return true,
+                };
+                updates.send(update).is_ok()
+            }
         }
     }
 
@@ -141,7 +165,7 @@ impl Sink {
     /// nothing.
     async fn step_text(&self, text: &str) -> bool {
         match self {
-            Sink::Turn(_) => true,
+            Sink::Turn(_) | Sink::Sample(_) => true,
             Sink::Run { run, .. } => {
                 self.emit(AgentEvent::SubagentRunText {
                     run: *run,
@@ -155,6 +179,7 @@ impl Sink {
     /// A tool call is about to run.
     pub(crate) async fn tool_started(&self, name: &str, args: &Value) -> bool {
         match self {
+            Sink::Sample(_) => true,
             Sink::Turn(_) => {
                 self.emit(AgentEvent::ToolStarted {
                     name: name.to_string(),
@@ -187,6 +212,7 @@ impl Sink {
     /// A tool call answered.
     pub(crate) async fn tool_finished(&self, name: &str, output: &ToolOutput) -> bool {
         match self {
+            Sink::Sample(_) => true,
             Sink::Turn(_) => {
                 self.emit(AgentEvent::ToolFinished {
                     name: name.to_string(),
@@ -208,6 +234,7 @@ impl Sink {
     /// One step is over.
     async fn step_completed(&self, step: u32) -> bool {
         match self {
+            Sink::Sample(_) => true,
             Sink::Turn(_) => self.emit(AgentEvent::StepCompleted { step }).await,
             Sink::Run { run, .. } => {
                 self.emit(AgentEvent::SubagentRunStep { run: *run, step })
@@ -238,6 +265,7 @@ impl Sink {
                 emit(events, AgentEvent::Notice(text)).await;
             }
             Sink::Run { name, .. } => tracing::info!("subagent '{name}': {text}"),
+            Sink::Sample(_) => tracing::info!("sample: {text}"),
         }
     }
 
@@ -248,19 +276,27 @@ impl Sink {
                 emit(events, AgentEvent::Error(text)).await;
             }
             Sink::Run { name, .. } => tracing::warn!("subagent '{name}': {text}"),
+            Sink::Sample(_) => tracing::warn!("sample: {text}"),
         }
     }
 
     /// Take custody of images this run produced and announce them where they
     /// belong, see [`absorb_images`], which does the keeping; this decides
     /// which event carries the news.
-    async fn absorb(
+    pub(super) async fn absorb(
         &self,
         images: Vec<Image>,
         store: Option<&Arc<ImageStore>>,
         source: ImageSource,
     ) -> Vec<Image> {
         match self {
+            Sink::Sample(_) => {
+                absorb_images(images, store, None, |images| AgentEvent::Images {
+                    source,
+                    images,
+                })
+                .await
+            }
             Sink::Turn(events) => {
                 absorb_images(images, store, Some(events), |images| AgentEvent::Images {
                     source,
@@ -1027,17 +1063,12 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             .absorb(images, host.ctx().images.as_ref(), ImageSource::Assistant)
             .await;
 
-        let mut assistant =
-            ChatMessage::assistant_turn(content.clone(), images, tool_calls.clone());
-        // Reasoning goes in front of the text and the calls it produced, which
-        // is the order the model emitted it in and the order every provider
-        // that accepts reasoning back wants it replayed in. It rides on the
-        // assistant message, so a turn persists it and gets it back on
-        // `/resume` like everything else.
-        assistant
-            .content
-            .splice(0..0, reasoning.into_iter().map(ContentBlock::Thinking));
-        host.push(assistant);
+        host.push(assistant_message(
+            content.clone(),
+            images,
+            tool_calls.clone(),
+            reasoning,
+        ));
 
         // A call written out as JSON is not something the model said, so only
         // the prose in front of it goes on to a pane or a report.
@@ -1756,16 +1787,45 @@ pub(super) async fn completion(
         cancel: policy.cancel.as_ref(),
         sink,
     };
+    climb(
+        &ladder,
+        host.client(),
+        &request,
+        sink,
+        policy.cancel.as_ref(),
+        policy.native_tools,
+        |usage| async move { host.record_usage(&usage, sink).await },
+    )
+    .await
+}
+
+/// `request` to `client` on the retry ladder, the one place that dials a model.
+/// `billed` hears what each attempt that got a reply cost.
+pub(super) async fn climb<F, Fut>(
+    ladder: &retry::Ladder<'_>,
+    client: &Arc<dyn LlmProvider>,
+    request: &ChatRequest,
+    sink: &Sink,
+    cancel: Option<&super::CancelHandle>,
+    native_tools: bool,
+    billed: F,
+) -> Result<retry::Climbed<Streamed>>
+where
+    F: Fn(StepUsage) -> Fut,
+    Fut: Future<Output = ()>,
+{
     ladder
         .climb(|| async {
-            let Some(streamed) = stream(host.client(), request.clone(), sink, policy).await? else {
+            let Some(streamed) =
+                stream(client, request.clone(), sink, cancel, native_tools).await?
+            else {
                 // A cancelled completion is a user interrupt, not a provider
                 // outcome, and the ladder keeps it off the breaker.
                 return Ok(retry::Climbed::Cancelled);
             };
             // Bill the attempt before judging it: those tokens were spent
             // whatever the finish reason turns out to be.
-            host.record_usage(&streamed.usage, sink).await;
+            billed(streamed.usage).await;
             // A reply the provider cut off at its output-token ceiling while
             // the model was still writing a tool call is refused here: every
             // decoder turns half-written arguments into `{}` or a bare string,
@@ -1804,15 +1864,34 @@ pub(super) struct Streamed {
     pub usage: StepUsage,
 }
 
+/// The assistant message one reply leaves in history.
+///
+/// Reasoning goes in front of the text and the calls it produced, which is the
+/// order the model emitted it in and the order every provider that accepts
+/// reasoning back wants it replayed in. It rides on the assistant message, so a
+/// turn persists it and gets it back on `/resume` like everything else.
+pub(super) fn assistant_message(
+    content: String,
+    images: Vec<Image>,
+    tool_calls: Vec<ToolCall>,
+    reasoning: Vec<ThinkingBlock>,
+) -> ChatMessage {
+    let mut message = ChatMessage::assistant_turn(content, images, tool_calls);
+    message
+        .content
+        .splice(0..0, reasoning.into_iter().map(ContentBlock::Thinking));
+    message
+}
+
 /// Stream one completion, reporting deltas on `sink` and collecting everything
 /// the reply carried. `None` when the run's interrupt landed mid-stream.
 async fn stream(
     client: &Arc<dyn LlmProvider>,
     request: ChatRequest,
     sink: &Sink,
-    policy: &Policy,
+    cancel: Option<&super::CancelHandle>,
+    native_tools: bool,
 ) -> Result<Option<Streamed>> {
-    let cancel = policy.cancel.as_ref();
     if cancel.is_some_and(super::CancelHandle::is_cancelled) {
         return Ok(None);
     }
@@ -1831,7 +1910,7 @@ async fn stream(
     let mut waiting = true;
 
     let mut streamed = Streamed::default();
-    let mut gate = (!policy.native_tools).then(CallGate::default);
+    let mut gate = (!native_tools).then(CallGate::default);
     loop {
         let next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next());
         let chunk = tokio::select! {

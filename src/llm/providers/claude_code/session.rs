@@ -14,6 +14,7 @@
 use std::hash::{Hash, Hasher};
 use std::process::Stdio;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -35,6 +36,7 @@ use crate::llm::{
 /// Idle children kept for the conversations most likely to come back: the
 /// main loop and a few subagents.
 const KEPT: usize = 4;
+static KEEP: AtomicUsize = AtomicUsize::new(KEPT);
 const IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 
 // Each turn builds a fresh provider, so the pool of idle children cannot live on it.
@@ -49,9 +51,9 @@ pub struct Session {
     child: Child,
     stderr: JoinHandle<String>,
     _files: [tempfile::NamedTempFile; 2],
-    /// How many messages the request that produced the last reply held, and
-    /// where its closing run of user messages began.
-    seen: usize,
+    /// Where the closing run of user messages of the request that produced
+    /// the last reply began, and a fingerprint of each message in that run.
+    closing: Vec<u64>,
     from: usize,
     /// Fingerprint of the messages before `from`, what the child has read and kept.
     head: u64,
@@ -104,9 +106,12 @@ pub async fn chat(cli: &Cli, request: ChatRequest, keyless: bool) -> Result<Chat
         .rev()
         .take_while(|m| m.role == Role::User)
         .count();
-    session.seen = messages.len();
     session.from = messages.len() - closing;
     session.head = fingerprint(&messages[..session.from]);
+    session.closing = messages[session.from..]
+        .iter()
+        .map(|message| fingerprint(std::slice::from_ref(message)))
+        .collect();
     session.pending.clear();
     session.said.clear();
 
@@ -178,6 +183,13 @@ pub fn close_idle() {
     drop(idle);
 }
 
+/// Keep up to `count` idle children, for a run that holds that many
+/// conversations open at once. With fewer, each step of the others would
+/// start a new child and replay its history uncached.
+pub fn keep_up_to(count: usize) {
+    KEEP.store(count, Ordering::Relaxed);
+}
+
 /// Park `session` for its conversation's next call. Past [`KEPT`], the oldest
 /// child whose turn has ended goes first: one waiting on tool results is
 /// mid-turn and certain to be asked again, while a finished subagent's may
@@ -188,7 +200,7 @@ fn keep(mut session: Session) {
     session.used = Instant::now();
     let mut idle = IDLE.lock().expect("session lock");
     idle.push(session);
-    while idle.len() > KEPT {
+    while idle.len() > KEEP.load(Ordering::Relaxed) {
         let ended = idle.iter().position(|session| session.pending.is_empty());
         idle.remove(ended.unwrap_or(0));
     }
@@ -255,7 +267,7 @@ impl Session {
             child,
             stderr,
             _files: [system_file, config_file],
-            seen: 0,
+            closing: Vec::new(),
             from: 0,
             head: 0,
             pending: Vec::new(),
@@ -281,7 +293,9 @@ impl Session {
     ///
     /// The user messages that closed the last request need not come back:
     /// the loop sends its per-step notes (how full the context is, the clock)
-    /// last and drops them again, and the child has already read them.
+    /// last and drops them again, and the child has already read them. The
+    /// ones that do come back must be the ones it read: they are all that
+    /// tells two conversations apart when nothing came before them.
     fn continues(&self, messages: &[ChatMessage]) -> Option<Next> {
         if fingerprint(messages.get(..self.from)?) != self.head {
             return None;
@@ -289,8 +303,10 @@ impl Session {
         let kept = messages
             .get(self.from..)?
             .iter()
-            .take(self.seen - self.from)
-            .take_while(|message| message.role == Role::User)
+            .zip(&self.closing)
+            .take_while(|(message, read)| {
+                message.role == Role::User && fingerprint(std::slice::from_ref(*message)) == **read
+            })
             .count();
         let (reply, added) = messages.get(self.from + kept..)?.split_first()?;
         let said: String = reply
@@ -692,6 +708,33 @@ mod tests {
             "{sent}"
         );
         assert!(!sent.contains("`read_file`"), "{sent}");
+        close_idle();
+    }
+
+    /// Conversations side by side can share a system prompt and get the same
+    /// words back. Only what each one asked tells them apart.
+    #[tokio::test]
+    async fn another_conversation_with_the_same_reply_gets_its_own_child() {
+        let _serial = SERIAL.lock().await;
+        let fake = FakeClaude::signed_in();
+        fake.write("call-events", "");
+        fake.write("call", "{}");
+        fake.write("events", EVENTS);
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+
+        let ask = |question: &str| {
+            vec![
+                ChatMessage::system("You are Wizard."),
+                ChatMessage::user(question),
+            ]
+        };
+        reply(&cli, &ask("one")).await;
+        let mut other = ask("two");
+        other.push(ChatMessage::assistant("Plinth."));
+        other.push(ChatMessage::user("Again?"));
+        reply(&cli, &other).await;
+
+        assert_eq!(fake.read("starts").lines().count(), 2);
         close_idle();
     }
 

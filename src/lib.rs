@@ -379,6 +379,14 @@ async fn run_standalone(cli: &cli::Cli) -> Result<Option<i32>> {
             chdir()?;
             acp().await?
         }
+        C::Sample => {
+            chdir()?;
+            services::sample::run(editor_config().await?).await?
+        }
+        C::Lab { args } => {
+            chdir()?;
+            services::lab::run(args)?
+        }
         C::Evolve { cmd } => ext::evolve::run_history_cli(cmd.clone())?,
         C::Update {
             check,
@@ -452,8 +460,14 @@ async fn mcp_serve(cmd: cli::McpServeCmd) -> Result<i32> {
 }
 
 /// An editor drives Wizard over stdin/stdout, so it must not onboard or open
-/// a TUI. Config defaults on a fresh install, like the window.
+/// a TUI.
 async fn acp() -> Result<i32> {
+    services::acp::run(editor_config().await?).await.map(|()| 0)
+}
+
+/// The config of a run another program drives over pipes. Defaults on a fresh
+/// install, like the window.
+async fn editor_config() -> Result<Config> {
     let mut config = config::Config::load()?;
     if let Some(name) = std::env::var(tui::skin::ENV_PROVIDER)
         .ok()
@@ -473,7 +487,7 @@ async fn acp() -> Result<i32> {
     llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
     agent::token_profile::init(config.token_profile.as_deref());
     platform::logging::timing::decide(config.timing);
-    services::acp::run(config).await.map(|()| 0)
+    Ok(config)
 }
 
 async fn gateway(config: Config) -> Result<i32> {

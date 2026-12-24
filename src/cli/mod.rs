@@ -427,6 +427,18 @@ pub enum Command {
     /// onboards or opens a TUI, stdin/stdout carry the JSON-RPC protocol
     Acp,
 
+    /// Answer model calls for another program: JSON lines on stdin and stdout,
+    /// any number at once. See docs/sample.md
+    Sample,
+
+    /// Run the Python research tools built into this binary. Everything after
+    /// `lab` goes to them, `--help` included
+    #[command(disable_help_flag = true)]
+    Lab {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
+
     /// Open Wizard GUI, the desktop app (built into release binaries)
     Gui {
         /// Print where the app is, unpacking the copy built into this binary

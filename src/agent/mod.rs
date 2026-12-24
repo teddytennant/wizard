@@ -25,6 +25,7 @@ pub mod permissions;
 pub mod prompts;
 mod retry;
 pub mod routing;
+pub mod sample;
 pub mod session;
 pub mod session_registry;
 pub mod skills;
