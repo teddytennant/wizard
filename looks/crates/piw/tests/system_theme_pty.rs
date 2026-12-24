@@ -377,12 +377,19 @@ fn a_terminal_that_answers_after_the_wait_still_themes_the_screen_and_leaves_no_
     // the editor text of a later keystroke is exactly what was typed
     let mark = p.out.len();
     p.send(b"abc");
-    p.pump_until(WAIT, |p| {
-        String::from_utf8_lossy(&p.out[mark..]).contains("abc")
-    });
+    // it may be drawn in more than one frame
+    let typed = |p: &Pty| {
+        let after = String::from_utf8_lossy(&p.out[mark..]).into_owned();
+        let letters = after.split('\x1b').enumerate().map(|(n, part)| match n {
+            0 => part,
+            _ => part.split_once(char::is_alphabetic).map_or("", |x| x.1),
+        });
+        letters.collect::<String>().replace(' ', "")
+    };
+    p.pump_until(WAIT, |p| typed(p).contains("abc"));
     p.pump(Duration::from_millis(100));
     let after = String::from_utf8_lossy(&p.out[mark..]).into_owned();
-    assert!(after.contains("abc"), "{after:?}");
+    assert!(typed(&p).contains("abc"), "{after:?}");
     assert!(
         !after.contains("]11") && !after.contains("[?62"),
         "{after:?}"
