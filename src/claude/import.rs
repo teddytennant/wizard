@@ -308,7 +308,10 @@ pub fn plan_command_copies(
     let mut to_copy = Vec::new();
     let mut skipped = Vec::new();
     for (src, dest) in src_files {
-        if dst_dir.join(dest).exists() {
+        // `ns/cmd.md` and `ns-cmd.md` flatten to one name; the second would
+        // overwrite the first.
+        let planned = to_copy.iter().any(|(_, name)| name == dest);
+        if planned || dst_dir.join(dest).exists() {
             skipped.push(dest.clone());
         } else {
             to_copy.push((src.clone(), dest.clone()));
@@ -578,6 +581,15 @@ mod tests {
         );
         assert_eq!(to_copy, vec![(a, "new.md".to_string())]);
         assert_eq!(skipped, vec!["dup.md".to_string()]);
+    }
+
+    #[test]
+    fn two_commands_with_one_flat_name_do_not_overwrite_each_other() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let files = ["a.md", "b.md"].map(|src| (PathBuf::from(src), "ns-cmd.md".to_string()));
+        let (to_copy, skipped) = plan_command_copies(&files, dir.path());
+        assert_eq!(to_copy.len(), 1);
+        assert_eq!(skipped, vec!["ns-cmd.md".to_string()]);
     }
 
     #[test]
