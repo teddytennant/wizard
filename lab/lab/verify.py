@@ -41,12 +41,12 @@ def made_up_spec(rng) -> dict:
     def some():
         out = {}
         for key, choices in {"system": ["", "in {dir} at {dir}", words(rng)], "tools": [["bash"], ["edit", "bash"], []], "effort": ["", "high"],
-                             "timeout": [1, 600], "max_timeout": [7], "output": [10], "meter": [True, False], "finish": ["", "Sure?", words(rng)],
-                             "shrink_at": [0, 1, 3000], "shrink_keep": [0, 1, 6], "steps": [0, 1, 5]}.items():
+                             "timeout": [1, 600], "max_timeout": [7], "output": [1000], "meter": [True, False], "finish": ["", "Sure?", words(rng)],
+                             "shrink_at": [0, 1, 3000], "shrink_keep": [1, 2, 6], "steps": [0, 1, 5]}.items():
             if rng.random() < (0.6 if key.startswith("shrink") else 0.3):
                 out[key] = rng.choice(choices)
         return out
-    patterns = ["*", "claude-*", "claude-sonnet-5-6", "*sonnet*", "gpt-?", "[a-c]*", "[!a-c]*", "c[l]aude*", "", "claude-opus-*", "[", "[]a]*", "a]*"]
+    patterns = ["*", "claude-*", "claude-sonnet-5-6", "*sonnet*", "gpt-?", "[a-c]*", "[!a-c]*", "c[l]aude*", "claude-opus-5[1m]", "claude-sonnet-5-[56]*", "", "claude-opus-*", "[", "[]a]*", "a]*"]
     return {**some(), "space": {"meter": [True]}, "models": {p: {**some(), "evidence": {"p": 0.01}} for p in rng.sample(patterns, rng.randrange(5))}}
 
 

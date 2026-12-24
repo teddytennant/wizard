@@ -229,6 +229,14 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         enter_cwd(dir)?;
     }
 
+    if cli.harness.is_some() {
+        anyhow::ensure!(cli.claude.wants_print(), "--harness runs headless; add -p");
+        #[cfg(unix)]
+        return Ok(services::harness::run(config, cli).await);
+        #[cfg(not(unix))]
+        anyhow::bail!("--harness needs Linux or macOS");
+    }
+
     if cli.publish {
         // `--publish` prints what the tool says: the plugin composes one
         // summary and the TUI, the window, the gateway and this arm all print
@@ -390,6 +398,10 @@ async fn run_standalone(cli: &cli::Cli) -> Result<Option<i32>> {
             chdir()?;
             services::sample::run(editor_config().await?).await?
         }
+        #[cfg(unix)]
+        C::Core => services::harness::core()?,
+        #[cfg(not(unix))]
+        C::Core => anyhow::bail!("`wizard core` needs Linux or macOS"),
         C::Lab { args } => {
             chdir()?;
             services::lab::run(args)?

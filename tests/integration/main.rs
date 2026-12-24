@@ -19,6 +19,8 @@ mod claude_settings;
 mod claude_subcommands;
 mod cli;
 mod cloud_equivalents;
+#[cfg(target_os = "linux")]
+mod harness;
 mod headless_shapes;
 mod lab;
 mod layers;

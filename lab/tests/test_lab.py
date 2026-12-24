@@ -60,7 +60,7 @@ class Lab(unittest.TestCase):
         return json.loads(self.lab(*args, "--json", **more))
 
     def log(self, id) -> list:
-        return [json.loads(line) for line in (self.root / "home/runs" / id / "log.jsonl").read_text().splitlines()]
+        return [json.loads(line) for line in (self.root / "home/runs" / id / "log.jsonl").read_bytes().split(b"\n")[:-1]]
 
     def results(self, id) -> list:
         return [e["text"] for e in self.log(id) if e["kind"] == "result"]
@@ -105,6 +105,61 @@ class Running(Lab):
         self.assertIn("which model", self.err)
         self.lab("run", "x", code=2, WIZARD_BIN="/nowhere/wizard")
         self.assertNotIn("Traceback", self.err)
+
+    def test_any_character_in_the_output(self):
+        self.lab("run", "$ printf 'x\\u2028y\\u0085z\\x0b\\x0c\\x1c\\r\\n'\n$ echo second\n= finished")
+        self.assertEqual(self.info("show", "r1")["steps"], 3)
+        size = (self.root / "home/runs/r1/log.jsonl").stat().st_size
+        self.lab("say", "r1", "= more")
+        self.assertGreater((self.root / "home/runs/r1/log.jsonl").stat().st_size, size)
+        self.assertIn("4 requests, every one the same", self.lab("replay", "r1"))
+
+    def test_a_limit_counts_from_each_say(self):
+        self.lab("run", "$ true\n$ true\n$ true\n$ true\n= x", "--max-usd", "0.02", code=1)
+        self.assertEqual(self.info("show", "r1")["steps"], 2)
+        self.lab("say", "r1", "go on", "--max-usd", "1")
+        self.assertEqual(self.info("show", "r1")["status"], "done")
+
+    def test_a_time_limit_ends_what_is_under_way(self):
+        start = time.monotonic()
+        for script in ("$ sleep 47\n= x", "~ 47 = x"):
+            self.lab("run", script, "--max-time", "1s", code=1)
+            self.assertIn("out of time", self.lab("ls"))
+        self.assertLess(time.monotonic() - start, 20)
+
+    def test_too_long_for_the_model(self):
+        self.lab("run", "$ seq 3000\n$ true\n! context")
+        self.assertEqual(self.info("show", "r1")["answer"], "it fits")
+        self.assertEqual([e["why"] for e in self.log("r1") if e["kind"] == "rewrite"], ["too long"])
+        self.lab("run", "! context", code=1)
+        self.assertEqual(self.info("show", "r2")["status"], "out of context")
+
+    def test_trouble_with_the_disk_is_not_a_failed_task(self):
+        (self.root / "shut").mkdir(mode=0o500)
+        self.lab("run", "= x", code=2, LAB_HOME=str(self.root / "shut/home"))
+        self.assertEqual(self.err.count("\n"), 1, self.err)
+        gone = self.root / "gone"
+        gone.mkdir()
+        proc = self.start("run", "$ true\n~ 1 $ true\n= x", "--dir", str(gone))
+        self.until(lambda: (self.root / "home/runs/r1/log.jsonl").exists() and len(self.log("r1")) > 3, "the first step")
+        gone.rmdir()
+        out, err = proc.communicate(timeout=20)
+        self.assertEqual((proc.returncode, out), (2, ""), err)
+        self.assertNotIn("Traceback", err)
+
+    def test_a_number_is_used_once_and_strangers_are_ignored(self):
+        self.lab("run", "= x")
+        self.lab("rm", "r1")
+        (self.root / "home/runs/notes.txt").write_text("")
+        self.lab("run", "= x")
+        self.assertIn("r2", self.lab("ls"))
+        self.assertNotIn("r1 ", self.lab("ls"))
+
+    def test_said_during_the_check(self):
+        proc = self.start("run", "= x", "--check", "sleep 1.5; test -e done")
+        self.until(lambda: (self.root / "home/runs/r1/head.json").exists() and self.log("r1")[-1]["kind"] == "end", "the check")
+        self.lab("say", "r1", "$ touch done\n= now")
+        self.assertEqual(proc.wait(20), 0, proc.communicate())
 
     def test_a_task_is_text_or_a_file(self):
         self.lab("run", "a long line " * 30 + "= not a script")
@@ -444,6 +499,256 @@ class Forking(Lab):
 
 
 @unittest.skipIf(NO_FORKS, NO_FORKS)
+class Applying(Lab):
+    """What a fork did goes in and comes out again, and nothing anyone else did is lost on the way."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("init", "-q", "-b", "main")
+        for name in "bc":
+            (self.work / name).write_text(f"{name}\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "first")
+
+    def forked(self, script, before=""):
+        """r1, which did `before`, and r2, a fork of it that did `script`."""
+        self.lab("run", f"{before}\n= x")
+        self.lab("fork", "r1", "--say", f"{script}\n= y")
+
+    def seen(self) -> dict:
+        """All there is to lose: files, HEAD, branches, staged and unstaged state."""
+        files = {str(p.relative_to(self.work)): p.read_bytes() for p in self.work.rglob("*") if p.is_file() and ".git" not in p.relative_to(self.work).parts}
+        return {"files": files, "refs": self.git("for-each-ref"), "head": (self.work / ".git/HEAD").read_text(), "index": self.git("ls-files", "-s")}
+
+    def test_a_repository_inside_is_left_alone(self):
+        inner = self.work / "sub"
+        inner.mkdir()
+        self.git("init", "-q", cwd=inner)
+        (inner / "kept").write_text("committed")
+        self.git("add", "-A", cwd=inner)
+        self.git("commit", "-qm", "inner", cwd=inner)
+        (inner / "loose").write_text("not committed")
+        before = {p: p.read_bytes() for p in inner.rglob("*") if p.is_file()}
+        self.forked("$ cat sub/kept sub/loose && git -C sub log --oneline\n$ cd sub && echo mine > new && git add -A && git -c user.name=t -c user.email=t@t commit -qm fork\n$ rm -rf sub; echo out > sub.txt")
+        self.assertIn("committednot committed", self.results("r2")[0])
+        self.assertIn("inner", self.results("r2")[0])
+        self.assertEqual(self.lab("apply", "r2"), "A sub.txt\n")
+        self.assertEqual({p: p.read_bytes() for p in inner.rglob("*") if p.is_file()}, before)
+
+    def test_a_folder_that_became_a_repository(self):
+        (self.work / "plain").mkdir()
+        (self.work / "plain/f").write_text("mine")
+        self.forked("$ cd plain && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm x")
+        self.lab("apply", "r2")
+        self.assertEqual((self.work / "plain/f").read_text(), "mine")
+
+    def test_undo_takes_back_only_the_apply(self):
+        self.forked("$ echo fork > a.txt; echo new > n.txt; rm b")
+        self.lab("apply", "r2")
+        (self.work / "mine.txt").write_text("mine")
+        self.git("add", "mine.txt")
+        self.git("commit", "-qm", "mine")
+        (self.work / "loose.txt").write_text("loose")
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(self.git("log", "--format=%s"), "mine\nfirst\n")
+        self.assertEqual({p.name: p.read_text() for p in self.work.iterdir() if p.is_file()},
+                         {"a.txt": "hello\n", "b": "b\n", "c": "c\n", "mine.txt": "mine", "loose.txt": "loose"})
+        self.lab("apply", "r2", "--undo", code=2)
+        self.assertIn("not applied", self.err)
+
+    def test_twice_then_undo(self):
+        self.forked("$ echo fork > a.txt")
+        self.lab("apply", "r2")
+        self.assertEqual(self.lab("apply", "r2"), "nothing to change\n")
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual((self.work / "a.txt").read_text(), "hello\n")
+
+    def test_undo_refuses_what_was_built_on(self):
+        self.forked("$ echo fork > a.txt; git -c user.name=t -c user.email=t@t commit -qam fork")
+        self.lab("apply", "r2")
+        (self.work / "a.txt").write_text("fork and me\n")
+        self.git("commit", "-qam", "on top")
+        before = self.seen()
+        self.lab("apply", "r2", "--undo", code=2)
+        self.assertIn("a.txt", self.err)
+        self.assertIn("refs/heads/main", self.err)
+        self.assertEqual(self.seen(), before)
+
+    def test_staged_changes_of_both_sides(self):
+        self.forked("$ echo fork > c; git add c")
+        (self.work / "b").write_text("fixed\n")
+        self.git("commit", "-qam", "fix b")
+        self.lab("apply", "r2")
+        self.assertEqual(self.git("status", "--short"), "M  c\n")
+        self.git("commit", "-qm", "add c")
+        self.assertEqual(self.git("show", "--format=", "--name-only"), "c\n")
+        self.assertEqual(self.git("show", "HEAD:b"), "fixed\n")
+
+    def test_a_branch_moved_by_both_is_refused(self):
+        self.forked("$ echo fork > c; git -c user.name=t -c user.email=t@t commit -qam fork")
+        (self.work / "b").write_text("fixed\n")
+        self.git("commit", "-qam", "fix b")
+        before = self.seen()
+        self.lab("apply", "r2", code=2)
+        self.assertIn("refs/heads/main", self.err)
+        self.assertEqual(self.seen(), before)
+        self.lab("apply", "r2", "--force")
+        self.assertIn("fix b", self.git("reflog"))  # still there to go back to
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(self.seen(), before)
+
+    def test_two_at_once_do_not_mix(self):
+        self.lab("run", "$ for i in $(seq 40); do echo old > f$i; done\n= x")
+        for word in ("one", "two"):
+            self.lab("fork", "r1", "--say", f"$ for i in $(seq 40); do echo {word} > f$i; done\n= x")
+        procs = [self.start("apply", id) for id in ("r2", "r3")]
+        for proc in procs:
+            proc.communicate()
+        self.assertEqual(sorted(p.returncode for p in procs), [0, 2])
+        self.assertEqual(len({(self.work / f"f{i}").read_text() for i in range(1, 41)}), 1)
+
+    def test_an_apply_cut_short_can_be_finished_or_undone(self):
+        self.lab("run", "= x")
+        self.lab("fork", "r1", "--say", "$ for i in $(seq 400); do echo $i > f$i; done; rm b; git add -A; git -c user.name=t -c user.email=t@t commit -qm fork\n= x")
+        before = self.seen()
+        for n in range(8):
+            proc = self.start("apply", "r2")
+            time.sleep(0.12 + n * 0.03)
+            proc.kill()
+            proc.communicate()
+            self.until(lambda: not (self.work / ".git/index.lock").exists(), "git to finish")
+            if n % 2:
+                self.lab("apply", "r2")
+                self.assertEqual(self.git("status", "--short"), "")
+                self.assertEqual(len(self.git("ls-files").splitlines()), 402)
+            undone = self.start("apply", "r2", "--undo")
+            _, err = undone.communicate()
+            self.assertTrue(undone.returncode == 0 or "not applied" in err, err)
+            self.assertEqual(self.seen(), before)
+
+    def test_another_one_instead(self):
+        self.lab("run", "= x")
+        self.lab("fork", "r1", "--say", "$ echo two > two\n= x")
+        self.lab("fork", "r1", "--say", "$ echo three > three\n= x")
+        self.lab("apply", "r2")
+        self.lab("apply", "r3", "--instead")
+        self.assertEqual([(self.work / n).exists() for n in ("two", "three")], [False, True])
+
+    def test_ignored_files_are_not_written_over(self):
+        (self.work / ".gitignore").write_text("secret\nout/\n")
+        (self.work / "secret").write_text("mine")
+        (self.work / "out").mkdir()
+        (self.work / "out/built").write_text("mine")
+        self.forked("$ echo > .gitignore; echo theirs > secret; rm -rf out; echo file > out")
+        self.lab("apply", "r2", code=2)
+        self.assertIn("in the way", self.err)
+        self.lab("apply", "r2", "--force", code=2)
+        self.assertEqual(((self.work / "secret").read_text(), (self.work / "out/built").read_text()), ("mine", "mine"))
+
+    def test_below_the_top_of_a_repository(self):
+        top = self.root / "work2"
+        (top / "pkg").mkdir(parents=True)
+        self.git("init", "-q", "-b", "main", cwd=top)
+        (top / "pkg/f").write_text("1\n")
+        self.git("add", "-A", cwd=top)
+        self.git("commit", "-qm", "first", cwd=top)
+        self.lab("run", "= x", "--dir", str(top / "pkg"))
+        self.lab("fork", "r1", "--say", "$ echo 2 > f; git -c user.name=t -c user.email=t@t commit -qam fork; git checkout -qb other; git log --oneline --all\n= y")
+        self.assertIn("fork", self.results("r2")[0])
+        self.assertEqual(self.git("log", "--all", "--format=%s", cwd=top), "first\n")
+        self.assertEqual(self.git("branch", "--format=%(refname:short)", cwd=top), "main\n")
+        self.lab("fork", "r2", "--say", "$ git log --format=%s; git branch\n= z")
+        self.assertIn("fork\nfirst", self.results("r3")[-1])
+        self.lab("apply", "r2")
+        self.assertEqual(self.git("log", "--format=%s", cwd=top), "fork\nfirst\n")
+        self.assertEqual(self.git("status", "--short", "--branch", cwd=top), "## other\n")
+
+    def test_a_finished_rebase_is_finished(self):
+        self.git("checkout", "-qb", "side")
+        (self.work / "b").write_text("side\n")
+        self.git("commit", "-qam", "side")
+        self.git("checkout", "-q", "main")
+        (self.work / "b").write_text("main\n")
+        self.git("commit", "-qam", "main")
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "rebase", "side"], cwd=self.work, capture_output=True)
+        self.assertIn("rebas", self.git("status"))
+        self.forked("$ echo both > b; git add b; GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue 2>&1")
+        self.lab("apply", "r2")
+        self.assertNotIn("rebas", self.git("status"))
+        self.assertEqual(self.git("log", "--format=%s"), "main\nside\nfirst\n")
+
+    def test_stashes_come_along(self):
+        script = "$ for i in 1 2; do echo $i > b; git -c user.name=t -c user.email=t@t stash -q; done"
+        self.forked(script)
+        self.lab("apply", "r2")
+        self.assertEqual(len(self.git("stash", "list").splitlines()), 2)
+        self.assertIn("+1", self.git("stash", "show", "-p", "stash@{1}"))
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(self.git("stash", "list"), "")
+
+    def test_files_keep_what_git_forgets(self):
+        (self.work / ".gitattributes").write_text("* text=auto\n")
+        (self.work / "dos").write_bytes(b"one\r\ntwo\r\n")
+        (self.work / "a.txt").chmod(0o600)
+        (self.work / "empty/deep").mkdir(parents=True)
+        (self.work / ".git/hooks/pre-commit").write_text("#!/bin/sh\necho hooked >&2\n")
+        (self.work / ".git/hooks/pre-commit").chmod(0o755)
+        self.forked("$ od -c dos | head -1; stat -c %a a.txt; ls -d empty/deep; git -c user.name=t -c user.email=t@t commit --allow-empty -m x 2>&1\n$ echo more >> a.txt")
+        for part in ("\\r  \\n", "600", "empty/deep", "hooked"):
+            self.assertIn(part, self.results("r2")[0])
+        self.lab("apply", "r2")
+        self.assertEqual((self.work / "a.txt").stat().st_mode & 0o777, 0o600)
+
+    @unittest.skipUnless(shutil.which("make"), "no make")
+    def test_a_fork_does_not_build_again(self):
+        (self.work / ".gitignore").write_text("out\n")
+        (self.work / "Makefile").write_text("out: b c\n\tcat b c > out\n")
+        self.lab("run", "$ make\n$ echo changed > b\n= x")
+        self.lab("fork", "r1", "--at", "1", "--say", "$ make\n= y")
+        self.assertIn("cat b c", self.results("r2")[-1])  # b is not what `out` was made of any more
+        self.lab("run", "$ make\n$ make\n= x")
+        self.lab("fork", "r3", "--at", "2", "--say", "$ make\n= y")
+        self.assertIn("up to date", self.results("r4")[-1])
+
+    def test_random_work_on_both_sides(self):
+        """Either nothing is written, or both sides' work is there, and undo leaves exactly what was there before."""
+        rng, refused = random.Random(int(os.environ.get("LAB_TEST_SEED", 5))), 0
+
+        def script():
+            out = []
+            for _ in range(rng.randrange(2, 7)):
+                name = rng.choice(["b", "c", "d/e", "d", "f"])
+                write = f"mkdir -p $(dirname {name}) && echo {rng.random()} > {name}"
+                out.append(rng.choice([f"rm -rf {name}", write, write, write, "git add -A && git -c user.name=t -c user.email=t@t commit -qm all", f"git add -A {name}", "git add -A",
+                                       "git -c user.name=t -c user.email=t@t commit -qm x", f"git checkout -qb x{rng.randrange(9)}", f"git branch y{rng.randrange(9)}"]))
+            return "; ".join(f"({command}) 2>/dev/null" for command in out)
+        self.lab("run", "= x")
+        for n in range(2, 27):
+            start = self.seen()
+            self.lab("fork", "r1", "--say", f"$ {script()}\n= y")
+            subprocess.run(["bash", "-c", script() if n % 3 else "true"], cwd=self.work)
+            before, proc = self.seen(), self.start("apply", f"r{n}")
+            _, err = proc.communicate()
+            after = self.seen()
+            if proc.returncode:
+                refused += 1
+                self.assertEqual(proc.returncode, 2, err)
+                self.assertNotIn("Traceback", err)
+                self.assertTrue(n % 3, err)  # with nothing done here there is nothing to refuse for
+                self.assertEqual(after, before)
+                continue
+            for path, words in before["files"].items():
+                if start["files"].get(path) != words:
+                    self.assertEqual(after["files"].get(path), words, path)
+            out = self.start("apply", f"r{n}", "--undo")
+            _, err = out.communicate()
+            if out.returncode:
+                self.assertIn("not applied", err)  # it had changed nothing
+            self.assertEqual(self.seen(), before)
+        self.assertTrue(2 < refused < 21, refused)
+
+
+@unittest.skipIf(NO_FORKS, NO_FORKS)
 class Trying(Lab):
     def test_run_n_keeps_one_that_passes(self):
         info = self.info("run", "$ echo $LAB_RUN > who; test $LAB_RUN = r3 && echo good > a.txt; true\n= I did it", "-n", "3", "--check", "grep good a.txt")
@@ -507,6 +812,14 @@ class Trying(Lab):
         self.assertEqual(found["lost"], 4)
         self.assertLessEqual(len(found["rates"]), 5)
         self.assertIn("lost at step 4:", self.lab("bisect", "r1", "-n", "1"))
+
+    def test_bisect_does_not_blame_a_step_for_the_provider(self):
+        self.lab("run", "$ rm a.txt\n= x", "--check", "test -e a.txt", code=1)
+        down = self.root / "down.py"
+        down.write_text("#!/usr/bin/env python3\nimport json, sys\nfor line in sys.stdin:\n    if 'id' in json.loads(line):\n        print(json.dumps({'id': json.loads(line)['id'], 'error': {'kind': 'auth', 'message': 'no key'}}), flush=True)\n")
+        down.chmod(0o755)
+        self.lab("bisect", "r1", "-n", "1", code=2, WIZARD_BIN=str(down))
+        self.assertIn("no key", self.err)
 
     def test_bisect_names_what_was_said(self):
         self.lab("run", "$ echo 1\n$ echo 2\n= x")
@@ -590,6 +903,18 @@ class Measuring(Lab):
         self.assertTrue(self.results("r1")[1].startswith("[no output]"), self.results("r1")[1])
         self.lab("rm", "r1")
         self.assertEqual(list((self.root / "home/tasks").iterdir()), [])
+
+    def test_a_harness_that_overflows_has_failed(self):
+        tasks = self.make(2, "! context")
+        self.assertIn("0/2 passed", self.lab("bench", "--tasks", tasks, "-n", "1"))
+
+    def test_trials_without_an_answer_are_left_out_in_pairs(self):
+        tasks = self.make(12, "$ echo good >> x\n= x")
+        (tasks / "t0/task.md").write_text("! no answer")
+        out = self.lab("bench", "--tasks", tasks, "--harness", "default", "--harness", "other=cmd:cat > /dev/null; echo good > x", "-n", "1")
+        self.assertIn("default      11/11 passed", out)
+        self.assertIn("other        11/11 passed", out)
+        self.assertIn("2 trials left out", self.err)
 
     def test_chance(self):
         rows = [{"arm": arm, "trial": f"t{t}", "x": x} for t in range(8) for arm, x in (("a", 0), ("b", 1))]
@@ -737,7 +1062,7 @@ class Verifying(Lab):
         source = (wrong / "lab/core.py").read_text()
         for old, new in {'SMALL = DATA["small"]': "SMALL = 401", 'NUDGES = DATA["nudges"]': "NUDGES = 1", "* 4 >= self.tokens": "* 4 > self.tokens + 900", "int(saved * per)": "round(saved * per)",
                          "self.step - self.harness": "self.step - 1 - self.harness", "ensure_ascii=False, sep": "ensure_ascii=True, sep",
-                         "(len(p), p)": "(p, len(p))", "self.turn >= h": "self.turn > h", "self.turn, self.finished": "self.turn, self.nope",
+                         "len(p), p)": "p, len(p))", "self.turn >= h": "self.turn > h", "self.turn, self.finished": "self.turn, self.nope",
                          "and not self.finished": "and self.nudges", "size += len(canonical(block))": "size += len(str(block))", "not text(last).strip()": "not text(last)",
                          "fnmatch.fnmatchcase(model, pattern)": "model.startswith(pattern.rstrip('*'))"}.items():
             self.assertIn(old, source)

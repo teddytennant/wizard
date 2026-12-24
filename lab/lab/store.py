@@ -169,7 +169,7 @@ class Run:
             elif kind == "check":
                 out["passed"] = e["exit"] == 0
         if self.running():
-            out["status"] = "open" if log and log[-1]["kind"] == "end" else "running"  # an interface keeps it open between turns
+            out["status"] = "open" if self.head.get("session") and log and log[-1]["kind"] == "end" else "running"  # an interface keeps it open between turns
         # What a fork inherited was paid for once, by its parent.
         out["own_usd"] = round(out["usd"] - self.head.get("inherited_usd", 0), 6)
         out["usd"], out["secs"] = round(out["usd"], 6), round(out["secs"], 1)

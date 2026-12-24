@@ -12,14 +12,17 @@
   },
   "timeout": {
    "default": 120,
+   "least": 1,
    "about": "seconds a command gets when the model does not say"
   },
   "max_timeout": {
    "default": 3600,
+   "least": 1,
    "about": "the most it can ask for"
   },
   "output": {
    "default": 16000,
+   "least": 100,
    "about": "characters of one result the model sees"
   },
   "meter": {
@@ -32,14 +35,17 @@
   },
   "shrink_at": {
    "default": 0,
+   "least": 0,
    "about": "prompt tokens at which old results are dropped, 0 for never"
   },
   "shrink_keep": {
    "default": 6,
+   "least": 1,
    "about": "newest steps whose results are never dropped"
   },
   "steps": {
    "default": 0,
+   "least": 0,
    "about": "model calls per message, 0 for no limit"
   }
  },

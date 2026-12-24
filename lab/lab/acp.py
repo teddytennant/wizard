@@ -19,7 +19,7 @@ from .model import Wizard
 from .run import Driver, create
 from .store import LabError, Run, home, runs
 
-STOPS = {"stopped": "cancelled", "out of steps": "max_turn_requests"}
+STOPS = {"stopped": "cancelled", "out of steps": "max_turn_requests", "out of context": "max_tokens"}
 
 
 class RpcError(Exception):
@@ -38,7 +38,7 @@ class Session:
         if self.driver and self.driver.stop.is_set():
             self.close()  # a cancel ends the box
         if not self.driver:
-            self.driver = Driver(self.run, self.server.source, self.heard).__enter__()
+            self.driver = Driver(self.run, self.server.source, self.heard, session=True).__enter__()
         return self.driver
 
     def close(self):

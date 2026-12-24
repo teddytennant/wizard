@@ -63,6 +63,16 @@ wizard lab search spec.json --tasks bench/hard --model claude-sonnet-5-6 --budge
 
 `search` tries the combinations in `space` on about six tenths of the tasks, halving the field each round, and measures the one that is left against the base on the tasks it hasn't seen. It writes the result under `models`, with the evidence beside it, only if it solves more (p < 0.05) or costs less without solving fewer. Otherwise the file stays as it was.
 
+## Without Python
+
+```sh
+wizard -p --harness spec.json 'calc.py should also take decimals'
+```
+
+runs a harness in the binary itself, in the current directory, with `--model`, `--provider`, `--effort`, `--max-turns`, `--max-budget-usd`, `--max-hours` and `--output-format` as for any `-p` run. Exit code 0 is done, 1 out of steps, money or time (or stopped), 2 a provider or harness error. The harness file says what the model is told and can use, so the flags that would change that are refused. Commands run without permission checks or hooks, as in `lab run`. There are no private mounts and no snapshots: the run can be shown, replayed and continued, but not forked.
+
+The Rust [`kernel.rs`](../src/agent/kernel.rs) is `core.py` again. `wizard lab verify --core 'wizard core' --fuzz 20000` checks that the two give the same bytes, and after a change to `core.py`, `default.json` or `system.md`, `python3 lab/tests/kernel_fixture.py` writes the cases `cargo test` holds it to.
+
 ## In Wizard's interface
 
 `wizard lab tui` opens the Wizard TUI on the lab, and `wizard lab tui r12` an earlier run. `wizard lab acp` speaks the [Agent Client Protocol](acp.md) for editors. A session there is a run, so it can be forked and bisected from a shell, and copies the agent makes of itself are listed as subagents.

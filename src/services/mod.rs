@@ -5,6 +5,8 @@
 pub mod acp;
 pub mod fleet;
 pub mod gateway;
+#[cfg(unix)]
+pub mod harness;
 pub mod lab;
 pub mod sample;
 pub mod schedule;

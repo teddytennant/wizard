@@ -126,6 +126,11 @@ pub struct Cli {
     #[arg(long, value_enum, default_value_t)]
     pub output_format: OutputFormat,
 
+    /// With `-p`: run the task under the lab harness in this JSON file
+    /// instead of Wizard's own loop
+    #[arg(long, value_name = "FILE")]
+    pub harness: Option<PathBuf>,
+
     /// Project root override (defaults to the current directory).
     #[arg(long)]
     pub cwd: Option<PathBuf>,
@@ -266,6 +271,9 @@ impl Cli {
         }
         if self.output_format != OutputFormat::Text {
             ignored.push("--output-format");
+        }
+        if self.harness.is_some() {
+            ignored.push("--harness");
         }
         if self.resume {
             ignored.push("--resume");
@@ -430,6 +438,10 @@ pub enum Command {
     /// Answer model calls for another program: JSON lines on stdin and stdout,
     /// any number at once. See docs/sample.md
     Sample,
+
+    /// The Rust half of `lab verify`: one case a line in, one answer a line out
+    #[command(hide = true)]
+    Core,
 
     /// Run the Python research tools built into this binary. Everything after
     /// `lab` goes to them, `--help` included

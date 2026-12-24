@@ -2,7 +2,7 @@
 """A stand-in for `wizard sample`, whose model does what the last message with a script in it says.
 
 Each line of a script is one reply: `$ CMD` runs a command (several with ` && $ ` between them are one reply with several
-calls), `= TEXT` is an answer, `! TEXT` is a provider error, `~ SECS` waits first. It keeps no state, so a fork carries on
+calls), `= TEXT` is an answer, `! TEXT` is a provider error (`! context` is a prompt too long), `~ SECS` waits first. It keeps no state, so a fork carries on
 as the original would have.
 """
 import json
@@ -35,8 +35,10 @@ def answer(ask):
             time.sleep(0.02)
             if id in cancelled:
                 return
+    if line == "! context" and "[dropped" in json.dumps(messages):  # it fits now
+        line = "= it fits"
     if line[:2] == "! ":
-        return send({"id": id, "error": {"kind": "auth", "message": line[2:]}})
+        return send({"id": id, "error": {"kind": "context" if line[2:] == "context" else "auth", "message": line[2:]}})
     content = []
     if line[:2] == "= ":
         content.append({"type": "text", "text": line[2:]})

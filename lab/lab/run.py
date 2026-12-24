@@ -1,5 +1,6 @@
 """Drive a run: ask the core what to do next, do it, write down what happened."""
 import json
+import math
 import os
 import re
 import shlex
@@ -40,7 +41,8 @@ def count(n: int) -> str:
 class Driver:
     """One run and everything alive because of it: its command box, its model, its lock."""
 
-    def __init__(self, run: Run, source, listen=None):
+    def __init__(self, run: Run, source, listen=None, session=False):
+        self.session = session  # held by an interface, between turns too
         self.run, self.source, self.listen = run, source, listen or (lambda event: None)
         self.max_usd, self.max_secs = run.head.get("max_usd", 0), run.head.get("max_secs", 0)
         self.queue = []  # what others left for this run, waiting for the calls in progress to be answered
@@ -55,7 +57,7 @@ class Driver:
             self.state = core.State(self.run.harness, self.run.head, self.log)
             info = self.run.info(self.log)
             self.usd = self.paid = info["own_usd"]  # the limit is on what this goes on to spend
-            self.run.update(paid=self.paid)
+            self.run.update(paid=self.paid, session=self.session)
             self.window = next((e["window"] for e in reversed(self.log) if e.get("window")), 0)
             self.started = time.monotonic()
             shim()
@@ -104,6 +106,9 @@ class Driver:
         self.watch.set()
         if self.box:
             self.box.close()
+        for event in self.queue:  # taken in but not delivered: it is read when the run goes on
+            self.run.leave(event)
+        self.queue = []
         self.run.release()
 
     def cancel(self):
@@ -157,8 +162,10 @@ class Driver:
             status = self.drive()
             if check and status not in ("stopped", "model error"):
                 self.check(check)
+            if status in ("stopped", "model error"):
+                return status
             self.inbox()
-            if status in ("stopped", "model error") or not any(e["kind"] == "user" for e in self.queue):
+            if not any(e["kind"] == "user" for e in self.queue):
                 return status
             self.deliver()
 
@@ -262,7 +269,7 @@ class Driver:
         if not isinstance(command, str) or "\0" in command:
             raise TypeError("`command` must be text")
         limit = max(1, min(int(args.get("timeout") or self.run.harness["timeout"]), self.run.harness["max_timeout"]))
-        limit = max(1, min(limit, int(min(self.left(), limit))))
+        limit = max(1, math.ceil(min(self.left(), limit)))
         done = self.box.run(command, limit, f"{self.scratch}/{name}.txt", self.run.harness["output"])
         words = clip(done, self.run.harness["output"], f"{self.scratch}/{name}.txt").rstrip("\n")
         if done["killed"]:
@@ -355,10 +362,10 @@ def create(task: str, dir: str, model: str, spec: dict, provider="", plain=False
 def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model: str = "", answer: str = "", **limits) -> Run:
     """A new run that starts where `parent` was before model call `at` (default: where it is now)."""
     log = parent.log()
-    if not parent.head["snapshots"]:
-        raise LabError(f"{parent.id} has no file snapshots ({parent.head['dir']} has too many files), so it can't be forked")
     if not parent.head["private"]:
         raise LabError(f"{parent.id} can't be forked: {parent.head['why_plain'] or 'it ran without private mounts'}")
+    if not parent.head["snapshots"]:
+        raise LabError(f"{parent.id} has no file snapshots ({parent.head['dir']} has too many files), so it can't be forked")
     files = Files(parent)
     now = files.save()
     if at is None:
