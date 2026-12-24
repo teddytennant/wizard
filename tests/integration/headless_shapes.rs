@@ -366,6 +366,44 @@ fn json_schema_is_validated_and_reported() {
 }
 
 #[test]
+fn json_schema_holds_for_stream_json_input() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
+        .args([
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--json-schema",
+            r#"{"type":"object","required":["answer"]}"#,
+        ])
+        .env("HOME", &home.0)
+        .env("WIZARD_HOME", home.0.join(".wizard"))
+        .current_dir(&home.0)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+    writeln!(
+        child.stdin.as_mut().expect("stdin"),
+        r#"{{"type":"user","message":{{"role":"user","content":"say hello"}}}}"#
+    )
+    .unwrap();
+    drop(child.stdin.take());
+    let out = child.wait_with_output().expect("wait");
+    assert_eq!(out.status.code(), Some(1));
+    let result = lines(&out)
+        .into_iter()
+        .find(|line| line["type"] == "result")
+        .expect("a result line");
+    assert_eq!(result["subtype"], "error_max_structured_output_retries");
+}
+
+#[test]
 fn stream_json_input_is_a_conversation() {
     let mock = Mock::start();
     let home = Home::new(&mock);

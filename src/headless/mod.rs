@@ -1989,7 +1989,8 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 let _ = tx.send(AgentEvent::Error(line)).await;
             }
             Err(err) => {
-                crate::headless::output::eprint_line(&format!("wizard: {err:#}"));
+                schema_failed = true;
+                let _ = tx.send(AgentEvent::Error(format!("{err:#}"))).await;
             }
         }
     }
@@ -1998,6 +1999,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // self-evolve re-exec replaces the process).
     agent.fire_session_end(Some(&tx)).await;
 
+            // An answer nobody could check has not passed the check.
     drop(tx);
     // A printer that died takes its sink with it, and with the sink goes the
     // run summary. That is worth a word on stderr, but not the run: by this
