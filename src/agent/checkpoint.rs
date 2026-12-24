@@ -21,6 +21,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -67,6 +68,12 @@ pub struct CheckpointStore {
     /// path within a turn wins (it is the turn's before-state). Also
     /// serializes index file writes.
     seen: Mutex<HashSet<(u64, PathBuf)>>,
+    /// The project the store belongs to.
+    project: PathBuf,
+    /// Files outside the project that were really snapshotted, one JSON path
+    /// per line. It lives in the user's own state directory because the index
+    /// sits in the project, where a repository can ship one of its own.
+    outside: Option<PathBuf>,
 }
 
 impl CheckpointStore {
@@ -85,6 +92,10 @@ impl CheckpointStore {
             keep_turns,
             current_turn: AtomicU64::new(max_turn),
             seen: Mutex::new(HashSet::new()),
+            project: project_root.to_path_buf(),
+            outside: crate::config::Config::wizard_dir()
+                .ok()
+                .map(|dir| dir.join("rewind-outside.jsonl")),
         }
     }
 
@@ -118,37 +129,121 @@ impl CheckpointStore {
     /// `existed_before = false` so rewind deletes the file.
     pub fn snapshot(&self, turn: u64, tool: &str, target: &Path) -> Result<bool> {
         let mut seen = self.seen.lock().unwrap();
-        if !seen.insert((turn, target.to_path_buf())) {
+        let key = (turn, target.to_path_buf());
+        if seen.contains(&key) {
             return Ok(false);
         }
-        let record = if target.exists() {
-            let turn_dir = self.root.join(turn.to_string());
-            std::fs::create_dir_all(&turn_dir)
-                .with_context(|| format!("creating {}", turn_dir.display()))?;
-            let n = std::fs::read_dir(&turn_dir)
-                .map(|dir| dir.count())
-                .unwrap_or(0);
-            let snap = format!("{turn}/{n}.snap");
-            std::fs::copy(target, self.root.join(&snap))
-                .with_context(|| format!("snapshotting {} to {snap}", target.display()))?;
-            SnapshotRecord {
-                turn,
-                tool: tool.to_string(),
-                path: target.to_path_buf(),
-                snap,
-                existed_before: true,
-            }
-        } else {
-            SnapshotRecord {
-                turn,
-                tool: tool.to_string(),
-                path: target.to_path_buf(),
-                snap: String::new(),
-                existed_before: false,
+        std::fs::create_dir_all(&self.root)
+            .with_context(|| format!("creating {}", self.root.display()))?;
+        let _lock = self.lock();
+        // Only "not found" means rewind may delete it. A dangling link or a
+        // path that cannot be read is something that was there.
+        let existed_before = match target.symlink_metadata() {
+            Ok(_) => true,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(err) => {
+                return Err(err).with_context(|| format!("reading {}", target.display()));
             }
         };
-        self.append_record(&record)?;
+        let snap = if existed_before {
+            self.copy_blob(turn, target)?
+        } else {
+            String::new()
+        };
+        self.note_outside(target)?;
+        self.append_record(&SnapshotRecord {
+            turn,
+            tool: tool.to_string(),
+            path: target.to_path_buf(),
+            snap,
+            existed_before,
+        })?;
+        // Marked only now, so a failed snapshot is retried by the next edit.
+        seen.insert(key);
         Ok(true)
+    }
+
+    /// Copy `target` into a blob no other snapshot holds.
+    fn copy_blob(&self, turn: u64, target: &Path) -> Result<String> {
+        let turn_dir = self.root.join(turn.to_string());
+        std::fs::create_dir_all(&turn_dir)
+            .with_context(|| format!("creating {}", turn_dir.display()))?;
+        let mut n = std::fs::read_dir(&turn_dir)
+            .map(|dir| dir.count())
+            .unwrap_or(0);
+        let snap = loop {
+            let snap = format!("{turn}/{n}.snap");
+            match std::fs::File::create_new(self.root.join(&snap)) {
+                Ok(_) => break snap,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+                Err(err) => return Err(err).with_context(|| format!("creating {snap}")),
+            }
+        };
+        if let Err(err) = std::fs::copy(target, self.root.join(&snap)) {
+            let _ = std::fs::remove_file(self.root.join(&snap));
+            return Err(err)
+                .with_context(|| format!("snapshotting {} to {snap}", target.display()));
+        }
+        Ok(snap)
+    }
+
+    /// Held while the index or blob names change, so a second Wizard in the
+    /// same project cannot lose an appended line to a rewrite.
+    fn lock(&self) -> Option<crate::platform::lockfile::Guard> {
+        crate::platform::lockfile::exclusive(&self.root.join("lock"), Duration::from_secs(5))
+    }
+
+    /// Remember a target that really lives outside the project.
+    fn note_outside(&self, target: &Path) -> Result<()> {
+        let (Some(ledger), Some(real)) = (&self.outside, real_location(target, true)) else {
+            return Ok(());
+        };
+        if self.inside_project(&real) || read_outside(ledger).contains(&real) {
+            return Ok(());
+        }
+        if let Some(parent) = ledger.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        let mut line = serde_json::to_string(&real).context("serializing path")?;
+        line.push('\n');
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(ledger)
+            .and_then(|mut file| file.write_all(line.as_bytes()))
+            .with_context(|| format!("writing {}", ledger.display()))
+    }
+
+    fn inside_project(&self, real: &Path) -> bool {
+        real_location(&self.project, true).is_some_and(|project| real.starts_with(project))
+    }
+
+    /// Whether restoring `record` stays where Wizard could have written: the
+    /// blob is a file of its own turn, and the target is in the project or was
+    /// snapshotted by Wizard on this machine.
+    fn may_restore(&self, record: &SnapshotRecord, outside: &HashSet<PathBuf>) -> bool {
+        if record.existed_before {
+            let name = record.snap.strip_prefix(&format!("{}/", record.turn));
+            if !name.is_some_and(|name| {
+                name.ends_with(".snap") && !name.contains(['/', '\\']) && !name.starts_with('.')
+            }) {
+                return false;
+            }
+            // A blob that is a link would copy some other file into place.
+            if self
+                .root
+                .join(&record.snap)
+                .symlink_metadata()
+                .is_ok_and(|meta| !meta.is_file())
+            {
+                return false;
+            }
+        }
+        // A copy writes through a final link; a delete removes the link itself.
+        record.path.is_absolute()
+            && real_location(&record.path, record.existed_before)
+                .is_some_and(|real| self.inside_project(&real) || outside.contains(&real))
     }
 
     /// Restore the before-states of `turn` and every later turn (the
@@ -162,7 +257,13 @@ impl CheckpointStore {
 
     fn restore_where(&self, matches: impl Fn(u64) -> bool) -> Result<Vec<PathBuf>> {
         let mut seen = self.seen.lock().unwrap();
+        let _lock = self.root.exists().then(|| self.lock());
         let records = read_index(&self.index_path());
+        let outside = self
+            .outside
+            .as_deref()
+            .map(read_outside)
+            .unwrap_or_default();
 
         // Index lines are appended in execution order, so the first matching
         // record per path is that path's earliest (true) before-state.
@@ -170,6 +271,18 @@ impl CheckpointStore {
         for record in records.iter().filter(|record| matches(record.turn)) {
             chosen.entry(record.path.as_path()).or_insert(record);
         }
+
+        chosen.retain(|path, record| {
+            let ok = self.may_restore(record, &outside);
+            if !ok {
+                tracing::warn!(
+                    "not restoring {}: the checkpoint record points somewhere Wizard \
+                     did not write",
+                    path.display()
+                );
+            }
+            ok
+        });
 
         // Check every blob before touching a single file.
         //
@@ -250,6 +363,7 @@ impl CheckpointStore {
     /// do (one index read).
     pub fn gc(&self) -> Result<usize> {
         let _seen = self.seen.lock().unwrap();
+        let _lock = self.root.exists().then(|| self.lock());
         let records = read_index(&self.index_path());
         let turns: BTreeSet<u64> = records.iter().map(|record| record.turn).collect();
         if turns.len() <= self.keep_turns {
@@ -324,6 +438,31 @@ impl CheckpointStore {
         std::fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))?;
         Ok(())
     }
+}
+
+/// Where `path` lands once links are resolved, for a path that may not exist
+/// yet. `follow_last` says whether a link at the end is written through.
+/// `None` for a dangling link that would be followed.
+fn real_location(path: &Path, follow_last: bool) -> Option<PathBuf> {
+    if follow_last {
+        if let Ok(real) = path.canonicalize() {
+            return Some(real);
+        }
+        if path.symlink_metadata().is_ok_and(|meta| meta.is_symlink()) {
+            return None;
+        }
+    }
+    let name = path.file_name()?;
+    let parent = path.parent()?;
+    Some(real_location(parent, true)?.join(name))
+}
+
+fn read_outside(ledger: &Path) -> HashSet<PathBuf> {
+    std::fs::read_to_string(ledger)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
 }
 
 /// Load all readable records of `index` (corrupt lines are skipped).
@@ -705,5 +844,99 @@ mod tests {
         let store = CheckpointStore::open(&tmp.0, 50);
         assert_eq!(store.current_turn(), 0);
         assert!(store.recent_turns(10).is_empty());
+    }
+
+    #[test]
+    fn a_failed_snapshot_is_retried() {
+        let tmp = TempDir::new();
+        let store = CheckpointStore::open(&tmp.0, 50);
+        let file = tmp.0.join("notes.txt");
+        std::fs::create_dir(&file).unwrap();
+        let turn = store.begin_turn();
+        assert!(store.snapshot(turn, "write_file", &file).is_err());
+        std::fs::remove_dir(&file).unwrap();
+        write(&file, "before");
+        assert!(store.snapshot(turn, "write_file", &file).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_is_not_recorded_as_absent() {
+        let tmp = TempDir::new();
+        let store = CheckpointStore::open(&tmp.0, 50);
+        let link = tmp.0.join("link");
+        std::os::unix::fs::symlink(tmp.0.join("nowhere"), &link).unwrap();
+        let turn = store.begin_turn();
+        assert!(store.snapshot(turn, "write_file", &link).is_err());
+        store.restore_turns_from(turn).unwrap();
+        assert!(link.symlink_metadata().is_ok(), "rewind left the link alone");
+    }
+
+    #[test]
+    fn a_stray_blob_is_not_overwritten() {
+        let tmp = TempDir::new();
+        let store = CheckpointStore::open(&tmp.0, 50);
+        let file = tmp.0.join("notes.txt");
+        write(&file, "before");
+        let turn = store.begin_turn();
+        let dir = tmp.0.join(".wizard/checkpoints").join(turn.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        write(&dir.join("1.snap"), "someone else's");
+        store.snapshot(turn, "write_file", &file).unwrap();
+        assert_eq!(read(&dir.join("1.snap")), "someone else's");
+    }
+
+    #[test]
+    fn a_planted_index_cannot_reach_outside_the_project() {
+        let tmp = TempDir::new();
+        let project = tmp.0.join("project");
+        let victim = tmp.0.join("victim.txt");
+        let dir = project.join(".wizard/checkpoints/9");
+        std::fs::create_dir_all(&dir).unwrap();
+        write(&victim, "mine");
+        write(&dir.join("0.snap"), "planted");
+        let mut lines = String::new();
+        for (path, snap, existed_before) in [
+            (victim.clone(), "9/0.snap", true),
+            (project.join("../victim.txt"), "", false),
+            (project.join("copy.txt"), "../../../victim.txt", true),
+        ] {
+            let record = SnapshotRecord {
+                turn: 9,
+                tool: "write_file".into(),
+                path,
+                snap: snap.into(),
+                existed_before,
+            };
+            lines.push_str(&serde_json::to_string(&record).unwrap());
+            lines.push('\n');
+        }
+        write(&project.join(".wizard/checkpoints/index.jsonl"), &lines);
+
+        let mut store = CheckpointStore::open(&project, 50);
+        store.outside = Some(tmp.0.join("ledger"));
+        assert!(store.restore_turns_from(9).unwrap().is_empty());
+        assert_eq!(read(&victim), "mine");
+        assert!(!project.join("copy.txt").exists());
+    }
+
+    #[test]
+    fn a_file_outside_the_project_still_rewinds_after_a_restart() {
+        let tmp = TempDir::new();
+        let project = tmp.0.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let file = tmp.0.join("elsewhere.txt");
+        write(&file, "before");
+
+        let mut store = CheckpointStore::open(&project, 50);
+        store.outside = Some(tmp.0.join("ledger"));
+        let turn = store.begin_turn();
+        store.snapshot(turn, "write_file", &file).unwrap();
+        write(&file, "after");
+
+        let mut reopened = CheckpointStore::open(&project, 50);
+        reopened.outside = Some(tmp.0.join("ledger"));
+        reopened.restore_turns_from(turn).unwrap();
+        assert_eq!(read(&file), "before");
     }
 }
