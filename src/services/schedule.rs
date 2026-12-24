@@ -632,7 +632,15 @@ fn prune_job_logs(jobs_dir: &Path, name: &str, keep: usize) {
         .filter(|path| {
             path.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".log"))
+                .and_then(|n| n.strip_prefix(&prefix)?.strip_suffix(".log"))
+                // Only the timestamp may follow, or `daily` takes `daily-extra`'s.
+                .is_some_and(|stamp| {
+                    stamp.len() == 15
+                        && stamp.bytes().enumerate().all(|(i, b)| match i {
+                            8 => b == b'-',
+                            _ => b.is_ascii_digit(),
+                        })
+                })
         })
         .collect();
     logs.sort();
@@ -1509,3 +1517,19 @@ mod tests {
         assert_eq!(humanize_until(TimeDelta::seconds(273_600)), "in 3d 4h");
     }
 }
+
+    #[test]
+    fn pruning_leaves_a_longer_named_entrys_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "daily-20260101-000000.log",
+            "daily-20260102-000000.log",
+            "daily-extra-20250101-000000.log",
+        ] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        prune_job_logs(dir.path(), "daily", 1);
+        assert!(!dir.path().join("daily-20260101-000000.log").exists());
+        assert!(dir.path().join("daily-20260102-000000.log").exists());
+        assert!(dir.path().join("daily-extra-20250101-000000.log").exists());
+    }
