@@ -1457,6 +1457,13 @@ async fn run_fleet(n: usize, mission: String) -> Result<i32> {
         std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     }
     println!("fleet: {} task(s) queued", tasks.len());
+    if dirs.stop_requested() {
+        let _ = std::fs::remove_file(dirs.stop_path());
+        state.status = "stopped".to_string();
+        save_state(&dirs.state_path(), &state)?;
+        println!("fleet: stopped during planning");
+        return Ok(1);
+    }
 
     // 2. Worker slots: one worktree + branch per slot, at most N.
     let mission_slug = slug(&mission);
