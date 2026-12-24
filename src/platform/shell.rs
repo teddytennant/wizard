@@ -40,7 +40,7 @@ pub fn hide_env(names: Vec<String>) {
     let _ = HIDDEN_ENV.set(names);
 }
 
-fn hidden_env() -> impl Iterator<Item = &'static str> {
+pub(crate) fn hidden_env() -> impl Iterator<Item = &'static str> {
     HIDDEN_ENV
         .get()
         .into_iter()
