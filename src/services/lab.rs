@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
@@ -162,7 +163,28 @@ fn unpack(cache: &Path) -> Result<PathBuf> {
         crate::platform::secrets::write_atomic(&path, contents.as_bytes())
             .with_context(|| format!("writing {}", path.display()))?;
     }
+    drop_old(cache, &root);
     Ok(root)
+}
+
+/// Remove the copies other versions of Wizard left, once nothing has started
+/// from one for a month: a run in progress still imports from its own.
+fn drop_old(cache: &Path, current: &Path) {
+    const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+    // Starting touches the copy in use, so age means time since last use.
+    let _ = std::fs::write(current.join("used"), "");
+    for entry in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path == current || !entry.file_name().to_string_lossy().starts_with("lab-") {
+            continue;
+        }
+        let used = std::fs::metadata(path.join("used"))
+            .or_else(|_| entry.metadata())
+            .and_then(|meta| meta.modified());
+        if used.is_ok_and(|time| time.elapsed().is_ok_and(|age| age > KEEP)) {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -220,5 +242,29 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn copies_unused_for_a_month_are_removed() {
+        let cache = tempfile::tempdir().unwrap();
+        let root = unpack(cache.path()).unwrap();
+        let old = Duration::from_secs(40 * 24 * 60 * 60);
+        for (name, age) in [
+            ("lab-old", old),
+            ("lab-new", Duration::ZERO),
+            ("other", old),
+        ] {
+            let dir = cache.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let used = std::fs::File::create(dir.join("used")).unwrap();
+            used.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+        }
+        assert_eq!(unpack(cache.path()).unwrap(), root);
+        let left = |name| cache.path().join(name).exists();
+        assert_eq!(
+            [left("lab-old"), left("lab-new"), left("other")],
+            [false, true, true]
+        );
     }
 }
