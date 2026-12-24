@@ -13,7 +13,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from .files import SHARED, Files
+from .files import HOLDS, SHARED, Files
 from .store import LabError, Run
 
 PASSING = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "packed-refs", "gc.log", "gc.pid")  # handled below, or of no use to anyone else
@@ -52,7 +52,7 @@ def git(own, *args, input=None, ok=(0,), objects=()) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_DIR=str(own), GIT_WORK_TREE=str(own), LC_ALL="C", GIT_ALTERNATE_OBJECT_DIRECTORIES=":".join(map(str, objects)))
     ran = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", *args], cwd=own, env=env,
-                         input=input and input.encode(errors="surrogateescape"), capture_output=True)
+                         input=input and input.encode(errors="surrogateescape"), capture_output=True, pass_fds=tuple(HOLDS))
     if ran.returncode not in ok:
         raise LabError(f"git {args[0]} failed on {own}: {ran.stderr.decode(errors='replace').strip()[-300:]}")
     return ran.stdout.decode(errors="surrogateescape")
@@ -184,8 +184,10 @@ def held(folder: Path):
         raise LabError(f"{folder}: {error.strerror}") from None
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        HOLDS.add(fd)
         yield
     finally:
+        HOLDS.discard(fd)
         os.close(fd)
 
 
@@ -214,6 +216,13 @@ def apply(run: Run, force=False) -> list:
     files, made, objects = parts(run)
     start, final = run.head["start"], run.head["final"]
     with held(files.work):
+        run.head.update(Run(run.id).head)  # another process may have applied it while this one waited
+        if (run.head.get("applied") or {}).get("under_way"):  # cut short: what is there now is not what was there before
+            try:
+                take_back(run, files, made, objects)
+            except LabError:
+                if not force:
+                    raise
         now = files.save()
         merge = Merge(files, start, final, now, force=force, objects=objects)
         lost = [path for path in merge.clash if "not in any snapshot" in path]
@@ -221,25 +230,32 @@ def apply(run: Run, force=False) -> list:
         stop_at(merge.clash, f"{files.work} has changed since {run.id} was forked",
                 f"`lab apply {run.id} --force` makes the files exactly {run.id}'s, and `--undo` can take that back")
         if not merge.empty():
-            run.update(applied={"before": now, "force": force})  # first: an apply cut short can be undone as well
+            applied = {"before": now, "force": force}
+            run.update(applied={**applied, "under_way": True})  # first: an apply cut short can be undone as well
             merge.write(made, f"lab apply {run.id}")
+            run.update(applied=applied)
         return merge.changes()
 
 
 def undo(run: Run) -> list:
     """Put back what `apply` changed. Whatever else was done in the directory since stays."""
     files, made, objects = parts(run)
-    applied = run.head.get("applied")
-    if not applied:
-        raise LabError(f"{run.id} is not applied")
-    start, final = run.head["start"], run.head["final"]
     with held(files.work):
-        merge = Merge(files, final, applied["before"], files.save(), within=(applied["before"] if applied["force"] else start, final), objects=objects)
-        stop_at(merge.clash, f"{files.work} has changed since {run.id} was applied",
-                f"put those back by hand (`lab show {run.id} --diff` has what {run.id} changed), or commit what you have and use git")
-        merge.write(made, f"lab apply --undo {run.id}")
-        run.update(applied=None)
-        return merge.changes()
+        run.head.update(Run(run.id).head)
+        if not run.head.get("applied"):
+            raise LabError(f"{run.id} is not applied")
+        return take_back(run, files, made, objects)
+
+
+def take_back(run: Run, files: Files, made: Path, objects: list) -> list:
+    applied, start, final = run.head["applied"], run.head["start"], run.head["final"]
+    merge = Merge(files, final, applied["before"], files.save(), within=(applied["before"] if applied["force"] else start, final), objects=objects)
+    stop_at(merge.clash, f"{files.work} has changed since {run.id} was applied",
+            f"put those back by hand (`lab show {run.id} --diff` has what {run.id} changed), or commit what you have and use git")
+    run.update(applied={**applied, "under_way": True})
+    merge.write(made, f"lab apply --undo {run.id}")
+    run.update(applied=None)
+    return merge.changes()
 
 
 def instead(run: Run) -> list:

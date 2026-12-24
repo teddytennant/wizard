@@ -180,8 +180,8 @@ class Running(Lab):
         return str(self.root / "home/bin/lab")
 
     def test_model_and_provider_come_from_the_caller(self):
-        self.lab("run", "= x", "--provider", "p", code=2)
-        self.assertIn("needs --model", self.err)
+        self.lab("run", "$ lab run sub --provider q || echo refused\n= x", "--provider", "p")
+        self.assertIn("needs --model", self.results("r1")[0])
         (self.work / "sub").write_text("= x")
         self.lab("run", "$ lab run sub\n= x", "--provider", "p", "--model", "m")
         head = json.loads((self.root / "home/runs/r2/head.json").read_text())
@@ -611,9 +611,9 @@ class Applying(Lab):
         self.lab("run", "= x")
         self.lab("fork", "r1", "--say", "$ for i in $(seq 400); do echo $i > f$i; done; rm b; git add -A; git -c user.name=t -c user.email=t@t commit -qm fork\n= x")
         before = self.seen()
-        for n in range(8):
+        for n in range(16):
             proc = self.start("apply", "r2")
-            time.sleep(0.12 + n * 0.03)
+            time.sleep(0.08 + n // 2 * 0.03)
             proc.kill()
             proc.communicate()
             self.until(lambda: not (self.work / ".git/index.lock").exists(), "git to finish")

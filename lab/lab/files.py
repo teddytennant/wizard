@@ -25,6 +25,9 @@ SHARED = ("refs/", "logs/refs/", "packed-refs", "reftable/", "config", "info/", 
 RAW = "* -text -filter -ident -working-tree-encoding\n"  # the bytes on disk, whatever the project's .gitattributes make of them
 
 
+HOLDS = set()  # open locks that every git started meanwhile shares, so that they last until it is done even if we are killed
+
+
 def git_dirs(work: Path, up=True):
     """The directory with this checkout's HEAD and index, and the one with its objects, which differ in a worktree. With `up`,
     also a repository that `work` is somewhere inside of."""
@@ -93,7 +96,7 @@ class Files:
         if work:
             env["GIT_WORK_TREE"] = str(self.work if work == "work" else work)
         run = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.quotePath=false", "-c", "gc.auto=0", *args],
-                             cwd=env.get("GIT_WORK_TREE", "/"), env=env, input=input, capture_output=True)
+                             cwd=env.get("GIT_WORK_TREE", "/"), env=env, input=input, capture_output=True, pass_fds=tuple(HOLDS))
         if run.returncode not in ok:
             raise LabError(f"git {args[0]} failed on {self.work}: {run.stderr.decode(errors='replace').strip()[-300:]}")
         return run.stdout
