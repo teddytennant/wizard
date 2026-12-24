@@ -292,6 +292,28 @@ fn a_tiny_budget_stops_the_run_with_claudes_subtype() {
     assert_eq!(result["is_error"], true);
 }
 
+/// Zero rates mean a subscription pays. The tokens still have a list price, and
+/// `--max-budget-usd` used to count nothing and never stop such a run.
+#[test]
+fn a_budget_holds_when_a_subscription_pays() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let config = home.0.join(".wizard/config.toml");
+    let text = std::fs::read_to_string(&config).expect("config");
+    let text = text
+        .replace("usd_per_mtok_in = 1.0", "usd_per_mtok_in = 0.0")
+        .replace("usd_per_mtok_out = 2.0", "usd_per_mtok_out = 0.0")
+        .replace("\"fake-model\"", "\"claude-sonnet-5-6\"");
+    std::fs::write(&config, text).expect("config");
+    let run = |budget: &str| {
+        let args = ["-p", "echo hi", "--output-format", "json"];
+        let out = home.run(&[&args[..], &["--max-budget-usd", budget]].concat());
+        lines(&out)[0].clone()
+    };
+    assert_eq!(run("0.0000001")["subtype"], "error_max_budget_usd");
+    assert!(run("5")["total_cost_usd"].as_f64().expect("a price") > 0.0);
+}
+
 #[test]
 fn session_flags_name_fork_and_discard_sessions() {
     let mock = Mock::start();

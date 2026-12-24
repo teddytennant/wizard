@@ -400,12 +400,7 @@ fn resolve(config: &Config, name: Option<&str>) -> Result<ProviderConfig> {
 /// What the call's tokens cost at list price.
 fn list_price(provider: &ProviderConfig, model: &str, usage: &StepUsage) -> Option<f64> {
     let local = self_hosted(&provider.kind);
-    let (mut input, mut output) = (provider.usd_per_mtok_in, provider.usd_per_mtok_out);
-    // Zero rates on a hosted entry are how `/cost` is told a subscription
-    // pays, not what the tokens are listed at.
-    if !local && input == Some(0.0) && output == Some(0.0) {
-        (input, output) = (None, None);
-    }
+    let (input, output) = provider.list_rates();
     let priced = estimate_cost(
         usage.tokens(),
         &PriceInputs {

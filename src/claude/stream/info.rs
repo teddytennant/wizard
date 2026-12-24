@@ -92,6 +92,7 @@ pub fn describe(
         .mode
         .or(config.permissions.mode)
         .unwrap_or_default();
+    let (usd_per_mtok_in, usd_per_mtok_out) = active.list_rates();
     RunInfo {
         session_id: session_id.to_string(),
         cwd: project_root.display().to_string(),
@@ -114,8 +115,8 @@ pub fn describe(
         mcp_servers,
         price: Price {
             endpoint: active.base_url.clone(),
-            usd_per_mtok_in: active.usd_per_mtok_in,
-            usd_per_mtok_out: active.usd_per_mtok_out,
+            usd_per_mtok_in,
+            usd_per_mtok_out,
             self_hosted: crate::llm::usage::self_hosted(&active.kind),
         },
         partial: flags.partial,

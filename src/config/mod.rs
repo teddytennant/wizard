@@ -984,6 +984,16 @@ impl Default for ProviderConfig {
 }
 
 impl ProviderConfig {
+    /// The configured rates, without the zeros that tell `/cost` a
+    /// subscription pays: a budget and a reported cost go by list price.
+    pub fn list_rates(&self) -> (Option<f64>, Option<f64>) {
+        let rates = (self.usd_per_mtok_in, self.usd_per_mtok_out);
+        if rates == (Some(0.0), Some(0.0)) && !crate::llm::usage::self_hosted(&self.kind) {
+            return (None, None);
+        }
+        rates
+    }
+
     /// Most models a picker offers from this provider, so an aggregator's
     /// catalog of hundreds does not bury the configured ones. Cursor is not
     /// capped: it lists every model in each effort and `-fast` variant, oldest
