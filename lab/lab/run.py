@@ -308,10 +308,10 @@ def create(task: str, dir: str, model: str, spec: dict, provider="", plain=False
 def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model: str = "", answer: str = "", **limits) -> Run:
     """A new run that starts where `parent` was before model call `at` (default: where it is now)."""
     log = parent.log()
-    if not parent.head["snapshots"]:
-        raise LabError(f"{parent.id} has no file snapshots ({parent.head['dir']} has too many files), so it can't be forked")
     if not parent.head["private"]:
         raise LabError(f"{parent.id} can't be forked: {parent.head['why_plain'] or 'it ran without private mounts'}")
+    if not parent.head["snapshots"]:
+        raise LabError(f"{parent.id} has no file snapshots ({parent.head['dir']} has too many files), so it can't be forked")
     files = Files(parent.path / "files.git", Path(parent.head["files"]), parent.path / "tmp")
     if at is None:
         cut = next((i for i in range(len(log) - 1, -1, -1) if log[i]["kind"] not in ("end", "check")), 0) + 1
