@@ -3546,3 +3546,21 @@ fn steering_keeps_the_row_of_the_command_that_is_running() {
     let all = scrollback(&mut app);
     assert!(all.contains("sleep 3; exit 7"), "{all}");
 }
+
+#[test]
+fn enter_on_an_empty_composer_sends_the_queue_now() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnStart);
+    // nothing queued: Enter leaves the command alone
+    key(&mut app, KeyCode::Enter);
+    assert!(!sent(&mut rx).contains(&Request::Background));
+    typed(&mut app, "now please");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        sent(&mut rx),
+        [Request::Steer("now please".into()), Request::Background]
+    );
+}

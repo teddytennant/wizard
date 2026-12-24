@@ -1801,8 +1801,8 @@ impl App {
         let text = text.trim_end().to_string();
         if text.trim().is_empty() {
             // an empty Enter while something is queued sends it now, cutting in
-            if self.turn.is_some() {
-                self.steer_queue();
+            if self.turn.is_some() && self.steer_queue() {
+                self.background();
             }
             return;
         }
@@ -1856,11 +1856,13 @@ impl App {
     }
 
     /// The queued messages reach the running turn at its next step; queued commands stay.
-    fn steer_queue(&mut self) {
+    fn steer_queue(&mut self) -> bool {
         let messages = agent_core::commands::take_messages(&self.commands, &mut self.queue, |q| q);
-        if !messages.is_empty() {
+        let any = !messages.is_empty();
+        if any {
             self.steer(messages.join("\n\n"));
         }
+        any
     }
 
     pub fn steer(&mut self, text: String) {

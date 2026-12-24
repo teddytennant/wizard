@@ -59,6 +59,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - The Wizard TUI shows a command's output without the labels written for the model, counts search matches, and keeps the end of a long project path in its header.
 - `wizard login` says `wizard auth login` instead of sending the words to the model, and a bad `--cwd` names the directory.
 - Sending a message while a command runs keeps that command's row in the Wizard TUI. It vanished, and the status said it was waiting for the model.
+- In the Wizard TUI, Enter on an empty composer sends the queued message at once, as its hint says, by moving the running command to the background. It waited for the command to finish.
 
 ## [2026.12.12] - 2026-12-12
 
