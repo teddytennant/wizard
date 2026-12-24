@@ -19,6 +19,7 @@ New here: [Getting started](getting-started.md), then [Using the TUI](usage.md).
 | [Looks](ui-skins.md) | `/ui`: the `wizard`, `codex`, `grok`, `opencode`, `pi` and `claude` looks |
 | [Modes](modes.md) | Genie, sovereign, `--continuous`, chat, plan mode, quality gates, completion review |
 | [Headless](headless.md) | `wizard -p` and `--print`, JSON and stream-JSON output, exit codes |
+| [Sample](sample.md) | `wizard sample`: model calls for another program, JSON lines in and out |
 | [Checkpoints](checkpoints.md) | `/rewind` and what it restores |
 | [Memory](memory.md) | Markdown memory under `~/.wizard/memory/` |
 | [Background tasks](tasks.md) | Shell commands that keep running, and `Monitor` |

@@ -25,6 +25,7 @@ mod layers;
 mod long_runs;
 mod print_streams;
 mod recorded_provider;
+mod sample;
 #[cfg(target_os = "linux")]
 mod terminal;
 mod workflow;

@@ -131,6 +131,10 @@ impl Ladder<'_> {
     /// waiting instead of ending is that somebody can tell the difference.
     async fn waiting_out(&self, retry_after: Duration) {
         let secs = retry_after.as_secs();
+        self.sink.retrying(
+            retry_after,
+            "the provider keeps failing; circuit breaker open".to_string(),
+        );
         self.sink
             .error(format!(
                 "LLM circuit breaker open; provider unavailable — waiting {secs}s then probing \
@@ -181,6 +185,7 @@ impl Ladder<'_> {
         // also takes this as "the error that follows is a retry notice", and
         // shows only the latest one.
         self.sink.turn_event(AgentEvent::StreamRetrying).await;
+        self.sink.retrying(delay, format!("{err:#}"));
         self.sink
             .error(format!(
                 "LLM unavailable ({}); sleeping {secs:.1}s{source} then retrying \

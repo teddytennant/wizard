@@ -427,6 +427,10 @@ pub enum Command {
     /// onboards or opens a TUI, stdin/stdout carry the JSON-RPC protocol
     Acp,
 
+    /// Answer model calls for another program: JSON lines on stdin and stdout,
+    /// any number at once. See docs/sample.md
+    Sample,
+
     /// Open Wizard GUI, the desktop app (built into release binaries)
     Gui {
         /// Print where the app is, unpacking the copy built into this binary
