@@ -917,6 +917,26 @@ class Measuring(Lab):
         self.assertIn("other        20/20 passed", out)
         self.assertIn("4 trials left out", self.err)
 
+    def test_another_agent_gets_the_same_terms(self):
+        """Its time, a check with an end to it, and no blame for a provider that is down."""
+        tasks = self.make(1, "$ echo good >> x\n= x")
+        start = time.monotonic()
+        out = self.lab("bench", "--tasks", tasks, "--harness", "slow=cmd:(sleep 77; echo late > late) & sleep 77", "-n", "1", "--max-time", "1s")
+        self.assertIn("0/1 passed", out)
+        self.assertLess(time.monotonic() - start, 30)
+        self.assertNotIn("sleep\x0077", self.processes())
+        down = search.outside(tasks / "t0", "m", """echo '{"subtype":"error_during_execution","is_error":true,"errors":["503"]}'; exit 1""")
+        self.assertEqual((down["status"], down["passed"], down["error"]), ("model error", None, "['503']"))
+
+    def processes(self):
+        out = []
+        for path in Path("/proc").glob("[0-9]*/cmdline"):
+            try:
+                out.append(path.read_text(errors="replace"))
+            except OSError:
+                pass
+        return "\n".join(out)
+
     def test_chance(self):
         rows = [{"arm": arm, "trial": f"t{t}", "x": x} for t in range(8) for arm, x in (("a", 0), ("b", 1))]
         got = search.compare(rows, "a", "b", lambda r: r["x"])

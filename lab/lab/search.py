@@ -14,7 +14,9 @@ import os
 import random
 import shlex
 import shutil
+import signal
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -78,24 +80,45 @@ def trial(task: Path, model: str, spec: dict, source, provider="", **limits) -> 
     return {**run.info(), "trial": task.name}
 
 
-def outside(task: Path, model: str, command: str) -> dict:
-    """The same trial for any other agent: `command` is run in the copy with the task on stdin. A JSON reply's cost is read."""
+def outside(task: Path, model: str, command: str, max_secs=0.0, **_) -> dict:
+    """The same trial for any other agent: `command` is run in the copy with the task on stdin. A JSON reply's cost is read.
+
+    It gets the time any run gets. What it spends is only known at the end, so `--max-usd` can't stop it.
+    """
     work = copy(task)
     env, start = {**os.environ, "MODEL": model}, time.monotonic()
-    try:
-        ran = subprocess.run(["bash", "-c", command], cwd=work, env=env, input=(task / "task.md").read_text().strip(), text=True,
-                             capture_output=True, timeout=CHECK_TIMEOUT)
-        output, status = ran.stdout, "done" if ran.returncode == 0 else f"exit {ran.returncode}"
-    except subprocess.TimeoutExpired:
-        output, status = "", "out of time"
+    code, output = bash(command, work, env, (task / "task.md").read_text().strip(), max_secs or CHECK_TIMEOUT)
     secs = time.monotonic() - start
     try:
         reply = json.loads(output.strip().split("\n")[-1])
         usd, steps = float(reply.get("total_cost_usd", reply.get("cost_usd")) or 0), int(reply.get("num_turns") or 0)
     except (ValueError, IndexError, AttributeError, TypeError):
-        usd, steps = 0.0, 0
-    check = subprocess.run(["bash", str((task / "check.sh").resolve())], cwd=work, env={**env, "TASK": str(task.resolve())}, capture_output=True)
-    return {"id": "", "dir": str(work), "status": status, "passed": check.returncode == 0, "usd": usd, "secs": round(secs, 1), "steps": steps, "trial": task.name}
+        reply, usd, steps = {}, 0.0, 0
+    info = {"id": work.name, "dir": str(work), "usd": usd, "secs": round(secs, 1), "steps": steps, "trial": task.name}
+    if code and (reply.get("api_error_status") or reply.get("subtype") == "error_during_execution"):  # no answer from the provider
+        return {**info, "status": "model error", "passed": None, "error": str(reply.get("result") or reply.get("errors") or "")[:300]}
+    checked, _ = bash(f"bash {shlex.quote(str((task / 'check.sh').resolve()))}", work, {**env, "TASK": str(task.resolve())}, "", CHECK_TIMEOUT)
+    return {**info, "status": "out of time" if code is None else f"exit {code}" if code else "done", "passed": checked == 0}
+
+
+def bash(command: str, cwd: Path, env: dict, given: str, timeout: float) -> tuple:
+    """The exit code (None when it ran out of time) and stdout. Whatever it started goes with it."""
+    with tempfile.TemporaryFile("w+", errors="replace") as out, tempfile.TemporaryFile("w+") as told:
+        told.write(given)
+        told.seek(0)
+        proc = subprocess.Popen(["bash", "-c", command], cwd=cwd, env=env, stdin=told, stdout=out, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            code = proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            code = None
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+        out.seek(0)
+        return code, out.read()
 
 
 SERIAL = itertools.count(1)
@@ -118,7 +141,7 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
         if budget and spent[0] >= budget:
             return None
         spec = arms[arm]  # a harness, or a command that runs some other agent
-        info = {**(outside(path, model, spec) if isinstance(spec, str) else trial(path, model, spec, source, **limits)), "arm": arm, "k": k}
+        info = {**(outside(path, model, spec, **limits) if isinstance(spec, str) else trial(path, model, spec, source, **limits)), "arm": arm, "k": k}
         with guard:
             spent[0] += info["usd"]
         report(info)
