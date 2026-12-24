@@ -1007,8 +1007,8 @@ fn status_report(session: &SessionSnapshot) -> String {
 }
 
 /// `/cost`: session token totals, with an estimate when the active provider
-/// carries rates and the line that explains how to configure them when it does
-/// not.
+/// carries rates or the model has a list price, and the line that explains how
+/// to configure rates when neither.
 fn cost_report(session: &SessionSnapshot) -> String {
     let mut text = format!(
         "session usage: {} prompt + {} completion tokens",
@@ -1020,18 +1020,32 @@ fn cost_report(session: &SessionSnapshot) -> String {
         let _ = write!(text, " ({reasoning} of them reasoning)");
     }
     let cache = session.cache_tokens.unwrap_or_default();
-    match crate::llm::usage::cost_usd(
-        crate::llm::usage::TurnTokens {
-            prompt: session.prompt_tokens,
-            completion: session.completion_tokens,
-            cache_read: cache.read,
-            cache_write: cache.write,
-            cache_write_1h: cache.write_1h,
-            reasoning: 0,
-        },
-        session.usd_per_mtok_in,
-        session.usd_per_mtok_out,
-    ) {
+    let tokens = crate::llm::usage::TurnTokens {
+        prompt: session.prompt_tokens,
+        completion: session.completion_tokens,
+        cache_read: cache.read,
+        cache_write: cache.write,
+        cache_write_1h: cache.write_1h,
+        reasoning: 0,
+    };
+    let set =
+        crate::llm::usage::cost_usd(tokens, session.usd_per_mtok_in, session.usd_per_mtok_out);
+    // With no rates set, a model on the price list is priced from it, as
+    // `-p` prices the same session.
+    let listed = || {
+        let priced = crate::llm::usage::estimate_cost(
+            tokens,
+            &crate::llm::usage::PriceInputs {
+                model: &session.model,
+                endpoint: &session.provider_base_url,
+                usd_per_mtok_in: None,
+                usd_per_mtok_out: None,
+                self_hosted: crate::llm::usage::self_hosted(&session.provider_kind),
+            },
+        );
+        (priced.source == crate::llm::usage::PriceSource::Table).then_some(priced.usd)
+    };
+    match set.or_else(listed) {
         Some(cost) => text.push_str(&format!(" · est. ${cost:.4}")),
         None => text.push_str(&format!(
             "\nset usd_per_mtok_in / usd_per_mtok_out on provider '{}' in \
@@ -1752,6 +1766,15 @@ mod tests {
         let cost = cost_report(&snapshot);
         assert!(cost.contains("0 prompt + 0 completion tokens"));
         assert!(cost.contains("usd_per_mtok_in"), "how to price it: {cost}");
+
+        // A hand-written entry with no rates, on a model with a list price.
+        let listed = cost_report(&SessionSnapshot {
+            model: "claude-sonnet-5-5".into(),
+            provider_kind: ProviderKind::CLAUDE_CODE,
+            prompt_tokens: 1_000_000,
+            ..Recorder::default().snapshot()
+        });
+        assert!(listed.contains("est. $"), "{listed}");
         assert!(
             !cost.contains("reasoning"),
             "a backend that reports no reasoning gets no reasoning line: {cost}"

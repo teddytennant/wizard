@@ -38,6 +38,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 - On a Claude subscription, a command that ran longer than five minutes could lose its result: Claude Code stopped waiting, and the model went on as if the command had failed while Wizard was still running it. Wizard turns that limit off, and starts the child again if it ever answers a call by itself.
 - `--max-budget-usd` stops a run on a subscription. It counted nothing there.
+- `/cost` estimates from the list price when a provider has no rates set, as `-p` does.
 - A budget on a model with no known price says what rate it counts, and `total_cost_usd` reports that number instead of `null`.
 - `total_cost_usd`, `--max-budget-usd` and the token totals include the calls that compact a long conversation.
 - The Wizard TUI adds no `Spellcast for 0.0s` line under an instant answer or a call that was refused at once.
