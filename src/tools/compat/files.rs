@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::{invalid, notebook, str_arg};
+use crate::tools::file::in_line_endings_of;
 use crate::tools::registry::ToolRegistry;
 use crate::tools::{Tool, ToolAccess, ToolContext, ToolError, ToolOutput, resolve_path};
 
@@ -215,7 +216,9 @@ impl Tool for EditTool {
                 )));
             }
         };
-        if let Some(message) = refusal(old, new, &content, replace_all) {
+        // Counted as the edit will match it, so a CRLF file takes LF text.
+        let (matched, replacement) = in_line_endings_of(&content, old, new);
+        if let Some(message) = refusal(&matched, &replacement, &content, replace_all) {
             return Ok(invalid(self.name(), message));
         }
         self.inner
@@ -246,6 +249,24 @@ mod tests {
 
     fn named<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> &'a Arc<dyn Tool> {
         tools.iter().find(|t| t.name() == name).unwrap()
+    }
+
+    #[tokio::test]
+    async fn edit_takes_lf_text_for_a_crlf_file() {
+        let (dir, ctx, tools) = setup();
+        std::fs::write(dir.path().join("a.txt"), "a\r\nb\r\n").unwrap();
+        let out = named(&tools, "Edit")
+            .execute(
+                json!({ "file_path": "a.txt", "old_string": "a\nb", "new_string": "c\nd" }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(
+            std::fs::read(dir.path().join("a.txt")).unwrap(),
+            b"c\r\nd\r\n"
+        );
     }
 
     #[tokio::test]
