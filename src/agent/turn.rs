@@ -342,7 +342,6 @@ pub(super) struct Policy {
     /// The same cap as something to say: the per-step time note, when this run
     /// has a deadline. `None` leaves every request exactly as it was.
     pub time_budget: Option<TimeBudget>,
-    /// Opt-in usage note, independent of the deadline and pressure signals.
     /// The interrupt this run observes, between tool calls and inside the
     /// retry ladder's waits.
     pub cancel: Option<super::CancelHandle>,
@@ -488,7 +487,6 @@ impl Policy {
             // own timeout from the outside, and a clock the parent owns is not
             // a clock this run can act on.
             time_budget: None,
-            // Session totals belong to the parent, not the delegated run.
             cancel: None,
             model,
             native_tools,
