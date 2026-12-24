@@ -134,6 +134,10 @@ impl crate::headless::output::EventSink for TripSink {
         self.inner.finish(reason);
     }
 
+    fn fail(&mut self, error: &str) -> bool {
+        self.inner.fail(error)
+    }
+
     fn annotate(&mut self, key: &str, value: Value) {
         self.inner.annotate(key, value);
     }

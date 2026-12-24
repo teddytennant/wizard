@@ -158,6 +158,15 @@ impl<W: Write + Send> EventSink for JsonSink<W> {
         let _ = self.out.flush();
     }
 
+    fn fail(&mut self, error: &str) -> bool {
+        self.annotate("subtype", json!("error_during_execution"));
+        self.annotate("is_error", json!(true));
+        self.annotate("result", json!(error));
+        self.annotate("stop_reason", Value::Null);
+        self.finish(DoneReason::Stopped);
+        true
+    }
+
     fn annotate(&mut self, key: &str, value: Value) {
         self.annotations.insert(key.to_string(), value);
     }
@@ -350,6 +359,15 @@ impl<W: Write + Send> EventSink for StreamJsonSink<W> {
         extra.extend(std::mem::take(&mut self.annotations));
         let result = self.run.result(reason_str(reason), extra);
         self.emit(result);
+    }
+
+    fn fail(&mut self, error: &str) -> bool {
+        self.annotate("subtype", json!("error_during_execution"));
+        self.annotate("is_error", json!(true));
+        self.annotate("result", json!(error));
+        self.annotate("stop_reason", Value::Null);
+        self.finish(DoneReason::Stopped);
+        true
     }
 
     fn annotate(&mut self, key: &str, value: Value) {

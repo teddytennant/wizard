@@ -4,7 +4,7 @@
 use agent_core::{Event, Request, RewindPreview, StopReason};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
-use wizard_tui::app::App;
+use wizard_tui::app::{retry_summary, App};
 use wizard_tui::keys;
 use wizard_tui::termcap::Caps;
 
@@ -346,6 +346,23 @@ fn a_permission_is_a_number_or_enter_once_it_has_been_seen() {
 }
 
 #[test]
+fn a_retry_says_why() {
+    let why = retry_summary(
+        "LLM unavailable (cannot reach https://api.example.com: Connection refused \
+         (os error 111)); sleeping 5.0s then retrying (attempt 2)",
+    );
+    assert_eq!(
+        why,
+        "retrying · attempt 2 · cannot reach https://api.example.com: Connection refused \
+         (os error 111)"
+    );
+    assert_eq!(
+        retry_summary("LLM unavailable (HTTP 500); sleeping 5.0s then retrying (attempt 1)"),
+        "retrying · attempt 1 · HTTP 500"
+    );
+}
+
+#[test]
 fn retries_stay_on_the_reel_line_unless_the_turn_fails() {
     let (mut app, _rx) = app();
     app.on_event(Event::TurnStart);
@@ -538,7 +555,9 @@ fn the_transcript_view_holds_every_call_whole_and_searches() {
         v.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), 20);
     }
     v.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), 20);
-    assert!(v.frame(&app, 20).contains("line 7"));
+    let found = v.frame(&app, 20);
+    assert!(found.contains("line 7"));
+    assert!(found.contains("match 1 of 1"), "{found}");
     assert!(
         !v.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE), 20),
         "q closes it"

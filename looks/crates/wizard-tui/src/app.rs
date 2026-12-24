@@ -764,6 +764,9 @@ impl App {
         if !self.version.is_empty() {
             l.push(span(format!(" {}", self.version), style::dim()));
         }
+        // the end of a path is the part that says which project this is
+        let used: usize = l.spans.iter().map(|s| s.text.chars().count()).sum();
+        let dir = keep_end(&dir, self.cols.saturating_sub(used + 2));
         l.push(span(format!("  {dir}"), style::dim()));
         l.truncate(self.cols)
     }
@@ -2595,6 +2598,16 @@ impl Rows {
     }
 }
 
+/// `path` in at most `cols` characters, cut at the front.
+fn keep_end(path: &str, cols: usize) -> String {
+    let len = path.chars().count();
+    if len <= cols || cols < 2 {
+        return path.to_string();
+    }
+    let tail: String = path.chars().skip(len + 1 - cols).collect();
+    format!("…{tail}")
+}
+
 /// Wizard's retry chatter: a dropped stream, a provider that is down for a moment.
 pub fn is_retry(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
@@ -2609,12 +2622,16 @@ pub fn retry_summary(text: &str) -> String {
         .and_then(|(_, r)| r.split(')').next())
         .map(|n| format!(" · attempt {n}"))
         .unwrap_or_default();
+    let reason = t
+        .strip_prefix("LLM unavailable (")
+        .and_then(|r| r.rsplit_once("); sleeping "))
+        .map(|(reason, _)| reason);
     let why = if t.to_ascii_lowercase().contains("authentication") || t.contains("login") {
-        " · the provider wants a login"
+        " · the provider wants a login".to_string()
     } else if t.contains("429") || t.to_ascii_lowercase().contains("rate limit") {
-        " · rate limited"
+        " · rate limited".to_string()
     } else {
-        ""
+        reason.map(|r| format!(" · {r}")).unwrap_or_default()
     };
     format!("retrying{attempt}{why}")
 }
@@ -2798,4 +2815,13 @@ pub fn questions(req: &PermissionRequest) -> Vec<Question> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod keep_end_tests {
+    #[test]
+    fn a_long_path_keeps_its_end() {
+        assert_eq!(super::keep_end("~/a/b", 10), "~/a/b");
+        assert_eq!(super::keep_end("/very/long/way/to/proj", 10), "…y/to/proj");
+    }
 }

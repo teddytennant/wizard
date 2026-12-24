@@ -904,6 +904,27 @@ fn edit_distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
+/// `wizard login` and `wizard logout [provider]` are what other programs call
+/// signing in and out. As a task they would open a session and send the words
+/// to the model.
+fn refuse_sign_in_words(task: &[String]) -> anyhow::Result<()> {
+    if let [verb @ ("login" | "logout"), rest @ ..] = task
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+        && rest.len() <= 1
+    {
+        let provider = rest.first().map(|p| format!(" {p}")).unwrap_or_default();
+        anyhow::bail!(
+            "`wizard {verb}` is not a command. Use `wizard auth {verb}{provider}` \
+             (to run it as a task, use -p \"{}\")",
+            task.join(" ")
+        );
+    }
+    Ok(())
+}
+
 /// Settle what the flags mean for the rest of the run: warn about the ones
 /// that cannot be honored, fold `-c` and `--resume-id` into `--resume`, turn
 /// the words after the flags into the prompt, and for `--print` read the
@@ -946,6 +967,9 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
                     "unrecognized subcommand '{task}'. Did you mean `wizard {name}`? (to run it as a task, use -p \"{task}\")"
                 );
             }
+        }
+        if cli.command.is_none() {
+            refuse_sign_in_words(&cli.claude.task)?;
         }
         cli.prompt = Some(task);
     }
@@ -1358,6 +1382,14 @@ mod tests {
     fn a_typo_of_a_subcommand_gets_a_suggestion() {
         let subs = vec!["doctor".to_string(), "gateway".to_string()];
         assert_eq!(did_you_mean("doctr", &subs).as_deref(), Some("doctor"));
+
+        let words = |line: &str| -> Vec<String> { line.split(' ').map(String::from).collect() };
+        let said = refuse_sign_in_words(&words("login xai"))
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("`wizard auth login xai`"), "{said}");
+        assert!(refuse_sign_in_words(&words("logout")).is_err());
+        assert!(refuse_sign_in_words(&words("login page is broken")).is_ok());
         assert_eq!(did_you_mean("fix the bug", &subs), None);
         assert_eq!(did_you_mean("refactor", &subs), None);
         assert_eq!(

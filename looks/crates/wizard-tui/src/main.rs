@@ -129,7 +129,7 @@ fn state_dir() -> Option<PathBuf> {
 
 async fn real_main(o: Opts) -> anyhow::Result<()> {
     if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-        anyhow::bail!("wizard-tui draws in a terminal; for scripts use `wizard -p`");
+        anyhow::bail!("this needs a terminal; for scripts use `wizard -p`");
     }
     let BackendHandle { tx, mut rx } = if o.mock {
         agent_core::mock::MockBackend::spawn(o.cwd.clone(), o.resume.clone())?

@@ -81,6 +81,9 @@ pub trait EventSink: Send {
     fn start(&mut self) {}
     fn event(&mut self, event: AgentEvent);
     fn finish(&mut self, reason: DoneReason);
+    /// The run died of `error`. Close the output the way this format closes a
+    /// failed run; `false` when nothing has said so yet and the caller must.
+    fn fail(&mut self, error: &str) -> bool;
     /// Add a field to the closing `result` object (the structured sinks;
     /// the text sink has nowhere to put it).
     fn annotate(&mut self, _key: &str, _value: serde_json::Value) {}
@@ -117,6 +120,10 @@ impl EventSink for BudgetSink {
 
     fn finish(&mut self, reason: DoneReason) {
         self.inner.finish(reason);
+    }
+
+    fn fail(&mut self, error: &str) -> bool {
+        self.inner.fail(error)
     }
 
     fn annotate(&mut self, key: &str, value: serde_json::Value) {
@@ -167,6 +174,8 @@ pub struct TextSink {
     denied: bool,
     /// Progress goes to stderr; without it only errors and warnings do.
     progress: bool,
+    /// The last error printed, so the run's own is not printed again.
+    last_error: Option<String>,
 }
 
 impl TextSink {
@@ -181,6 +190,7 @@ impl TextSink {
             turn_over: false,
             mid_line: false,
             denied: false,
+            last_error: None,
         }
     }
 
@@ -323,7 +333,8 @@ impl EventSink for TextSink {
             }
             AgentEvent::Error(message) => {
                 self.spinner.hide();
-                eprint_line(&format!("\nwizard error: {message}"));
+                eprint_line(&error_line(&message));
+                self.last_error = Some(message);
             }
             AgentEvent::Notice(message) => {
                 self.spinner.println(&format!("~ {message}"));
@@ -438,6 +449,12 @@ impl EventSink for TextSink {
         }
     }
 
+    fn fail(&mut self, error: &str) -> bool {
+        self.last_error
+            .as_deref()
+            .is_some_and(|shown| shown.starts_with(error))
+    }
+
     fn finish(&mut self, reason: DoneReason) {
         let mut answer = std::mem::take(&mut self.reply);
         if !answer.trim().is_empty() {
@@ -458,6 +475,15 @@ impl EventSink for TextSink {
         } else {
             eprint_line(&format!("[run finished: {reason:?}]"));
         }
+    }
+}
+
+/// A retry notice is news, not an error, and only an error is labelled one.
+fn error_line(message: &str) -> String {
+    if message.starts_with("LLM unavailable") {
+        format!("wizard: {message}")
+    } else {
+        format!("error: {message}")
     }
 }
 

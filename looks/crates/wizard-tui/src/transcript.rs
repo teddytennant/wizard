@@ -523,6 +523,35 @@ pub fn tail_rows(output: &str, cols: usize, max: usize) -> Vec<Line> {
     rows
 }
 
+/// A call's output as a person wants it: without the labels written for the
+/// model. The header already says that it failed and with what status.
+fn as_said(out: &str, failed: bool) -> String {
+    let mut out = out.strip_prefix("stderr:\n").unwrap_or(out);
+    if failed {
+        // a reopened session says `Error: ` before the same words
+        out = out.strip_prefix("Error: ").unwrap_or(out);
+        if let Some(rest) = out
+            .strip_prefix("tool '")
+            .and_then(|rest| rest.split_once("' failed: "))
+        {
+            out = rest.1;
+        }
+        let status = |line: &str| exit_code(line).is_some() && line.trim().len() < 24;
+        if let Some((first, rest)) = out.split_once('\n') {
+            if status(first) {
+                out = rest;
+            }
+        }
+        out = out.trim_end();
+        match out.rsplit_once('\n') {
+            Some((rest, last)) if status(last) => out = rest,
+            None if status(out) => out = "",
+            _ => {}
+        }
+    }
+    out.to_string()
+}
+
 /// How much of one name a fold shows, so that the rest of it fits too.
 const FOLD_NAME: usize = 40;
 
@@ -625,18 +654,7 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
         ])];
     }
     let out = text::clean(raw);
-    // the exit code is on the header already
-    let out = if failed {
-        let mut it = out.splitn(2, '\n');
-        let first = it.next().unwrap_or("");
-        if exit_code(first).is_some() && first.trim().len() < 24 {
-            it.next().unwrap_or("").to_string()
-        } else {
-            out.clone()
-        }
-    } else {
-        out
-    };
+    let out = as_said(&out, failed);
     let lines: Vec<&str> = out
         .lines()
         .filter(|l| !l.trim().is_empty() || full)
@@ -1228,6 +1246,28 @@ mod tests {
             "{rows:?}"
         );
         assert!(!rows.iter().any(|r| r.contains("(truncated)")), "{rows:?}");
+    }
+
+    #[test]
+    fn output_is_shown_without_the_models_labels() {
+        assert_eq!(
+            as_said("stderr:\nsh: no such command\nexit code: 127", true),
+            "sh: no such command"
+        );
+        assert_eq!(
+            as_said(
+                "tool 'execute' failed: interrupted before it finished",
+                true
+            ),
+            "interrupted before it finished"
+        );
+        assert_eq!(
+            as_said("Error: tool 'execute' failed: interrupted", true),
+            "interrupted"
+        );
+        assert_eq!(as_said("exit code: 3", true), "");
+        assert_eq!(as_said("stderr:\n   Compiling x", false), "   Compiling x");
+        assert_eq!(as_said("ok\nexit code: 0", false), "ok\nexit code: 0");
     }
 
     #[test]

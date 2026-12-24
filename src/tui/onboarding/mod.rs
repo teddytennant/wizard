@@ -256,9 +256,9 @@ const XAI_BASE_URL: &str = crate::llm::xai_oauth::DEFAULT_BASE_URL;
 /// does.
 pub async fn run() -> Result<Option<(Config, FirstRun)>> {
     let mut screen: Option<Screen> = None;
-    let mut retry: Option<String> = None;
+    let mut retry: Option<Rejection> = None;
     let outcome = loop {
-        let reason = retry.take();
+        let rejected = retry.take();
         let taken = screen.take();
         let (mut opened, pick) = tokio::task::spawn_blocking(move || {
             let mut opened = match taken {
@@ -271,19 +271,27 @@ pub async fn run() -> Result<Option<(Config, FirstRun)>> {
                     }
                 }
             };
-            let pick = collect_first_run(&mut opened.terminal, reason);
+            let pick = collect_first_run(&mut opened.terminal, rejected);
             Ok((opened, pick))
         })
         .await
         .context("onboarding task panicked")??;
         let pick = match pick {
             Ok(Some(pick)) => pick,
-            Ok(None) => break Ok(None),
-            Err(err) => break Err(err),
+            // Leaving is leaving the terminal as it was found, so the screen
+            // goes to the close below.
+            Ok(None) => {
+                screen = Some(opened);
+                break Ok(None);
+            }
+            Err(err) => {
+                screen = Some(opened);
+                break Err(err);
+            }
         };
         match finish_first_run(&mut opened, pick).await {
-            Ok(Finished::Rejected(reason)) => {
-                retry = Some(reason);
+            Ok(Finished::Rejected(rejection)) => {
+                retry = Some(rejection);
                 screen = Some(opened);
             }
             Ok(Finished::Saved {
@@ -297,7 +305,10 @@ pub async fn run() -> Result<Option<(Config, FirstRun)>> {
                 }
                 return Ok(Some((*config, FirstRun { notice })));
             }
-            Err(err) => break Err(err),
+            Err(err) => {
+                screen = Some(opened);
+                break Err(err);
+            }
         }
     };
     if let Some(opened) = screen {
@@ -356,9 +367,15 @@ enum Finished {
         notice: Option<String>,
         login: Option<Login>,
     },
-    /// A pasted key the provider refused; nothing saved. The text is the key
-    /// list's subtitle.
-    Rejected(String),
+    /// A pasted key the provider refused, or one the user would not save
+    /// unchecked. Nothing is saved.
+    Rejected(Rejection),
+}
+
+/// Which provider's key to ask for again, and what the screen says about why.
+struct Rejection {
+    provider: String,
+    reason: String,
 }
 
 /// What the first screen resolved to.
@@ -377,7 +394,8 @@ enum Login {
 }
 
 /// One pass over the screens. `retry` carries a rejected key's reason and
-/// starts at the key list; Esc there goes back to the first screen.
+/// starts at that provider's key; Esc there goes to the key list, and Esc
+/// again to the first screen.
 ///
 /// The first screen's rows, before `installed` narrows them. `local` is what
 /// the local row would do on this machine, so its size is on the row.
@@ -496,15 +514,15 @@ fn local_plan() -> Option<LocalPlan> {
     .clone()
 }
 
-fn collect_first_run(terminal: &mut Tui, retry: Option<String>) -> Result<Option<FirstRunPick>> {
+fn collect_first_run(terminal: &mut Tui, retry: Option<Rejection>) -> Result<Option<FirstRunPick>> {
     let installed = crate::llm::registry::kinds();
     let choices = first_run_choices(
         &installed,
         local_plan().as_ref(),
         &crate::config::providers::process_env,
     );
-    if let Some(reason) = retry
-        && let Some(pick) = first_api_key(terminal, Some(&reason))?
+    if let Some(rejected) = retry
+        && let Some(pick) = first_api_key(terminal, Some(&rejected))?
     {
         return Ok(Some(pick));
     }
@@ -698,9 +716,9 @@ const COMPAT_ROW: &str = "Another OpenAI-compatible endpoint";
 /// Where such a server usually listens.
 const COMPAT_DEFAULT_URL: &str = "http://127.0.0.1:8080/v1";
 
-/// The key list, then the paste. `reason` is a rejected key's verdict, shown
-/// over the list. `Ok(None)` (Esc) goes back to the first screen.
-fn first_api_key(terminal: &mut Tui, reason: Option<&str>) -> Result<Option<FirstRunPick>> {
+/// The key list, then the paste. `retry` is a refused key, asked for again
+/// before the list is shown. `Ok(None)` (Esc) goes back to the first screen.
+fn first_api_key(terminal: &mut Tui, retry: Option<&Rejection>) -> Result<Option<FirstRunPick>> {
     let rows = key_providers(&crate::llm::registry::kinds());
     let env: Vec<Option<String>> = rows.iter().map(|row| exported(row.key_env)).collect();
     let preselected = preselected_key_provider(&env);
@@ -726,12 +744,21 @@ fn first_api_key(terminal: &mut Tui, reason: Option<&str>) -> Result<Option<Firs
             "vLLM, LM Studio, llama-server, any /v1",
         ));
     }
+    // A refused key is asked for again, not the provider it was for.
+    let again = retry.and_then(|retry| rows.iter().position(|row| row.name == retry.provider));
+    let reason = retry.map_or("", |retry| retry.reason.as_str());
+    if let Some(index) = again {
+        let pick = key_for(terminal, &rows[index], env[index].as_deref(), Some(reason))?;
+        if pick.is_some() {
+            return Ok(pick);
+        }
+    }
     let index = match select(
         terminal,
         "Which provider?",
-        reason.unwrap_or(""),
+        if again.is_some() { "" } else { reason },
         &options,
-        preselected.unwrap_or(0),
+        again.or(preselected).unwrap_or(0),
     )? {
         Some(index) => index,
         None => return Ok(None),
@@ -739,9 +766,17 @@ fn first_api_key(terminal: &mut Tui, reason: Option<&str>) -> Result<Option<Firs
     if Some(index) == compat_row {
         return first_compat(terminal);
     }
-    let row = &rows[index];
-    let env_value = env[index].as_deref();
+    key_for(terminal, &rows[index], env[index].as_deref(), None)
+}
 
+/// One provider's key screen (and, for Cloudflare, the account id before it).
+/// `reason` is why the last key was not taken.
+fn key_for(
+    terminal: &mut Tui,
+    row: &KeyProvider,
+    env_value: Option<&str>,
+    reason: Option<&str>,
+) -> Result<Option<FirstRunPick>> {
     let base_url = if row.kind == ProviderKind::CLOUDFLARE {
         let account_id = match text_input(
             terminal,
@@ -768,6 +803,7 @@ fn first_api_key(terminal: &mut Tui, reason: Option<&str>) -> Result<Option<Firs
             row.key_env
         ),
     };
+    let subtitle = reason.map_or(subtitle, str::to_string);
     let title = format!("{} API key", row.label);
     let pasted = match secret_input(terminal, &title, &subtitle)? {
         Some(value) => Some(value.trim().to_string()).filter(|key| !key.is_empty()),
@@ -948,11 +984,22 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
             match verdict {
                 Check::Ok => {}
                 Check::Rejected(reason) => {
-                    return Ok(Finished::Rejected(format!(
-                        "{reason}: paste another, or esc."
-                    )));
+                    return Ok(Finished::Rejected(Rejection {
+                        provider: name,
+                        reason: format!("{reason}. Paste it again, or esc."),
+                    }));
                 }
                 Check::Unreachable(reason) => {
+                    // Said here, where it can be acted on: the TUI that opens
+                    // next may not be the one that draws this notice.
+                    let question =
+                        format!("{reason}, so the key is not checked. Enter saves it anyway.");
+                    if !confirm(&mut screen.terminal, &question)? {
+                        return Ok(Finished::Rejected(Rejection {
+                            provider: name,
+                            reason: format!("{reason}. Paste the key again, or esc."),
+                        }));
+                    }
                     notice = Some(format!("{reason}; the key is saved unchecked"));
                 }
             }

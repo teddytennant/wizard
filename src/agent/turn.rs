@@ -2549,9 +2549,10 @@ impl Agent {
                         Some(&events),
                     )
                     .await;
+                let said = crate::llm::plain_error(&err);
                 let shown = match crate::config::providers::advice(&err) {
-                    Some(advice) => format!("{detail}\n{advice}"),
-                    None => detail,
+                    Some(advice) => format!("{said}\n{advice}"),
+                    None => said,
                 };
                 let _ = emit(&events, AgentEvent::Error(shown)).await;
                 let _ = emit(

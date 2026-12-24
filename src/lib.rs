@@ -226,7 +226,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     platform::logging::timing::decide(config.timing);
 
     if let Some(dir) = &cli.cwd {
-        std::env::set_current_dir(dir)?;
+        enter_cwd(dir)?;
     }
 
     if cli.publish {
@@ -312,6 +312,13 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     }
 }
 
+/// `--cwd`, naming the directory when it cannot be entered.
+fn enter_cwd(dir: &std::path::Path) -> Result<()> {
+    anyhow::Context::with_context(std::env::set_current_dir(dir), || {
+        format!("--cwd {}", dir.display())
+    })
+}
+
 /// The subcommands that load no config, start no onboarding and finish here,
 /// with the exit code each returns. [`None`] for everything that goes on to
 /// load config and open a session.
@@ -327,7 +334,7 @@ async fn run_standalone(cli: &cli::Cli) -> Result<Option<i32>> {
     };
     let chdir = || -> Result<()> {
         if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
+            enter_cwd(dir)?;
         }
         Ok(())
     };
