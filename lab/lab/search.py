@@ -125,12 +125,53 @@ SERIAL = itertools.count(1)
 MARGIN = 0.05  # a cheaper harness is taken if it solved no fewer, and the interval rules out that it really solves this much less
 
 
-def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report, budget=0.0, seed=0, **limits) -> list:
+def digest(folder: Path) -> str:
+    seen = hashlib.sha256()
+    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+        seen.update(f"{path.relative_to(folder)}\0{hashlib.sha256(path.read_bytes()).hexdigest()}\n".encode())
+    return seen.hexdigest()
+
+
+class Kept:
+    """The trials of earlier benches in a file, one JSON object a line, so that one cut short goes on where it was.
+
+    A trial is found again by everything that could change how it goes: the task's files, the model, the harness, the limits.
+    """
+
+    def __init__(self, path, *fixed):
+        self.path, self.fixed, self.rows, self.guard = path, fixed, {}, threading.Lock()
+        if path and path.exists():
+            text = path.read_text(errors="replace")
+            if text and not text.endswith("\n"):  # stopped while it was writing
+                with path.open("a") as file:
+                    file.write("\n")
+            for line in text.split("\n"):
+                try:
+                    row = json.loads(line)
+                    self.rows[row["key"]] = row
+                except (ValueError, KeyError, TypeError):
+                    pass
+
+    def key(self, *trial) -> str:
+        return hashlib.sha256(core.canonical([*self.fixed, *trial]).encode()).hexdigest()[:20]
+
+    def add(self, key: str, row: dict):
+        if self.path and row["status"] not in BROKEN:
+            with self.guard, self.path.open("a") as file:
+                file.write(json.dumps({"key": key, **row}, ensure_ascii=False) + "\n")
+
+
+BROKEN = ("model error", "lab error")
+
+
+def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report, budget=0.0, seed=0, log=None, **limits) -> list:
     """`n` trials of every task under every arm, shuffled inside each task so a slow hour hits all arms alike.
 
     An arm is a harness spec, or a command that runs some other agent. A trial the provider gave no answer in says nothing about
-    its arm, so it is left out, and so are the trials it was to be compared with; `report` is told which.
+    its arm, so it is left out, and so are the trials it was to be compared with; `report` is told which. The trials already in
+    the file `log` are not run again.
     """
+    kept, digests = Kept(log, model, getattr(source, "provider", ""), limits, seed), {path: digest(path) for path in paths}
     order, rng = [], random.Random(seed)
     for k in range(n):
         for path in rng.sample(paths, len(paths)):
@@ -141,14 +182,18 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
         if budget and spent[0] >= budget:
             return None
         spec = arms[arm]  # a harness, or a command that runs some other agent
+        key = kept.key(path.name, digests[path], spec if isinstance(spec, str) else core.lower(spec, model), k)
+        if key in kept.rows:
+            return {**kept.rows[key], "arm": arm}
         info = {**(outside(path, model, spec, **limits) if isinstance(spec, str) else trial(path, model, spec, source, **limits)), "arm": arm, "k": k}
+        kept.add(key, info)
         with guard:
             spent[0] += info["usd"]
         report(info)
         return info
 
     rows = [row for _, row in together([lambda job=job: one(*job) for job in order], jobs) if row]
-    broken = [r for r in rows if r["status"] in ("model error", "lab error")]
+    broken = [r for r in rows if r["status"] in BROKEN]
     if len(broken) * 10 > len(rows):
         raise LabError(f"{len(broken)} of {len(rows)} trials never got an answer, so there is no result. {broken[0]['id']}: {broken[0]['error']}")
     out = {(r["trial"], r["k"]) for r in broken}

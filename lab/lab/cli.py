@@ -728,7 +728,7 @@ def cmd_bench(args) -> int:
         elif args.verbose or sys.stderr.isatty():
             print(f"{info['arm']:<12} {info['trial']:<28} {summary({'own_usd': info['usd'], **info})}", file=sys.stderr, flush=True)
     try:
-        rows = search.bench(paths, arms, model, provider, args.n, args.jobs, report, args.budget, **limits(args))
+        rows = search.bench(paths, arms, model, provider, args.n, args.jobs, report, args.budget, log=args.log, **limits(args))
     finally:
         provider.close()
     if args.json:
@@ -755,7 +755,7 @@ def cmd_search(args) -> int:
     provider = source(args, args.provider or "")
     say = (lambda line: None) if args.json else (lambda line: print(line, flush=True))
     try:
-        found = search.search(spec, model, search.tasks(args.tasks, args.only or ()), provider, args.n, args.jobs, say, args.budget, **limits(args))
+        found = search.search(spec, model, search.tasks(args.tasks, args.only or ()), provider, args.n, args.jobs, say, args.budget, log=args.log, **limits(args))
     finally:
         provider.close()
     if found["accept"]:
@@ -887,6 +887,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--only", metavar="TASK", action="append", help="just this task")
     p.add_argument("-n", type=number(int, 1), default=3, help="runs of each task under each harness (3)")
     p.add_argument("--budget", type=number(float, 0), default=0.0, metavar="USD", help="start no more runs once this much is spent")
+    p.add_argument("--log", type=Path, metavar="FILE", help="keep each finished trial here, and don't run the ones that are in it again")
     p = command("search", cmd_search, 'Find what a model does best with, from the choices in the spec\'s "space", and write it into the spec if held-out tasks agree.',
                 drive, which, where, many)
     p.add_argument("spec")
@@ -894,6 +895,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--only", metavar="TASK", action="append", help="just this task")
     p.add_argument("-n", type=number(int, 1), default=4, help="runs of each held-out task (4)")
     p.add_argument("--budget", type=number(float, 0), default=0.0, metavar="USD", help="spend about this much at most")
+    p.add_argument("--log", type=Path, metavar="FILE", help="keep each finished trial here, and don't run the ones that are in it again")
     p = command("verify", cmd_verify, "Check that another implementation of the harness takes the same next action after every event of recorded and made-up logs.")
     p.add_argument("ids", nargs="*", metavar="ID", help="recorded runs (default: all)")
     p.add_argument("--core", metavar="CMD", required=True, help="a command that reads one {spec, model, dir, log} a line and answers {harness, next}")

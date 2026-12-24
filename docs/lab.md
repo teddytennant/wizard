@@ -61,7 +61,7 @@ wizard lab bench --tasks bench/hard --harness default --harness brief.json --har
 wizard lab search spec.json --tasks bench/hard --model claude-sonnet-5-6 --budget 40
 ```
 
-`bench` runs every harness on every task and compares them task by task, since runs of one task are not independent. `cmd:` measures another agent the same way, with the task on its stdin.
+`bench` runs every harness on every task and compares them task by task, since runs of one task are not independent. `cmd:` measures another agent the same way, with the task on its stdin and the same `--max-time`. With `--log FILE` every finished trial is kept there, and running the same command again goes on where it was; add a harness or raise `-n` and only what is new runs.
 
 `search` tries the combinations in `space` on about six tenths of the tasks, halving the field each round, and measures the one that is left against the base on the tasks it hasn't seen. It writes the result under `models`, with the evidence beside it, only if it solves more (p < 0.05), or costs less (p < 0.05), solved at least as many, and the 95% interval rules out that it solves 5 points fewer. Otherwise the file stays as it was.
 

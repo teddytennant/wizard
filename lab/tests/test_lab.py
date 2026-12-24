@@ -937,6 +937,23 @@ class Measuring(Lab):
                 pass
         return "\n".join(out)
 
+    def test_a_bench_goes_on_where_it_was(self):
+        tasks, log = self.make(3, "$ echo good >> x\n= x"), self.root / "log"
+        bench = ("bench", "--tasks", tasks, "--harness", "default", "--harness", "other=cmd:cat > /dev/null; echo >> $T/ran; echo good > x", "--log", log)
+        whole = self.lab(*bench, "-n", "2", T=str(self.root))
+        self.assertEqual(len((self.root / "ran").read_text()), 6)
+        lines = log.read_text().splitlines(keepends=True)
+        self.assertEqual(len(lines), 12)
+        log.write_text("".join(lines[:-1]) + lines[-1][:40])  # stopped while it was writing
+        self.assertEqual(self.lab(*bench, "-n", "2", T=str(self.root)).split("\n")[0].split("$")[0], whole.split("\n")[0].split("$")[0])
+        self.assertEqual(sum(line.endswith("}") for line in log.read_text().splitlines()), 12)
+        ran = len((self.root / "ran").read_text())  # 6, or 7 if it was one of those
+        self.lab(*bench, "-n", "3", T=str(self.root))
+        self.assertEqual(len((self.root / "ran").read_text()), ran + 3)
+        (tasks / "t0/check.sh").write_text("grep -q good x # another\n")
+        self.lab(*bench, "-n", "1", T=str(self.root))
+        self.assertEqual(len((self.root / "ran").read_text()), ran + 4)
+
     def test_chance(self):
         rows = [{"arm": arm, "trial": f"t{t}", "x": x} for t in range(8) for arm, x in (("a", 0), ("b", 1))]
         got = search.compare(rows, "a", "b", lambda r: r["x"])
