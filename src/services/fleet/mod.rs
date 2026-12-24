@@ -34,6 +34,7 @@ mod plugin;
 
 pub use plugin::FleetPlugin;
 
+use crate::platform::lockfile;
 use crate::platform::text::clip;
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -1377,6 +1378,17 @@ fn reset_run_dirs(dirs: &FleetDirs) -> Result<()> {
     Ok(())
 }
 
+/// Held for the whole run: a second `fleet run` here would wipe the first
+/// one's queue and remove its worktrees.
+fn lock_run(dirs: &FleetDirs) -> Result<Option<lockfile::Guard>> {
+    dirs.ensure()?;
+    let lock = lockfile::exclusive(&dirs.root.join("lock"), Duration::ZERO);
+    if lock.is_none() && lockfile::SUPPORTED {
+        bail!("a fleet is already running in this project; stop it with `wizard fleet stop`");
+    }
+    Ok(lock)
+}
+
 /// `wizard fleet run -n N -p "<mission>"`: plan → spawn → supervise →
 /// synthesize. See the module docs for the lifecycle.
 async fn run_fleet(n: usize, mission: String) -> Result<i32> {
@@ -1393,6 +1405,7 @@ async fn run_fleet(n: usize, mission: String) -> Result<i32> {
     let config = Config::load()?;
 
     let dirs = FleetDirs::new(&root);
+    let _lock = lock_run(&dirs)?;
     reset_run_dirs(&dirs)?;
     let mut state = FleetState {
         mission: mission.clone(),
@@ -2156,5 +2169,16 @@ mod tests {
             gate,
         });
         assert_eq!(answers.try_recv().expect("interview answered"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_run_cannot_start_over_a_live_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = FleetDirs::new(tmp.path());
+        let held = lock_run(&dirs).unwrap();
+        assert!(lock_run(&dirs).is_err());
+        drop(held);
+        assert!(lock_run(&dirs).is_ok());
     }
 }
