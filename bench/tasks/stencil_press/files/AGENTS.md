@@ -1,0 +1,3 @@
+- Film travels bottom row first. Within each byte bit 0 is leftmost; unused bits at the right edge must be zero.
+- The writer minimizes bytes per row. On ties prefer the longer uncompressed span at the first differing packet.
+- Placement coordinates locate the registration pin at the original top-left pixel. Rotate around that pin, not the center of the stencil.

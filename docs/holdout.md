@@ -19,4 +19,4 @@ Fast mode took less time than Codex on eight tasks and FreeHand on five. It cost
 
 All eight tests failed on the original revision and passed on the upstream fix before the first model call. Two sandbox setup checks failed before launch. Neither started any harness. All 32 attempts finished with usage data. These are targeted checks, not full project test suites. The public fixes could have appeared in training data. Eight small bug fixes with no failures cannot distinguish accuracy.
 
-[Cases, prompts, revisions and grader hashes](../bench/holdout-cases.json) and [attempts](../bench/holdout.jsonl). The runner needs local case directories with `base/`, `fixed/`, `case.json` and `hidden/check.sh`. The upstream source archives and test files are not bundled.
+[Cases, prompts, revisions and grader hashes](../bench/holdout-cases.json) and [attempts](../bench/holdout.jsonl). The runner (`bench/holdout.py` at `236f1d10`) needs local case directories with `base/`, `fixed/`, `case.json` and `hidden/check.sh`. The upstream source archives and test files are not bundled.
