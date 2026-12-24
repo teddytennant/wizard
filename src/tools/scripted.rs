@@ -237,6 +237,7 @@ impl Tool for ScriptedTool {
             None => Command::new(&self.script_path),
         };
         command.arg(&args_json).current_dir(&ctx.cwd);
+        crate::platform::shell::scrub(&mut command);
 
         let result = run_command(self.name(), command, timeout).await?;
         Ok(render_command_result(&result, ctx))
