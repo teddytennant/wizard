@@ -807,6 +807,13 @@ async fn stop_all(slots: &mut [Slot], dirs: &FleetDirs, reporter: &FleetReporter
     }
 }
 
+/// How long a worker may run before the watchdog kills it; `max_minutes = 0`
+/// means no cap, as it does for the worker itself.
+fn watchdog_age(max_minutes: u64) -> Option<Duration> {
+    (max_minutes > 0)
+        .then(|| Duration::from_secs(max_minutes.saturating_mul(60)) + WATCHDOG_GRACE)
+}
+
 /// The real supervision loop around [`tick`]. Returns `true` when the queue
 /// drained and every child finished, `false` on a stop (sentinel or ctrl-c).
 /// Wraps the loop in a [`FleetReporter`] so the per-slot bars are always
@@ -833,7 +840,7 @@ async fn supervise_loop(
     // The worker carries `--max-hours max_minutes` and stops itself inside
     // it, so this is the backstop for a child that did not. Same shape as the
     // scheduler daemon's `max_hours + KILL_GRACE`.
-    let max_age = Duration::from_secs(max_minutes.saturating_mul(60)) + WATCHDOG_GRACE;
+    let max_age = watchdog_age(max_minutes);
     loop {
         touch_heartbeat(dirs);
 
@@ -849,7 +856,9 @@ async fn supervise_loop(
                         worker.exit = exit.code();
                         SlotStatus::Exited
                     }
-                    Ok(None) if worker.started.elapsed() >= max_age => SlotStatus::Overdue,
+                    Ok(None) if max_age.is_some_and(|max| worker.started.elapsed() >= max) => {
+                        SlotStatus::Overdue
+                    }
                     Ok(None) => SlotStatus::Running,
                     Err(err) => {
                         tracing::warn!("try_wait failed for '{}': {err}", worker.task.id);
@@ -2169,6 +2178,12 @@ mod tests {
             gate,
         });
         assert_eq!(answers.try_recv().expect("interview answered"), None);
+    }
+
+    #[test]
+    fn no_minute_cap_means_no_watchdog() {
+        assert_eq!(watchdog_age(0), None);
+        assert_eq!(watchdog_age(1), Some(Duration::from_secs(90)));
     }
 
     #[cfg(unix)]
