@@ -143,6 +143,7 @@ impl Rule {
             let mut all = vec![command.trim().to_string()];
             for sub in shell::split(command).commands {
                 all.push(shell::strip_prefixes(&sub));
+                all.push(shell::unwrapped(&sub));
                 all.push(sub);
             }
             all
@@ -476,7 +477,6 @@ mod tests {
         ));
         assert!(fetch("WebFetch(domain:*)", "https://anything.org"));
     }
-}
 
     #[test]
     fn hosts_drop_the_port_and_keep_an_ipv6_address_whole() {
@@ -484,3 +484,4 @@ mod tests {
         assert_eq!(host_of("https://[2001:db8::1]:8/x").unwrap(), "[2001:db8::1]");
         assert_eq!(host_of("https://u:p@example.com./").unwrap(), "example.com");
     }
+}

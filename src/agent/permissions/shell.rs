@@ -129,9 +129,15 @@ fn take_substitution(
     depth: usize,
 ) -> usize {
     let mut level = 0usize;
+    let mut quote: Option<char> = None;
     let mut i = start + 1;
     while i < chars.len() {
         match chars[i] {
+            // A paren inside quotes opens and closes nothing.
+            '\\' if quote != Some('\'') => i += 1,
+            c if quote == Some(c) => quote = None,
+            _ if quote.is_some() => {}
+            c @ ('\'' | '"') => quote = Some(c),
             '(' => level += 1,
             ')' => {
                 level -= 1;
@@ -204,6 +210,36 @@ pub fn strip_prefixes(cmd: &str) -> String {
         }
     }
     words.join(" ")
+}
+
+/// The command a deny or ask rule should also see: grouping punctuation,
+/// shell keywords and `env`/`exec` taken off the front. Only for rules that
+/// stop a command, since it throws away options (`env -C dir`) that an allow
+/// rule must not ignore.
+pub fn unwrapped(cmd: &str) -> String {
+    let mut rest = cmd.to_string();
+    loop {
+        let bare = strip_prefixes(
+            rest.trim_start_matches(['(', '{', ' ', '\t'])
+                .trim_end_matches([')', '}', ' ', '\t']),
+        );
+        let mut words = bare.split_whitespace().peekable();
+        match words.peek().copied() {
+            Some("!" | "if" | "then" | "else" | "elif" | "while" | "until" | "do" | "builtin") => {
+                words.next();
+            }
+            Some("env" | "exec") => {
+                words.next();
+                while let Some(flag) = words.next_if(|w| w.starts_with('-') || is_assignment(w)) {
+                    if matches!(flag, "-a" | "-u" | "-C" | "--unset" | "--chdir") {
+                        words.next();
+                    }
+                }
+            }
+            _ => return bare,
+        }
+        rest = words.collect::<Vec<_>>().join(" ");
+    }
 }
 
 /// The flags a read-only program may get. Any other flag, including a
@@ -1947,5 +1983,27 @@ mod tests {
         assert_eq!(strip_prefixes("timeout 1.5m rm x"), "rm x");
         assert_eq!(strip_prefixes("nice -n 5 time rm x"), "rm x");
         assert_eq!(strip_prefixes("rm FOO=1"), "rm FOO=1");
+    }
+
+    #[test]
+    fn a_quoted_paren_does_not_end_a_substitution() {
+        let parts = split(r#"echo $(printf "(" ; rm x)"#);
+        assert!(parts.commands.contains(&"rm x".to_string()), "{parts:?}");
+        assert!(!parts.unparseable);
+    }
+
+    #[test]
+    fn unwrapped_finds_the_program() {
+        for line in [
+            "(rm x)",
+            "{ rm x",
+            "then rm x",
+            "env rm x",
+            "exec rm x",
+            "env -u HOME A=1 rm x",
+            "( FOO=1 exec -a y rm x )",
+        ] {
+            assert_eq!(unwrapped(line), "rm x", "{line}");
+        }
     }
 }
