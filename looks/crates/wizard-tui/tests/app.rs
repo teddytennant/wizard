@@ -555,7 +555,9 @@ fn the_transcript_view_holds_every_call_whole_and_searches() {
         v.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), 20);
     }
     v.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), 20);
-    assert!(v.frame(&app, 20).contains("line 7"));
+    let found = v.frame(&app, 20);
+    assert!(found.contains("line 7"));
+    assert!(found.contains("match 1 of 1"), "{found}");
     assert!(
         !v.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE), 20),
         "q closes it"
