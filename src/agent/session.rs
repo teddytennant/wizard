@@ -334,6 +334,8 @@ impl Session {
     pub fn create_with_id(dir: &Path, id: &str) -> Result<Self> {
         anyhow::ensure!(
             !id.is_empty()
+                // `..` would name a directory above the per-session ones.
+                && !id.starts_with('.')
                 && id
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')),
