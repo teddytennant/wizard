@@ -718,8 +718,8 @@ pub fn grant_prompt(entry: &Entry, source: &str) -> String {
         "\nGranting this runs the author's code on your machine with your privileges, \
          under the full LuaJIT standard library.\nWizard cannot narrow it to the list \
          above: `os` and `io` arrive as whole tables, so the grant is all or nothing.\n\
-         Without the grant this tool installs sandboxed and its declared capabilities \
-         will not work.\nRead the source at the URL above first.\n",
+         Without the grant the install is cancelled.\nRead the source at the URL above \
+         first.\n",
     );
     out
 }
@@ -1121,7 +1121,7 @@ impl RegistryClient {
             .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .context("building HTTP client")?;
-        let response = client
+        let mut response = client
             .get(url)
             .send()
             .await
@@ -1143,16 +1143,20 @@ impl RegistryClient {
                 "{url} advertises {advertised} bytes, over the {MAX_ARTIFACT_BYTES}-byte limit"
             );
         }
-        let bytes = response
-            .bytes()
+        // A chunked response advertises nothing, so the limit holds as it arrives.
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
             .await
-            .with_context(|| format!("reading the body of {url}"))?;
-        ensure!(
-            bytes.len() <= MAX_ARTIFACT_BYTES,
-            "{url} returned {} bytes, over the {MAX_ARTIFACT_BYTES}-byte limit",
-            bytes.len()
-        );
-        Ok(bytes.to_vec())
+            .with_context(|| format!("reading the body of {url}"))?
+        {
+            bytes.extend_from_slice(&chunk);
+            ensure!(
+                bytes.len() <= MAX_ARTIFACT_BYTES,
+                "{url} returned more than the {MAX_ARTIFACT_BYTES}-byte limit"
+            );
+        }
+        Ok(bytes)
     }
 
     /// Everything installed from the registry, sorted by name.
@@ -2994,5 +2998,34 @@ type = "string"
                 artifact.display()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_chunked_body_is_cut_off_at_the_limit_while_it_arrives() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+            let chunk = vec![b'x'; 1 << 20];
+            // No last chunk: only a limit checked on the way in can answer.
+            loop {
+                if write!(stream, "{:x}\r\n", chunk.len())
+                    .and_then(|()| stream.write_all(&chunk))
+                    .and_then(|()| stream.write_all(b"\r\n"))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        let fetch = client_at(&base);
+        let err = tokio::time::timeout(Duration::from_secs(30), fetch.fetch(&base))
+            .await
+            .expect("stops reading")
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("limit"), "{err:#}");
     }
 }
