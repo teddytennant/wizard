@@ -20,6 +20,7 @@ mod claude_subcommands;
 mod cli;
 mod cloud_equivalents;
 mod headless_shapes;
+mod lab;
 mod layers;
 #[cfg(target_os = "linux")]
 mod long_runs;

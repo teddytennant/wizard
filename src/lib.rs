@@ -383,6 +383,10 @@ async fn run_standalone(cli: &cli::Cli) -> Result<Option<i32>> {
             chdir()?;
             services::sample::run(editor_config().await?).await?
         }
+        C::Lab { args } => {
+            chdir()?;
+            services::lab::run(args)?
+        }
         C::Evolve { cmd } => ext::evolve::run_history_cli(cmd.clone())?,
         C::Update {
             check,

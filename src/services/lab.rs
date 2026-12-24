@@ -1,0 +1,184 @@
+//! `wizard lab`: the Python research tools in `lab/lab/`, compiled into the
+//! binary so an installed Wizard has them with nothing to download.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
+
+/// Each file of the package, by its path under `lab/lab/`. A new `.py` file
+/// needs its name here; a test says so when one is missing.
+macro_rules! files {
+    ($($name:literal),* $(,)?) => {
+        &[$(($name, include_str!(concat!("../../lab/lab/", $name)))),*]
+    };
+}
+
+const FILES: &[(&str, &str)] = files!["__init__.py", "__main__.py"];
+
+/// Use the package in this directory (the one holding `lab/`) instead of the
+/// compiled one, to work on it.
+const SOURCE_ENV: &str = "WIZARD_LAB_SRC";
+
+const OLDEST: (u32, u32) = (3, 10);
+
+/// Hand this process over to `python3 -m lab <args>`. Returns only when that
+/// cannot start, or where there is no `exec`, with its exit code.
+pub fn run(args: &[OsString]) -> Result<i32> {
+    let version = match python_version() {
+        Ok(version) if version >= OLDEST => version,
+        Ok((major, minor)) => {
+            eprintln!("error: `wizard lab` needs Python 3.10 or newer; python3 is {major}.{minor}");
+            return Ok(2);
+        }
+        Err(why) => {
+            eprintln!("error: `wizard lab` needs Python 3.10 or newer on PATH as python3 ({why})");
+            return Ok(2);
+        }
+    };
+    let source = match std::env::var_os(SOURCE_ENV).filter(|dir| !dir.is_empty()) {
+        Some(dir) => {
+            let dir = PathBuf::from(dir);
+            anyhow::ensure!(
+                dir.join("lab/__main__.py").is_file(),
+                "{SOURCE_ENV}={} has no lab/__main__.py; point it at the directory that holds lab/",
+                dir.display()
+            );
+            dir
+        }
+        None => unpack(&crate::config::Config::wizard_dir()?.join("cache"))?,
+    };
+
+    let mut path = source.into_os_string();
+    if let Some(theirs) = std::env::var_os("PYTHONPATH").filter(|path| !path.is_empty()) {
+        path.push(if cfg!(windows) { ";" } else { ":" });
+        path.push(theirs);
+    }
+    let mut command = Command::new("python3");
+    // `-m` would look in the working directory first, so a project with its
+    // own `lab/` would be run in place of this one.
+    if version >= (3, 11) {
+        command.arg("-P");
+    }
+    command
+        .args(["-m", "lab"])
+        .args(args)
+        .env("PYTHONPATH", path)
+        .env(
+            "WIZARD_BIN",
+            std::env::current_exe().context("finding the wizard binary")?,
+        );
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(command.exec()).context("starting python3")
+    }
+    #[cfg(not(unix))]
+    {
+        let status = command.status().context("starting python3")?;
+        Ok(status.code().unwrap_or(1))
+    }
+}
+
+fn python_version() -> Result<(u32, u32), String> {
+    let output = Command::new("python3")
+        .args(["-I", "-c", "import sys; print(*sys.version_info[:2])"])
+        .output()
+        .map_err(|err| format!("could not run it: {err}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut parts = text.split_whitespace().map(str::parse);
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) if output.status.success() => Ok((major, minor)),
+        _ => Err(format!(
+            "asking it for its version failed: {}",
+            output.status
+        )),
+    }
+}
+
+/// Write the package under `cache`, in a directory named for its contents, and
+/// return that directory. Each file is replaced whole and only when it
+/// differs, so two starts at once, or one after a half-cleared cache, both end
+/// with every file in place.
+fn unpack(cache: &Path) -> Result<PathBuf> {
+    let mut hash = Sha256::new();
+    for (name, contents) in FILES {
+        for part in [name, contents] {
+            hash.update(part.len().to_le_bytes());
+            hash.update(part.as_bytes());
+        }
+    }
+    let hash: String = hash.finalize()[..6]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let root = cache.join(format!("lab-{hash}"));
+    for (name, contents) in FILES {
+        let path = root.join("lab").join(name);
+        if std::fs::read(&path).is_ok_and(|old| old == contents.as_bytes()) {
+            continue;
+        }
+        let dir = path.parent().context("a file in no directory")?;
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        crate::platform::secrets::write_atomic(&path, contents.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn python_files(dir: &Path, root: &Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).expect("lab/lab") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                python_files(&path, root, found);
+            } else if path.extension().is_some_and(|ext| ext == "py") {
+                let name = path.strip_prefix(root).expect("under lab/lab");
+                found.push(name.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+
+    #[test]
+    fn every_python_file_is_compiled_in() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("lab/lab");
+        let mut found = Vec::new();
+        python_files(&root, &root, &mut found);
+        for name in found {
+            assert!(
+                FILES.iter().any(|(listed, _)| *listed == name),
+                "lab/lab/{name} is not in FILES in src/services/lab.rs"
+            );
+        }
+    }
+
+    #[test]
+    fn unpacking_is_repeatable_and_repairs_what_is_missing() {
+        let cache = tempfile::tempdir().unwrap();
+        let root = unpack(cache.path()).unwrap();
+        let main = root.join("lab/__main__.py");
+        let written = std::fs::read_to_string(&main).unwrap();
+        std::fs::remove_file(&main).unwrap();
+        assert_eq!(unpack(cache.path()).unwrap(), root);
+        assert_eq!(std::fs::read_to_string(&main).unwrap(), written);
+
+        let cache = tempfile::tempdir().unwrap();
+        std::thread::scope(|scope| {
+            let starts: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| unpack(cache.path()).unwrap()))
+                .collect();
+            for start in starts {
+                let root = start.join().unwrap();
+                for (name, contents) in FILES {
+                    let path = root.join("lab").join(name);
+                    assert_eq!(std::fs::read_to_string(path).unwrap(), *contents);
+                }
+            }
+        });
+    }
+}
