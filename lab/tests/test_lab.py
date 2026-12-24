@@ -112,6 +112,26 @@ class Running(Lab):
         self.lab("run", "task")
         self.assertIn("from the file", self.results("r2")[0])
 
+    def test_a_project_with_our_names_in_it(self):
+        for name in ("lab", "json", "subprocess"):
+            (self.work / f"{name}.py").write_text("raise SystemExit('the wrong one')\n")
+        proc = subprocess.run([self.shim(), "run", "$ lab ls\n= x"], cwd=self.work, env=self.env, capture_output=True, text=True)
+        self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+        self.assertIn("running", self.results("r1")[0])
+
+    def shim(self):
+        env = {**self.env, "LAB_HOME": str(self.root / "home")}
+        subprocess.run([sys.executable, "-c", "from lab.run import shim; shim()"], env=env, cwd="/", check=True)
+        return str(self.root / "home/bin/lab")
+
+    def test_model_and_provider_come_from_the_caller(self):
+        self.lab("run", "= x", "--provider", "p", code=2)
+        self.assertIn("needs --model", self.err)
+        (self.work / "sub").write_text("= x")
+        self.lab("run", "$ lab run sub\n= x", "--provider", "p", "--model", "m")
+        head = json.loads((self.root / "home/runs/r2/head.json").read_text())
+        self.assertEqual((head["model"], head["provider"]), ("m", "p"))
+
     def test_long_output_is_cut_and_kept(self):
         self.lab("run", '$ seq 1 100000\n$ tail -1 /tmp/lab/1.1.txt\n= x' if not NO_FORKS else "$ seq 1 100000\n= x")
         first, *rest = self.results("r1")

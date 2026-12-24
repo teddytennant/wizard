@@ -7,10 +7,17 @@ import fcntl
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 
 from . import core
+
+
+def python(code: str) -> list:
+    """A command that runs `code` with this package importable, and nothing from the directory it is started in: with `-m`, a
+    project's own `lab` or `json.py` would come first."""
+    return [sys.executable, "-c", f"import sys; sys.path[0] = {str(Path(__file__).parent.parent)!r}; {code}"]
 
 
 class LabError(Exception):

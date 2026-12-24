@@ -101,9 +101,16 @@ def task_text(word: str) -> str:
 
 
 def model_of(args) -> str:
-    model = args.model or os.environ.get("LAB_MODEL")
-    if not model and os.environ.get("LAB_RUN"):
-        model = Run(os.environ["LAB_RUN"]).head["model"]
+    """--model, else the model of the run we are called from, else the user's default. The provider goes the same way."""
+    if args.model:
+        return args.model
+    if getattr(args, "provider", None):
+        raise LabError(f"--provider {args.provider} needs --model too")
+    if os.environ.get("LAB_RUN"):
+        head = Run(os.environ["LAB_RUN"]).head
+        args.provider = head["provider"]
+        return head["model"]
+    model = os.environ.get("LAB_MODEL")
     if not model:
         raise LabError("which model? Pass --model, or set LAB_MODEL (`wizard models` lists them)")
     return model
@@ -260,7 +267,8 @@ def cmd_run(args) -> int:
     if args.n > 1 and not args.check:
         raise LabError("-n needs --check CMD: something has to say which run worked")
     spec = {**(spec_file(args.harness) if args.harness else {}), **settings(args.set)}
-    run = create(task_text(args.task), args.dir, model_of(args), spec, args.provider or "", args.plain, args.check, **limits(args))
+    model = model_of(args)
+    run = create(task_text(args.task), args.dir, model, spec, args.provider or "", args.plain, args.check, **limits(args))
     if args.n == 1:
         return one(args, run)
     # The run itself only holds the task. Its copies do the work, and it ends with the result of the one kept.

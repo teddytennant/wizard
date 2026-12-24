@@ -19,7 +19,7 @@ import sys
 import time
 from pathlib import Path
 
-from .store import LabError
+from .store import LabError, python
 
 LINUX = sys.platform == "linux"
 MOST = 1 << 30  # bytes a command may print before it is killed: `yes` fills a disk in a minute
@@ -31,9 +31,8 @@ class Box:
     def __init__(self, dir: str, files: str, tmp: Path, layers=(), private=True, mounts=None, hide=(), env=None):
         self.dir, self.tmp, self.private = dir, tmp, private
         setup = {"dir": dir, "files": files, "tmp": str(tmp), "layers": list(layers), "private": private, "mounts": mounts or {}, "hide": list(hide)}
-        path = str(Path(__file__).parent.parent)
-        self.proc = subprocess.Popen([sys.executable, "-m", "lab.box"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     env={**os.environ, **(env or {}), "PYTHONPATH": path}, start_new_session=True, text=True)
+        self.proc = subprocess.Popen(python("from lab.box import serve; serve()"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     env={**os.environ, **(env or {})}, start_new_session=True, text=True)
         ready = self.ask(setup)
         if "error" in ready:
             self.close()
@@ -80,8 +79,7 @@ def private_mounts() -> str:
     """Why this machine cannot give a run its own mounts, or "" if it can."""
     if not LINUX:
         return "forks need Linux (each one mounts its files at the original path)"
-    probe = subprocess.run([sys.executable, "-c", "from lab.box import isolate; isolate()"], capture_output=True, text=True,
-                           env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent)})
+    probe = subprocess.run(python("from lab.box import isolate; isolate()"), capture_output=True, text=True)
     if probe.returncode:
         return f"forks need user namespaces, which are off here ({probe.stderr.strip().splitlines()[-1]})"
     return ""
@@ -265,6 +263,3 @@ def serve():
     if LINUX:
         reap()
 
-
-if __name__ == "__main__":
-    serve()

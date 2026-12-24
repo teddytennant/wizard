@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import threading
@@ -12,7 +13,7 @@ from . import core
 from .box import Box, private_mounts
 from .files import Files, git_dirs
 from .model import Refused, timed
-from .store import LabError, Run, home, write
+from .store import LabError, Run, home, python, write
 
 CHECK_TIMEOUT = 1800
 
@@ -275,10 +276,9 @@ def watch(run: Run, action) -> threading.Event:
 
 def shim():
     """`lab` on the PATH of every command, running this same code."""
-    import sys
     path = home() / "bin" / "lab"
     path.parent.mkdir(parents=True, exist_ok=True)
-    body = f'#!/bin/sh\nPYTHONPATH="{Path(__file__).parent.parent}" exec "{sys.executable}" -m lab "$@"\n'
+    body = f'#!/bin/sh\nexec {shlex.join(python("from lab.cli import main; sys.exit(main())"))} "$@"\n'
     if not path.exists() or path.read_text() != body:
         write(path, body)
         path.chmod(0o755)
