@@ -12,6 +12,22 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Added
 
+- `wizard lab`: agent runs that can be replayed, forked from any step and bisected, each in private mounts that keep it off your files, and a bench that compares harnesses task by task with intervals. A harness is one JSON file, the agent can use the same commands on itself, and `lab search` tunes a harness for a model on some tasks and keeps the change only if tasks it hasn't seen agree. It is Python with nothing to install, and comes inside the binary ([docs/lab.md](docs/lab.md)).
+- `wizard sample` lets another program use any provider Wizard is set up with, one JSON line per request ([docs/sample.md](docs/sample.md)).
+- `wizard -p --harness FILE` runs a harness from the lab in the binary itself. `wizard core` is its logic on stdin and stdout, which `wizard lab verify` holds to the Python byte for byte.
+- `bench/hard`: 15 tasks in Go, C, Rust, Python and shell with hidden checks, and `bench/tasks`: the 76 small Python repairs from the harness comparison, now as folders ([bench/README.md](bench/README.md)).
+
+### Changed
+
+- `wizard -p` on a subscription reports what its tokens cost at list price in `total_cost_usd`, as Claude Code does, where it said 0.
+- A run that ends any way but finishing says how in words: `[stopped at the step limit (--max-turns)]`.
+- `[[providers]] kind = "claude-code"` works, and a `claude-code` or `cursor` entry needs no `base_url`. Another kind without one gets an error that says so.
+
+### Removed
+
+- `WIZARD_DESCRIPTIVE_PROMPT`, `WIZARD_MINIMAL_TOOLS` and `WIZARD_RESOURCE_METER`. A harness file does what they did.
+- `bench/better.py` and the scripts around it. `wizard lab bench` replaces them, and every recorded attempt stays.
+
 - Wizard says when Claude's safeguards flag a request. On a Claude subscription, where Claude Code can answer with another model, a notice names both models and the reason, and the Wizard TUI's footer shows the model that took over (`claude-opus-4-8 (fallback from Fable 5.2)`) until the chosen one is back. With an Anthropic API key, where nothing takes over, the notice gives the reason, and the request is no longer sent three more times ([docs/getting-started.md](docs/getting-started.md#using-a-claude-subscription)).
 
 - The ChatGPT subscription is in `/provider add` as "ChatGPT subscription": picking it opens the browser sign-in, then adds the provider and switches to it. `/login chatgpt [force]` does the same, and a sign-in already on disk shows up as found ([docs/getting-started.md](docs/getting-started.md)).
@@ -20,6 +36,8 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- `--max-budget-usd` stops a run on a subscription. It counted nothing there.
+- The Wizard TUI adds no `Spellcast for 0.0s` line under an instant answer or a call that was refused at once.
 - A failed model call says it once, in words: a refused key shows the server's message instead of the response body, a dead server says `cannot reach <url>: Connection refused`, and the retry line in the Wizard TUI says what it is retrying.
 - `wizard -p --output-format json` and `stream-json` write a `result` with `is_error` when the run dies on the model, where they wrote nothing.
 - Esc on the first setup screen gives the terminal back. A refused key is asked for again, and a key that could not be checked is said before it is saved.
