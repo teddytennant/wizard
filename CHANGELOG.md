@@ -18,6 +18,14 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 - Wizard keeps Claude Code current. With a `claude-code` provider configured it runs `claude update` in the background every 6 hours (`[update] claude_code_interval_hours`), at startup and through a long session, and refreshes the claude-code model list when the version changes, so a new Claude model reaches `/model` without updating `claude` by hand. `[update] claude_code = false` or `DISABLE_AUTOUPDATER=1` turns it off ([docs/getting-started.md](docs/getting-started.md#updating)).
 
+### Fixed
+
+- A failed model call says it once, in words: a refused key shows the server's message instead of the response body, a dead server says `cannot reach <url>: Connection refused`, and the retry line in the Wizard TUI says what it is retrying.
+- `wizard -p --output-format json` and `stream-json` write a `result` with `is_error` when the run dies on the model, where they wrote nothing.
+- Esc on the first setup screen gives the terminal back. A refused key is asked for again, and a key that could not be checked is said before it is saved.
+- The Wizard TUI shows a command's output without the labels written for the model, counts search matches, and keeps the end of a long project path in its header.
+- `wizard login` says `wizard auth login` instead of sending the words to the model, and a bad `--cwd` names the directory.
+
 ## [2026.12.12] - 2026-12-12
 
 <!-- headline: /provider is one list now, with every provider and its state -->
