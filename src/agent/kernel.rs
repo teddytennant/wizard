@@ -609,7 +609,6 @@ fn class(pat: &[char], mut i: usize, j: usize) -> (bool, Vec<(char, char)>) {
         last.push('-');
     }
     for k in (1..chunks.len()).rev() {
-        // Python raises IndexError on an emptied chunk; here it just joins.
         if let (Some(&low), Some(&high)) = (chunks[k - 1].last(), chunks[k].first())
             && low > high
         {
