@@ -243,9 +243,13 @@ fn server_message(message: &str) -> String {
     };
     // Whatever follows the body is a hint about what to do, and stays.
     let rest = &body[values.byte_offset()..];
-    let text = [&value["error"]["message"], &value["message"], &value["error"]]
-        .into_iter()
-        .find_map(serde_json::Value::as_str);
+    let text = [
+        &value["error"]["message"],
+        &value["message"],
+        &value["error"],
+    ]
+    .into_iter()
+    .find_map(serde_json::Value::as_str);
     match text {
         Some(text) => format!("{head}: {text}{rest}"),
         None => message.to_string(),
