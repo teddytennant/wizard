@@ -2,7 +2,7 @@
 //! it reopens a session, what it leaves the terminal in when a signal ends it,
 //! and `-p`, which does not open it at all.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -68,7 +68,7 @@ impl Drop for Home {
 struct Tty {
     child: Child,
     output: Arc<Mutex<Vec<u8>>>,
-    _master: OwnedFd,
+    master: OwnedFd,
 }
 
 impl Tty {
@@ -128,7 +128,7 @@ impl Tty {
         Self {
             child,
             output,
-            _master: master,
+            master,
         }
     }
 
@@ -147,6 +147,11 @@ impl Tty {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    fn press(&self, keys: &str) {
+        let mut master = std::fs::File::from(self.master.try_clone().expect("dup"));
+        master.write_all(keys.as_bytes()).expect("keys");
     }
 
     fn signal(&self, signo: i32) {
@@ -282,5 +287,33 @@ fn dash_p_on_a_terminal_prints_the_answer_instead_of_opening_the_tui() {
     assert!(
         !written.contains("\x1b[?1049h"),
         "no alternate screen: {written:?}"
+    );
+}
+
+/// A home with no config, so `wizard` runs its first-run screens. The proxy
+/// is a port nothing listens on: the key check can reach no one.
+fn first_run(home: &Home) -> Command {
+    std::fs::remove_file(home.0.join(".wizard/config.toml")).expect("no config");
+    let mut command = home.command(&[]);
+    command.env("HTTPS_PROXY", "http://127.0.0.1:1");
+    command
+}
+
+#[test]
+fn escape_on_the_first_screen_gives_the_terminal_back() {
+    let mock = Mock::start(Vec::new());
+    let home = Home::new(&mock);
+    let mut tty = Tty::spawn(first_run(&home));
+    tty.wait_for("How do you want to run Wizard?");
+    tty.press("\x1b");
+    assert_eq!(tty.exit_code(), Some(0));
+    tty.wait_for("cancelled");
+    let written = tty.written();
+    let said = written.find("cancelled").expect("said");
+    assert!(
+        written
+            .find("\x1b[?1049l")
+            .is_some_and(|left| left < said),
+        "the alternate screen is left before the goodbye: {written:?}"
     );
 }

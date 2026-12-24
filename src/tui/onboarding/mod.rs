@@ -278,8 +278,16 @@ pub async fn run() -> Result<Option<(Config, FirstRun)>> {
         .context("onboarding task panicked")??;
         let pick = match pick {
             Ok(Some(pick)) => pick,
-            Ok(None) => break Ok(None),
-            Err(err) => break Err(err),
+            // Leaving is leaving the terminal as it was found, so the screen
+            // goes to the close below.
+            Ok(None) => {
+                screen = Some(opened);
+                break Ok(None);
+            }
+            Err(err) => {
+                screen = Some(opened);
+                break Err(err);
+            }
         };
         match finish_first_run(&mut opened, pick).await {
             Ok(Finished::Rejected(reason)) => {
@@ -297,7 +305,10 @@ pub async fn run() -> Result<Option<(Config, FirstRun)>> {
                 }
                 return Ok(Some((*config, FirstRun { notice })));
             }
-            Err(err) => break Err(err),
+            Err(err) => {
+                screen = Some(opened);
+                break Err(err);
+            }
         }
     };
     if let Some(opened) = screen {
