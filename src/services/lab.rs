@@ -8,21 +8,43 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 
-/// Each file of the package, by its path under `lab/lab/`. A new `.py` file
-/// needs its name here; a test says so when one is missing.
+use crate::config::Config;
+
+/// Each file of the package, by its path under `lab/lab/`. A new one needs its
+/// name here; a test says so when one is missing.
 macro_rules! files {
     ($($name:literal),* $(,)?) => {
         &[$(($name, include_str!(concat!("../../lab/lab/", $name)))),*]
     };
 }
 
-const FILES: &[(&str, &str)] = files!["__init__.py", "__main__.py"];
+const FILES: &[(&str, &str)] = files![
+    "__init__.py",
+    "__main__.py",
+    "attempts.py",
+    "box.py",
+    "cli.py",
+    "core.py",
+    "default.json",
+    "files.py",
+    "model.py",
+    "run.py",
+    "search.py",
+    "store.py",
+    "system.md",
+    "verify.py",
+];
 
 /// Use the package in this directory (the one holding `lab/`) instead of the
 /// compiled one, to work on it.
 const SOURCE_ENV: &str = "WIZARD_LAB_SRC";
 
 const OLDEST: (u32, u32) = (3, 10);
+
+/// The wizard the package calls for replies: this one, unless already set.
+const BIN_ENV: &str = "WIZARD_BIN";
+/// The model a run uses when the command names none.
+const MODEL_ENV: &str = "LAB_MODEL";
 
 /// Hand this process over to `python3 -m lab <args>`. Returns only when that
 /// cannot start, or where there is no `exec`, with its exit code.
@@ -48,7 +70,7 @@ pub fn run(args: &[OsString]) -> Result<i32> {
             );
             dir
         }
-        None => unpack(&crate::config::Config::wizard_dir()?.join("cache"))?,
+        None => unpack(&Config::wizard_dir()?.join("cache"))?,
     };
 
     let mut path = source.into_os_string();
@@ -65,11 +87,16 @@ pub fn run(args: &[OsString]) -> Result<i32> {
     command
         .args(["-m", "lab"])
         .args(args)
-        .env("PYTHONPATH", path)
-        .env(
-            "WIZARD_BIN",
-            std::env::current_exe().context("finding the wizard binary")?,
-        );
+        .env("PYTHONPATH", path);
+    if std::env::var_os(BIN_ENV).is_none_or(|bin| bin.is_empty()) {
+        let bin = std::env::current_exe().context("finding the wizard binary")?;
+        command.env(BIN_ENV, bin);
+    }
+    if std::env::var_os(MODEL_ENV).is_none()
+        && let Some(model) = default_model()
+    {
+        command.env(MODEL_ENV, model);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -80,6 +107,15 @@ pub fn run(args: &[OsString]) -> Result<i32> {
         let status = command.status().context("starting python3")?;
         Ok(status.code().unwrap_or(1))
     }
+}
+
+/// The active provider's model. `None` on a fresh install, whose built-in
+/// default nobody chose, and when the config does not load: what needs a model
+/// then says so itself.
+fn default_model() -> Option<String> {
+    Config::path().ok()?.exists().then_some(())?;
+    let model = Config::load().ok()?.active().model;
+    (!model.is_empty()).then_some(model)
 }
 
 fn python_version() -> Result<(u32, u32), String> {
@@ -132,12 +168,15 @@ fn unpack(cache: &Path) -> Result<PathBuf> {
 mod tests {
     use super::*;
 
-    fn python_files(dir: &Path, root: &Path, found: &mut Vec<String>) {
+    fn package_files(dir: &Path, root: &Path, found: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).expect("lab/lab") {
             let path = entry.expect("entry").path();
+            if path.file_name().is_some_and(|name| name == "__pycache__") {
+                continue;
+            }
             if path.is_dir() {
-                python_files(&path, root, found);
-            } else if path.extension().is_some_and(|ext| ext == "py") {
+                package_files(&path, root, found);
+            } else {
                 let name = path.strip_prefix(root).expect("under lab/lab");
                 found.push(name.to_string_lossy().replace('\\', "/"));
             }
@@ -145,10 +184,10 @@ mod tests {
     }
 
     #[test]
-    fn every_python_file_is_compiled_in() {
+    fn every_file_of_the_package_is_compiled_in() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("lab/lab");
         let mut found = Vec::new();
-        python_files(&root, &root, &mut found);
+        package_files(&root, &root, &mut found);
         for name in found {
             assert!(
                 FILES.iter().any(|(listed, _)| *listed == name),
