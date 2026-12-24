@@ -721,6 +721,15 @@ def arms_of(args) -> dict:
     return arms
 
 
+def dollars(change: float) -> str:
+    return f"{'-' if change < 0 else '+'}${abs(change):.3f}"
+
+
+def trial_line(args, info):
+    if args.verbose or sys.stderr.isatty():
+        print(f"{info['arm']:<12} {info['trial']:<28} {summary({'own_usd': info['usd'], **info})}", file=sys.stderr, flush=True)
+
+
 def cmd_bench(args) -> int:
     from . import search
     os.nice(10)  # hours of work that nobody waits for at the keyboard
@@ -735,8 +744,8 @@ def cmd_bench(args) -> int:
             print(search.left_out(info), file=sys.stderr)
         elif args.json:
             print(json.dumps(info, ensure_ascii=False), flush=True)
-        elif args.verbose or sys.stderr.isatty():
-            print(f"{info['arm']:<12} {info['trial']:<28} {summary({'own_usd': info['usd'], **info})}", file=sys.stderr, flush=True)
+        else:
+            trial_line(args, info)
     try:
         rows = search.bench(paths, arms, model, provider, args.n, args.jobs, report, args.budget, log=args.log, **limits(args))
     finally:
@@ -754,7 +763,7 @@ def cmd_bench(args) -> int:
         if arm != base:
             score, cost = search.compare(rows, base, arm, search.passed), search.compare(rows, base, arm, search.price)
             line += (f"\n{'':<12} against {base}: {score['diff']:+.1%} solved (95% {score['low']:+.1%} to {score['high']:+.1%}, p {score['p']:.2g}), "
-                     + (f"${cost['diff']:+.3f} (p {cost['p']:.2g}), " if cost["tasks"] else "") + f"{score['tasks']} tasks")
+                     + (f"{dollars(cost['diff'])} (p {cost['p']:.2g}), " if cost["tasks"] else "") + f"{score['tasks']} tasks")
         print(line)
     return WORKED
 
@@ -766,7 +775,8 @@ def cmd_search(args) -> int:
     provider = source(args, args.provider or "")
     say = (lambda line: None) if args.json else (lambda line: print(line, flush=True))
     try:
-        found = search.search(spec, model, search.tasks(args.tasks, args.only or ()), provider, args.n, args.jobs, say, args.budget, log=args.log, **limits(args))
+        found = search.search(spec, model, search.tasks(args.tasks, args.only or ()), provider, args.n, args.jobs, say, args.budget,
+                              lambda info: trial_line(args, info), log=args.log, **limits(args))
     finally:
         provider.close()
     if found["accept"]:
@@ -778,7 +788,7 @@ def cmd_search(args) -> int:
         print(json.dumps(found))
     else:
         score, cost = found["score"], found["cost"]
-        print(f"{score['diff']:+.1%} solved (95% {score['low']:+.1%} to {score['high']:+.1%}, p {score['p']:.2g}), ${cost['diff']:+.3f} a run (p {cost['p']:.2g})")
+        print(f"{score['diff']:+.1%} solved (95% {score['low']:+.1%} to {score['high']:+.1%}, p {score['p']:.2g}), {dollars(cost['diff'])} a run (p {cost['p']:.2g})")
         print(f"{found['why']}: {'written to ' + args.spec if found['accept'] else args.spec + ' is unchanged'}  ({found['trials']} runs, ${found['usd']:.2f})")
     return WORKED if found["accept"] else FAILED
 

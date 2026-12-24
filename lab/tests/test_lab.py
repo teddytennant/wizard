@@ -2,6 +2,7 @@
 import json
 import os
 import random
+import re
 import shutil
 import signal
 import subprocess
@@ -1159,10 +1160,17 @@ class Measuring(Lab):
         tasks = self.make(20, "$ true\n$ echo good >> x\n= x")
         spec = self.root / "spec.json"
         spec.write_text(json.dumps({"steps": 1, "space": {"steps": [1, 5]}}))
-        self.lab("search", spec, "--tasks", tasks, "-n", "2")
+        out = self.lab("search", spec, "--tasks", tasks, "-n", "2")
+        self.assertRegex(out, r"^1 candidate against the base on 7 held-out tasks, 2 runs each\n")
+        self.assertIn(", +$0.0", out)
         got = json.loads(spec.read_text())["models"]["fake"]
         self.assertEqual(got["steps"], 5)
         self.assertLess(got["evidence"]["score"]["p"], 0.05)
+        spec.write_text(json.dumps({"steps": 1, "space": {"steps": [1, 2, 3], "timeout": [50, 60]}}))
+        out = self.lab("search", spec, "--tasks", tasks, "-n", "2")
+        self.assertRegex(out, r"^6 candidates on 13 tasks, then the best one against the base on 7 held-out tasks, 2 runs each\n")
+        self.assertEqual(re.findall(r"^(\d+) runs, ", out, re.M), ["91", "104", "156"])  # 7 arms, 4 arms twice, 3 arms four times
+        self.assertGreater(json.loads(spec.read_text())["models"]["fake"]["steps"], 1)
         spec.write_text(before := json.dumps({"steps": 5, "space": {"timeout": [50]}}))
         self.lab("search", spec, "--tasks", tasks, "-n", "2", code=1)
         self.assertEqual(spec.read_text(), before)

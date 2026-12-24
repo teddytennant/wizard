@@ -263,8 +263,11 @@ def candidates(space: dict) -> list:
     return out
 
 
-def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, budget=0.0, **limits) -> dict:
-    """The best overrides for `model`, and the evidence. Halves the field each round, doubling the trials the rest get."""
+def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, budget=0.0, report=lambda info: None, **limits) -> dict:
+    """The best overrides for `model`, and the evidence. Halves the field each round, doubling the trials the rest get.
+
+    `say` gets a line for each round, `report` every trial.
+    """
     if not spec.get("space"):
         raise LabError('the spec has nothing to search: add "space", for example {"space": {"meter": [true, false]}}')
     base, space = core.lower(spec, model), spec["space"]
@@ -282,19 +285,24 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
     held = [p for p in paths if held_out(p.name)]
     if len(held) < 6:
         raise LabError(f"only {len(held)} held-out tasks of {len(paths)}: no result on so few could be told from chance (6 is the least)")
+    against = f"against the base on {len(held)} held-out tasks, {n} runs each" + (f", for up to ${budget:g}" if budget else "")
+    say(f"{len(field)} candidates on {len(train)} tasks, then the best one {against}" if len(field) > 1 else f"1 candidate {against}")
     if spread((len(held) * n,) * 2, (len(held) * n,) * 2)[0] <= -MARGIN:
         least = next(k for k in itertools.count(1) if spread((k, k), (k, k))[0] > -MARGIN)
-        say(f"with {len(held)} held-out tasks, a harness that only costs less can't be shown to solve as many below -n {math.ceil(least / len(held))}")
+        say(f"with so few, a harness that only costs less can't be shown to solve as many below -n {math.ceil(least / len(held))}")
     spent, rows, trials = 0.0, [], max(1, n // 2)
 
     def heard(info):
         if "left_out" in info:
             say(left_out(info))
+        else:
+            report(info)
     arms = {"base": base, **{core.canonical(c): {**base, **c} for c in field}}
     while len(arms) > 2:
         got = bench(train, arms, model, source, trials, jobs, heard, budget * 0.6 - spent if budget else 0, seed=len(rows), **limits)
         spent += sum(r["usd"] for r in got)
         rows += got
+        say(f"{len(got)} runs, ${spent:.2f} so far" + (", cut short by the budget" if budget and spent >= budget * 0.6 else ""))
         order = sorted((a for a in arms if a != "base"), key=lambda a: (-mean(by_task(rows, a, passed)), mean(by_task(rows, a, price))))
         keep = order[: max(1, math.ceil(len(order) / 2))]
         for name in ("base", *order):
