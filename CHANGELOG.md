@@ -38,8 +38,8 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 - On a Claude subscription, a command that ran longer than five minutes could lose its result: Claude Code stopped waiting, and the model went on as if the command had failed while Wizard was still running it. Wizard turns that limit off, and starts the child again if it ever answers a call by itself.
 - `--max-budget-usd` stops a run on a subscription. It counted nothing there.
-- A mistyped `active_provider` is said on stderr by `-p` and as a notice in the Wizard TUI, with the providers there are. It only went to the log.
 - `/cost` estimates from the list price when a provider has no rates set, as `-p` does.
+- A mistyped `active_provider` is said on stderr by `-p` and as a notice in the Wizard TUI, with the providers there are. It only went to the log.
 - A budget on a model with no known price says what rate it counts, and `total_cost_usd` reports that number instead of `null`.
 - `total_cost_usd`, `--max-budget-usd` and the token totals include the calls that compact a long conversation.
 - The Wizard TUI adds no `Spellcast for 0.0s` line under an instant answer or a call that was refused at once.
@@ -49,6 +49,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - `wizard -p --output-format json` and `stream-json` write a `result` with `is_error` when the run dies on the model or before it starts (a refused key, a dead server, a bad config), where they wrote nothing.
 - A run stopped by Ctrl-C, `timeout` or another signal no longer reports `success` in its `result`.
 - A refused API key shows what the server said and where the key comes from.
+- In a short terminal the selected setup row is no longer hidden behind `… 2 more`.
 - Esc on the first setup screen gives the terminal back. A refused key is asked for again on its own screen (a refused key for your own endpoint used to leave the cursor on xAI), and a key that could not be checked is said before it is saved.
 - The Wizard TUI shows a command's output without the labels written for the model, counts search matches, and keeps the end of a long project path in its header.
 - `wizard login` says `wizard auth login` instead of sending the words to the model, and a bad `--cwd` names the directory.

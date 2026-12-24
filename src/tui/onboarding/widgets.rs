@@ -382,11 +382,19 @@ fn draw_select(
     );
     // A list taller than the box scrolls with the selection; the last row
     // says how many are below rather than letting them fall off unseen.
-    let window = list_window(options.len(), inner.height as usize, selected);
+    // The count takes the window's last row, so the window is asked to reach
+    // one past the selection. A box of one row has no room to count.
+    let height = inner.height as usize;
+    let reach = if height > 1 {
+        (selected + 1).min(options.len().saturating_sub(1))
+    } else {
+        selected
+    };
+    let window = list_window(options.len(), height, reach);
     let below = options.len() - window.end;
-    let mut lines = Vec::with_capacity(inner.height as usize);
+    let mut lines = Vec::with_capacity(height);
     for index in window.clone() {
-        if below > 0 && index + 1 == window.end {
+        if below > 0 && height > 1 && index + 1 == window.end {
             lines.push(Line::from(Span::styled(
                 format!("     … {} more", below + 1),
                 dim(),
@@ -605,6 +613,32 @@ mod tests {
         assert_eq!(list_window(15, 14, 14), 1..15);
         assert_eq!(list_window(3, 14, 2), 0..3);
         assert_eq!(list_window(15, 0, 2), 0..15);
+    }
+
+    #[test]
+    fn the_selected_row_is_on_screen_at_every_height() {
+        let _pin = theme::pin(theme::minimal());
+        let options: Vec<Opt> = (0..6).map(|n| Opt::new(format!("row{n}"), "")).collect();
+        for height in 7..14 {
+            for selected in 0..options.len() {
+                let backend = ratatui::backend::TestBackend::new(40, height);
+                let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+                terminal
+                    .draw(|frame| draw_select(frame, "t", "s", &options, selected))
+                    .expect("draw");
+                let screen: String = terminal
+                    .backend()
+                    .buffer()
+                    .content()
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect();
+                assert!(
+                    screen.contains(&format!("▸ row{selected}")),
+                    "height {height}, row {selected}: {screen}"
+                );
+            }
+        }
     }
 
     /// At 40 columns an option row ends in `…` rather than mid-word, and the
