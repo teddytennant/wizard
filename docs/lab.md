@@ -24,15 +24,17 @@ The agent works in the directory itself. `/tmp` is private to the run, except fo
 wizard lab fork r12 --at 7 -n 4 --set system=@brief.md
 ```
 
-starts four runs from just before step 7 of r12: the same conversation, on a copy of the files as they were at that step, with git's branch, index and commits and the run's `/tmp`. Each copy is mounted at the original path, since the conversation is full of that path. Ignored folders such as `target/` are shared copy-on-write, so a fork doesn't start with an hour of compiling. The original is not touched, and `apply` brings a fork's files and commits back, unless something they touch has changed in the meantime.
+starts four runs from just before step 7 of r12: the same conversation, on a copy of the files as they were at that step, with git's branches, index and commits and the run's `/tmp`. Each copy is mounted at the original path, since the conversation is full of that path. Ignored folders such as `target/`, and repositories inside this one, are not in the snapshots: a fork sees the ones there now, copy-on-write. Files that haven't changed since keep their times, so `make` and `cargo` only rebuild what differs.
 
-Files outside the directory are not copied. A run that installs packages or writes elsewhere in your home does that for real, once per fork.
+What a fork can't see a copy of is anything outside the directory, except the git repository the directory is part of. A run that installs packages or writes elsewhere in your home does that for real, once per fork.
+
+`apply` brings a fork's work into the directory it came from: files, commits, branches, stashes and what is staged. It is a three-way merge by file and by branch. If something the fork changed has been changed there too, or an ignored file is in the way, it writes nothing and says what. `apply --undo` takes back what the apply changed and leaves what you did since; if you built on it, it refuses in the same way. `--instead` first takes back the other fork that is applied, and `--force` makes the files exactly the fork's. Changes a fork made inside an ignored folder or an inner repository stay in the fork.
 
 Three things are built on forks:
 
 - **`run -n 4 --check CMD`** starts four copies and keeps the first that passes. `--all` lets every copy finish and keeps the cheapest that passes, and `--hint` gives each something different to try.
 - **`try`** is the same from inside a run. The agent has `lab` on its PATH, so it can fork itself when it isn't sure which way to go: the copies see the call return with their number, finish the task their way, and the original goes on with the files of one that passed. It can look at the others and apply one of those instead.
-- **`bisect r12`** finds the step where a failed run was lost. It continues from the middle several times, sees whether at least half of those still pass, and halves again.
+- **`bisect r12`** finds the step where a failed run was lost. It continues from the middle several times, sees whether at least half of those still pass, and halves again. If the model can't be reached it says so instead of blaming a step.
 
 ## Harnesses
 
@@ -46,7 +48,7 @@ A harness is one JSON file. `wizard lab harness` prints the default and `wizard 
 }
 ```
 
-`models` is what a model gets instead, the longest matching pattern last. What a run used is stored with it, already compiled for its model, and is named by a hash.
+`models` is what a model gets instead: every pattern that matches, the longest last, and then the model's own name. What a run used is stored with it, already compiled for its model, and is named by a hash.
 
 The logic behind it is a pure function, [`core.py`](../lab/lab/core.py): the log so far goes in, the next action comes out. It reads no clock and no file, which is what makes a replay exact. Earlier messages are never edited on the way. The one exception is a `rewrite` event, which drops old output, and it records how many tokens it saved and how many have to be cached again.
 
@@ -61,7 +63,9 @@ wizard lab search spec.json --tasks bench/hard --model claude-sonnet-5-6 --budge
 
 `bench` runs every harness on every task and compares them task by task, since runs of one task are not independent. `cmd:` measures another agent the same way, with the task on its stdin.
 
-`search` tries the combinations in `space` on about six tenths of the tasks, halving the field each round, and measures the one that is left against the base on the tasks it hasn't seen. It writes the result under `models`, with the evidence beside it, only if it solves more (p < 0.05) or costs less without solving fewer. Otherwise the file stays as it was.
+`search` tries the combinations in `space` on about six tenths of the tasks, halving the field each round, and measures the one that is left against the base on the tasks it hasn't seen. It writes the result under `models`, with the evidence beside it, only if it solves more (p < 0.05), or costs less (p < 0.05), solved at least as many, and the 95% interval rules out that it solves 5 points fewer. Otherwise the file stays as it was.
+
+A prompt too long for the model counts as a failed trial. A trial the provider gave no answer in says nothing about the harness, so it is left out together with the trials it would be compared with, and the output says how many. Past one in ten, there is no result.
 
 ## Without Python
 
@@ -69,7 +73,7 @@ wizard lab search spec.json --tasks bench/hard --model claude-sonnet-5-6 --budge
 wizard -p --harness spec.json 'calc.py should also take decimals'
 ```
 
-runs a harness in the binary itself, in the current directory, with `--model`, `--provider`, `--effort`, `--max-turns`, `--max-budget-usd`, `--max-hours` and `--output-format` as for any `-p` run. Exit code 0 is done, 1 out of steps, money or time (or stopped), 2 a provider or harness error. The harness file says what the model is told and can use, so the flags that would change that are refused. Commands run without permission checks or hooks, as in `lab run`. There are no private mounts and no snapshots: the run can be shown, replayed and continued, but not forked.
+runs a harness in the binary itself, in the current directory, with `--model`, `--provider`, `--effort`, `--max-turns`, `--max-budget-usd`, `--max-hours` and `--output-format` as for any `-p` run. Exit code 0 is done, 1 out of steps, money or time (or stopped), 2 a provider or harness error. The harness file says what the model is told and can use, so the flags that would change that are refused. Your permission rules hold, and a call that would need approval is refused, since nobody is there to ask. Hooks don't run. `lab run` checks neither. There are no private mounts and no snapshots: the run can be shown, replayed and continued, but not forked.
 
 The Rust [`kernel.rs`](../src/agent/kernel.rs) is `core.py` again. `wizard lab verify --core 'wizard core' --fuzz 20000` checks that the two give the same bytes, and after a change to `core.py`, `default.json` or `system.md`, `python3 lab/tests/kernel_fixture.py` writes the cases `cargo test` holds it to.
 

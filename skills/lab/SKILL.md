@@ -16,7 +16,7 @@ id=$(wizard lab run task.md --bg); wizard lab say $id 'leave the public API alon
 
 - Give it a `--check` whenever a command can tell right from wrong. With `-n` it is required.
 - The run works in the directory (`--dir`, default here). With `-n` nothing changes there unless a copy passes.
-- `--max-usd` and `--max-time` stop a run; `wizard lab say ID 'go on'` picks it up again.
+- `--max-usd` and `--max-time` stop a run; `wizard lab say ID 'go on'` picks it up again with a new count, and takes both flags too.
 - `/tmp` is private to a run, except for paths that the task or the check names.
 
 ## When a run went wrong
