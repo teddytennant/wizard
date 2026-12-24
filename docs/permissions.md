@@ -135,7 +135,8 @@ Then `[permissions]` in `config.toml`, then the command line. Lists (`permission
 | `env` | Added to the environment of every command Wizard runs: the `execute` tool, background tasks, hooks. |
 | `model` | Only from `~/.wizard/settings.json` and read at startup. A Claude model id means nothing to a Grok or local provider, so a shared `.claude/` file cannot choose Wizard's model. |
 | `disableAllHooks` | Turns off every hook that came from a settings file (not `hooks.toml`). |
-| `statusLine`, `outputStyle` | Read and kept, but Wizard's interface does not draw them yet. |
+| `statusLine` | Drawn by the looks that have a status line. |
+| `outputStyle` | Read and kept, but Wizard's interface does not draw it yet. |
 
 | `permissions.additionalDirectories`, `additionalDirectories`, `--add-dir` | Directories that count as inside the project for `acceptEdits`. A project that is not trusted cannot add any. |
 | `permissions.disableBypassPermissionsMode` | `"disable"` turns a named `bypassPermissions` mode into `default`. |
