@@ -252,6 +252,7 @@ impl Sink {
             completion_tokens: tokens.completion,
             cache_read_tokens: tokens.cache_read,
             cache_write_tokens: tokens.cache_write,
+            cache_write_1h_tokens: tokens.cache_write_1h,
         })
         .await
     }
@@ -594,6 +595,7 @@ impl StepUsage {
             completion: self.completion.unwrap_or(0),
             cache_read: self.cache.read,
             cache_write: self.cache.write,
+            cache_write_1h: self.cache.write_1h,
             reasoning: self.reasoning.unwrap_or(0),
         }
     }
@@ -2287,9 +2289,7 @@ impl Host for TurnHost<'_> {
         // split leaves this at zero and the turn prices as all-fresh, which is
         // the conservative reading and the one every backend without a prompt
         // cache deserves.
-        self.agent
-            .usage
-            .record_cache(usage.cache.read, usage.cache.write);
+        self.agent.usage.record_cache(usage.cache);
         self.agent
             .usage
             .record_reasoning(usage.reasoning.unwrap_or(0));

@@ -184,11 +184,19 @@ pub struct CacheTokens {
     /// cache write report 0.
     #[serde(default)]
     pub write: u64,
+    /// The part of `write` kept for an hour, which Anthropic charges more for
+    /// than a five-minute write. 0 when not reported.
+    #[serde(default)]
+    pub write_1h: u64,
 }
 
 impl CacheTokens {
     /// Nothing was cached, or the backend does not report it.
-    pub const NONE: Self = Self { read: 0, write: 0 };
+    pub const NONE: Self = Self {
+        read: 0,
+        write: 0,
+        write_1h: 0,
+    };
 
     /// Whether the provider reported any cache activity at all.
     pub fn is_empty(self) -> bool {

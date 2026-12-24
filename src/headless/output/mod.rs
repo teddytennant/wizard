@@ -591,6 +591,7 @@ pub(crate) mod tests {
                 completion_tokens: 20,
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
+                cache_write_1h_tokens: 0,
             },
             AgentEvent::TodoUpdated(vec![TodoItem {
                 content: "ship it".to_string(),
@@ -808,12 +809,14 @@ pub(crate) mod tests {
             completion_tokens: 3,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
         });
         sink.event(AgentEvent::Usage {
             prompt_tokens: 5,
             completion_tokens: 1,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
         });
         assert_eq!(sink.prompt_tokens, 12);
         assert_eq!(sink.completion_tokens, 4);

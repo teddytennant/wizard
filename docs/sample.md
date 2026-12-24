@@ -55,7 +55,7 @@ In `done`:
 - `model` is the model that answered and `provider` the name of the `config.toml` entry it was
   reached by.
 - `stop` is `end_turn`, `tool_use`, `max_tokens` or `refusal`.
-- `usage` is `{"prompt", "cache_read", "cache_write", "output", "reasoning"}` in tokens.
+- `usage` is `{"prompt", "cache_read", "cache_write", "cache_write_1h", "output", "reasoning"}` in tokens.
   `prompt` includes the cached tokens, `output` includes the reasoning.
 - `cost_usd` is the list price of those tokens, also when a subscription pays. `null` when the
   model's price is unknown.

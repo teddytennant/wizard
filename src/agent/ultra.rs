@@ -1014,7 +1014,7 @@ pub(crate) async fn collect_text_billed(
                 tracker.record_delegated(prompt, completion);
             }
             if chunk.cache.read > 0 || chunk.cache.write > 0 {
-                tracker.record_cache(chunk.cache.read, chunk.cache.write);
+                tracker.record_cache(chunk.cache);
             }
             if let Some(reasoning) = chunk.reasoning_eval_count {
                 tracker.record_reasoning(reasoning);

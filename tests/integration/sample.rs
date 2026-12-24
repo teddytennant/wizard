@@ -268,7 +268,7 @@ fn two_requests_in_flight_are_answered_as_they_finish() {
     assert_eq!(done["message"]["role"], "assistant");
     assert_eq!(
         done["usage"],
-        json!({"prompt": 100, "cache_read": 40, "cache_write": 0, "output": 7, "reasoning": 0})
+        json!({"prompt": 100, "cache_read": 40, "cache_write": 0, "cache_write_1h": 0, "output": 7, "reasoning": 0})
     );
     assert!(done["cost_usd"].as_f64().expect("a price") > 0.0, "{done}");
     assert!(done["secs"].is_number());

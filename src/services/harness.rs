@@ -600,6 +600,7 @@ impl Run {
             completion_tokens: reply.usage.output,
             cache_read_tokens: reply.usage.cache_read,
             cache_write_tokens: reply.usage.cache_write,
+            cache_write_1h_tokens: reply.usage.cache_write_1h,
         });
         // Some providers number the calls of each reply from 0.
         for block in &mut reply.message.content {

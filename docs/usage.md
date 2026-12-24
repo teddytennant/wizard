@@ -422,10 +422,11 @@ as a success.
 - **Log:** every turn appends a line to `~/.wizard/usage.jsonl`:
 
   ```json
-  {"ts":1760000000,"project":"/home/u/proj","model":"claude-fable-5","provider":"claude","prompt_tokens":100000,"completion_tokens":1000,"cache_read_tokens":90000,"cache_write_tokens":0,"reasoning_tokens":700,"cost_usd":0.1263,"price_source":"table","mode":"genie"}
+  {"ts":1760000000,"project":"/home/u/proj","model":"claude-fable-5","provider":"claude","prompt_tokens":100000,"completion_tokens":1000,"cache_read_tokens":90000,"cache_write_tokens":0,"cache_write_1h_tokens":0,"reasoning_tokens":700,"cost_usd":0.1263,"price_source":"table","mode":"genie"}
   ```
 
-  `cache_read_tokens` and `cache_write_tokens` are part of `prompt_tokens`, and
+  `cache_read_tokens` and `cache_write_tokens` are part of `prompt_tokens`,
+  `cache_write_1h_tokens` is the part of the writes kept for an hour, and
   `reasoning_tokens` is part of `completion_tokens`, whatever form the provider reported them in.
   Anthropic reports no separate reasoning count, so its records carry `0`. Records written before
   Wizard read the reasoning count have none, which undercounts turns that reasoned on xAI.
@@ -448,7 +449,7 @@ match wins:
 | `fallback` | A metered model the table does not know, priced at $10 in and $50 out per million tokens and marked `*` |
 
 Cached input is priced at the vendor's published cached rate, and as fresh input where none is
-published. Anthropic's cache writes cost 1.25x input; elsewhere a cache write costs what input
+published. Anthropic's cache writes cost 1.25x input, or 2x when kept for an hour; elsewhere a cache write costs what input
 does. The table covers the models Wizard's pickers offer from Anthropic, OpenAI, xAI, Google
 Gemini, DeepSeek and Moonshot, and most of the Mistral and Groq presets. OpenRouter, Cloudflare
 Workers AI, Z.AI and MiniMax fall back. Open-weight models such as `gpt-oss-120b` are priced by the

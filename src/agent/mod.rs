@@ -2499,13 +2499,14 @@ impl Agent {
     /// [`record_compaction_usage`](Self::record_compaction_usage).
     fn record_turn_usage(&self) {
         let (prompt_tokens, completion_tokens) = self.usage.turn_totals();
-        let (cache_read_tokens, cache_write_tokens) = self.usage.turn_cache_totals();
+        let cache = self.usage.turn_cache_totals();
         self.append_usage_record(
             crate::llm::usage::TurnTokens {
                 prompt: prompt_tokens,
                 completion: completion_tokens,
-                cache_read: cache_read_tokens,
-                cache_write: cache_write_tokens,
+                cache_read: cache.read,
+                cache_write: cache.write,
+                cache_write_1h: cache.write_1h,
                 reasoning: self.usage.turn_reasoning_tokens(),
             },
             self.usage.turn_billed_usd(),
@@ -2531,8 +2532,7 @@ impl Agent {
         self.usage.record_side_call(
             usage.prompt,
             usage.completion,
-            usage.cache_read,
-            usage.cache_write,
+            usage.cache(),
             usage.reasoning,
         );
         self.append_usage_record(
@@ -2541,6 +2541,7 @@ impl Agent {
                 completion: usage.completion,
                 cache_read: usage.cache_read,
                 cache_write: usage.cache_write,
+                cache_write_1h: usage.cache_write_1h,
                 reasoning: usage.reasoning,
             },
             usage
@@ -2571,6 +2572,7 @@ impl Agent {
             completion: completion_tokens,
             cache_read: cache_read_tokens,
             cache_write: cache_write_tokens,
+            cache_write_1h: cache_write_1h_tokens,
             reasoning: reasoning_tokens,
         } = tokens;
         let provider = self.config.active();
@@ -2585,6 +2587,7 @@ impl Agent {
                 completion: completion_tokens,
                 cache_read: cache_read_tokens,
                 cache_write: cache_write_tokens,
+                cache_write_1h: cache_write_1h_tokens,
                 reasoning: reasoning_tokens,
             },
             &crate::llm::usage::PriceInputs {
@@ -2612,6 +2615,7 @@ impl Agent {
             completion_tokens,
             cache_read_tokens,
             cache_write_tokens,
+            cache_write_1h_tokens,
             reasoning_tokens,
             cost_usd: Some(priced.usd),
             price_source: priced.source,

@@ -701,7 +701,11 @@ impl ClaudeRun {
                 "output_tokens_details": {"thinking_tokens": 0},
                 "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0},
                 "service_tier": "standard",
-                "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0},
+                "cache_creation": {
+                    "ephemeral_1h_input_tokens": total.cache_write_1h,
+                    "ephemeral_5m_input_tokens":
+                        total.cache_write.saturating_sub(total.cache_write_1h),
+                },
                 "inference_geo": "",
                 "iterations": [],
                 "speed": "standard",

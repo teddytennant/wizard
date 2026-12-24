@@ -163,7 +163,11 @@ impl LlmProvider for OneAnswer {
             done: true,
             eval_count: Some(7),
             prompt_eval_count: Some(11),
-            cache: CacheTokens { read: 3, write: 2 },
+            cache: CacheTokens {
+                read: 3,
+                write: 2,
+                write_1h: 0,
+            },
             ..Default::default()
         };
         Ok(futures_util::StreamExt::boxed(futures_util::stream::iter(
@@ -371,7 +375,14 @@ async fn a_plugin_model_call_answers_and_is_billed_to_the_agents_tracker() {
     // spends the user's money, so the spend has to land where `/cost` reads,
     // which is exactly these four counters.
     assert_eq!(usage.session_totals(), (11, 7));
-    assert_eq!(usage.session_cache_totals(), (3, 2));
+    assert_eq!(
+        usage.session_cache_totals(),
+        CacheTokens {
+            read: 3,
+            write: 2,
+            write_1h: 0
+        }
+    );
     // And not into `last_prompt`, which drives compaction: a plugin's prompt
     // is not this turn's prompt, the same reason a subagent's is not.
     assert_eq!(usage.last_prompt_tokens(), None);

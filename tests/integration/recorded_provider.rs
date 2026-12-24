@@ -560,7 +560,8 @@ async fn anthropic_answers_a_recorded_parallel_batch_in_one_message() {
         last.cache,
         CacheTokens {
             read: 44_000,
-            write: 900
+            write: 900,
+            write_1h: 0,
         }
     );
 
@@ -648,7 +649,8 @@ async fn openai_answers_a_recorded_parallel_batch_in_one_contiguous_run() {
         last.cache,
         CacheTokens {
             read: 1_920,
-            write: 0
+            write: 0,
+            write_1h: 0,
         },
         "the cached prefix is a subset of prompt_tokens, never added to it"
     );
@@ -722,7 +724,8 @@ async fn responses_answers_a_recorded_parallel_batch_in_one_contiguous_run() {
         last.cache,
         CacheTokens {
             read: 46_080,
-            write: 0
+            write: 0,
+            write_1h: 0,
         },
         "a store:false client re-sends the whole conversation every step, so \
          most of the prompt is a cache read and billing it fresh is not close"

@@ -529,6 +529,7 @@ fn chunk(
     let cache = CacheTokens {
         read: count("cacheReadTokens"),
         write: count("cacheWriteTokens"),
+        write_1h: 0,
     };
     ChatChunk {
         message,
@@ -795,7 +796,8 @@ mod tests {
             last.cache,
             CacheTokens {
                 read: 40,
-                write: 717
+                write: 717,
+                write_1h: 0,
             }
         );
         assert_eq!(last.eval_count, Some(7));

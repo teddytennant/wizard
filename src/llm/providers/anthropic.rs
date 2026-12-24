@@ -954,8 +954,17 @@ struct Usage {
     /// Tokens written to the prompt cache, billed at ~1.25x.
     #[serde(default)]
     cache_creation_input_tokens: Option<u64>,
+    /// The writes above split by how long they are kept.
+    #[serde(default)]
+    cache_creation: Option<CacheCreation>,
     #[serde(default)]
     output_tokens: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CacheCreation {
+    #[serde(default)]
+    ephemeral_1h_input_tokens: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1056,6 +1065,8 @@ struct PromptTokens {
     cache_read: Option<u64>,
     /// Tokens written to the prompt cache.
     cache_creation: Option<u64>,
+    /// The part of `cache_creation` kept for an hour.
+    cache_creation_1h: Option<u64>,
 }
 
 impl PromptTokens {
@@ -1070,6 +1081,9 @@ impl PromptTokens {
         }
         if usage.cache_creation_input_tokens.is_some() {
             self.cache_creation = usage.cache_creation_input_tokens;
+        }
+        if let Some(split) = &usage.cache_creation {
+            self.cache_creation_1h = Some(split.ephemeral_1h_input_tokens);
         }
     }
 
@@ -1095,6 +1109,7 @@ impl PromptTokens {
         CacheTokens {
             read: self.cache_read.unwrap_or(0),
             write: self.cache_creation.unwrap_or(0),
+            write_1h: self.cache_creation_1h.unwrap_or(0),
         }
     }
 }
@@ -2435,7 +2450,7 @@ mod tests {
     async fn cache_tokens_are_counted_into_the_reported_prompt_size() {
         let parts: Vec<Result<Vec<u8>>> = vec![
             Ok(
-                b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":44000,\"cache_creation_input_tokens\":900}}}\n\n"
+                b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":44000,\"cache_creation_input_tokens\":900,\"cache_creation\":{\"ephemeral_5m_input_tokens\":300,\"ephemeral_1h_input_tokens\":600}}}}\n\n"
                     .to_vec(),
             ),
             Ok(
@@ -2463,7 +2478,8 @@ mod tests {
             last.cache,
             CacheTokens {
                 read: 44_000,
-                write: 900
+                write: 900,
+                write_1h: 600,
             }
         );
     }

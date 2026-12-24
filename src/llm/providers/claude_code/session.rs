@@ -11,6 +11,7 @@
 //! after a compaction rewrote the history) starts a new child from the
 //! transcript, exactly as a call without tools does.
 
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -59,10 +60,15 @@ pub struct Session {
     head: u64,
     /// Tool calls the child is waiting on. Empty once its turn has ended.
     pending: Vec<String>,
+    /// How the results just handed over begin, by call id, until the child
+    /// says it gave them to the model.
+    given: HashMap<String, String>,
     calls: Vec<ToolCall>,
     /// The text of the reply in progress, then of the last one given.
     said: String,
     usage: Value,
+    /// `cache_creation` of the reply now streaming.
+    cache_creation: Value,
     used: Instant,
     /// The model the child fell back to when safeguards flagged a request. It
     /// stays on it for as long as it lives.
@@ -84,6 +90,7 @@ pub async fn chat(cli: &Cli, request: ChatRequest, keyless: bool) -> Result<Chat
             match next {
                 Next::Results(results) => {
                     for (id, content) in results {
+                        session.given.insert(id.clone(), opening(&json!(content)));
                         session.bridge.answer(&id, content);
                     }
                 }
@@ -154,6 +161,19 @@ fn fingerprint(messages: &[ChatMessage]) -> u64 {
         .unwrap_or_default()
         .hash(&mut hasher);
     hasher.finish()
+}
+
+/// The first letters and digits of a tool result's text, to know it by.
+/// Claude Code may trim or wrap what it passes on.
+fn opening(content: &Value) -> String {
+    let texts = content.as_array().into_iter().flatten();
+    texts
+        .filter_map(|block| block["text"].as_str())
+        .chain(content.as_str())
+        .flat_map(str::chars)
+        .filter(|c| c.is_alphanumeric())
+        .take(60)
+        .collect()
 }
 
 fn effort(request: &ChatRequest) -> Option<&str> {
@@ -241,8 +261,13 @@ impl Session {
             command.args(["--effort", effort]);
         }
         // Wizard already bounds how long a tool runs and how much it returns.
+        // Left alone, Claude Code gives up on a call after five silent minutes
+        // (or two, where backgrounding is on), and the model goes on without
+        // the result.
         let mut child = super::child_env(&mut command, keyless)
             .env("MCP_TOOL_TIMEOUT", "86400000")
+            .env("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0")
+            .env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0")
             .env("MAX_MCP_OUTPUT_TOKENS", "1000000")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -271,9 +296,11 @@ impl Session {
             from: 0,
             head: 0,
             pending: Vec::new(),
+            given: HashMap::new(),
             calls: Vec::new(),
             said: String::new(),
             usage: Value::Null,
+            cache_creation: Value::Null,
             used: Instant::now(),
             served_by: None,
         })
@@ -368,8 +395,16 @@ impl Session {
                         }
                         return Ok(chunk);
                     }
+                    // Only `message_start` says how long the cache writes are
+                    // kept for.
+                    if inner["type"] == "message_start" {
+                        self.cache_creation = inner["message"]["usage"]["cache_creation"].clone();
+                    }
                     if inner["type"] == "message_delta" {
                         self.usage = inner["usage"].clone();
+                        if self.usage.is_object() {
+                            self.usage["cache_creation"] = self.cache_creation.take();
+                        }
                         // The retry on the fallback model makes its own calls.
                         if is_refusal(inner["delta"]["stop_reason"].as_str()) {
                             self.calls.clear();
@@ -391,6 +426,7 @@ impl Session {
                         self.note_call(block);
                     }
                 }
+                Some("user") => self.check_results(&event)?,
                 Some("system") => {
                     if let Some(notice) = refusal_notice(&event, &mut self.served_by) {
                         return Ok(notice);
@@ -419,6 +455,24 @@ impl Session {
             "claude exited before finishing the reply ({status}): {}",
             stderr.trim()
         );
+    }
+
+    /// Whether the model read the results it was given. If the child answered a
+    /// call itself in the meantime (a timeout of its own, say), what it says
+    /// next is a reply to something Wizard never sent. The error drops the
+    /// child, and the retry starts another one from the transcript.
+    fn check_results(&mut self, event: &Value) -> Result<()> {
+        for block in event["message"]["content"].as_array().into_iter().flatten() {
+            let id = block["tool_use_id"].as_str().unwrap_or_default();
+            let Some(given) = self.given.remove(id) else {
+                continue;
+            };
+            let read = opening(&block["content"]);
+            if block["is_error"] == true || !(read.contains(&given) || given.contains(&read)) {
+                bail!("Claude Code stopped waiting for a tool's result; starting it again");
+            }
+        }
+        Ok(())
     }
 
     fn note_call(&mut self, block: &Value) {
@@ -453,12 +507,14 @@ mod tests {
     use super::*;
     use crate::llm::ToolSpec;
 
-    const CALL_EVENTS: &str = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Reading."}}}
+    const CALL_EVENTS: &str = r#"{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":100}}}}}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Reading."}}}
 {"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"mcp__wizard__read_file","input":{"path":"a"}}]}}
 {"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"input_tokens":2,"cache_creation_input_tokens":100,"cache_read_input_tokens":0,"output_tokens":9}}}
 "#;
     const CALL: &str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"a"},"_meta":{"claudecode/toolUseId":"toolu_1"}}}"#;
-    const EVENTS: &str = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Plinth."}}}
+    const EVENTS: &str = r#"{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":20}}}}}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Plinth."}}}
 {"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":3,"cache_creation_input_tokens":20,"cache_read_input_tokens":100,"output_tokens":4}}}
 {"type":"result","is_error":false,"stop_reason":"end_turn","usage":{"input_tokens":5,"cache_creation_input_tokens":120,"cache_read_input_tokens":100,"output_tokens":13}}
 "#;
@@ -521,6 +577,7 @@ mod tests {
         assert_eq!(text, "Reading.");
         assert_eq!(last.done_reason.as_deref(), Some("tool_use"));
         assert_eq!(last.prompt_eval_count, Some(102));
+        assert_eq!(last.cache.write_1h, 100);
         let mut turn = last.message.expect("the tool call");
         let calls = turn.take_tool_calls();
         assert_eq!(calls.len(), 1);
@@ -534,6 +591,7 @@ mod tests {
         assert_eq!(text, "Plinth.");
         assert_eq!(last.done_reason.as_deref(), Some("end_turn"));
         assert_eq!(last.prompt_eval_count, Some(123));
+        assert_eq!(last.cache.write_1h, 20);
         let result: Value = serde_json::from_str(&fake.read("tool-result")).expect("JSON-RPC");
         assert_eq!(result["id"], 7);
         assert_eq!(
@@ -560,6 +618,53 @@ mod tests {
         let args = fake.read("args");
         assert!(args.lines().any(|arg| arg == "--mcp-config"), "{args}");
         assert!(args.lines().any(|arg| arg == "mcp__wizard"), "{args}");
+    }
+
+    /// Recorded from 2.1.358, which stopped waiting on a server that was quiet
+    /// for five minutes and let the model go on without the result.
+    #[tokio::test]
+    async fn a_child_that_gave_up_on_a_result_is_replaced() {
+        let _serial = SERIAL.lock().await;
+        let fake = FakeClaude::signed_in();
+        let echo = |text: &str, failed: bool| {
+            json!({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": failed,
+                 "content": [{"type": "text", "text": text}]}]}})
+        };
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+        for (echoed, failed, starts) in [
+            ("plinth, as said", false, 1),
+            ("sent no response or progress for 300s", true, 2),
+            ("moved to the background", false, 2),
+        ] {
+            fake.write("starts", "");
+            fake.write("call-events", CALL_EVENTS);
+            fake.write("call", "");
+            fake.write("events", &format!("{}\n{EVENTS}", echo(echoed, failed)));
+            let mut messages = vec![ChatMessage::user(format!("What is in a? {echoed}"))];
+            let (_, last) = reply(&cli, &messages).await;
+            let calls = last.message.expect("the tool call").take_tool_calls();
+            messages.push(ChatMessage::assistant_turn("Reading.", Vec::new(), calls));
+            messages.push(ChatMessage::tool_result(
+                "toolu_1",
+                "read_file",
+                "plinth, as said",
+            ));
+            let read = async |messages: &[ChatMessage]| {
+                let stream = chat(&cli, request(messages.to_vec()), false).await?;
+                let chunks: Vec<Result<ChatChunk>> = stream.collect().await;
+                chunks.into_iter().collect::<Result<Vec<_>>>()
+            };
+            let first = read(&messages).await;
+            assert_eq!(first.is_err(), starts == 2, "{echoed}");
+            if let Err(err) = first {
+                assert!(crate::llm::error_is_transient(&err), "{err:#}");
+                fake.write("call-events", "");
+                fake.write("events", EVENTS);
+                assert!(read(&messages).await.is_ok(), "{echoed}");
+            }
+            assert_eq!(fake.read("starts").lines().count(), starts, "{echoed}");
+        }
     }
 
     /// The child stays on the model it fell back to, so every later reply it

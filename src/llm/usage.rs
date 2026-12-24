@@ -29,6 +29,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::config::ProviderKind;
+use crate::llm::CacheTokens;
 
 /// Token counters for one agent. Atomics so the agent loop can record from
 /// `&self` mid-stream; the agent is single-threaded over these, so plain
@@ -46,6 +47,8 @@ pub struct UsageTracker {
     last_prompt: AtomicU64,
     session_cache_read: AtomicU64,
     session_cache_write: AtomicU64,
+    session_cache_write_1h: AtomicU64,
+    turn_cache_write_1h: AtomicU64,
     turn_cache_read: AtomicU64,
     turn_cache_write: AtomicU64,
     session_reasoning: AtomicU64,
@@ -90,24 +93,26 @@ impl UsageTracker {
     }
 
     /// Record the prompt-cache breakdown of one model call: how many of that
-    /// call's prompt tokens were served from the provider's cache, and how
-    /// many were written into it.
+    /// call's prompt tokens were served from the provider's cache, how many
+    /// were written into it, and how many of those for an hour.
     ///
     /// Split from [`record`](Self::record) rather than folded into it so the
     /// adapters can adopt it one at a time: a backend that reports no cache
     /// detail simply never calls this and its turns price as all-fresh, the
-    /// same (conservative) way they price today. Both counts are *subsets* of
+    /// same (conservative) way they price today. The counts are *subsets* of
     /// the prompt count passed to `record`; see [`TurnTokens`] for why that
     /// matters and what an adapter owes this seam.
-    pub fn record_cache(&self, cache_read_tokens: u64, cache_write_tokens: u64) {
-        self.session_cache_read
-            .fetch_add(cache_read_tokens, Ordering::Relaxed);
-        self.turn_cache_read
-            .fetch_add(cache_read_tokens, Ordering::Relaxed);
-        self.session_cache_write
-            .fetch_add(cache_write_tokens, Ordering::Relaxed);
-        self.turn_cache_write
-            .fetch_add(cache_write_tokens, Ordering::Relaxed);
+    pub fn record_cache(&self, cache: CacheTokens) {
+        for (counter, count) in [
+            (&self.session_cache_read, cache.read),
+            (&self.turn_cache_read, cache.read),
+            (&self.session_cache_write, cache.write),
+            (&self.turn_cache_write, cache.write),
+            (&self.session_cache_write_1h, cache.write_1h),
+            (&self.turn_cache_write_1h, cache.write_1h),
+        ] {
+            counter.fetch_add(count, Ordering::Relaxed);
+        }
     }
 
     /// Record how many of one call's completion tokens were reasoning.
@@ -182,8 +187,7 @@ impl UsageTracker {
         &self,
         prompt_tokens: u64,
         completion_tokens: u64,
-        cache_read_tokens: u64,
-        cache_write_tokens: u64,
+        cache: CacheTokens,
         reasoning_tokens: u64,
     ) {
         self.session_prompt
@@ -191,9 +195,11 @@ impl UsageTracker {
         self.session_completion
             .fetch_add(completion_tokens, Ordering::Relaxed);
         self.session_cache_read
-            .fetch_add(cache_read_tokens, Ordering::Relaxed);
+            .fetch_add(cache.read, Ordering::Relaxed);
         self.session_cache_write
-            .fetch_add(cache_write_tokens, Ordering::Relaxed);
+            .fetch_add(cache.write, Ordering::Relaxed);
+        self.session_cache_write_1h
+            .fetch_add(cache.write_1h, Ordering::Relaxed);
         self.session_reasoning
             .fetch_add(reasoning_tokens, Ordering::Relaxed);
     }
@@ -204,6 +210,7 @@ impl UsageTracker {
         self.turn_completion.store(0, Ordering::Relaxed);
         self.turn_cache_read.store(0, Ordering::Relaxed);
         self.turn_cache_write.store(0, Ordering::Relaxed);
+        self.turn_cache_write_1h.store(0, Ordering::Relaxed);
         self.turn_reasoning.store(0, Ordering::Relaxed);
         self.turn_calls.store(0, Ordering::Relaxed);
         self.turn_billed_calls.store(0, Ordering::Relaxed);
@@ -228,13 +235,14 @@ impl UsageTracker {
         )
     }
 
-    /// `(cache_read, cache_write)` prompt tokens of the current turn, both
-    /// subsets of [`turn_totals`](Self::turn_totals)'s prompt count.
-    pub fn turn_cache_totals(&self) -> (u64, u64) {
-        (
-            self.turn_cache_read.load(Ordering::Relaxed),
-            self.turn_cache_write.load(Ordering::Relaxed),
-        )
+    /// The cached prompt tokens of the current turn, subsets of
+    /// [`turn_totals`](Self::turn_totals)'s prompt count.
+    pub fn turn_cache_totals(&self) -> CacheTokens {
+        CacheTokens {
+            read: self.turn_cache_read.load(Ordering::Relaxed),
+            write: self.turn_cache_write.load(Ordering::Relaxed),
+            write_1h: self.turn_cache_write_1h.load(Ordering::Relaxed),
+        }
     }
 
     /// Reasoning tokens of the current turn, a subset of
@@ -257,12 +265,13 @@ impl UsageTracker {
         )
     }
 
-    /// `(cache_read, cache_write)` prompt tokens of the whole session.
-    pub fn session_cache_totals(&self) -> (u64, u64) {
-        (
-            self.session_cache_read.load(Ordering::Relaxed),
-            self.session_cache_write.load(Ordering::Relaxed),
-        )
+    /// The cached prompt tokens of the whole session.
+    pub fn session_cache_totals(&self) -> CacheTokens {
+        CacheTokens {
+            read: self.session_cache_read.load(Ordering::Relaxed),
+            write: self.session_cache_write.load(Ordering::Relaxed),
+            write_1h: self.session_cache_write_1h.load(Ordering::Relaxed),
+        }
     }
 
     /// Prompt size of the most recent model call that reported a real count.
@@ -289,6 +298,7 @@ impl UsageTracker {
             (&self.session_completion, &from.session_completion),
             (&self.session_cache_read, &from.session_cache_read),
             (&self.session_cache_write, &from.session_cache_write),
+            (&self.session_cache_write_1h, &from.session_cache_write_1h),
             (&self.session_reasoning, &from.session_reasoning),
         ] {
             to.fetch_add(from.load(Ordering::Relaxed), Ordering::Relaxed);
@@ -308,6 +318,8 @@ impl UsageTracker {
         self.session_cache_write.store(0, Ordering::Relaxed);
         self.turn_cache_read.store(0, Ordering::Relaxed);
         self.turn_cache_write.store(0, Ordering::Relaxed);
+        self.session_cache_write_1h.store(0, Ordering::Relaxed);
+        self.turn_cache_write_1h.store(0, Ordering::Relaxed);
         self.session_reasoning.store(0, Ordering::Relaxed);
         self.turn_reasoning.store(0, Ordering::Relaxed);
         self.turn_calls.store(0, Ordering::Relaxed);
@@ -341,6 +353,10 @@ pub struct UsageRecord {
     /// providers that do not bill a separate cache write report 0.
     #[serde(default)]
     pub cache_write_tokens: u64,
+    /// The part of `cache_write_tokens` kept for an hour. 0 on records
+    /// written before Wizard read it.
+    #[serde(default)]
+    pub cache_write_1h_tokens: u64,
     /// Completion tokens the model spent on reasoning ("thinking"). A
     /// *subset* of `completion_tokens`, never an addition to it: providers
     /// bill them at the output rate and the adapters sum them in before the
@@ -465,9 +481,11 @@ fn price_tokens(tokens: TurnTokens, price: ModelPrice) -> f64 {
     };
 
     let per_mtok = |count: u64, rate: f64| count as f64 / 1e6 * rate;
+    let hour = tokens.cache_write_1h.min(tokens.cache_write);
     per_mtok(full_rate, price.input)
         + per_mtok(tokens.cache_read, price.cache_read)
-        + per_mtok(tokens.cache_write, price.cache_write)
+        + per_mtok(tokens.cache_write - hour, price.cache_write)
+        + per_mtok(hour, price.input * 2.0)
         + per_mtok(tokens.completion, price.output)
 }
 
@@ -590,22 +608,53 @@ impl ModelPrice {
 ///    genuinely long single request under-states. Fixing it properly means
 ///    pricing per call, not per turn.
 ///
-/// Anthropic block: checked 2026-06-24 against Anthropic's published API
-/// pricing (platform.claude.com/docs/en/pricing, mirrored in the bundled
-/// `claude-api` skill's model table). Sonnet 5's $3/$15 is the standard rate,
-/// not the $2/$10 introductory rate that expires 2026-08-31, because
-/// over-stating a discount is the safer error.
+/// Anthropic block: checked 2026-12-24 against Anthropic's published API
+/// pricing (platform.claude.com/docs/en/about-claude/pricing). `cache_write`
+/// is the five-minute rate. Haiku 5.5 costs five times as much on a prompt
+/// over 100k tokens; it carries the standard rate (hazard 3).
 const PRICES: &[(&str, ModelPrice)] = &[
+    (
+        "claude-fable-5-2",
+        ModelPrice {
+            cache_read: 0.2,
+            ..ModelPrice::per_mtok(8.0, 40.0)
+        },
+    ),
+    (
+        "claude-fable-5-1",
+        ModelPrice {
+            cache_read: 0.25,
+            ..ModelPrice::per_mtok(10.0, 50.0)
+        },
+    ),
     ("claude-fable-5", ModelPrice::per_mtok(10.0, 50.0)),
+    (
+        "claude-mythos-5-2",
+        ModelPrice {
+            cache_read: 0.2,
+            ..ModelPrice::per_mtok(8.0, 40.0)
+        },
+    ),
+    (
+        "claude-mythos-5-1",
+        ModelPrice {
+            cache_read: 0.25,
+            ..ModelPrice::per_mtok(10.0, 50.0)
+        },
+    ),
     ("claude-mythos-5", ModelPrice::per_mtok(10.0, 50.0)),
-    // Opus 5.5 charges 5% for reads and 125% for five-minute writes.
+    (
+        "claude-opus-5-6",
+        ModelPrice {
+            cache_read: 0.2,
+            ..ModelPrice::per_mtok(4.0, 20.0)
+        },
+    ),
     (
         "claude-opus-5-5",
         ModelPrice {
-            input: 4.,
-            output: 20.,
             cache_read: 0.2,
-            cache_write: 5.,
+            ..ModelPrice::per_mtok(4.0, 20.0)
         },
     ),
     ("claude-opus-5", ModelPrice::per_mtok(5.0, 25.0)),
@@ -613,9 +662,24 @@ const PRICES: &[(&str, ModelPrice)] = &[
     ("claude-opus-4-7", ModelPrice::per_mtok(5.0, 25.0)),
     ("claude-opus-4-6", ModelPrice::per_mtok(5.0, 25.0)),
     ("claude-opus-4-5", ModelPrice::per_mtok(5.0, 25.0)),
-    ("claude-sonnet-5", ModelPrice::per_mtok(3.0, 15.0)),
+    (
+        "claude-sonnet-5-6",
+        ModelPrice {
+            cache_read: 0.1,
+            ..ModelPrice::per_mtok(2.0, 10.0)
+        },
+    ),
+    (
+        "claude-sonnet-5-5",
+        ModelPrice {
+            cache_read: 0.1,
+            ..ModelPrice::per_mtok(2.0, 10.0)
+        },
+    ),
+    ("claude-sonnet-5", ModelPrice::per_mtok(2.0, 10.0)),
     ("claude-sonnet-4-6", ModelPrice::per_mtok(3.0, 15.0)),
     ("claude-sonnet-4-5", ModelPrice::per_mtok(3.0, 15.0)),
+    ("claude-haiku-5-5", ModelPrice::per_mtok(0.1, 0.5)),
     ("claude-haiku-4-5", ModelPrice::per_mtok(1.0, 5.0)),
     // OpenAI: checked 2026-08-07 against developers.openai.com/api/docs/pricing.
     // Cached input is a flat 0.1x of input across the whole family, and the
@@ -864,6 +928,9 @@ pub struct TurnTokens {
     pub completion: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    /// The part of `cache_write` kept for an hour, billed at twice the input
+    /// rate. Only Anthropic reports any.
+    pub cache_write_1h: u64,
     /// The reasoning part of `completion`. Carried for the record and the
     /// report only: it is already inside `completion`, so [`price_tokens`]
     /// never looks at it.
@@ -976,12 +1043,20 @@ fn lookup_price(model: &str, endpoint: &str) -> Option<ModelPrice> {
         .filter(|(seller, _, _)| host.as_deref() == Some(*seller))
         .map(|(_, key, price)| (*key, *price, true));
     open.chain(sellers)
-        .filter(|(key, _, _)| id.contains(key))
+        .filter(|(key, _, _)| names(&id, key))
         .max_by_key(|(key, _, from_seller)| (key.len(), *from_seller))
         .map(|(key, price, from_seller)| match from_seller {
             true => price,
             false => openai_list_price(key).unwrap_or(price),
         })
+}
+
+/// Whether the model id carries `key`. A digit straight after it is part of a
+/// longer number: the date in `claude-fable-5-20260609` does not make it
+/// `claude-fable-5-2`.
+fn names(id: &str, key: &str) -> bool {
+    id.match_indices(key)
+        .any(|(at, _)| !id[at + key.len()..].starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// OpenAI's current list price for a table key, from the dated, id-exact
@@ -1060,7 +1135,7 @@ impl Contract {
         self.overrides
             .iter()
             .filter(|(key, _)| {
-                PRICES.iter().any(|(built_in, _)| built_in == key) && id.contains(key)
+                PRICES.iter().any(|(built_in, _)| built_in == key) && names(&id, key)
             })
             .max_by_key(|(key, _)| key.len())
             .map(|(_, price)| *price)
@@ -1416,12 +1491,23 @@ mod tests {
     fn a_rebuilt_tracker_carries_the_session_totals() {
         let old = UsageTracker::new();
         old.record(Some(100), Some(20));
-        old.record_cache(30, 5);
+        old.record_cache(CacheTokens {
+            read: 30,
+            write: 5,
+            write_1h: 0,
+        });
         let new = UsageTracker::new();
         new.record(Some(10), Some(2));
         new.carry_session(&old);
         assert_eq!(new.session_totals(), (110, 22));
-        assert_eq!(new.session_cache_totals(), (30, 5));
+        assert_eq!(
+            new.session_cache_totals(),
+            CacheTokens {
+                read: 30,
+                write: 5,
+                write_1h: 0
+            }
+        );
     }
 
     #[test]
@@ -1540,6 +1626,7 @@ mod tests {
             price_source: PriceSource::Table,
             mode: "genie".to_string(),
             routing: None,
+            cache_write_1h_tokens: 0,
         };
         append(&path, &record).expect("first append");
         append(&path, &record).expect("second append");
@@ -1585,6 +1672,7 @@ mod tests {
             cache_read: 0,
             cache_write: 0,
             reasoning: 0,
+            cache_write_1h: 0,
         }
     }
 
@@ -1619,6 +1707,7 @@ mod tests {
             cache_read: 900_000,
             cache_write: 0,
             reasoning: 0,
+            cache_write_1h: 0,
         };
 
         let session = cost_usd(tokens, Some(3.0), Some(15.0)).expect("rates are configured");
@@ -1730,26 +1819,81 @@ mod tests {
     #[test]
     fn tracker_accumulates_cache_tokens_alongside_the_totals() {
         let tracker = UsageTracker::new();
-        assert_eq!(tracker.turn_cache_totals(), (0, 0));
+        assert_eq!(
+            tracker.turn_cache_totals(),
+            CacheTokens {
+                read: 0,
+                write: 0,
+                write_1h: 0
+            }
+        );
 
         tracker.record(Some(1_000), Some(50));
-        tracker.record_cache(800, 100);
+        tracker.record_cache(CacheTokens {
+            read: 800,
+            write: 100,
+            write_1h: 0,
+        });
         tracker.record(Some(1_200), Some(60));
-        tracker.record_cache(1_100, 0);
-        assert_eq!(tracker.turn_cache_totals(), (1_900, 100));
-        assert_eq!(tracker.session_cache_totals(), (1_900, 100));
-
-        tracker.begin_turn();
-        assert_eq!(tracker.turn_cache_totals(), (0, 0), "turn counters reset");
+        tracker.record_cache(CacheTokens {
+            read: 1_100,
+            write: 0,
+            write_1h: 0,
+        });
+        assert_eq!(
+            tracker.turn_cache_totals(),
+            CacheTokens {
+                read: 1_900,
+                write: 100,
+                write_1h: 0
+            }
+        );
         assert_eq!(
             tracker.session_cache_totals(),
-            (1_900, 100),
+            CacheTokens {
+                read: 1_900,
+                write: 100,
+                write_1h: 0
+            }
+        );
+
+        tracker.begin_turn();
+        assert_eq!(
+            tracker.turn_cache_totals(),
+            CacheTokens {
+                read: 0,
+                write: 0,
+                write_1h: 0
+            },
+            "turn counters reset"
+        );
+        assert_eq!(
+            tracker.session_cache_totals(),
+            CacheTokens {
+                read: 1_900,
+                write: 100,
+                write_1h: 0
+            },
             "session cache totals survive the turn boundary"
         );
 
         tracker.clear_session();
-        assert_eq!(tracker.session_cache_totals(), (0, 0));
-        assert_eq!(tracker.turn_cache_totals(), (0, 0));
+        assert_eq!(
+            tracker.session_cache_totals(),
+            CacheTokens {
+                read: 0,
+                write: 0,
+                write_1h: 0
+            }
+        );
+        assert_eq!(
+            tracker.turn_cache_totals(),
+            CacheTokens {
+                read: 0,
+                write: 0,
+                write_1h: 0
+            }
+        );
     }
 
     #[test]
@@ -1764,6 +1908,7 @@ mod tests {
                 cache_read: 0,
                 cache_write: 0,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
         );
         let warm = priced(
@@ -1774,6 +1919,7 @@ mod tests {
                 cache_read: 90_000,
                 cache_write: 0,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
         );
         assert_eq!(cold.source, PriceSource::Table);
@@ -1800,6 +1946,7 @@ mod tests {
                 cache_read: 0,
                 cache_write: 90_000,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
         );
         assert!(
@@ -1825,22 +1972,41 @@ mod tests {
 
         // The parent's own call: `record` then `record_cache`.
         tracker.record(Some(10_000), Some(200));
-        tracker.record_cache(8_000, 1_000);
+        tracker.record_cache(CacheTokens {
+            read: 8_000,
+            write: 1_000,
+            write_1h: 0,
+        });
         assert_eq!(tracker.last_prompt_tokens(), Some(10_000));
 
         // A candidate the parent paid for: `record_delegated` then the very
         // same `record_cache`, which has no parent/delegated distinction to
         // draw because it never touches `last_prompt`.
         tracker.record_delegated(50_000, 400);
-        tracker.record_cache(45_000, 0);
+        tracker.record_cache(CacheTokens {
+            read: 45_000,
+            write: 0,
+            write_1h: 0,
+        });
 
         assert_eq!(tracker.turn_totals(), (60_000, 600));
         assert_eq!(
             tracker.turn_cache_totals(),
-            (53_000, 1_000),
+            CacheTokens {
+                read: 53_000,
+                write: 1_000,
+                write_1h: 0
+            },
             "the candidate's 45k cache read is on the turn, not just the parent's 8k"
         );
-        assert_eq!(tracker.session_cache_totals(), (53_000, 1_000));
+        assert_eq!(
+            tracker.session_cache_totals(),
+            CacheTokens {
+                read: 53_000,
+                write: 1_000,
+                write_1h: 0
+            }
+        );
         assert_eq!(
             tracker.last_prompt_tokens(),
             Some(10_000),
@@ -1852,7 +2018,11 @@ mod tests {
         // same turn with the delegated split dropped, what this priced as
         // before the threading existed.
         let (prompt, completion) = tracker.turn_totals();
-        let (cache_read, cache_write) = tracker.turn_cache_totals();
+        let CacheTokens {
+            read: cache_read,
+            write: cache_write,
+            ..
+        } = tracker.turn_cache_totals();
         let threaded = priced(
             "claude-opus-5",
             TurnTokens {
@@ -1861,6 +2031,7 @@ mod tests {
                 cache_read,
                 cache_write,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
         );
         let parent_only = priced(
@@ -1871,6 +2042,7 @@ mod tests {
                 cache_read: 8_000,
                 cache_write,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
         );
         assert!(
@@ -1888,6 +2060,7 @@ mod tests {
             cache_read: 0,
             cache_write: 0,
             reasoning: 0,
+            cache_write_1h: 0,
         };
         let unknown = priced("some-model-nobody-has-heard-of", tokens);
         assert_eq!(unknown.source, PriceSource::Fallback);
@@ -1948,6 +2121,7 @@ mod tests {
                 cache_read: 0,
                 cache_write: 0,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
         )
     }
@@ -1970,6 +2144,7 @@ mod tests {
                 cache_read: 900_000,
                 cache_write: 0,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
         )
     }
@@ -2005,6 +2180,67 @@ mod tests {
     }
 
     #[test]
+    fn an_hour_cache_write_costs_twice_the_input_rate() {
+        // A first call on a subscription, billed by the CLI at $0.0174087.
+        let tokens = TurnTokens {
+            prompt: 2 + 3_984 + 13_387,
+            completion: 13,
+            cache_read: 13_387,
+            cache_write: 3_984,
+            cache_write_1h: 3_984,
+            reasoning: 0,
+        };
+        assert_rate(
+            priced("claude-sonnet-5-6", tokens),
+            0.017_408_7,
+            "claude-sonnet-5-6",
+        );
+        let old: UsageRecord = serde_json::from_str(
+            r#"{"ts":1,"project":"p","model":"m","provider":"x","prompt_tokens":10,
+                "completion_tokens":1,"cache_write_tokens":4,"mode":"genie"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.cache_write_1h_tokens, 0);
+    }
+
+    #[test]
+    fn claude_models_price_at_their_published_rates() {
+        // Input, output, cache read, five-minute cache write.
+        for (model, rates) in [
+            ("claude-fable-5-2", (8., 40., 0.2, 10.)),
+            ("claude-mythos-5-2", (8., 40., 0.2, 10.)),
+            ("claude-fable-5-1", (10., 50., 0.25, 12.5)),
+            ("claude-mythos-5-1", (10., 50., 0.25, 12.5)),
+            ("claude-fable-5", (10., 50., 1., 12.5)),
+            ("claude-mythos-5", (10., 50., 1., 12.5)),
+            ("claude-opus-5-6", (4., 20., 0.2, 5.)),
+            ("claude-opus-5-5", (4., 20., 0.2, 5.)),
+            ("claude-opus-5", (5., 25., 0.5, 6.25)),
+            ("claude-sonnet-5-6", (2., 10., 0.1, 2.5)),
+            ("claude-sonnet-5-5", (2., 10., 0.1, 2.5)),
+            ("claude-sonnet-5", (2., 10., 0.2, 2.5)),
+            ("claude-sonnet-4-6", (3., 15., 0.3, 3.75)),
+            ("claude-haiku-5-5", (0.1, 0.5, 0.01, 0.125)),
+            ("claude-haiku-4-5-20251001", (1., 5., 0.1, 1.25)),
+            // A date is not a minor version.
+            (
+                "anthropic.claude-fable-5-20260609-v1:0",
+                (10., 50., 1., 12.5),
+            ),
+        ] {
+            let p = lookup_price(model, "").unwrap();
+            let got = [p.input, p.output, p.cache_read, p.cache_write];
+            let want = [rates.0, rates.1, rates.2, rates.3];
+            assert!(
+                got.iter()
+                    .zip(want)
+                    .all(|(got, want)| (got - want).abs() < 1e-9),
+                "{model}: {got:?}, expected {want:?}"
+            );
+        }
+    }
+
+    #[test]
     fn openai_models_price_at_their_published_rates() {
         assert_rate(headline("gpt-5.6-sol"), 5.0 + 30.0, "gpt-5.6-sol");
         assert_rate(headline("gpt-5.6-terra"), 2.0 + 12.0, "gpt-5.6-terra");
@@ -2031,6 +2267,7 @@ mod tests {
                 cache_read: 0,
                 cache_write: 900_000,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
         );
         assert!(
@@ -2459,6 +2696,7 @@ mod tests {
             cache_read: 0,
             cache_write: 0,
             reasoning: 0,
+            cache_write_1h: 0,
         };
         let configured = estimate_cost(
             tokens,
@@ -2497,6 +2735,7 @@ mod tests {
                 cache_read: 0,
                 cache_write: 0,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
             &PriceInputs {
                 model: "qwen3-8b",
@@ -2562,6 +2801,7 @@ mod tests {
                 cache_read: 800,
                 cache_write: 0,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
         );
         let exclusive = priced(
@@ -2572,6 +2812,7 @@ mod tests {
                 cache_read: 800,
                 cache_write: 0,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
         );
         assert!(
@@ -2770,6 +3011,7 @@ mod tests {
                     mode: "genie".to_string(),
                     reasoning_tokens: 0,
                     routing: None,
+                    cache_write_1h_tokens: 0,
                 };
                 append(&path, &record).expect("appending the fixture");
             };
@@ -2784,6 +3026,7 @@ mod tests {
                 cache_read: 90_000,
                 cache_write: 0,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
             false,
         );
@@ -2797,6 +3040,7 @@ mod tests {
                 cache_read: 0,
                 cache_write: 0,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
             false,
         );
@@ -2810,6 +3054,7 @@ mod tests {
                 cache_read: 0,
                 cache_write: 0,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
             true,
         );

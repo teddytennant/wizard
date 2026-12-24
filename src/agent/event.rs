@@ -195,6 +195,9 @@ pub enum AgentEvent {
         /// The part of `prompt_tokens` written to the provider's cache.
         #[serde(default)]
         cache_write_tokens: u64,
+        /// The part of `cache_write_tokens` kept for an hour.
+        #[serde(default)]
+        cache_write_1h_tokens: u64,
     },
     /// Another model is answering in place of the chosen one, because
     /// safeguards flagged a request, or (`None`) the chosen one is back. Sent
