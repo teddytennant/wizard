@@ -106,9 +106,9 @@ def model_of(args) -> str:
     """--model, else the model of the run we are called from, else the user's default. The provider goes the same way."""
     if args.model:
         return args.model
-    if getattr(args, "provider", None):
-        raise LabError(f"--provider {args.provider} needs --model too")
     if os.environ.get("LAB_RUN"):
+        if getattr(args, "provider", None):  # the calling run's model may not be one this provider has
+            raise LabError(f"--provider {args.provider} needs --model too")
         head = Run(os.environ["LAB_RUN"]).head
         args.provider = head["provider"]
         return head["model"]
