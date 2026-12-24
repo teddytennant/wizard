@@ -260,6 +260,7 @@ pub(crate) fn plan_recovery(
     why: &str,
     detail: &str,
     floor_secs: u64,
+    rolled_back: bool,
 ) -> Option<(String, Duration)> {
     let limit = config.max_consecutive_failures;
     if limit != 0 && streak >= limit {
@@ -272,7 +273,7 @@ pub(crate) fn plan_recovery(
             streak,
             why,
             detail,
-            config.rollback_failed_cycles,
+            rolled_back,
         ),
         failure_backoff(
             streak,
@@ -362,6 +363,8 @@ pub(crate) fn record_failed_cycle(
     why: &str,
     detail: &str,
     floor_secs: u64,
+    // Whether the failed cycle's edits really were restored.
+    rolled_back: bool,
 ) -> Option<(String, Duration)> {
     let cycles = match mission {
         Some(mission) => {
@@ -374,7 +377,7 @@ pub(crate) fn record_failed_cycle(
         }
         None => 0,
     };
-    plan_recovery(config, goal, cycles, streak, why, detail, floor_secs)
+    plan_recovery(config, goal, cycles, streak, why, detail, floor_secs, rolled_back)
 }
 
 /// The command line a self-evolve re-exec relaunches with, or `None` when so
@@ -767,14 +770,14 @@ pub(crate) fn rollback_failed_cycle(
     why: &str,
     // `None` in the structured output formats, where stdout is JSON-only.
     spinner: Option<&crate::platform::progress::TurnSpinner>,
-) {
+) -> bool {
     if !config.rollback_failed_cycles {
-        return;
+        return false;
     }
     match agent.checkpoints().restore_turns_from(first_turn) {
         Ok(restored) => {
             if restored.is_empty() {
-                return;
+                return false;
             }
             if let Some(spinner) = spinner {
                 spinner.println(&format!(
@@ -791,8 +794,12 @@ pub(crate) fn rollback_failed_cycle(
                     tracing::warn!("could not record rollback in mission.toml: {err:#}");
                 }
             }
+            true
         }
-        Err(err) => tracing::warn!("cycle rollback failed: {err:#}"),
+        Err(err) => {
+            tracing::warn!("cycle rollback failed: {err:#}");
+            false
+        }
     }
 }
 
@@ -892,7 +899,7 @@ impl Run {
                         return Flow::Stop;
                     }
                     DoneReason::CircuitBreaker => {
-                        rollback_failed_cycle(
+                        let rolled_back = rollback_failed_cycle(
                             &self.config,
                             &self.agent,
                             self.mission_state.as_mut(),
@@ -922,6 +929,7 @@ impl Run {
                             "a tripped circuit breaker",
                             detail,
                             BREAKER_COOLDOWN_SECS,
+                            rolled_back,
                         );
                         if recovery.is_none() {
                             self.final_reason = DoneReason::CircuitBreaker;
@@ -931,7 +939,7 @@ impl Run {
                 }
             }
             Err(err) => {
-                rollback_failed_cycle(
+                let rolled_back = rollback_failed_cycle(
                     &self.config,
                     &self.agent,
                     self.mission_state.as_mut(),
@@ -960,6 +968,7 @@ impl Run {
                     "a hard error",
                     &detail,
                     0,
+                    rolled_back,
                 );
                 if recovery.is_none() {
                     let failure_streak = self.failure_streak;
@@ -1372,6 +1381,7 @@ impl Run {
                     "the self.goal critic could not run",
                     &format!("{err:#}"),
                     0,
+                    false,
                 );
                 if recovery.is_none() {
                     let failure_streak = self.failure_streak;
@@ -1988,6 +1998,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 );
                 let _ = tx.send(AgentEvent::Error(line)).await;
             }
+            // An answer nobody could check has not passed the check.
             Err(err) => {
                 schema_failed = true;
                 let _ = tx.send(AgentEvent::Error(format!("{err:#}"))).await;
@@ -1999,7 +2010,6 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // self-evolve re-exec replaces the process).
     agent.fire_session_end(Some(&tx)).await;
 
-            // An answer nobody could check has not passed the check.
     drop(tx);
     // A printer that died takes its sink with it, and with the sink goes the
     // run summary. That is worth a word on stderr, but not the run: by this
@@ -2289,13 +2299,13 @@ mod tests {
 
         for streak in 1..5 {
             let (prompt, wait) =
-                plan_recovery(&config, "harden it", 12, streak, "a hard error", "boom", 0)
+                plan_recovery(&config, "harden it", 12, streak, "a hard error", "boom", 0, false)
                     .expect("a run asked to go forever survives one bad cycle");
             assert!(prompt.contains("did NOT complete"));
             assert!(wait >= Duration::from_secs(config.retry_base_secs));
         }
         assert!(
-            plan_recovery(&config, "harden it", 12, 5, "a hard error", "boom", 0).is_none(),
+            plan_recovery(&config, "harden it", 12, 5, "a hard error", "boom", 0, false).is_none(),
             "five failures with nothing landing in between is a broken setup, not bad luck"
         );
     }
@@ -2307,7 +2317,7 @@ mod tests {
             ..continuous_config()
         };
         assert!(
-            plan_recovery(&config, "endure", 3, 10_000, "a hard error", "boom", 0).is_some(),
+            plan_recovery(&config, "endure", 3, 10_000, "a hard error", "boom", 0, false).is_some(),
             "0 disables the bound; it does not mean give up immediately"
         );
     }
@@ -2709,6 +2719,7 @@ mod tests {
             "a hard error",
             "the disk went away",
             0,
+            false,
         );
         assert!(plan.is_some(), "one error does not end a perpetual run");
         assert_eq!(mission.cycles, 1, "a failure is not a completed cycle");
@@ -2748,6 +2759,7 @@ mod tests {
             "a hard error",
             "boom",
             0,
+            false,
         );
         assert!(
             plan.is_some(),
