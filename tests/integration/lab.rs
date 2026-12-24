@@ -77,6 +77,8 @@ fn every_argument_reaches_the_package_as_typed() {
             "--verbose",
         ],
         &["--effort", "low", "--settings", "a b"],
+        &["run", "-v", "-r", "abc", "-p", "x", "--chrome", "--ide"],
+        &["--", "-v"],
     ] {
         let out = succeeded(
             lab(home.path(), args)
@@ -86,6 +88,17 @@ fn every_argument_reaches_the_package_as_typed() {
         );
         let got: Vec<String> = serde_json::from_str(&out).unwrap();
         assert_eq!(got, args);
+    }
+    for before in [&["--cwd", "."][..], &["--cwd=."]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_wizard"))
+            .args(before)
+            .args(["lab", "-v"])
+            .env("HOME", home.path())
+            .env("WIZARD_HOME", home.path().join(".wizard"))
+            .env("WIZARD_LAB_SRC", &echo)
+            .output()
+            .unwrap();
+        assert_eq!(succeeded(out), "[\"-v\"]\n");
     }
     let out = succeeded(lab(home.path(), &["--help"]).output().unwrap());
     assert!(out.starts_with("usage: lab"), "{out}");

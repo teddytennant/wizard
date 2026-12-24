@@ -1094,8 +1094,12 @@ pub fn parse() -> Cli {
 
 /// Claude Code's spellings that the derive cannot express, rewritten into ones
 /// it can (see [`crate::claude::flags::normalize_args`]).
-pub(crate) fn normalize(argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+///
+/// What follows `lab` is the Python package's own command line, so none of it
+/// is rewritten: its `-v` is not `--version`.
+pub(crate) fn normalize(mut argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     use clap::CommandFactory;
+    let theirs = after_lab(&argv).map(|at| argv.split_off(at));
     let command = Cli::command();
     let known_flag = |token: &str| {
         if let Some(long) = token.strip_prefix("--") {
@@ -1121,7 +1125,27 @@ pub(crate) fn normalize(argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString
     for warning in warnings {
         eprintln!("{warning}");
     }
-    crate::claude::flags::normalize_args(argv, known_flag, &subcommands)
+    let mut argv = crate::claude::flags::normalize_args(argv, known_flag, &subcommands);
+    if let Some(theirs) = theirs {
+        // `clap` takes the first `--` for itself, so it gets one of its own.
+        argv.push("--".into());
+        argv.extend(theirs);
+    }
+    argv
+}
+
+/// Where the arguments of `wizard lab` start, when `argv` runs it. Only
+/// `--cwd` can stand before a subcommand like this one.
+fn after_lab(argv: &[std::ffi::OsString]) -> Option<usize> {
+    let mut at = 1;
+    loop {
+        match argv.get(at)?.to_str()? {
+            "lab" => return Some(at + 1),
+            "--cwd" => at += 2,
+            word if word.starts_with("--cwd=") => at += 1,
+            _ => return None,
+        }
+    }
 }
 
 /// Whether this `clap` error is "print help and exit 0" rather than "the
