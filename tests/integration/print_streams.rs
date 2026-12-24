@@ -416,7 +416,10 @@ fn a_run_that_cannot_start_still_writes_a_result() {
             assert_eq!(result["type"], "result", "{stdout}");
             assert_eq!(result["subtype"], "error_during_execution", "{stdout}");
             assert_eq!(result["is_error"], true, "{stdout}");
-            assert!(result["result"].as_str().unwrap().contains(said), "{stdout}");
+            assert!(
+                result["result"].as_str().unwrap().contains(said),
+                "{stdout}"
+            );
             let err = text(&out.stderr);
             assert!(err.contains(said), "{err}");
             if port == refused {
@@ -885,4 +888,23 @@ fn max_turns_ends_the_run_at_once_as_an_error() {
     assert_eq!(result["subtype"], "error_max_turns");
     assert_eq!(result["is_error"], true);
     assert_eq!(mock.calls(), 2);
+}
+
+#[test]
+fn a_mistyped_active_provider_is_said_on_stderr() {
+    let mock = Mock::start(vec![Reply::Text("hello")]);
+    let home = Home::new(&mock);
+    let path = home.0.join(".wizard").join("config.toml");
+    let config = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("active_provider = \"fake\"", "active_provider = \"fkae\"");
+    std::fs::write(&path, config).unwrap();
+    let out = home.run(&["-p", "say hi", "--mode", "genie"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(text(&out.stdout), "hello\n");
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("\"fkae\"") && err.contains("there are: fake"),
+        "{err}"
+    );
 }

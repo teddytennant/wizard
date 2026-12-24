@@ -1538,6 +1538,9 @@ impl Run {
 /// outcome (see [`crate::headless::output::exit_code`]).
 pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     let project_root = std::env::current_dir().context("determining project root")?;
+    if let Some(warning) = config.active_provider_warning() {
+        crate::headless::output::eprint_line(&format!("wizard: {warning}"));
+    }
 
     // `--input-format stream-json` is a conversation, not a goal.
     if cli.claude.print
