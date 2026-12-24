@@ -528,6 +528,8 @@ pub fn tail_rows(output: &str, cols: usize, max: usize) -> Vec<Line> {
 fn as_said(out: &str, failed: bool) -> String {
     let mut out = out.strip_prefix("stderr:\n").unwrap_or(out);
     if failed {
+        // a reopened session says `Error: ` before the same words
+        out = out.strip_prefix("Error: ").unwrap_or(out);
         if let Some(rest) = out
             .strip_prefix("tool '")
             .and_then(|rest| rest.split_once("' failed: "))
@@ -1258,6 +1260,10 @@ mod tests {
                 true
             ),
             "interrupted before it finished"
+        );
+        assert_eq!(
+            as_said("Error: tool 'execute' failed: interrupted", true),
+            "interrupted"
         );
         assert_eq!(as_said("exit code: 3", true), "");
         assert_eq!(as_said("stderr:\n   Compiling x", false), "   Compiling x");
