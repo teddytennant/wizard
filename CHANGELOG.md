@@ -58,6 +58,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - Esc on the first setup screen gives the terminal back. A refused key is asked for again on its own screen (a refused key for your own endpoint used to leave the cursor on xAI), and a key that could not be checked is said before it is saved.
 - The Wizard TUI shows a command's output without the labels written for the model, counts search matches, and keeps the end of a long project path in its header.
 - `wizard login` says `wizard auth login` instead of sending the words to the model, and a bad `--cwd` names the directory.
+- Sending a message while a command runs keeps that command's row in the Wizard TUI. It vanished, and the status said it was waiting for the model.
 
 ## [2026.12.12] - 2026-12-12
 

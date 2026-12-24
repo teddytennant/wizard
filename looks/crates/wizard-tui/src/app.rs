@@ -1865,16 +1865,21 @@ impl App {
 
     pub fn steer(&mut self, text: String) {
         self.user_turns.push(text.clone());
+        // what has ended goes above the message; what still runs keeps its row below it
+        self.commit_ended(true);
         self.echo_user(&text);
         let seed = self.next_seed();
         let verb = feel::pick_verb(seed, &self.feel.recent_verbs);
-        let mut t = Turn::new(&text, false, &self.usage, seed, verb);
-        if let Some(old) = self.turn.take() {
-            (t.started, t.waited) = (old.started, old.waited);
-            t.motion = crate::motion::Motion::new(t.ms());
+        match &mut self.turn {
+            Some(turn) => {
+                turn.prompt = text.clone();
+                (turn.seed, turn.verb) = (seed, verb);
+                turn.retry = None;
+                turn.stopping = false;
+                turn.motion = crate::motion::Motion::new(turn.ms());
+            }
+            None => self.turn = Some(Turn::new(&text, false, &self.usage, seed, verb)),
         }
-        self.flush_text(true);
-        self.turn = Some(t);
         self.send(Request::Steer(text));
     }
 

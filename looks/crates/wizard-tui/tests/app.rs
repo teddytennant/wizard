@@ -3514,3 +3514,35 @@ fn a_task_list_shows_only_while_this_turn_is_working_through_it() {
     app.on_event(Event::Todos(list(true)));
     assert!(!tasks(&mut app), "and a finished list goes away");
 }
+
+fn run_call(id: &str, command: &str, status: agent_core::ToolStatus, output: Option<&str>) -> Event {
+    Event::Tool(agent_core::ToolCall {
+        id: id.into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        input: serde_json::json!({ "command": command }),
+        output: output.map(str::to_string),
+        status,
+        ..Default::default()
+    })
+}
+
+#[test]
+fn steering_keeps_the_row_of_the_command_that_is_running() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnStart);
+    let command = "sleep 3; exit 7";
+    app.on_event(run_call("c1", command, agent_core::ToolStatus::Running, None));
+    typed(&mut app, "also this");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    assert!(sent(&mut rx).contains(&Request::Steer("also this".into())));
+    let turn = app.turn.as_ref().expect("the turn goes on");
+    assert_eq!(turn.running, ["c1"], "it still runs");
+    app.on_event(run_call("c1", command, agent_core::ToolStatus::Failed, Some("exit code 7")));
+    assert!(app.turn.as_ref().expect("still going").running.is_empty());
+    let all = scrollback(&mut app);
+    assert!(all.contains("sleep 3; exit 7"), "{all}");
+}
