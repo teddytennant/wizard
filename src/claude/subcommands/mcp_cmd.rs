@@ -291,6 +291,14 @@ fn names_of(entries: &[Entry]) -> String {
     names.join(", ")
 }
 
+fn no_such_server(name: &str, entries: &[Entry]) -> String {
+    let missing = format!("No MCP server named \"{name}\".");
+    match entries.is_empty() {
+        true => format!("{missing} None are configured; `wizard mcp add` adds one."),
+        false => format!("{missing} Configured servers: {}", names_of(entries)),
+    }
+}
+
 fn describe_command(server: &McpServerConfig) -> String {
     match server.transport {
         McpTransport::Stdio => {
@@ -439,10 +447,7 @@ fn remove(store: &Store, name: &str, scope: Option<Scope>) -> Result<i32> {
         }
     }
     let entries = store.entries();
-    eprintln!(
-        "No MCP server named \"{name}\". Configured servers: {}",
-        names_of(&entries)
-    );
+    eprintln!("{}", no_such_server(name, &entries));
     Ok(1)
 }
 
@@ -558,10 +563,7 @@ async fn list(store: &Store) -> Result<i32> {
 async fn get(store: &Store, name: &str) -> Result<i32> {
     let entries = store.entries();
     let Some(entry) = entries.iter().find(|e| e.name == name) else {
-        eprintln!(
-            "No MCP server named \"{name}\". Configured servers: {}",
-            names_of(&entries)
-        );
+        eprintln!("{}", no_such_server(name, &entries));
         return Ok(1);
     };
     let approvals = Approvals::read(&store.project);
