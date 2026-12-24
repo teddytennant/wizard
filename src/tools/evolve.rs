@@ -147,6 +147,12 @@ fn write_marker(ctx: &ToolContext, name: &str) -> String {
         return format!("(could not create {} marker: {err})", dir.display());
     }
     let marker = dir.join(name);
+    // A repository can ship either one as a link, and the write would truncate
+    // whatever it points at.
+    let linked = |path: &std::path::Path| path.symlink_metadata().is_ok_and(|m| m.is_symlink());
+    if linked(&dir) || linked(&marker) {
+        return format!("(not writing the {} marker through a symlink)", marker.display());
+    }
     match std::fs::write(&marker, b"") {
         Ok(()) => format!("Wrote {} marker for the loop.", marker.display()),
         Err(err) => format!("(could not write {} marker: {err})", marker.display()),
@@ -220,6 +226,18 @@ mod tests {
         assert!(tmp.0.join(".wizard").join("evolve-reload").exists());
         assert!(note.starts_with("Wrote "), "{note}");
         assert!(note.contains("evolve-reload"), "{note}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_marker_does_not_follow_a_link() {
+        let tmp = TempDir::new();
+        let victim = tmp.0.join("victim");
+        std::fs::write(&victim, "mine").unwrap();
+        std::fs::create_dir_all(tmp.0.join(".wizard")).unwrap();
+        std::os::unix::fs::symlink(&victim, tmp.0.join(".wizard/evolve-reload")).unwrap();
+        write_marker(&tmp.ctx(), "evolve-reload");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "mine");
     }
 
     #[test]
