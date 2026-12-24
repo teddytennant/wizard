@@ -29,13 +29,14 @@ def tasks(folder: str, names=()) -> list:
     found = sorted(p.parent for p in Path(folder).glob("*/task.md"))
     if not found:
         raise LabError(f"no tasks in {folder} (a task is a folder with task.md, files/ and check.sh)")
-    for path in found:
-        if not (path / "check.sh").exists():
-            raise LabError(f"{path} has no check.sh")
     unknown = set(names) - {p.name for p in found}
     if unknown:
         raise LabError(f"no task {', '.join(sorted(unknown))} in {folder}")
-    return [p for p in found if not names or p.name in names]
+    chosen = [p for p in found if not names or p.name in names]
+    for path in chosen:
+        if not (path / "check.sh").exists():
+            raise LabError(f"{path} has no check.sh")
+    return chosen
 
 
 def held_out(name: str) -> bool:
