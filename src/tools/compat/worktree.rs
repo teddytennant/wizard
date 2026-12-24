@@ -76,7 +76,10 @@ async fn unsaved_work(path: &Path, base: Option<&str>) -> Result<(usize, usize),
     let dirty = git(path, &["status", "--porcelain"]).await?.lines().count();
     let base = base.ok_or("its starting commit is unknown")?;
     let ahead = git(path, &["rev-list", "--count", &format!("{base}..HEAD")]).await?;
-    let ahead = ahead.trim().parse().map_err(|_| format!("git counted {ahead:?}"))?;
+    let ahead = ahead
+        .trim()
+        .parse()
+        .map_err(|_| format!("git counted {ahead:?}"))?;
     Ok((dirty, ahead))
 }
 

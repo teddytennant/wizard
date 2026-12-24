@@ -869,7 +869,10 @@ mod tests {
         let turn = store.begin_turn();
         assert!(store.snapshot(turn, "write_file", &link).is_err());
         store.restore_turns_from(turn).unwrap();
-        assert!(link.symlink_metadata().is_ok(), "rewind left the link alone");
+        assert!(
+            link.symlink_metadata().is_ok(),
+            "rewind left the link alone"
+        );
     }
 
     #[test]

@@ -151,7 +151,10 @@ fn write_marker(ctx: &ToolContext, name: &str) -> String {
     // whatever it points at.
     let linked = |path: &std::path::Path| path.symlink_metadata().is_ok_and(|m| m.is_symlink());
     if linked(&dir) || linked(&marker) {
-        return format!("(not writing the {} marker through a symlink)", marker.display());
+        return format!(
+            "(not writing the {} marker through a symlink)",
+            marker.display()
+        );
     }
     match std::fs::write(&marker, b"") {
         Ok(()) => format!("Wrote {} marker for the loop.", marker.display()),

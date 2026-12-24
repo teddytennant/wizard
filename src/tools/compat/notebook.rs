@@ -422,8 +422,15 @@ mod tests {
     fn changing_the_cell_type_keeps_the_notebook_valid() {
         let mut nb = sample();
         for (id, kind) in [("c1", "markdown"), ("c2", "code")] {
-            apply_edit(&mut nb, Some(id), "x", Some(kind), EditMode::Replace, fresh_cell_id)
-                .unwrap();
+            apply_edit(
+                &mut nb,
+                Some(id),
+                "x",
+                Some(kind),
+                EditMode::Replace,
+                fresh_cell_id,
+            )
+            .unwrap();
         }
         assert!(nb["cells"][0].get("outputs").is_none());
         assert!(nb["cells"][0].get("execution_count").is_none());

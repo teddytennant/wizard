@@ -481,7 +481,10 @@ mod tests {
     #[test]
     fn hosts_drop_the_port_and_keep_an_ipv6_address_whole() {
         assert_eq!(host_of("http://LocalHost:3000/x").unwrap(), "localhost");
-        assert_eq!(host_of("https://[2001:db8::1]:8/x").unwrap(), "[2001:db8::1]");
+        assert_eq!(
+            host_of("https://[2001:db8::1]:8/x").unwrap(),
+            "[2001:db8::1]"
+        );
         assert_eq!(host_of("https://u:p@example.com./").unwrap(), "example.com");
     }
 }

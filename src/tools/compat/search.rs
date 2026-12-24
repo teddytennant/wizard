@@ -636,14 +636,15 @@ impl Tool for GlobTool {
                     stderr.to_string()
                 }));
             }
-            Err(ToolError::Execution { .. }) => match walk_glob(&root, &relative_pattern, WALK_BUDGET)
-            {
-                Ok((paths, cut)) => {
-                    walk_cut = cut;
-                    paths
+            Err(ToolError::Execution { .. }) => {
+                match walk_glob(&root, &relative_pattern, WALK_BUDGET) {
+                    Ok((paths, cut)) => {
+                        walk_cut = cut;
+                        paths
+                    }
+                    Err(message) => return Ok(invalid(self.name(), message)),
                 }
-                Err(message) => return Ok(invalid(self.name(), message)),
-            },
+            }
             Err(err) => return Err(err),
         };
 
@@ -936,7 +937,10 @@ mod tests {
         std::fs::write(dir.path().join("y.rs"), "").unwrap();
         let (found, cut) = walk_glob(dir.path(), "*.rs", 100).unwrap();
         assert!(!cut);
-        assert!(walk_glob(dir.path(), "*.rs", 1).unwrap().1, "a cut walk says so");
+        assert!(
+            walk_glob(dir.path(), "*.rs", 1).unwrap().1,
+            "a cut walk says so"
+        );
         assert_eq!(found.len(), 2);
         let nested = walk_glob(dir.path(), "a/**/*.rs", 100).unwrap().0;
         assert_eq!(nested.len(), 1);

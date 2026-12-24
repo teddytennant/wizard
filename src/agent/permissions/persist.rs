@@ -26,7 +26,10 @@ pub fn persist_allow(project: &Path, rules: &[String]) -> std::io::Result<PathBu
     if linked(&path) || path.parent().is_some_and(linked) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("{} is a symlink, so the rule was not saved to it", path.display()),
+            format!(
+                "{} is a symlink, so the rule was not saved to it",
+                path.display()
+            ),
         ));
     }
     let mut root: Value = match std::fs::read_to_string(&path) {

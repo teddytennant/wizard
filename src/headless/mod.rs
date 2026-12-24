@@ -267,14 +267,7 @@ pub(crate) fn plan_recovery(
         return None;
     }
     Some((
-        recovery_prompt(
-            goal,
-            cycles,
-            streak,
-            why,
-            detail,
-            rolled_back,
-        ),
+        recovery_prompt(goal, cycles, streak, why, detail, rolled_back),
         failure_backoff(
             streak,
             config.retry_base_secs,
@@ -377,7 +370,16 @@ pub(crate) fn record_failed_cycle(
         }
         None => 0,
     };
-    plan_recovery(config, goal, cycles, streak, why, detail, floor_secs, rolled_back)
+    plan_recovery(
+        config,
+        goal,
+        cycles,
+        streak,
+        why,
+        detail,
+        floor_secs,
+        rolled_back,
+    )
 }
 
 /// The command line a self-evolve re-exec relaunches with, or `None` when so
@@ -2298,14 +2300,32 @@ mod tests {
         assert_eq!(config.max_consecutive_failures, 5);
 
         for streak in 1..5 {
-            let (prompt, wait) =
-                plan_recovery(&config, "harden it", 12, streak, "a hard error", "boom", 0, false)
-                    .expect("a run asked to go forever survives one bad cycle");
+            let (prompt, wait) = plan_recovery(
+                &config,
+                "harden it",
+                12,
+                streak,
+                "a hard error",
+                "boom",
+                0,
+                false,
+            )
+            .expect("a run asked to go forever survives one bad cycle");
             assert!(prompt.contains("did NOT complete"));
             assert!(wait >= Duration::from_secs(config.retry_base_secs));
         }
         assert!(
-            plan_recovery(&config, "harden it", 12, 5, "a hard error", "boom", 0, false).is_none(),
+            plan_recovery(
+                &config,
+                "harden it",
+                12,
+                5,
+                "a hard error",
+                "boom",
+                0,
+                false
+            )
+            .is_none(),
             "five failures with nothing landing in between is a broken setup, not bad luck"
         );
     }
@@ -2317,7 +2337,17 @@ mod tests {
             ..continuous_config()
         };
         assert!(
-            plan_recovery(&config, "endure", 3, 10_000, "a hard error", "boom", 0, false).is_some(),
+            plan_recovery(
+                &config,
+                "endure",
+                3,
+                10_000,
+                "a hard error",
+                "boom",
+                0,
+                false
+            )
+            .is_some(),
             "0 disables the bound; it does not mean give up immediately"
         );
     }

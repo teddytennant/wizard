@@ -810,8 +810,7 @@ async fn stop_all(slots: &mut [Slot], dirs: &FleetDirs, reporter: &FleetReporter
 /// How long a worker may run before the watchdog kills it; `max_minutes = 0`
 /// means no cap, as it does for the worker itself.
 fn watchdog_age(max_minutes: u64) -> Option<Duration> {
-    (max_minutes > 0)
-        .then(|| Duration::from_secs(max_minutes.saturating_mul(60)) + WATCHDOG_GRACE)
+    (max_minutes > 0).then(|| Duration::from_secs(max_minutes.saturating_mul(60)) + WATCHDOG_GRACE)
 }
 
 /// Ask a worker to stop, so it can take down the commands it started (they run

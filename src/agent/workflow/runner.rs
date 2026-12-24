@@ -97,7 +97,11 @@ impl SubagentRunner {
         let mut config = self.config_for(request)?;
         let mut registry = subagent::scoped_registry(&self.registry, None);
         for name in &request.disallowed_tools {
-            let registered: Vec<String> = registry.specs().into_iter().map(|s| s.function.name).collect();
+            let registered: Vec<String> = registry
+                .specs()
+                .into_iter()
+                .map(|s| s.function.name)
+                .collect();
             for taken in taken_away(name, &registered) {
                 registry.remove(&taken);
             }
@@ -266,6 +270,9 @@ mod tests {
     fn an_mcp_name_takes_away_the_registered_tool() {
         let registered = ["x__y", "x__z", "other__y"].map(str::to_string);
         assert!(taken_away("mcp__x__y", &registered).contains(&"x__y".to_string()));
-        assert_eq!(taken_away("mcp__x", &registered), ["mcp__x", "x__y", "x__z"]);
+        assert_eq!(
+            taken_away("mcp__x", &registered),
+            ["mcp__x", "x__y", "x__z"]
+        );
     }
 }
