@@ -59,7 +59,7 @@ pub trait TokenSource: Send + Sync + std::fmt::Debug {
 
     /// What the user should do about a persistent HTTP 401.
     fn unauthorized_hint(&self) -> &str {
-        "check the configured API key env var"
+        crate::llm::KEY_HINT
     }
 
     /// Extra context appended to HTTP 403 errors (e.g. plan-gating hints).
@@ -259,7 +259,7 @@ impl OpenAiProvider {
     }
 
     /// Error for a non-success HTTP response, with the token source's hint
-    /// appended on 403 (e.g. OAuth plan gating).
+    /// appended on 401 and 403 (e.g. OAuth plan gating).
     ///
     /// Takes the whole response rather than a status and a body so the
     /// server's `Retry-After` is read off the headers *before* `text()`
@@ -270,14 +270,12 @@ impl OpenAiProvider {
         let status = response.status();
         let retry_after = crate::llm::retry_after_from_headers(response.headers());
         let body = response.text().await.unwrap_or_default();
-        let hint = if status == reqwest::StatusCode::FORBIDDEN {
-            self.auth
-                .forbidden_hint()
-                .map(|hint| format!(" ({hint})"))
-                .unwrap_or_default()
-        } else {
-            String::new()
+        let hint = match status {
+            reqwest::StatusCode::UNAUTHORIZED => Some(self.auth.unauthorized_hint()),
+            reqwest::StatusCode::FORBIDDEN => self.auth.forbidden_hint(),
+            _ => None,
         };
+        let hint = hint.map(|hint| format!(" ({hint})")).unwrap_or_default();
         crate::llm::http_error_with_retry_after(
             status.as_u16(),
             format!("{} returned HTTP {status}: {body}{hint}", self.base_url),
@@ -610,16 +608,6 @@ impl LlmProvider for OpenAiProvider {
             .send_authed(|| self.http.get(self.url("/models")))
             .await
             .with_context(|| format!("cannot reach {}", self.base_url))?;
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(anyhow::Error::new(ProviderError::http(
-                401,
-                format!(
-                    "{} rejected the credentials (HTTP 401): {}",
-                    self.base_url,
-                    self.auth.unauthorized_hint()
-                ),
-            )));
-        }
         if !response.status().is_success() {
             return Err(self.http_failure(response).await);
         }

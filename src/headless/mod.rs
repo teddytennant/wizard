@@ -1538,6 +1538,9 @@ impl Run {
 /// outcome (see [`crate::headless::output::exit_code`]).
 pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     let project_root = std::env::current_dir().context("determining project root")?;
+    if let Some(warning) = config.active_provider_warning() {
+        crate::headless::output::eprint_line(&format!("wizard: {warning}"));
+    }
 
     // `--input-format stream-json` is a conversation, not a goal.
     if cli.claude.print
@@ -1752,6 +1755,17 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             crate::claude::stream::info::StreamFlags::from_flags(&cli.claude),
         )
     };
+    if cli.claude.max_budget_usd.is_some() {
+        let info = run_info();
+        let meter = crate::claude::stream::meter::Meter::new(
+            &info.model,
+            info.price,
+            cli.claude.max_budget_usd,
+        );
+        if let Some(line) = meter.guess_warning() {
+            crate::headless::output::eprint_line(&format!("wizard: {line}"));
+        }
+    }
     let mut sink: Box<dyn crate::headless::output::EventSink> = match cli.output_format {
         crate::headless::output::OutputFormat::Text => {
             let text = Box::new(crate::headless::output::TextSink::new(
@@ -1967,6 +1981,12 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             (None, false) => format!("run ended: {final_reason:?}"),
         });
         persist(mission, &project_root);
+    }
+
+    // A run a signal cut short did not finish, even when the signal landed
+    // after a turn had: the outcome says so, and so does the `result`.
+    if shutdown_requested() {
+        final_reason = DoneReason::Stopped;
     }
 
     // The gate verdict is the run's last word on whether the work is verified,

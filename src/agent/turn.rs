@@ -342,7 +342,6 @@ pub(super) struct Policy {
     /// The same cap as something to say: the per-step time note, when this run
     /// has a deadline. `None` leaves every request exactly as it was.
     pub time_budget: Option<TimeBudget>,
-    /// Opt-in usage note, independent of the deadline and pressure signals.
     /// The interrupt this run observes, between tool calls and inside the
     /// retry ladder's waits.
     pub cancel: Option<super::CancelHandle>,
@@ -488,7 +487,6 @@ impl Policy {
             // own timeout from the outside, and a clock the parent owns is not
             // a clock this run can act on.
             time_budget: None,
-            // Session totals belong to the parent, not the delegated run.
             cancel: None,
             model,
             native_tools,
@@ -2300,7 +2298,12 @@ impl Host for TurnHost<'_> {
     }
 
     async fn compact(&mut self, sink: &Sink, refused: Option<u64>) {
-        let outcome = self.agent.compact_with(&|_, _| {}, "auto", refused).await;
+        let (outcome, used) = self.agent.compact_with(&|_, _| {}, "auto", refused).await;
+        // Before `ContextSize`: a meter reads a `Usage` prompt as the size of
+        // the conversation, and this one was the summarizer's.
+        if let Some(used) = used {
+            sink.usage(used).await;
+        }
         match &outcome {
             super::CompactOutcome::Nothing => return,
             // Success is informational; only a truncation (the summary LLM
@@ -2761,7 +2764,10 @@ impl Agent {
             ));
         }
 
-        let outcome = self.compact_now().await;
+        let (outcome, used) = self.compact_with(&|_, _| {}, "auto", None).await;
+        if let Some(used) = used {
+            sink.usage(used).await;
+        }
         let pressure = self.context_pressure().await;
         let body = match &outcome {
             crate::agent::CompactOutcome::Nothing => {

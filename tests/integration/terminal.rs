@@ -341,3 +341,73 @@ fn a_key_that_cannot_be_checked_is_said_on_the_screen() {
         "nothing is saved until it is agreed to"
     );
 }
+
+/// An OpenAI-compatible server that takes one key and lists no models.
+fn takes_only(key: &'static str) -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut head = [0; 4096];
+            let n = stream.read(&mut head).unwrap_or(0);
+            let ok = String::from_utf8_lossy(&head[..n]).contains(&format!("Bearer {key}"));
+            let (status, body) = if ok {
+                ("200 OK", r#"{"data":[]}"#)
+            } else {
+                ("401 Unauthorized", r#"{"error":{"message":"no"}}"#)
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+/// A refused endpoint key is asked for on the endpoint's own screen. It used
+/// to leave the list up with the cursor on xAI, a paste away from sending a
+/// private key there.
+#[test]
+fn a_refused_endpoint_key_is_asked_for_again_for_that_endpoint() {
+    let mock = Mock::start(Vec::new());
+    let home = Home::new(&mock);
+    let url = format!("http://127.0.0.1:{}/v1", takes_only("sk-right"));
+    let tty = Tty::spawn(first_run(&home));
+    tty.wait_for("How do you want to run Wizard?");
+    let type_line = |keys: &str| {
+        tty.press(keys);
+        std::thread::sleep(Duration::from_millis(100));
+        tty.press("\r");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // "Paste an API key", then the list's last row.
+    type_line("\x1b[B\x1b[B\x1b[B");
+    tty.wait_for("xAI (Grok)");
+    type_line("\x1b[A");
+    tty.wait_for("Base");
+    type_line(&url);
+    tty.wait_for("Endpoint");
+    type_line("sk-wrong");
+    tty.wait_for("lists");
+    type_line("my-model");
+    tty.wait_for("rejected");
+    type_line("sk-right");
+    let path = home.0.join(".wizard/config.toml");
+    let began = Instant::now();
+    while !path.exists() {
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "nothing saved: {:?}",
+            tty.written()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let config = std::fs::read_to_string(path).expect("config");
+    assert!(config.contains(&url), "{config}");
+    assert!(config.contains("my-model"), "{config}");
+    assert!(config.contains("\"custom\""), "{config}");
+}

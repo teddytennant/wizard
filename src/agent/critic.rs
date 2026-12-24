@@ -1445,6 +1445,7 @@ mod tests {
     /// were sent back because the reviewer was never told how it ended.
     #[test]
     fn the_record_says_how_a_background_command_ended() {
+        use serde_json::json;
         let run = ToolCall::new("execute", json!({"command": "./check.sh --all"}));
         let poll = |id: u32| ToolCall::new("task_output", json!({"id": id, "wait": true}));
         let (first, second, server) = (

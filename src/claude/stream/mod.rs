@@ -76,7 +76,7 @@ fn subtype_for(reason: &str, over_budget: bool) -> &'static str {
         return "error_max_budget_usd";
     }
     match reason {
-        "completed" | "stopped" => "success",
+        "completed" => "success",
         "max_steps" => "error_max_turns",
         _ => "error_during_execution",
     }

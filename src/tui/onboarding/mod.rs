@@ -372,10 +372,32 @@ enum Finished {
     Rejected(Rejection),
 }
 
-/// Which provider's key to ask for again, and what the screen says about why.
+/// Which key to ask for again, and what the screen says about why.
 struct Rejection {
-    provider: String,
+    again: Again,
     reason: String,
+}
+
+/// The key screen a refused key came from. A key is only ever asked for again
+/// for the server that refused it: typed into another row's screen it would
+/// be sent to that provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Again {
+    /// A row of the key list, by provider name.
+    Listed(String),
+    /// Another OpenAI-compatible endpoint, with what was already answered.
+    Endpoint { base_url: String, model: String },
+}
+
+fn again_for(answers: &ProviderAnswers) -> Again {
+    if answers.provider_name == COMPAT_PROVIDER {
+        Again::Endpoint {
+            base_url: answers.base_url.clone(),
+            model: answers.model.clone(),
+        }
+    } else {
+        Again::Listed(answers.provider_name.clone())
+    }
 }
 
 /// What the first screen resolved to.
@@ -713,6 +735,9 @@ fn first_api_key_row(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
 /// model id and a key it may not need.
 const COMPAT_ROW: &str = "Another OpenAI-compatible endpoint";
 
+/// What that endpoint is called in `config.toml`.
+const COMPAT_PROVIDER: &str = "custom";
+
 /// Where such a server usually listens.
 const COMPAT_DEFAULT_URL: &str = "http://127.0.0.1:8080/v1";
 
@@ -744,22 +769,30 @@ fn first_api_key(terminal: &mut Tui, retry: Option<&Rejection>) -> Result<Option
             "vLLM, LM Studio, llama-server, any /v1",
         ));
     }
-    // A refused key is asked for again, not the provider it was for.
-    let again = retry.and_then(|retry| rows.iter().position(|row| row.name == retry.provider));
-    let reason = retry.map_or("", |retry| retry.reason.as_str());
-    if let Some(index) = again {
-        let pick = key_for(terminal, &rows[index], env[index].as_deref(), Some(reason))?;
+    let mut start = preselected.unwrap_or(0);
+    if let Some(Rejection { again, reason }) = retry {
+        let (row, pick) = match again {
+            Again::Listed(name) => {
+                // No such row, so no list: its cursor would be on someone else.
+                let Some(index) = rows.iter().position(|row| row.name == name) else {
+                    return Ok(None);
+                };
+                let value = env[index].as_deref();
+                (index, key_for(terminal, &rows[index], value, Some(reason))?)
+            }
+            Again::Endpoint { base_url, model } => {
+                let Some(index) = compat_row else {
+                    return Ok(None);
+                };
+                (index, compat_again(terminal, base_url, model, reason)?)
+            }
+        };
         if pick.is_some() {
             return Ok(pick);
         }
+        start = row;
     }
-    let index = match select(
-        terminal,
-        "Which provider?",
-        if again.is_some() { "" } else { reason },
-        &options,
-        again.or(preselected).unwrap_or(0),
-    )? {
+    let index = match select(terminal, "Which provider?", "", &options, start)? {
         Some(index) => index,
         None => return Ok(None),
     };
@@ -832,28 +865,49 @@ fn first_compat(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
         Some(value) => value.trim_end_matches('/').to_string(),
         None => return Ok(None),
     };
-    let title = "Endpoint API key".to_string();
-    let pasted = match secret_input(
+    let Some(pasted) = endpoint_key(
         terminal,
-        &title,
         "Enter to skip if the server takes none. Stored in ~/.wizard/credentials.toml (0600).",
-    )? {
-        Some(value) => Some(value.trim().to_string()).filter(|key| !key.is_empty()),
-        None => return Ok(None),
+    )?
+    else {
+        return Ok(None);
     };
     let Some(model) = pick_endpoint_model(terminal, &base_url, pasted.as_deref())? else {
         return Ok(None);
     };
-    Ok(Some(FirstRunPick {
-        answers: endpoint_answers(base_url, model, pasted),
+    Ok(Some(endpoint_pick(base_url, model, pasted)))
+}
+
+/// A refused endpoint key, asked for again. The URL and model stand.
+fn compat_again(
+    terminal: &mut Tui,
+    base_url: &str,
+    model: &str,
+    reason: &str,
+) -> Result<Option<FirstRunPick>> {
+    let pasted = endpoint_key(terminal, reason)?;
+    Ok(pasted.map(|key| endpoint_pick(base_url.to_string(), model.to_string(), key)))
+}
+
+const ENDPOINT_KEY_TITLE: &str = "Endpoint API key";
+
+/// The endpoint's key screen: `None` on Esc, `Some(None)` when skipped.
+fn endpoint_key(terminal: &mut Tui, subtitle: &str) -> Result<Option<Option<String>>> {
+    Ok(secret_input(terminal, ENDPOINT_KEY_TITLE, subtitle)?
+        .map(|value| Some(value.trim().to_string()).filter(|key| !key.is_empty())))
+}
+
+fn endpoint_pick(base_url: String, model: String, api_key: Option<String>) -> FirstRunPick {
+    FirstRunPick {
+        answers: endpoint_answers(base_url, model, api_key),
         login: None,
-        title,
-    }))
+        title: ENDPOINT_KEY_TITLE.to_string(),
+    }
 }
 
 fn endpoint_answers(base_url: String, model: String, api_key: Option<String>) -> ProviderAnswers {
     ProviderAnswers {
-        provider_name: "custom".to_string(),
+        provider_name: COMPAT_PROVIDER.to_string(),
         kind: ProviderKind::OPENAI,
         base_url,
         model,
@@ -950,6 +1004,7 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
         login,
         title,
     } = pick;
+    let again = again_for(&answers);
     let answers = Answers::first_run(answers);
     let name = answers.provider_name.clone();
     let pasted = answers.provider_api_key.clone();
@@ -985,7 +1040,7 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
                 Check::Ok => {}
                 Check::Rejected(reason) => {
                     return Ok(Finished::Rejected(Rejection {
-                        provider: name,
+                        again,
                         reason: format!("{reason}. Paste it again, or esc."),
                     }));
                 }
@@ -996,7 +1051,7 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
                         format!("{reason}, so the key is not checked. Enter saves it anyway.");
                     if !confirm(&mut screen.terminal, &question)? {
                         return Ok(Finished::Rejected(Rejection {
-                            provider: name,
+                            again,
                             reason: format!("{reason}. Paste the key again, or esc."),
                         }));
                     }

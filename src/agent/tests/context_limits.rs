@@ -6,6 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::*;
 use crate::tools::todo::{TodoItem, TodoStatus};
 
+/// What the fake provider says a summary's prompt cost.
+const SUMMARY_PROMPT: u64 = 777;
+
 /// One request the fake provider saw.
 #[derive(Debug, Clone, Copy)]
 struct Call {
@@ -103,7 +106,11 @@ impl LlmProvider for Windowed {
             if let Some(status) = failure {
                 return Err(crate::llm::ProviderError::http(status, "scripted failure").into());
             }
-            vec![final_chunk("Progress note: several steps ran.")]
+            vec![ChatChunk {
+                prompt_eval_count: Some(SUMMARY_PROMPT),
+                eval_count: Some(7),
+                ..final_chunk("Progress note: several steps ran.")
+            }]
         } else {
             self.replies
                 .lock()
@@ -673,4 +680,28 @@ async fn a_half_written_compaction_record_leaves_the_session_loadable() {
     let reloaded = resumed.session().load_history().unwrap();
     assert_eq!(reloaded.len(), whole + 1);
     assert_eq!(reloaded.last().unwrap().text(), "after the crash");
+}
+
+/// A summary is a paid call. Without its event, `total_cost_usd` and
+/// `--max-budget-usd` leave it out.
+#[tokio::test]
+async fn a_compaction_in_a_turn_reports_what_it_used() {
+    let tmp = TempDir::new();
+    let provider = Arc::new(Windowed::new(Some(128_000)));
+    let mut agent = agent_over(&tmp, Arc::clone(&provider));
+    agent.push(ChatMessage::user(REQUEST));
+    work(&mut agent, 6, 20_000);
+    let before = crate::llm::estimate_history_tokens(agent.history());
+    provider.limit.store(before * 6 / 10, Ordering::Relaxed);
+
+    let (tx, mut rx) = mpsc::channel(256);
+    agent.run_turn("carry on", tx).await.expect("recovered");
+    assert_eq!(provider.summary_calls(), 1);
+    let mut prompts = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::Usage { prompt_tokens, .. } = event {
+            prompts.push(prompt_tokens);
+        }
+    }
+    assert!(prompts.contains(&SUMMARY_PROMPT), "{prompts:?}");
 }

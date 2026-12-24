@@ -364,6 +364,71 @@ fn a_failed_call_is_said_once_and_closes_the_structured_output() {
     }
 }
 
+/// A server that refuses every request, the model list included.
+fn refuses_the_key() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut head = [0; 4096];
+            let _ = stream.read(&mut head);
+            let body = r#"{"error":{"message":"that key was revoked"}}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+/// The run dies before there is a session, and the script still gets its
+/// `result`.
+#[test]
+fn a_run_that_cannot_start_still_writes_a_result() {
+    // Bound and dropped, so nothing listens on it.
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a port")
+        .port();
+    let refused = refuses_the_key();
+    for (kind, port, said) in [
+        ("openai", refused, "that key was revoked"),
+        ("anthropic", refused, "that key was revoked"),
+        ("openai", closed, "cannot reach"),
+    ] {
+        let mock = Mock::start(Vec::new());
+        let home = Home::new(&mock);
+        let path = home.0.join(".wizard").join("config.toml");
+        let config = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("kind = \"openai\"", &format!("kind = \"{kind}\""))
+            .replace(&format!(":{}/v1", mock.port), &format!(":{port}/v1"));
+        std::fs::write(&path, config).unwrap();
+        for format in ["json", "stream-json"] {
+            let out = home.run(&["-p", "say hi", "--output-format", format]);
+            assert_eq!(out.status.code(), Some(1), "{kind} {format}");
+            let stdout = text(&out.stdout);
+            assert_eq!(stdout.lines().count(), 1, "{kind} {format}: {stdout}");
+            let result: Value = serde_json::from_str(&stdout).expect("JSON");
+            assert_eq!(result["type"], "result", "{stdout}");
+            assert_eq!(result["subtype"], "error_during_execution", "{stdout}");
+            assert_eq!(result["is_error"], true, "{stdout}");
+            assert!(
+                result["result"].as_str().unwrap().contains(said),
+                "{stdout}"
+            );
+            let err = text(&out.stderr);
+            assert!(err.contains(said), "{err}");
+            if port == refused {
+                assert!(err.contains("check the key"), "{err}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_retried_stream_does_not_repeat_or_keep_the_partial_text() {
     let mock = Mock::start(vec![
@@ -430,6 +495,10 @@ fn a_malformed_stream_stops_after_three_tries_with_a_clear_error() {
         err.matches("partial answer from a broken stream").count(),
         1,
         "only the last attempt's text survives, and only once, on stderr: {err}"
+    );
+    assert!(
+        err.find("partial answer from") < err.find("error: "),
+        "the reply goes first and the error last: {err}"
     );
 }
 
@@ -823,4 +892,23 @@ fn max_turns_ends_the_run_at_once_as_an_error() {
     assert_eq!(result["subtype"], "error_max_turns");
     assert_eq!(result["is_error"], true);
     assert_eq!(mock.calls(), 2);
+}
+
+#[test]
+fn a_mistyped_active_provider_is_said_on_stderr() {
+    let mock = Mock::start(vec![Reply::Text("hello")]);
+    let home = Home::new(&mock);
+    let path = home.0.join(".wizard").join("config.toml");
+    let config = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("active_provider = \"fake\"", "active_provider = \"fkae\"");
+    std::fs::write(&path, config).unwrap();
+    let out = home.run(&["-p", "say hi", "--mode", "genie"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(text(&out.stdout), "hello\n");
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("\"fkae\"") && err.contains("there are: fake"),
+        "{err}"
+    );
 }

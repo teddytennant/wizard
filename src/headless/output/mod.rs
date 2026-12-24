@@ -174,8 +174,11 @@ pub struct TextSink {
     denied: bool,
     /// Progress goes to stderr; without it only errors and warnings do.
     progress: bool,
-    /// The last error printed, so the run's own is not printed again.
+    /// The last error, so the run's own is not printed again.
     last_error: Option<String>,
+    /// An error that arrived while a reply was still held. The reply goes
+    /// first when the run ends here, the error first when it goes on.
+    held_error: Option<String>,
 }
 
 impl TextSink {
@@ -191,6 +194,13 @@ impl TextSink {
             mid_line: false,
             denied: false,
             last_error: None,
+            held_error: None,
+        }
+    }
+
+    fn say_held_error(&mut self) {
+        if let Some(message) = self.held_error.take() {
+            eprint_line(&error_line(&message));
         }
     }
 
@@ -240,6 +250,7 @@ impl Drop for TextSink {
     fn drop(&mut self) {
         let text = std::mem::take(&mut self.reply);
         self.say(&text);
+        self.say_held_error();
     }
 }
 
@@ -248,6 +259,16 @@ impl EventSink for TextSink {
         if self.mid_line && !matches!(event, AgentEvent::ThinkingDelta(_)) {
             eprint_str("\n");
             self.mid_line = false;
+        }
+        // These print nothing, so they do not settle whether the run goes on.
+        if !matches!(
+            event,
+            AgentEvent::Done { .. }
+                | AgentEvent::Usage { .. }
+                | AgentEvent::ContextSize { .. }
+                | AgentEvent::ServedBy(_)
+        ) {
+            self.say_held_error();
         }
         match event {
             AgentEvent::TextDelta(delta) => {
@@ -333,8 +354,12 @@ impl EventSink for TextSink {
             }
             AgentEvent::Error(message) => {
                 self.spinner.hide();
-                eprint_line(&error_line(&message));
-                self.last_error = Some(message);
+                self.last_error = Some(message.clone());
+                if self.reply.trim().is_empty() {
+                    eprint_line(&error_line(&message));
+                } else {
+                    self.held_error = Some(message);
+                }
             }
             AgentEvent::Notice(message) => {
                 self.spinner.println(&format!("~ {message}"));
@@ -463,6 +488,7 @@ impl EventSink for TextSink {
             }
             print_str(&answer);
         }
+        self.say_held_error();
         // A run that ended any way but finishing is news even to a quiet one.
         if !self.progress && reason == DoneReason::Completed {
             return;
@@ -490,7 +516,7 @@ fn error_line(message: &str) -> String {
 }
 
 mod structured;
-pub use structured::{JsonSink, StreamJsonSink};
+pub use structured::{JsonSink, StreamJsonSink, write_failure};
 
 #[cfg(test)]
 pub(crate) mod tests {

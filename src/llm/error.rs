@@ -113,7 +113,7 @@ impl ProviderError {
     pub fn http(status: u16, message: impl Into<String>) -> Self {
         Self {
             status: Some(status),
-            message: message.into(),
+            message: without_page(message.into()),
             malformed: false,
         }
     }
@@ -226,6 +226,74 @@ pub fn plain_error(err: &anyhow::Error) -> String {
     }
 }
 
+/// A proxy answers for a dead server with a whole HTML page. Keep its title,
+/// or its first line of text, and whatever follows it.
+fn without_page(message: String) -> String {
+    let lower = message.to_ascii_lowercase();
+    let Some(at) = ["<!doctype html", "<html", "<head", "<body"]
+        .iter()
+        .filter_map(|tag| lower.find(&format!(": {tag}")))
+        .min()
+    else {
+        return message;
+    };
+    let start = at + 2;
+    let end = lower.rfind('>').map_or(message.len(), |end| end + 1);
+    let page = &message[start..end.max(start)];
+    let title = between(page, "<title", "</title>").and_then(|rest| rest.split_once('>'));
+    let said = match title {
+        Some((_, title)) if !title.trim().is_empty() => title.to_string(),
+        _ => first_text(page),
+    };
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let said: String = said.chars().take(120).collect();
+    let said = if said.is_empty() {
+        "an HTML page".to_string()
+    } else {
+        said
+    };
+    format!("{}{said}{}", &message[..start], &message[end.max(start)..])
+}
+
+/// The part of `text` between the first `open` and the `close` after it, the
+/// tags matched in any case.
+fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let lower = text.to_ascii_lowercase();
+    let from = lower.find(open)? + open.len();
+    let to = from + lower[from..].find(close)?;
+    Some(&text[from..to])
+}
+
+/// The first run of text a page would show: nothing inside a tag, a script or
+/// a style sheet.
+fn first_text(page: &str) -> String {
+    let mut rest = page;
+    while let Some(at) = rest.find('<') {
+        if !rest[..at].trim().is_empty() {
+            return rest[..at].to_string();
+        }
+        let tag = rest[at..].to_ascii_lowercase();
+        let skip = ["<script", "<style"]
+            .iter()
+            .find(|open| tag.starts_with(*open))
+            .and_then(|open| tag.find(&format!("</{}>", &open[1..])))
+            .or_else(|| tag.find('>'));
+        let Some(skip) = skip else {
+            return String::new();
+        };
+        // Past the `>` of the tag found, the closing one for a script.
+        let close = tag[skip..]
+            .find('>')
+            .map_or(tag.len(), |end| skip + end + 1);
+        rest = &rest[at + close..];
+    }
+    rest.to_string()
+}
+
+/// What to do about a refused API key.
+pub const KEY_HINT: &str = "check the key: /provider replaces a saved one, api_key_env names the \
+     env var it is read from";
+
 /// `... returned HTTP 401 Unauthorized: {"error": {"message": "bad key"}}` with
 /// the JSON replaced by its message.
 fn server_message(message: &str) -> String {
@@ -234,14 +302,20 @@ fn server_message(message: &str) -> String {
     };
     let (head, body) = (&message[..at], &message[at + 2..]);
     let mut values = serde_json::Deserializer::from_str(body).into_iter::<serde_json::Value>();
-    let Some(Ok(body)) = values.next() else {
+    let Some(Ok(value)) = values.next() else {
         return message.to_string();
     };
-    let text = [&body["error"]["message"], &body["message"], &body["error"]]
-        .into_iter()
-        .find_map(serde_json::Value::as_str);
+    // Whatever follows the body is a hint about what to do, and stays.
+    let rest = &body[values.byte_offset()..];
+    let text = [
+        &value["error"]["message"],
+        &value["message"],
+        &value["error"],
+    ]
+    .into_iter()
+    .find_map(serde_json::Value::as_str);
     match text {
-        Some(text) => format!("{head}: {text}"),
+        Some(text) => format!("{head}: {text}{rest}"),
         None => message.to_string(),
     }
 }

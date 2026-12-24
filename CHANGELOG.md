@@ -39,13 +39,23 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - On a Claude subscription, what you type after an interrupt or while a tool runs reaches the model as your message. It arrived inside the tool's result, where the model took it for output and ignored it, or ran the interrupted command again. The Cursor provider had the same fault.
 - The completion review is told how background commands ended. It never was, so it sent back work whose check had passed, and runs went on for several more minutes to prove it again.
 - On a Claude subscription, a command that ran longer than five minutes could lose its result: Claude Code stopped waiting, and the model went on as if the command had failed while Wizard was still running it. Wizard turns that limit off, and starts the child again if it ever answers a call by itself.
+- A retry that waits longer than the server asked says it is backing off.
+- When a `-p` run dies with half a reply, the reply comes first and the error last.
+- `-p` and `--max-budget-usd` price a Haiku 5.5 request with a prompt over 100k tokens at its higher rate. `/cost` and `wizard usage` still use the lower one.
 - `--max-budget-usd` stops a run on a subscription. It counted nothing there.
+- `/cost` estimates from the list price when a provider has no rates set, as `-p` does.
+- A mistyped `active_provider` is said on stderr by `-p` and as a notice in the Wizard TUI, with the providers there are. It only went to the log.
+- A budget on a model with no known price says what rate it counts, and `total_cost_usd` reports that number instead of `null`.
+- `total_cost_usd`, `--max-budget-usd` and the token totals include the calls that compact a long conversation.
 - The Wizard TUI adds no `Spellcast for 0.0s` line under an instant answer or a call that was refused at once.
 - Claude cache writes kept for an hour are priced at 2x input instead of 1.25x.
 - Cost estimates use the current Claude list prices. Fable, Mythos, Opus and Sonnet 5.x point releases were priced as the older model, and Sonnet 5 at $3/$15 instead of $2/$10.
 - A failed model call says it once, in words: a refused key shows the server's message instead of the response body, a dead server says `cannot reach <url>: Connection refused`, and the retry line in the Wizard TUI says what it is retrying.
-- `wizard -p --output-format json` and `stream-json` write a `result` with `is_error` when the run dies on the model, where they wrote nothing.
-- Esc on the first setup screen gives the terminal back. A refused key is asked for again, and a key that could not be checked is said before it is saved.
+- `wizard -p --output-format json` and `stream-json` write a `result` with `is_error` when the run dies on the model or before it starts (a refused key, a dead server, a bad config), where they wrote nothing.
+- A run stopped by Ctrl-C, `timeout` or another signal no longer reports `success` in its `result`.
+- A refused API key shows what the server said and where the key comes from.
+- In a short terminal the selected setup row is no longer hidden behind `… 2 more`.
+- Esc on the first setup screen gives the terminal back. A refused key is asked for again on its own screen (a refused key for your own endpoint used to leave the cursor on xAI), and a key that could not be checked is said before it is saved.
 - The Wizard TUI shows a command's output without the labels written for the model, counts search matches, and keeps the end of a long project path in its header.
 - `wizard login` says `wizard auth login` instead of sending the words to the model, and a bad `--cwd` names the directory.
 

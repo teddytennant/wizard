@@ -1665,12 +1665,8 @@ impl Config {
             crate::platform::shell::set_program(program);
         }
 
-        if let Some(name) = config.active_provider_mismatch() {
-            tracing::warn!(
-                "active_provider '{name}' does not match any configured provider; \
-                 using '{}' instead",
-                config.active().name
-            );
+        if let Some(warning) = config.active_provider_warning() {
+            tracing::warn!("{warning}");
         }
 
         Ok(config)
@@ -1792,6 +1788,21 @@ impl Config {
         } else {
             Some(name.clone())
         }
+    }
+
+    /// What to tell the user about an [`active_provider`](Self::active_provider)
+    /// that names nobody, `None` when it resolves.
+    pub fn active_provider_warning(&self) -> Option<String> {
+        let name = self.active_provider_mismatch()?;
+        let known: Vec<&str> = self.providers.iter().map(|p| p.name.as_str()).collect();
+        let known = match known.is_empty() {
+            true => "none are configured".to_string(),
+            false => format!("there are: {}", known.join(", ")),
+        };
+        Some(format!(
+            "active_provider \"{name}\" is not a provider in config.toml, using \"{}\" ({known})",
+            self.active().name
+        ))
     }
 
     /// The effective fusion config: the explicit `[fusion]` block if set,

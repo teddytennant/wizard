@@ -22,7 +22,8 @@ use std::time::Duration;
 use anyhow::Result;
 
 use crate::llm::{
-    MALFORMED_STREAM_TRIES, ProviderError, RetryAfter, TruncatedToolCall, retry_delay,
+    MALFORMED_STREAM_TRIES, ProviderError, RETRY_AFTER_JITTER, RetryAfter, TruncatedToolCall,
+    retry_delay,
 };
 
 use super::turn::Sink;
@@ -169,7 +170,13 @@ impl Ladder<'_> {
         asked: Option<Duration>,
     ) {
         let secs = delay.as_secs_f64();
+        // Our own backoff outgrows a short `Retry-After`; said as such, or the
+        // two numbers read as a mistake.
         let source = match asked {
+            Some(asked) if delay > asked + RETRY_AFTER_JITTER => format!(
+                " (backing off longer than the {}s the server asked for)",
+                asked.as_secs_f64()
+            ),
             Some(asked) => format!(" (the server asked for {}s)", asked.as_secs_f64()),
             None => String::new(),
         };
@@ -714,6 +721,43 @@ mod tests {
         }
     }
 
+    /// A wait that is the server's own, give or take the jitter, is not
+    /// called backoff.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_the_server_chose_is_said_as_its() {
+        use tokio::sync::mpsc;
+        let breaker = breaker::LlmBreaker::new();
+        let (events, mut seen) = mpsc::channel(8);
+        let sink = Sink::Turn(events);
+        let ladder = Ladder {
+            base_secs: 1,
+            max_secs: 1,
+            ..ladder(&breaker, Some(1), &sink)
+        };
+        ladder
+            .climb(|| async {
+                Err::<Climbed<()>, _>(crate::llm::http_error_with_retry_after(
+                    429,
+                    "slow down",
+                    Some(Duration::from_secs(60)),
+                ))
+            })
+            .await
+            .expect_err("the budget ends the climb");
+        let notices: Vec<String> = std::iter::from_fn(|| seen.try_recv().ok())
+            .filter_map(|event| match event {
+                AgentEvent::Error(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            notices
+                .iter()
+                .any(|text| text.contains("s (the server asked for 60s) then retrying")),
+            "{notices:?}"
+        );
+    }
+
     /// The stated wait is a floor and never a ceiling: with a ladder that has
     /// not climbed yet the server's two seconds win, and with a longer ladder
     /// the ladder does, but the sleep is never under what the server asked
@@ -756,7 +800,7 @@ mod tests {
                 notice = text;
             }
         }
-        assert!(notice.contains("the server asked for 2s"), "{notice}");
+        assert!(notice.contains("the 2s the server asked for"), "{notice}");
         assert!(!notice.contains("server-stated"), "{notice}");
         // One short line: the status, not the response body or the error chain.
         // The sleep is the 5s ladder plus up to a second of random jitter, so
@@ -769,7 +813,9 @@ mod tests {
             .unwrap_or_else(|| panic!("{notice}"));
         assert!((5.0..=6.0).contains(&slept), "{notice}");
         assert!(
-            notice.ends_with("s (the server asked for 2s) then retrying (attempt 1)"),
+            notice.ends_with(
+                "s (backing off longer than the 2s the server asked for) then retrying (attempt 1)"
+            ),
             "{notice}"
         );
         assert!(!notice.contains("slow down"), "{notice}");

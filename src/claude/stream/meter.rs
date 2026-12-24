@@ -1,7 +1,9 @@
 //! Token and cost accounting for `--max-budget-usd`.
 
 use crate::agent::CancelHandle;
-use crate::llm::usage::{PriceInputs, PriceSource, PricedTurn, TurnTokens, estimate_cost};
+use crate::llm::usage::{
+    PriceInputs, PriceSource, PricedTurn, TurnTokens, estimate_cost, long_prompt_surcharge,
+};
 
 use super::Price;
 
@@ -15,6 +17,8 @@ pub struct Meter {
     cancel: Option<CancelHandle>,
     /// Everything billed so far. `prompt` includes both cache counts.
     pub total: TurnTokens,
+    /// What single calls cost over the price of the total: long prompts.
+    surcharge: f64,
     exceeded: bool,
 }
 
@@ -37,17 +41,20 @@ impl Meter {
         self.exceeded
     }
 
+    fn inputs(&self) -> PriceInputs<'_> {
+        PriceInputs {
+            model: &self.model,
+            endpoint: &self.price.endpoint,
+            usd_per_mtok_in: self.price.usd_per_mtok_in,
+            usd_per_mtok_out: self.price.usd_per_mtok_out,
+            self_hosted: self.price.self_hosted,
+        }
+    }
+
     fn priced(&self) -> PricedTurn {
-        estimate_cost(
-            self.total,
-            &PriceInputs {
-                model: &self.model,
-                endpoint: &self.price.endpoint,
-                usd_per_mtok_in: self.price.usd_per_mtok_in,
-                usd_per_mtok_out: self.price.usd_per_mtok_out,
-                self_hosted: self.price.self_hosted,
-            },
-        )
+        let mut priced = estimate_cost(self.total, &self.inputs());
+        priced.usd += self.surcharge;
+        priced
     }
 
     /// Estimated cost so far, in USD. A model with no known price is billed at
@@ -58,9 +65,24 @@ impl Meter {
     }
 
     /// The cost to report: `None` when the price is the fallback's guess.
+    /// Under `--max-budget-usd` the guess is what the run is held to, so it is
+    /// reported: a run cannot stop on a number nobody may see.
     pub fn known_cost_usd(&self) -> Option<f64> {
         let priced = self.priced();
-        (priced.source != PriceSource::Fallback).then_some(priced.usd)
+        (priced.source != PriceSource::Fallback || self.limit.is_some()).then_some(priced.usd)
+    }
+
+    /// What a budget is counting when the model has no known price.
+    pub fn guess_warning(&self) -> Option<String> {
+        (self.limit.is_some() && self.priced().source == PriceSource::Fallback).then(|| {
+            let (input, output) = crate::llm::usage::FALLBACK_RATES;
+            format!(
+                "no known price for {}: --max-budget-usd counts it at ${input} in and \
+                 ${output} out per million tokens (set usd_per_mtok_in and usd_per_mtok_out \
+                 on the provider for its real price)",
+                self.model
+            )
+        })
     }
 
     /// Count one model call. Returns true the moment the limit is crossed.
@@ -70,6 +92,7 @@ impl Meter {
         self.total.cache_read += call.cache_read;
         self.total.cache_write += call.cache_write;
         self.total.cache_write_1h += call.cache_write_1h;
+        self.surcharge += long_prompt_surcharge(call, &self.inputs());
         let crossed = !self.exceeded && self.limit.is_some_and(|limit| self.cost_usd() >= limit);
         if crossed {
             self.exceeded = true;

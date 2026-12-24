@@ -261,6 +261,7 @@ fn run_outcomes_map_to_claudes_subtypes() {
         ("max_steps", "error_max_turns", true),
         ("circuit_breaker", "error_during_execution", true),
         ("time_limit", "error_during_execution", true),
+        ("stopped", "error_during_execution", true),
     ] {
         let result = run.result(reason, Map::new());
         assert_eq!(result["subtype"], subtype, "{reason}");
@@ -472,4 +473,47 @@ fn hook_events_appear_only_when_asked_for() {
     let out = loud.on_event(&hook);
     assert_eq!(out[0]["subtype"], "hook_response");
     assert_eq!(out[0]["hook_name"], "./check.sh");
+}
+
+/// The budget stops an unpriced model at a guessed rate, so the result says
+/// the number it stopped on.
+#[test]
+fn a_budget_reports_the_cost_it_counted() {
+    let mut info = info(false);
+    info.model = "fake-model".into();
+    info.price = Price::default();
+    info.max_budget_usd = Some(0.001);
+    let mut run = ClaudeRun::new(info);
+    run.on_event(&AgentEvent::Usage {
+        prompt_tokens: 1_000,
+        completion_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
+    });
+    assert!(run.over_budget());
+    let result = run.result("stopped", Map::new());
+    assert_eq!(result["total_cost_usd"], 0.01);
+    assert_eq!(result["subtype"], "error_max_budget_usd");
+}
+
+/// Haiku 5.5 charges a request over 100k prompt tokens five times as much,
+/// each request on its own.
+#[test]
+fn a_long_haiku_prompt_is_priced_at_the_long_rate() {
+    let cost = |prompts: &[u64]| {
+        let mut meter = meter::Meter::new("claude-haiku-5-5", Price::default(), None);
+        for &prompt in prompts {
+            meter.add(crate::llm::usage::TurnTokens {
+                prompt,
+                ..Default::default()
+            });
+        }
+        meter.cost_usd()
+    };
+    // $0.10 per million up to 100k, $0.50 over it.
+    assert!((cost(&[100_000]) - 0.01).abs() < 1e-12);
+    assert!((cost(&[200_000]) - 0.1).abs() < 1e-12);
+    assert!((cost(&[60_000, 60_000]) - 0.012).abs() < 1e-12);
+    assert!((cost(&[200_000, 60_000]) - 0.106).abs() < 1e-12);
 }
