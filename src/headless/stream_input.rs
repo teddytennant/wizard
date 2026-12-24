@@ -112,9 +112,16 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
 
     let (inbox_tx, mut inbox) = mpsc::unbounded_channel::<Value>();
     tokio::spawn(async move {
-        let mut lines = BufReader::new(tokio::io::stdin()).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+        let mut stdin = BufReader::new(tokio::io::stdin());
+        let mut line = Vec::new();
+        while stdin
+            .read_until(b'\n', &mut line)
+            .await
+            .is_ok_and(|n| n > 0)
+        {
+            // Lossy, so one stray byte does not end the conversation.
+            let text = String::from_utf8_lossy(&std::mem::take(&mut line)).into_owned();
+            if let Ok(value) = serde_json::from_str::<Value>(&text) {
                 let _ = inbox_tx.send(value);
             }
         }

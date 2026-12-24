@@ -60,6 +60,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - `wizard login` says `wizard auth login` instead of sending the words to the model, and a bad `--cwd` names the directory.
 - Sending a message while a command runs keeps that command's row in the Wizard TUI. It vanished, and the status said it was waiting for the model.
 - In the Wizard TUI, Enter on an empty composer sends the queued message at once, as its hint says, by moving the running command to the background. It waited for the command to finish.
+- `wizard -p` reads a pipe until it closes. A producer that took over 3 seconds, or one byte that was not UTF-8, lost the whole input without a word. A pipe that stays silent is left after 3 seconds and said, and more than 10 MB is refused.
 
 ## [2026.12.12] - 2026-12-12
 

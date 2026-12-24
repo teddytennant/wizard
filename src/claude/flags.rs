@@ -980,7 +980,7 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
         // reads stdin itself, one turn per user message.
         if cli.claude.input_format != Some(InputFormat::StreamJson) {
             if !std::io::stdin().is_terminal() {
-                let piped = read_stdin_for(std::time::Duration::from_secs(3));
+                let piped = read_piped_stdin()?;
                 let piped = Some(piped).filter(|text| !text.trim().is_empty());
                 cli.prompt = match (piped, cli.prompt.take()) {
                     (Some(piped), Some(prompt)) => Some(format!("{piped}\n\n{prompt}")),
@@ -1089,17 +1089,83 @@ fn tell_about_claude_sessions(root: &std::path::Path) {
     eprintln!("`wizard resume --claude` continues one (`--list` shows them all).");
 }
 
-/// Everything on stdin until it closes, or whatever arrived within `wait` if
-/// nothing closes it (an inherited pipe nobody writes to).
-fn read_stdin_for(wait: std::time::Duration) -> String {
+/// How long `-p` waits for the first byte of a pipe, and then for a pipe that
+/// is writing to close before it says it is waiting.
+const STDIN_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// More than any model's context holds, and where `yes | wizard -p` stops.
+const STDIN_LIMIT: usize = 10 * 1024 * 1024;
+
+/// Everything piped to `-p`. Once a byte has arrived this reads until the pipe
+/// closes, however long that takes. A pipe that stays open and silent for
+/// [`STDIN_WAIT`] (inherited from a parent that never writes) is left alone.
+fn read_piped_stdin() -> anyhow::Result<String> {
+    use crate::platform::stdio::eprint_line;
     use std::io::Read;
-    let (tx, rx) = std::sync::mpsc::channel();
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+
+    let (tx, rx) = sync_channel(1);
     std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = std::io::stdin().read_to_string(&mut text);
-        let _ = tx.send(text);
+        let mut stdin = std::io::stdin().lock();
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let chunk = match stdin.read(&mut buffer) {
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                read => read.map(|n| buffer[..n].to_vec()),
+            };
+            let last = !matches!(&chunk, Ok(bytes) if !bytes.is_empty());
+            if tx.send(chunk).is_err() || last {
+                break;
+            }
+        }
     });
-    rx.recv_timeout(wait).unwrap_or_default()
+    let began = std::time::Instant::now();
+    let mut next = match rx.recv_timeout(STDIN_WAIT) {
+        Ok(chunk) => chunk,
+        Err(RecvTimeoutError::Timeout) => {
+            eprint_line("wizard: nothing on stdin after 3s; going on without it");
+            return Ok(String::new());
+        }
+        Err(RecvTimeoutError::Disconnected) => return Ok(String::new()),
+    };
+    let mut bytes = Vec::new();
+    let mut told = false;
+    loop {
+        match next {
+            Ok(chunk) if chunk.is_empty() => break,
+            Ok(chunk) => bytes.extend(chunk),
+            Err(err) => {
+                eprint_line(&format!("wizard: stopped reading stdin: {err}"));
+                break;
+            }
+        }
+        if bytes.len() > STDIN_LIMIT {
+            anyhow::bail!(
+                "stdin is over 10 MB. Save it to a file and name the file in the prompt, \
+                 or pipe less of it (`tail -n 2000`)"
+            );
+        }
+        if !told && began.elapsed() >= STDIN_WAIT {
+            eprint_line("wizard: waiting for stdin to close");
+            told = true;
+        }
+        next = loop {
+            let received = if told {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                rx.recv_timeout(STDIN_WAIT.saturating_sub(began.elapsed()))
+            };
+            match received {
+                Ok(chunk) => break chunk,
+                Err(RecvTimeoutError::Timeout) => {
+                    eprint_line("wizard: waiting for stdin to close");
+                    told = true;
+                }
+                Err(RecvTimeoutError::Disconnected) => break Ok(Vec::new()),
+            }
+        };
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Create the git worktree `--worktree` asks for and return its path.
