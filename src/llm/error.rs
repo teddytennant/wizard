@@ -282,7 +282,9 @@ fn first_text(page: &str) -> String {
             return String::new();
         };
         // Past the `>` of the tag found, the closing one for a script.
-        let close = tag[skip..].find('>').map_or(tag.len(), |end| skip + end + 1);
+        let close = tag[skip..]
+            .find('>')
+            .map_or(tag.len(), |end| skip + end + 1);
         rest = &rest[at + close..];
     }
     rest.to_string()

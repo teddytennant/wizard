@@ -21,7 +21,10 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use crate::llm::{MALFORMED_STREAM_TRIES, ProviderError, RetryAfter, TruncatedToolCall, retry_delay, RETRY_AFTER_JITTER};
+use crate::llm::{
+    MALFORMED_STREAM_TRIES, ProviderError, RETRY_AFTER_JITTER, RetryAfter, TruncatedToolCall,
+    retry_delay,
+};
 
 use super::turn::Sink;
 use super::{AgentEvent, CancelHandle, breaker, cancelled, error_is_transient};
