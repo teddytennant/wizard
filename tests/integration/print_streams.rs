@@ -496,6 +496,10 @@ fn a_malformed_stream_stops_after_three_tries_with_a_clear_error() {
         1,
         "only the last attempt's text survives, and only once, on stderr: {err}"
     );
+    assert!(
+        err.find("partial answer from") < err.find("error: "),
+        "the reply goes first and the error last: {err}"
+    );
 }
 
 #[test]

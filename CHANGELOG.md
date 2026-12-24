@@ -40,6 +40,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - The completion review is told how background commands ended. It never was, so it sent back work whose check had passed, and runs went on for several more minutes to prove it again.
 - On a Claude subscription, a command that ran longer than five minutes could lose its result: Claude Code stopped waiting, and the model went on as if the command had failed while Wizard was still running it. Wizard turns that limit off, and starts the child again if it ever answers a call by itself.
 - A retry that waits longer than the server asked says it is backing off.
+- When a `-p` run dies with half a reply, the reply comes first and the error last.
 - `--max-budget-usd` stops a run on a subscription. It counted nothing there.
 - `/cost` estimates from the list price when a provider has no rates set, as `-p` does.
 - A mistyped `active_provider` is said on stderr by `-p` and as a notice in the Wizard TUI, with the providers there are. It only went to the log.
