@@ -62,6 +62,14 @@ def lower(spec: dict, model: str) -> dict:
     return flat
 
 
+def plain(harness: dict) -> dict:
+    """The harness of a run without private mounts: it is not told of a /tmp of its own, or of copies it can't make."""
+    system = harness["system"]
+    for words in DATA["private"]:
+        system = system.replace(words, "")
+    return {**harness, "system": system}
+
+
 def tools(harness: dict) -> list:
     out = []
     for name in harness["tools"]:

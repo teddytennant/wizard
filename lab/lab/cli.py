@@ -19,6 +19,7 @@ Exit code: 0 it worked, 1 the task failed (its check did, or it ran out of steps
 """
 import argparse
 import difflib
+import errno
 import json
 import os
 import re
@@ -30,7 +31,7 @@ import traceback
 from pathlib import Path
 
 from . import core
-from .apply import apply, instead, undo
+from .apply import apply, instead, left, undo
 from .attempts import Attempts, attempt, bisect, depth_left
 from .files import Files, prune
 from .model import Wizard
@@ -140,9 +141,13 @@ def verdict(info: dict) -> str:
     return "passed" if info["passed"] else "failed the check" if info["passed"] is False else info["status"]
 
 
+def dollars(usd) -> str:
+    return "cost unknown" if usd is None else f"${usd:.2f}"
+
+
 def summary(info: dict) -> str:
     size = f"{info['copies']} copies" if info.get("copies") else f"{info['steps']} steps"
-    return f"{info['id']}  {verdict(info)}  {size}  ${info['own_usd']:.2f}  {span(info['secs'])}"
+    return f"{info['id']}  {verdict(info)}  {size}  {dollars(info['own_usd'])}  {span(info['secs'])}"
 
 
 def code(info: dict) -> int:
@@ -228,6 +233,8 @@ def background(args, run: Run) -> bool:
 
 def one(args, run: Run, words="") -> int:
     """Drive a run to its end here, check it, report it."""
+    args.check = args.check or run.head.get("check", "")
+    run.update(check=args.check)
     if background(args, run):
         return WORKED
     show, model = progress(args), source(args, run.head["provider"])
@@ -259,6 +266,7 @@ def outcome(winner, infos: list) -> list:
         names = [f"{status} {path}" for status, path in winner["changed"]]
         if sum(bool(i["passed"]) for i in infos) > 1:
             lines.append("`lab apply ID --instead` takes another one")
+        lines += left(Run(winner["id"]))
         lines.append("changed: " + (", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "") if names else "nothing"))
     return lines
 
@@ -615,18 +623,20 @@ def cmd_apply(args) -> int:
     run = Run(args.id)
     changed = undo(run) if args.undo else instead(run) if args.instead else apply(run, args.force)
     print("\n".join(f"{status} {path}" for status, path in changed) or "nothing to change")
+    for line in () if args.undo else left(run):
+        print(f"lab: {line}", file=sys.stderr)
     return WORKED
 
 
 def cmd_rm(args) -> int:
     every = runs()
-    if args.older:
+    if args.older is not None:
         chosen = {r.id for r in every if r.head["created"] < time.time() - args.older * 86400 and not r.running()}
         while keep := {r.head["parent"] for r in every if r.id not in chosen and r.head.get("parent")} & chosen:
             chosen -= keep  # a fork that stays needs the files of the run it came from
     else:
         chosen = {Run(id).id for id in args.ids}
-    if not chosen and not args.older:
+    if not chosen and args.older is None:
         raise LabError("which runs? `lab rm ID...`, or --older DAYS")
     for run in every:
         if run.id in chosen and run.running():
@@ -646,7 +656,7 @@ def cmd_rm(args) -> int:
                 shutil.rmtree(run.head["dir"], ignore_errors=True)  # a copy made for it
     kept = [run for run in every if run.id not in chosen]
     freed += prune([snap for run in kept for snap in (*(e.get("snap") for e in run.log()), run.head.get("start"), run.head.get("final"), (run.head.get("applied") or {}).get("before"))])
-    print(f"removed {len(chosen)} runs, {freed / 1e6:.0f} MB")
+    print(f"removed {len(chosen)} run{'' if len(chosen) == 1 else 's'}, {freed / 1e6:.0f} MB")
     return WORKED
 
 
@@ -738,12 +748,13 @@ def cmd_bench(args) -> int:
         got = [r for r in rows if r["arm"] == arm]
         if not got:
             continue
-        solved, usd = sum(bool(r["passed"]) for r in got), sum(r["usd"] for r in got) / len(got)
-        line = f"{arm:<12} {solved}/{len(got)} passed  {f'${usd:.3f}' if usd else 'cost not reported'} and {span(sum(r['secs'] for r in got) / len(got))} a run"
+        solved, known = sum(bool(r["passed"]) for r in got), [r["usd"] for r in got if r["usd"] is not None]
+        usd = f"${sum(known) / len(known):.3f}" + (f" (of {len(known)} runs, the rest didn't say)" if len(known) < len(got) else "") if known else "cost not reported"
+        line = f"{arm:<12} {solved}/{len(got)} passed  {usd} and {span(sum(r['secs'] for r in got) / len(got))} a run"
         if arm != base:
             score, cost = search.compare(rows, base, arm, search.passed), search.compare(rows, base, arm, search.price)
             line += (f"\n{'':<12} against {base}: {score['diff']:+.1%} solved (95% {score['low']:+.1%} to {score['high']:+.1%}, p {score['p']:.2g}), "
-                     + (f"${cost['diff']:+.3f} (p {cost['p']:.2g}), " if usd else "") + f"{score['tasks']} tasks")
+                     + (f"${cost['diff']:+.3f} (p {cost['p']:.2g}), " if cost["tasks"] else "") + f"{score['tasks']} tasks")
         print(line)
     return WORKED
 
@@ -802,7 +813,7 @@ def parser() -> argparse.ArgumentParser:
     say = argparse.ArgumentParser(add_help=False)
     say.add_argument("--json", action="store_true", help="print the result as JSON")
     drive = argparse.ArgumentParser(add_help=False, parents=[say])
-    drive.add_argument("--check", metavar="CMD", default="", help="a command that exits 0 if the work is right, run when the agent is done")
+    drive.add_argument("--check", metavar="CMD", default="", help="a command that exits 0 if the work is right, run when the agent is done (for `say`: the run's last one)")
     drive.add_argument("--max-usd", metavar="USD", type=number(float, 0), help="stop a run once it has spent this much; `say` starts a new count")
     drive.add_argument("--max-time", metavar="TIME", type=duration, help="stop a run after this long (90s, 10m, 2h)")
     drive.add_argument("-v", "--verbose", action="store_true", help="steps on stderr as they happen (the default on a terminal)")
@@ -908,6 +919,9 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    for name, mode in (("stdin", "r"), ("stdout", "w"), ("stderr", "w")):
+        if getattr(sys, name) is None:  # started with it closed
+            setattr(sys, name, open(os.devnull, mode))
     top = parser()
     args = top.parse_args(argv)
     if not args.command:
@@ -920,7 +934,9 @@ def main(argv=None) -> int:
     sys.stdout.reconfigure(errors="backslashreplace")  # a file's name can be any bytes
     sys.stderr.reconfigure(errors="backslashreplace")
     try:
-        return args.func(args)
+        code = args.func(args)
+        sys.stdout.flush()
+        return code
     except (LabError, core.BadHarness) as error:
         print(f"lab: {error}", file=sys.stderr)
         return BROKE
@@ -931,6 +947,8 @@ def main(argv=None) -> int:
         return WORKED
     except OSError as error:  # a full disk, a folder that is gone or not ours
         print(f"lab: {error.strerror or error}" + (f": {error.filename}" if error.filename else ""), file=sys.stderr)
+        if error.errno == errno.ENOSPC:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), 1)  # or Python tries once more on the way out
         return BROKE
     except Exception:  # ours to fix, but 1 would say the task failed
         traceback.print_exc()

@@ -350,10 +350,11 @@ def create(task: str, dir: str, model: str, spec: dict, provider="", plain=False
         raise LabError(f"the name of {clean(dir)} is not UTF-8, so no model could be told it")
     task = clean(task)
     why = "asked to run without private mounts" if plain else private_mounts()
+    harness = core.lower(spec, model)
     run = Run.create({"dir": str(work), "files": str(work), "model": model, "provider": provider, "private": not why, "snapshots": True, "why_plain": why,
-                      "max_usd": max_usd, "max_secs": max_secs,
+                      "max_usd": max_usd, "max_secs": max_secs, "check": check,
                       "named": [p for p in named(f"{task}\n{check}") if not Path(p).is_relative_to(work)]},
-                     core.lower(spec, model), [{"kind": "user", "text": task}] if task else [])
+                     core.plain(harness) if why else harness, [{"kind": "user", "text": task}] if task else [])
     if Files(run).too_big():
         run.update(snapshots=False)
     return run
@@ -403,6 +404,11 @@ def layers(parent: Run, files: Files, run: Run) -> list:
     files are copied."""
     out, above = [], {l["path"]: l for l in parent.head.get("layers", ())}
     paths = {path: Path(parent.head["files"]) / path for path in {p.rstrip("/") for p in files.ignored()} | set(files.loose()[0]) | set(above)}
+    top = Path(parent.head["dir"])
+    while around := next((path for path in paths if home().is_relative_to(top / path)), None):  # home is mounted as it is, see box.py
+        source = paths.pop(around)
+        if top / around != home():
+            paths.update({f"{around}/{name}": source / name for name in os.listdir(source)})
     mine, theirs = Files(run).repo(), files.repo()
     for part in ("modules", "lfs") if mine else ():  # what submodules and git-lfs keep in the .git
         old, new = str(theirs[1] / part), str(mine[1] / part)

@@ -137,6 +137,7 @@ async fn start(config: Config, cli: Cli) -> Result<i32> {
         bail!("which model? Pass --model");
     }
     let mut harness = kernel::lower(&spec, &model)?;
+    kernel::plain(&mut harness)?;
     // A flag beats the file, and the run records what was used.
     if cli.claude.effort.is_some()
         && let Some(effort) = config.reasoning_effort
