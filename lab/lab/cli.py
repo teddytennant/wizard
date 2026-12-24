@@ -655,10 +655,14 @@ def cmd_bisect(args) -> int:
         print(json.dumps({**found, "rates": {str(k): {"passed": v[0], "runs": v[1], "usd": v[2]} for k, v in found["rates"].items()}}))
     elif found["lost"] is None:
         print("it is not a step: fresh runs from the start fail too, so look at the task, the model or the check")
-    elif found["lost"] == run.info()["steps"] and found["rates"].get(found["lost"], (0,))[0]:
-        print(f"lost at the last step, {found['lost']}: `lab show {run.id} --step {found['lost']}`")
     else:
-        print(f"lost at step {found['lost']}: before it most runs still pass, after it most do not. `lab show {run.id} --step {found['lost']}`")
+        lost = found["lost"]
+        told = next((s[1] for s in answered(run.log()) if s[0] and s[0]["step"] == lost + 1), [])
+        words = [first_line(e["text"], 120) for e in told if e["kind"] == "user"]
+        print(f"lost at step {lost}{', or by what was said after it' if words else ''}: runs from before it mostly pass, runs from after it mostly don't")
+        for line in words:
+            print(f"  > {line}")
+        print(f"`lab show {run.id} --step {lost}` has the step")
     return WORKED
 
 

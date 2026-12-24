@@ -506,7 +506,14 @@ class Trying(Lab):
         found = self.info("bisect", "r1", "-n", "2")
         self.assertEqual(found["lost"], 4)
         self.assertLessEqual(len(found["rates"]), 5)
-        self.assertIn("lost at step 4", self.lab("bisect", "r1", "-n", "1"))
+        self.assertIn("lost at step 4:", self.lab("bisect", "r1", "-n", "1"))
+
+    def test_bisect_names_what_was_said(self):
+        self.lab("run", "$ echo 1\n$ echo 2\n= x")
+        self.lab("say", "r1", "$ rm a.txt\n= x", "--check", "test -e a.txt", code=1)
+        out = self.lab("bisect", "r1", "-n", "1")
+        self.assertIn("lost at step 3, or by what was said after it", out)
+        self.assertIn("> $ rm a.txt", out)
 
 
 class Core(unittest.TestCase):
