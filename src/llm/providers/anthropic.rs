@@ -147,9 +147,13 @@ impl AnthropicProvider {
         let status = response.status();
         let retry_after = crate::llm::retry_after_from_headers(response.headers());
         let body = response.text().await.unwrap_or_default();
+        let hint = match status {
+            reqwest::StatusCode::UNAUTHORIZED => format!(" ({})", crate::llm::KEY_HINT),
+            _ => String::new(),
+        };
         crate::llm::http_error_with_retry_after(
             status.as_u16(),
-            format!("{} returned HTTP {status}: {body}", self.base_url),
+            format!("{} returned HTTP {status}: {body}{hint}", self.base_url),
             retry_after,
         )
     }
@@ -723,15 +727,6 @@ impl LlmProvider for AnthropicProvider {
             .send()
             .await
             .map_err(|source| self.transport_error(source))?;
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(anyhow::Error::new(ProviderError::http(
-                401,
-                format!(
-                    "{} rejected the API key (HTTP 401), check the configured API key env var",
-                    self.base_url
-                ),
-            )));
-        }
         if !response.status().is_success() {
             return Err(self.status_error(response).await);
         }

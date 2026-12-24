@@ -56,7 +56,19 @@ use crate::config::{Config, Mode};
 /// [`headless::output::exit_code`] (0 completed, 2 max-steps, 3 circuit breaker, 4 time
 /// limit); every other mode exits 0 on success. Hard errors surface as `Err`
 /// and exit 1 from `main`.
-pub async fn run(mut cli: cli::Cli) -> Result<i32> {
+pub async fn run(cli: cli::Cli) -> Result<i32> {
+    // A script reading `json` gets a `result` however the run ends, so a
+    // failure from before the run had a sink writes one here. The error still
+    // goes to stderr and the exit code on the way out.
+    let format = (cli.command.is_none() && !cli.gateway).then_some(cli.output_format);
+    let outcome = dispatch(cli).await;
+    if let (Err(err), Some(format)) = (&outcome, format) {
+        headless::output::write_failure(format, &llm::plain_error(err));
+    }
+    outcome
+}
+
+async fn dispatch(mut cli: cli::Cli) -> Result<i32> {
     // Claude Code's flags settle first: the words after the flags become the
     // prompt, `--print` reads stdin, `--worktree` picks the project root.
     claude::flags::prepare(&mut cli)?;

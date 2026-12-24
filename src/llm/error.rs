@@ -226,6 +226,10 @@ pub fn plain_error(err: &anyhow::Error) -> String {
     }
 }
 
+/// What to do about a refused API key.
+pub const KEY_HINT: &str = "check the key: /provider replaces a saved one, api_key_env names the \
+     env var it is read from";
+
 /// `... returned HTTP 401 Unauthorized: {"error": {"message": "bad key"}}` with
 /// the JSON replaced by its message.
 fn server_message(message: &str) -> String {
@@ -234,14 +238,16 @@ fn server_message(message: &str) -> String {
     };
     let (head, body) = (&message[..at], &message[at + 2..]);
     let mut values = serde_json::Deserializer::from_str(body).into_iter::<serde_json::Value>();
-    let Some(Ok(body)) = values.next() else {
+    let Some(Ok(value)) = values.next() else {
         return message.to_string();
     };
-    let text = [&body["error"]["message"], &body["message"], &body["error"]]
+    // Whatever follows the body is a hint about what to do, and stays.
+    let rest = &body[values.byte_offset()..];
+    let text = [&value["error"]["message"], &value["message"], &value["error"]]
         .into_iter()
         .find_map(serde_json::Value::as_str);
     match text {
-        Some(text) => format!("{head}: {text}"),
+        Some(text) => format!("{head}: {text}{rest}"),
         None => message.to_string(),
     }
 }

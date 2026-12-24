@@ -490,7 +490,7 @@ fn error_line(message: &str) -> String {
 }
 
 mod structured;
-pub use structured::{JsonSink, StreamJsonSink};
+pub use structured::{JsonSink, StreamJsonSink, write_failure};
 
 #[cfg(test)]
 pub(crate) mod tests {
