@@ -39,6 +39,18 @@ Pi packages and extensions install with `wizard plugin pi install` and run as th
 
 Tools run with your privileges, there is no sandbox, and nothing asks before a tool runs unless you turn prompts on with `--permission-mode default` ([Permissions](docs/permissions.md)). Read [SECURITY.md](SECURITY.md) before an unattended run.
 
+## The lab
+
+`wizard lab` is a second, much smaller agent, made to be experimented on. Every run is a log you can replay to the byte and fork from any step, files and git state included:
+
+```bash
+wizard lab run 'make the parser take decimals' --check 'make test' -n 4   # four copies, keep the first that passes
+wizard lab bisect r12                                                    # which step lost this run
+wizard lab bench --tasks bench/hard --harness default --harness mine.json # is my harness better, and by how much
+```
+
+The agent has the same commands, so it can fork itself when it isn't sure which way to go. The harness (prompt, tools, limits) is one JSON file, and `wizard lab search` tunes it for a model and keeps a change only if tasks it hasn't seen agree. The logic is a pure Python function, and the Rust binary has the same one, held to it byte for byte. [The lab](docs/lab.md) has the rest.
+
 ## Documentation
 
 [docs/README.md](docs/README.md) is the index. [Getting started](docs/getting-started.md) covers install, providers and the first run, and [Using the TUI](docs/usage.md) the day-to-day.

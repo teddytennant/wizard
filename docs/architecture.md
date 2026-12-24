@@ -57,6 +57,8 @@ wizard/
 │   │                        #   Pi packages
 │   ├── services/            # ACP server, gateway, fleet, scheduler, triggers, sync, teleport
 │   └── platform/            # OS seams plus update, doctor, logging, trust, credentials
+├── lab/                     # `wizard lab`, the research harness, in Python; compiled into the binary
+├── bench/                   # the tasks `wizard lab bench` runs, and other measurements
 ├── skills/                  # bundled skill definitions
 ├── loadout/                 # default mcp.toml + subagents
 ├── looks/                   # the companion look binaries, a separate cargo workspace
