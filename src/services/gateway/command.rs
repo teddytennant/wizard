@@ -206,7 +206,7 @@ impl CommandSurface for GatewaySurface<'_, '_> {
             provider_kind: provider.kind,
             provider_base_url: provider.base_url.clone(),
             mode: self.agent.mode(),
-            effort: self.ctx.config.reasoning_effort,
+            effort: self.agent.reasoning_effort(),
             max_steps: Some(self.ctx.config.max_steps),
             session: Some(self.agent.session().id.clone()),
             prompt_tokens,
