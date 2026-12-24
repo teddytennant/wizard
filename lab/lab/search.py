@@ -65,13 +65,16 @@ def trial(task: Path, model: str, spec: dict, source, provider="", **limits) -> 
     work = copy(task)
     run = create((task / "task.md").read_text().strip(), str(work), model, spec, provider, **limits)
     run.update(trial=task.name, ceiling=True, hide=[str(task.resolve().parent)])  # the answers are in there
-    with Driver(run, source) as driver:
-        status = driver.drive()
-        if status not in ("model error", "stopped"):
-            answers = run.path / "task"  # beside the run's files, where its own /tmp can't hide it
-            shutil.copytree(task, answers, symlinks=True)
-            driver.check(f"TASK={shlex.quote(str(answers))} bash {shlex.quote(str(answers / 'check.sh'))}")
-            shutil.rmtree(answers)
+    answers = run.path / "task"  # beside the run's files, where its own /tmp can't hide it
+    try:
+        with Driver(run, source) as driver:
+            if driver.drive() not in ("model error", "stopped"):
+                shutil.copytree(task, answers, symlinks=True)
+                driver.check(f"TASK={shlex.quote(str(answers))} bash {shlex.quote(str(answers / 'check.sh'))}")
+    except LabError as error:  # one box that died is one trial lost, not the whole night's
+        return {**run.info(), "status": "lab error", "error": str(error), "trial": task.name}
+    finally:
+        shutil.rmtree(answers, ignore_errors=True)
     return {**run.info(), "trial": task.name}
 
 
@@ -122,9 +125,9 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
         return info
 
     rows = [row for _, row in together([lambda job=job: one(*job) for job in order], jobs) if row]
-    broken = [r for r in rows if r["status"] == "model error"]
+    broken = [r for r in rows if r["status"] in ("model error", "lab error")]
     if len(broken) * 10 > len(rows):
-        raise LabError(f"{len(broken)} of {len(rows)} trials ended in a model error, so this measures the provider, not the harness (see {broken[0]['id']})")
+        raise LabError(f"{len(broken)} of {len(rows)} trials never got an answer, so there is no result. {broken[0]['id']}: {broken[0]['error']}")
     out = {(r["trial"], r["k"]) for r in broken}
     if out:
         report({"left_out": sum((r["trial"], r["k"]) in out for r in rows), "errors": [r["id"] for r in broken]})

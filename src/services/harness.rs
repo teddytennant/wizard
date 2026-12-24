@@ -615,6 +615,7 @@ impl Run {
             ("message", done.at("message")?.clone()),
             ("stop", done.at("stop")?.clone()),
             ("model", done.at("model")?.clone()),
+            ("provider", done.at("provider")?.clone()),
             ("usage", done.at("usage")?.clone()),
             ("usd", done.at("cost_usd")?.clone()),
             ("window", done.at("window")?.clone()),

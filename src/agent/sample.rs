@@ -64,8 +64,9 @@ pub struct Reply {
     pub message: ChatMessage,
     /// `end_turn`, `tool_use`, `max_tokens` or `refusal`.
     pub stop: &'static str,
-    /// The model that answered.
+    /// The model that answered, and the entry in `config.toml` it was reached by.
     pub model: String,
+    pub provider: String,
     pub usage: Usage,
     /// List price, also when a subscription pays. `None` when unknown.
     pub cost_usd: Option<f64>,
@@ -245,6 +246,7 @@ impl Sampler {
             ),
             stop,
             model: served,
+            provider: backend.provider.name.clone(),
             usage,
             cost_usd,
             window: *window,

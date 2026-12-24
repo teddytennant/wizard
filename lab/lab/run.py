@@ -215,7 +215,7 @@ class Driver:
                 call["id"] = f"{call['id']}_{self.state.step + 1}"
         self.window = done["window"] or self.window
         self.usd += done["cost_usd"] or 0
-        self.add({"kind": "reply", "message": done["message"], "stop": done["stop"] or "", "model": done["model"], "usage": done["usage"],
+        self.add({"kind": "reply", "message": done["message"], "stop": done["stop"] or "", "model": done["model"], "provider": done.get("provider", ""), "usage": done["usage"],
                   "usd": done["cost_usd"], "window": done["window"], "secs": done["secs"]})
 
     def execute(self, calls: list):

@@ -33,7 +33,7 @@ Every line carries the request's `id`, which is `null` for a line too broken to 
 {"id":"a","text":"Hel"}
 {"id":"a","thinking":"..."}
 {"id":"a","retry":{"in_secs":5.2,"error":"HTTP 503 ..."}}
-{"id":"a","done":{"message":{...},"stop":"tool_use","model":"...","usage":{...},"cost_usd":0.0031,"window":200000,"secs":2.4}}
+{"id":"a","done":{"message":{...},"stop":"tool_use","model":"...","provider":"...","usage":{...},"cost_usd":0.0031,"window":200000,"secs":2.4}}
 {"id":"a","error":{"kind":"auth","message":"..."}}
 ```
 
@@ -52,6 +52,8 @@ In `done`:
   ```
 
   Answer every call of one reply in one `tool` message.
+- `model` is the model that answered and `provider` the name of the `config.toml` entry it was
+  reached by.
 - `stop` is `end_turn`, `tool_use`, `max_tokens` or `refusal`.
 - `usage` is `{"prompt", "cache_read", "cache_write", "output", "reasoning"}` in tokens.
   `prompt` includes the cached tokens, `output` includes the reasoning.

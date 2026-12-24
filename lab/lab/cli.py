@@ -441,6 +441,12 @@ def print_steps(log: list):
             print(f"{sample['step'] if not n else '':4}  {first_line(called(call), 130)}{mark}" + (f"  {span(done['secs'])}" if done and done["secs"] >= 1 else ""))
 
 
+def by(log: list) -> str:
+    """Who answered. It is whoever was the default then, unless the run names one."""
+    names = dict.fromkeys(e["provider"] for e in log if e.get("provider"))
+    return f" by {', '.join(names)}" if names else ""
+
+
 def cmd_show(args) -> int:
     run = Run(args.id)
     log = run.log()
@@ -452,7 +458,7 @@ def cmd_show(args) -> int:
         return WORKED
     head = run.head
     came = f", forked from {head['parent']} at step {head['at']}" if head.get("parent") else ""
-    print(f"{summary(info)}  {info['model']}  harness {head['harness']}{came}\n{head['dir']}" + (f" (files in {head['files']})" if head["files"] != head["dir"] else ""))
+    print(f"{summary(info)}  {info['model']}{by(log)}  harness {head['harness']}{came}\n{head['dir']}" + (f" (files in {head['files']})" if head["files"] != head["dir"] else ""))
     print()
     print_steps(log)
     if info["error"]:

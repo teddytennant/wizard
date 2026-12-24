@@ -909,12 +909,13 @@ class Measuring(Lab):
         self.assertIn("0/2 passed", self.lab("bench", "--tasks", tasks, "-n", "1"))
 
     def test_trials_without_an_answer_are_left_out_in_pairs(self):
-        tasks = self.make(12, "$ echo good >> x\n= x")
+        tasks = self.make(22, "$ echo good >> x\n= x")
         (tasks / "t0/task.md").write_text("! no answer")
+        (tasks / "t1/task.md").write_text("$ kill -9 $PPID\n= x")  # what runs the commands
         out = self.lab("bench", "--tasks", tasks, "--harness", "default", "--harness", "other=cmd:cat > /dev/null; echo good > x", "-n", "1")
-        self.assertIn("default      11/11 passed", out)
-        self.assertIn("other        11/11 passed", out)
-        self.assertIn("2 trials left out", self.err)
+        self.assertIn("default      20/20 passed", out)
+        self.assertIn("other        20/20 passed", out)
+        self.assertIn("4 trials left out", self.err)
 
     def test_chance(self):
         rows = [{"arm": arm, "trial": f"t{t}", "x": x} for t in range(8) for arm, x in (("a", 0), ("b", 1))]

@@ -244,6 +244,17 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      # The research half of the harness, on the runner's own Python. Ubuntu's
+      # AppArmor keeps unprivileged processes from mounting, and without that
+      # every test that forks a run is skipped.
+      - name: Lab
+        run: |
+          set -eu
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          python3 lab/tests/test_lab.py
+          # The Rust kernel has to give the bytes the Python one gives.
+          target/debug/wizard lab verify --core "$PWD/target/debug/wizard core" --fuzz 3000
+
   rust-release:
     name: Rust release build
     runs-on: ubuntu-latest
