@@ -888,18 +888,6 @@ pub async fn run_daemon() -> Result<i32> {
                 );
                 continue;
             }
-            if entry.spent_after_firing(now.with_timezone(&chrono::Utc)) {
-                match remove_entry(&schedule_path, &entry.name) {
-                    Ok(()) => log_line(
-                        &log_path,
-                        &format!("'{}' fires one last time and is removed", entry.name),
-                    ),
-                    Err(err) => log_line(
-                        &log_path,
-                        &format!("could not remove spent '{}': {err:#}", entry.name),
-                    ),
-                }
-            }
             match spawn_job(&entry, &jobs_dir) {
                 Ok(job) => {
                     log_line(
@@ -913,6 +901,20 @@ pub async fn run_daemon() -> Result<i32> {
                         ),
                     );
                     jobs.push(job);
+                    // Removed only once it has started, so a spawn that fails
+                    // does not cost the user the entry.
+                    if entry.spent_after_firing(now.with_timezone(&chrono::Utc)) {
+                        match remove_entry(&schedule_path, &entry.name) {
+                            Ok(()) => log_line(
+                                &log_path,
+                                &format!("'{}' fired one last time and is removed", entry.name),
+                            ),
+                            Err(err) => log_line(
+                                &log_path,
+                                &format!("could not remove spent '{}': {err:#}", entry.name),
+                            ),
+                        }
+                    }
                 }
                 Err(err) => {
                     log_line(
@@ -1516,7 +1518,6 @@ mod tests {
         assert_eq!(humanize_until(TimeDelta::seconds(37_920)), "in 10h 32m");
         assert_eq!(humanize_until(TimeDelta::seconds(273_600)), "in 3d 4h");
     }
-}
 
     #[test]
     fn pruning_leaves_a_longer_named_entrys_logs() {
@@ -1533,3 +1534,4 @@ mod tests {
         assert!(dir.path().join("daily-20260102-000000.log").exists());
         assert!(dir.path().join("daily-extra-20250101-000000.log").exists());
     }
+}
