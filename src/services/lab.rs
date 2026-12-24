@@ -10,8 +10,8 @@ use sha2::{Digest, Sha256};
 
 use crate::config::Config;
 
-/// Each file of the package, by its path under `lab/lab/`. A new `.py` file
-/// needs its name here; a test says so when one is missing.
+/// Each file of the package, by its path under `lab/lab/`. A new one needs its
+/// name here; a test says so when one is missing.
 macro_rules! files {
     ($($name:literal),* $(,)?) => {
         &[$(($name, include_str!(concat!("../../lab/lab/", $name)))),*]
@@ -25,11 +25,13 @@ const FILES: &[(&str, &str)] = files![
     "box.py",
     "cli.py",
     "core.py",
+    "default.json",
     "files.py",
     "model.py",
     "run.py",
     "search.py",
     "store.py",
+    "system.md",
     "verify.py",
 ];
 
@@ -166,12 +168,15 @@ fn unpack(cache: &Path) -> Result<PathBuf> {
 mod tests {
     use super::*;
 
-    fn python_files(dir: &Path, root: &Path, found: &mut Vec<String>) {
+    fn package_files(dir: &Path, root: &Path, found: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).expect("lab/lab") {
             let path = entry.expect("entry").path();
+            if path.file_name().is_some_and(|name| name == "__pycache__") {
+                continue;
+            }
             if path.is_dir() {
-                python_files(&path, root, found);
-            } else if path.extension().is_some_and(|ext| ext == "py") {
+                package_files(&path, root, found);
+            } else {
                 let name = path.strip_prefix(root).expect("under lab/lab");
                 found.push(name.to_string_lossy().replace('\\', "/"));
             }
@@ -179,10 +184,10 @@ mod tests {
     }
 
     #[test]
-    fn every_python_file_is_compiled_in() {
+    fn every_file_of_the_package_is_compiled_in() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("lab/lab");
         let mut found = Vec::new();
-        python_files(&root, &root, &mut found);
+        package_files(&root, &root, &mut found);
         for name in found {
             assert!(
                 FILES.iter().any(|(listed, _)| *listed == name),
