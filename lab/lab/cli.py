@@ -476,12 +476,8 @@ def show_step(run: Run, log: list, args) -> int:
 
 
 def cmd_ls(args) -> int:
-    infos = [run.info() for run in runs()]
-    if args.running:
-        infos = [i for i in infos if i["status"] == "running"]
-    if not args.all:
-        infos = infos[-20:]
-    for info in infos:
+    chosen = [run for run in runs() if not args.running or run.running()]
+    for info in (run.info() for run in (chosen if args.all else chosen[-20:])):
         if args.json:
             print(json.dumps(info, ensure_ascii=False))
         else:
