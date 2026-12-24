@@ -13,6 +13,7 @@ import functools
 import json
 import os
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -61,6 +62,12 @@ class Box:
     def edit(self, path: str, old: str, new: str) -> dict:
         """Replace `old` by `new` in a file. Gives an error, or whether the file was created."""
         return self.ask({"edit": os.path.join(self.dir, path), "old": old, "new": new})
+
+    def reveal(self, folder: str, at: str):
+        """Put a copy of something in a folder that is hidden from the run at the path `at`, which is empty for everyone else."""
+        done = self.ask({"reveal": folder, "at": at})
+        if "error" in done:
+            raise LabError(f"could not copy {folder} for the check: {done['error']}")
 
     def close(self):
         try:
@@ -121,8 +128,10 @@ def overlay(target: str, lower: list, upper: str, work: str):
     mount("overlay", target, "overlay", 0, f"lowerdir={':'.join(map(escape, lower))},upperdir={escape(upper)},workdir={escape(work)},userxattr")
 
 
-def arrange(setup: dict):
+def arrange(setup: dict) -> dict:
+    """Gives the folders it hid, still open, for `reveal`."""
     isolate()
+    hidden = {path: os.open(path, os.O_PATH) for path in setup["hide"] if os.path.isdir(path)}
     # Folders the new /tmp would hide are held open and mounted back.
     home = os.environ["LAB_HOME"]
     keep = dict(sorted({**setup["mounts"], home: home, setup["dir"]: setup["files"]}.items(), key=lambda item: len(item[0])))
@@ -142,21 +151,44 @@ def arrange(setup: dict):
             mount(source, target, None, BIND | REC)
         os.close(fd)
     for path in setup["hide"]:
-        if os.path.isdir(path):
-            empty = os.path.join(home, "empty")
-            os.makedirs(empty, exist_ok=True)
-            mount(empty, path, None, BIND)
+        cover(path, setup["dir"])
+    return hidden
+
+
+def cover(path: str, but: str):
+    """An empty folder in place of `path`, in this namespace, with only the directory `but` left if that is in it."""
+    if not os.path.isdir(path):
+        return
+    kept = os.open(but, os.O_PATH) if Path(but).is_relative_to(path) else None
+    mount("tmpfs", path, "tmpfs", 0, "size=64m")
+    if kept is not None:
+        os.makedirs(but)
+        mount(f"/proc/self/fd/{kept}", but, None, BIND | REC)
+        os.close(kept)
+
+
+def reveal(ask: dict, hidden: dict) -> dict:
+    folder, name = os.path.split(ask["reveal"])
+    try:
+        os.makedirs(ask["at"], exist_ok=True)
+        mount("tmpfs", ask["at"], "tmpfs")
+        shutil.copytree(f"/proc/self/fd/{hidden[folder]}/{name}", ask["at"], symlinks=True, dirs_exist_ok=True)
+        return {}
+    except (OSError, shutil.Error) as error:
+        return {"error": str(error)}
 
 
 def behind():
-    """Run a command, given as its time limit, a folder it should find empty (or "") and its text. Nothing it started is left after
-    it, not even if we are killed. Past the limit it is asked to stop, and has a moment to say what it spent. Exit code 124 then.
+    """Run a command, given as its time limit, its text and the folders it should find empty. Nothing it started is left after it,
+    not even if we are killed. Past the limit it is asked to stop, and has a moment to say what it spent. Exit code 124 then.
     """
-    limit, folder, command = sys.argv[1:]
+    limit, command, *folders = sys.argv[1:]
     signal.signal(signal.SIGTERM, leave)
-    if folder:
+    if folders:
         isolate()
-        mount("tmpfs", folder, "tmpfs")
+        for folder in folders:
+            cover(folder, os.getcwd())
+        os.chdir(os.getcwd())  # or `..` would still be the folder below the cover
     if LINUX:
         syscall("prctl", 1, signal.SIGTERM, 0, 0, 0)  # PR_SET_PDEATHSIG, which entering a namespace clears
         syscall("prctl", 36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
@@ -276,7 +308,7 @@ def serve():
     setup = json.loads(sys.stdin.readline())
     try:
         if setup["private"]:
-            arrange(setup)
+            hidden = arrange(setup)
         if LINUX:
             syscall("prctl", 36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
         reply = {"ok": True}
@@ -286,7 +318,7 @@ def serve():
     try:
         for line in iter(sys.stdin.readline, ""):
             ask = json.loads(line)
-            print(json.dumps(edit(ask) if "edit" in ask else execute(ask, setup["dir"])), flush=True)
+            print(json.dumps(edit(ask) if "edit" in ask else reveal(ask, hidden) if "reveal" in ask else execute(ask, setup["dir"])), flush=True)
     except (EOFError, BrokenPipeError):
         pass
     if LINUX:

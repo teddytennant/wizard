@@ -62,16 +62,24 @@ def copy(task: Path) -> Path:
     return work
 
 
+def out_of_sight(task: Path) -> list:
+    """What a trial has no business reading: the tasks with their answers, and what other trials are making of them."""
+    return [str(task.resolve().parent), str(home() / "tasks")]
+
+
 def trial(task: Path, model: str, spec: dict, source, provider="", **limits) -> dict:
     """One run of one task in a fresh copy of its files, checked."""
     work = copy(task)
     run = create((task / "task.md").read_text().strip(), str(work), model, spec, provider, **limits)
-    run.update(trial=task.name, ceiling=True, hide=[str(task.resolve().parent)])  # the answers are in there
+    run.update(trial=task.name, ceiling=True, hide=out_of_sight(task))
     answers = run.path / "task"  # beside the run's files, where its own /tmp can't hide it
     try:
         with Driver(run, source) as driver:
             if driver.drive() not in ("model error", "stopped"):
-                shutil.copytree(task, answers, symlinks=True)
+                if run.head["private"]:
+                    driver.box.reveal(str(task.resolve()), str(answers))
+                else:
+                    shutil.copytree(task, answers, symlinks=True)
                 driver.check(f"TASK={shlex.quote(str(answers))} bash {shlex.quote(str(answers / 'check.sh'))}")
     except LabError as error:  # one box that died is one trial lost, not the whole night's
         return {**run.info(), "status": "lab error", "error": str(error), "trial": task.name}
@@ -88,7 +96,7 @@ def outside(task: Path, model: str, command: str, max_secs=0.0, **_) -> dict:
     """
     work = copy(task)
     env, start = {**os.environ, "MODEL": model}, time.monotonic()
-    hide = "" if private_mounts() else str(task.resolve().parent)
+    hide = [] if private_mounts() else out_of_sight(task)
     code, output = finish(command, hide, work, env, (task / "task.md").read_text().strip(), max_secs or CHECK_TIMEOUT)
     secs, reply = time.monotonic() - start, {}
     try:
@@ -99,16 +107,16 @@ def outside(task: Path, model: str, command: str, max_secs=0.0, **_) -> dict:
     info = {"id": work.name, "dir": str(work), "usd": usd, "secs": round(secs, 1), "steps": steps, "trial": task.name}
     if code and (reply.get("api_error_status") or reply.get("subtype") == "error_during_execution"):  # no answer from the provider
         return {**info, "status": "model error", "passed": None, "error": str(reply.get("result") or reply.get("errors") or "")[:300]}
-    checked, _ = finish(f"bash {shlex.quote(str((task / 'check.sh').resolve()))}", "", work, {**env, "TASK": str(task.resolve())}, "", CHECK_TIMEOUT)
+    checked, _ = finish(f"bash {shlex.quote(str((task / 'check.sh').resolve()))}", [], work, {**env, "TASK": str(task.resolve())}, "", CHECK_TIMEOUT)
     return {**info, "status": "out of time" if code is None else f"exit {code}" if code else "done", "passed": checked == 0}
 
 
-def finish(command: str, hide: str, cwd: Path, env: dict, given: str, timeout: float) -> tuple:
+def finish(command: str, hide: list, cwd: Path, env: dict, given: str, timeout: float) -> tuple:
     """The exit code (None when it ran out of time) and stdout."""
     with tempfile.TemporaryFile("w+", errors="replace") as out, tempfile.TemporaryFile("w+") as told:
         told.write(given)
         told.seek(0)
-        code = subprocess.run([*python("from lab.box import behind; behind()"), str(timeout), hide, command], cwd=cwd, env=env, stdin=told, stdout=out,
+        code = subprocess.run([*python("from lab.box import behind; behind()"), str(timeout), command, *hide], cwd=cwd, env=env, stdin=told, stdout=out,
                               stderr=subprocess.DEVNULL).returncode
         out.seek(0)
         return None if code == 124 else code, out.read()
@@ -133,6 +141,8 @@ class Kept:
 
     def __init__(self, path, *fixed):
         self.path, self.fixed, self.rows, self.guard = path, fixed, {}, threading.Lock()
+        if path:
+            open(path, "a").close()  # before anything is paid for
         if path and path.exists():
             text = path.read_text(errors="replace")
             if text and not text.endswith("\n"):  # stopped while it was writing
@@ -162,27 +172,34 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
 
     An arm is a harness spec, or a command that runs some other agent. A trial the provider gave no answer in says nothing about
     its arm, so it is left out, and so are the trials it was to be compared with; `report` is told which. The trials already in
-    the file `log` are not run again, but what they cost counts towards `budget`: a bench cut short ends up spending the same.
+    the file `log` are not run again, and reported as `logged`, but what they cost counts towards `budget`: a bench cut short ends up spending the same.
     """
     kept, digests = Kept(log, model, getattr(source, "provider", ""), limits, seed), {path: digest(path) for path in paths}
     words = {key: value for key, value in core.DATA.items() if key != "harness"}  # what the model is told that no harness can change
+    compiled = {arm: spec if isinstance(spec, str) else [core.lower(spec, model), words] for arm, spec in arms.items()}
+    twin = {arm: sum(compiled[other] == compiled[arm] for other in list(arms)[:n]) for n, arm in enumerate(arms)}  # how many before it are the same
     order, rng = [], random.Random(seed)
     for k in range(n):
         for path in rng.sample(paths, len(paths)):
             for arm in rng.sample(list(arms), len(arms)):
-                spec = arms[arm]  # a harness, or a command that runs some other agent
-                spec = spec if isinstance(spec, str) else [core.lower(spec, model), words]
-                order.append((path, arm, k, kept.key(path.name, digests[path], spec, k)))
+                order.append((path, arm, k, kept.key(path.name, digests[path], compiled[arm], k, *([twin[arm]] if twin[arm] else []))))
     spent, guard = [sum(kept.rows[key]["usd"] or 0 for *_, key in order if key in kept.rows)], threading.Lock()
+    failed = threading.Event()
 
     def one(path, arm, k, key):
         if key in kept.rows:
-            return {**kept.rows[key], "arm": arm}
-        if budget and spent[0] >= budget:
+            info = {**kept.rows[key], "arm": arm}
+            report({**info, "logged": True})
+            return info
+        if failed.is_set() or budget and spent[0] >= budget:
             return None
         spec = arms[arm]
-        info = {**(outside(path, model, spec, **limits) if isinstance(spec, str) else trial(path, model, spec, source, **limits)), "arm": arm, "k": k}
-        kept.add(key, info)
+        try:
+            info = {**(outside(path, model, spec, **limits) if isinstance(spec, str) else trial(path, model, spec, source, **limits)), "arm": arm, "k": k}
+            kept.add(key, info)
+        except BaseException:  # not the model's doing, so it would go the same way with all the others
+            failed.set()
+            raise
         with guard:
             spent[0] += info["usd"] or 0
         report(info)

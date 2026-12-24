@@ -512,8 +512,22 @@ def show_step(run: Run, log: list, args) -> int:
     return WORKED
 
 
+def within_trial(every: list) -> list:
+    """All of them, but from inside a trial only it and the copies it made: the others may be at the same task."""
+    inside = os.environ.get("LAB_RUN")
+    while inside and not Run(inside).head.get("trial"):
+        inside = Run(inside).head.get("parent")
+    if not inside:
+        return every
+    family = {inside}
+    for run in every:  # oldest first, so a parent comes before its forks
+        if run.head.get("parent") in family:
+            family.add(run.id)
+    return [run for run in every if run.id in family]
+
+
 def cmd_ls(args) -> int:
-    chosen = [run for run in runs() if not args.running or run.running()]
+    chosen = [run for run in within_trial(runs()) if not args.running or run.running()]
     for info in (run.info() for run in (chosen if args.all else chosen[-20:])):
         if args.json:
             print(json.dumps(info, ensure_ascii=False))
@@ -726,7 +740,7 @@ def signed(usd: float) -> str:
 
 
 def trial_line(args, info):
-    if args.verbose or sys.stderr.isatty():
+    if (args.verbose or sys.stderr.isatty()) and not info.get("logged"):
         print(f"{info['arm']:<12} {info['trial']:<28} {summary({'own_usd': info['usd'], **info})}", file=sys.stderr, flush=True)
 
 

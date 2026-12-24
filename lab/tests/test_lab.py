@@ -1,4 +1,5 @@
 """End to end, through the command line, with a model that follows a script (fake_wizard.py)."""
+import ast
 import json
 import os
 import random
@@ -76,6 +77,15 @@ class Lab(unittest.TestCase):
         while not test():
             self.assertLess(time.monotonic(), end, f"waited too long for {what}")
             time.sleep(0.02)
+
+
+class Code(unittest.TestCase):
+    def test_no_name_is_defined_twice(self):
+        for path in (HERE.parent / "lab").glob("*.py"):
+            for scope in ast.walk(ast.parse(path.read_text())):
+                if isinstance(scope, (ast.Module, ast.ClassDef)):
+                    names = [d.name for d in scope.body if isinstance(d, (ast.FunctionDef, ast.ClassDef)) and not d.decorator_list]
+                    self.assertEqual(sorted(names), sorted(set(names)), path.name)
 
 
 class Running(Lab):
@@ -1156,6 +1166,23 @@ class Measuring(Lab):
         self.assertIn("1/1 passed", out)
         self.assertEqual(next((self.root / "home/tasks").iterdir()).joinpath("x").read_text(), f"{os.getuid()}\ngood\n")
 
+    def test_trials_do_not_see_each_other(self):
+        """While one is being checked the other looks around."""
+        tasks = self.make(2, "$ sleep 1.5; echo good >> x\n= x")
+        (tasks / "t1/check.sh").write_text("touch $TASK/built; sleep 2; grep -q good x\n")
+        look = "for i in $(seq 25); do cat $LAB_HOME/runs/*/task/check.sh; ls .. | grep t1; sleep 0.1; done 2> /dev/null; lab ls"
+        (tasks / "t0/task.md").write_text(f"$ {look}; touch {tasks}/left ../left 2> /dev/null; true\n$ echo good >> x\n= x")
+        self.assertIn("2/2 passed", self.lab("bench", "--tasks", tasks, "-n", "1", "-j", "2"))
+        one = next(id for id in ("r1", "r2") if "seq 25" in self.info("show", id)["task"])
+        self.assertRegex(self.results(one)[0], rf"^ *{one}  running [^\n]*\n\n\[step")
+        self.assertEqual(sorted(os.listdir(tasks)), ["t0", "t1"])
+        self.assertEqual([len(os.listdir(tasks / name)) for name in ("t0", "t1")], [3, 3])
+        look = "for i in $(seq 25); do ls ..; sleep 0.1; done | sort -u > x; echo good >> x"
+        self.lab("bench", "--tasks", tasks, "--harness", f"other=cmd:{look}", "-n", "1", "-j", "2")
+        for work in (self.root / "home/tasks").iterdir():
+            if work.name not in {Path(self.info("show", id)["dir"]).name for id in ("r1", "r2")}:
+                self.assertEqual((work / "x").read_text(), f"{work.name}\ngood\n")
+
     def test_a_harness_that_overflows_has_failed(self):
         tasks = self.make(2, "! context")
         self.assertIn("0/2 passed", self.lab("bench", "--tasks", tasks, "-n", "1"))
@@ -1236,6 +1263,39 @@ class Measuring(Lab):
             for n, budget, runs in ((2, 0, 2), (9, 5, 5), (9, 5, 5), (9, 1, 5), (9, 6, 6)):
                 rows = search.bench([task], {"default": {}}, "m", None, n, 1, lambda info: None, budget, log=log)
                 self.assertEqual((len(rows), len(ran)), (runs, runs), f"-n {n} --budget {budget}")
+
+    def test_a_log_it_cannot_write_is_said_before_anything_is_spent(self):
+        tasks = self.make(1, "$ echo good >> x\n= x")
+        self.lab("bench", "--tasks", tasks, "--log", self.root, code=2)
+        self.assertIn("Is a directory", self.err)
+        self.assertEqual(self.lab("ls"), "")
+
+    def test_the_first_fault_stops_a_bench(self):
+        paths, ran = sorted(self.make(8, "x").iterdir()), []
+
+        def trial(*_, **__):
+            ran.append(1)
+            raise OSError(28, "No space left on device")
+        with mock.patch.object(search, "trial", trial), self.assertRaises(OSError):
+            search.bench(paths, {"default": {}}, "m", None, 1, 1, lambda info: None)
+        self.assertEqual(len(ran), 1)
+
+    def test_two_arms_with_the_same_harness_are_two_arms(self):
+        task, log, ran = self.make(1, "x") / "t0", self.root / "log", []
+        trial = lambda *_, **__: ran.append(1) or {"trial": "t0", "status": "done", "passed": len(ran) % 2 == 0, "usd": 0.0, "secs": 1.0, "id": f"r{len(ran)}"}
+        with mock.patch.object(search, "trial", trial):
+            go = lambda heard: search.bench([task], {"a": {}, "b": {}}, "m", None, 3, 1, heard.append, log=log)
+            first, again = go([]), go(said := [])
+        order = lambda rows: sorted((r["arm"], r["k"], r["id"]) for r in rows)
+        self.assertEqual((order(first), len(ran)), (order(again), 6))
+        self.assertEqual([r["logged"] for r in said], [True] * 6)
+
+    def test_a_cost_nobody_told_is_no_trouble(self):
+        tasks = self.make(1, "$ echo good >> x\n= x")
+        out = self.lab("bench", "--tasks", tasks, "--harness", "default", "--harness", "other=cmd:echo good > x", "-n", "2", "-v")
+        self.assertIn("cost not reported", out)
+        self.assertRegex(self.err, r"other +t0 +t0-\d+  passed  0 steps  cost unknown")
+        self.assertRegex(self.err, r"default +t0 +r1  passed  2 steps  \$0\.02")
 
     def test_a_few_passes_prove_little(self):
         def of(tasks, n):
