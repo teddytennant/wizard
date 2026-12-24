@@ -42,17 +42,18 @@ use crate::ext::hooks::PromptSubmit;
 use crate::llm::provider::LlmProvider;
 use crate::llm::refusal::is_refusal;
 use crate::llm::{
-    CacheTokens, ChatMessage, ChatOptions, ChatRequest, ContentBlock, Image, Role, ThinkingBlock,
-    ToolCall, ToolResultBlock, ToolSpec, TruncatedToolCall, is_length_cutoff,
+    CONTEXT_PRESSURE_HEADING, CacheTokens, ChatMessage, ChatOptions, ChatRequest, ContentBlock,
+    Image, Role, TIME_BUDGET_HEADING, TOOL_IMAGES_PREFIX, ThinkingBlock, ToolCall, ToolResultBlock,
+    ToolSpec, TruncatedToolCall, is_length_cutoff,
 };
 use crate::platform::logging::timing::{self, Kind};
 use crate::tools::{ToolContext, ToolOutput};
 
-use super::budget::{self, TimeBudget};
+use super::budget::TimeBudget;
 use super::{
-    Agent, AgentEvent, CONTEXT_PRESSURE_HEADING, DoneReason, EMPTY_COMPLETION_NUDGE, ImageSource,
-    LoopControl, PressureLevel, absorb_images, breaker, clear_loop_control, completion_is_empty,
-    context, drafts, emit, parse_json_tool_call, read_loop_control, retry, sample, ultra,
+    Agent, AgentEvent, DoneReason, EMPTY_COMPLETION_NUDGE, ImageSource, LoopControl, PressureLevel,
+    absorb_images, breaker, clear_loop_control, completion_is_empty, context, drafts, emit,
+    parse_json_tool_call, read_loop_control, retry, sample, ultra,
 };
 
 /// Where a running loop reports what it is doing.
@@ -804,9 +805,6 @@ const STOP_HOOK_PREFIX: &str = "Stop hook feedback: ";
 /// Opens each tool result under the JSON tool protocol ([`tool_feedback`]).
 const TOOL_RESULT_PREFIX: &str = "Tool result for `";
 
-/// Opens the user message a tool's images ride back on.
-pub(crate) const TOOL_IMAGES_PREFIX: &str = "Image(s) returned by `";
-
 /// Whether `text`, found on a user-role message, is something this loop wrote
 /// rather than something the user said: a nudge, or tool output riding the
 /// user role. Compaction repeats the user's words in its note
@@ -1478,7 +1476,7 @@ fn detach_notes(host: &mut impl Host, pushed: usize) {
         let last_is_note = history.last().is_some_and(|message| {
             message.role == Role::User
                 && (message.text().starts_with(CONTEXT_PRESSURE_HEADING)
-                    || message.text().starts_with(budget::TIME_BUDGET_HEADING))
+                    || message.text().starts_with(TIME_BUDGET_HEADING))
         });
         debug_assert!(
             last_is_note,
@@ -2856,6 +2854,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::agent::budget;
     use crate::agent::session::Session;
     use crate::config::Config;
     use crate::ext::hooks::HookEngine;
@@ -3618,7 +3617,7 @@ mod tests {
                 let text = message.text();
                 message.role == Role::User
                     && (text.starts_with(CONTEXT_PRESSURE_HEADING)
-                        || text.starts_with(budget::TIME_BUDGET_HEADING))
+                        || text.starts_with(TIME_BUDGET_HEADING))
             };
             request.messages.iter().rev().take_while(is_note).count()
         };
@@ -3675,7 +3674,7 @@ mod tests {
             provider.requests()[0]
                 .messages
                 .iter()
-                .all(|message| !message.text().starts_with(budget::TIME_BUDGET_HEADING)),
+                .all(|message| !message.text().starts_with(TIME_BUDGET_HEADING)),
             "no --max-hours, no note"
         );
     }
@@ -3719,7 +3718,7 @@ mod tests {
             agent
                 .history
                 .iter()
-                .all(|message| !message.text().starts_with(budget::TIME_BUDGET_HEADING)),
+                .all(|message| !message.text().starts_with(TIME_BUDGET_HEADING)),
             "the note is ephemeral"
         );
     }

@@ -31,8 +31,9 @@ use serde_json::Value;
 use crate::ext::hooks::toolmap::{self, ToolClass};
 use crate::llm::provider::LlmProvider;
 use crate::llm::{
-    CacheTokens, ChatMessage, ChatOptions, ChatRequest, ContentBlock, ProviderError, RetryAfter,
-    Role, ToolCall, ToolResultBlock, error_is_context_overflow, retry_delay,
+    CONTEXT_PRESSURE_HEADING, CacheTokens, ChatMessage, ChatOptions, ChatRequest, ContentBlock,
+    ProviderError, RetryAfter, Role, ToolCall, ToolResultBlock, error_is_context_overflow,
+    retry_delay,
 };
 
 /// Most-recent messages a compaction pass keeps at the outside.
@@ -119,11 +120,6 @@ pub fn note_summary(message: &ChatMessage) -> Option<&str> {
     let first = message.content.first()?.as_text()?;
     first.starts_with(COMPACT_SUMMARY_HEADING).then_some(first)
 }
-
-/// Prefix of the ephemeral per-step pressure line injected (in memory only)
-/// before each model completion. Surfaces and compaction can recognize it; it
-/// is never persisted to the session file.
-pub const CONTEXT_PRESSURE_HEADING: &str = "[context pressure]";
 
 /// Fraction of the provider's context window the last prompt may fill before
 /// token-aware compaction kicks in.

@@ -26,6 +26,7 @@ use crate::cli::Cli;
 use crate::config::Config;
 use crate::headless::output::OutputFormat;
 
+pub mod harness;
 pub mod output;
 mod stream_input;
 mod support;

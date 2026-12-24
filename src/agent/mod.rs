@@ -61,8 +61,7 @@ use crate::llm::{
 use crate::tools::{CommandDispatch, ToolContext, registry::ToolRegistry};
 
 pub use context::{
-    COMPACT_SUMMARY_HEADING, CONTEXT_PRESSURE_HEADING, CompactOutcome, ContextPressure,
-    PressureLevel, note_summary,
+    COMPACT_SUMMARY_HEADING, CompactOutcome, ContextPressure, PressureLevel, note_summary,
 };
 #[cfg(test)]
 pub(crate) use context::{KEEP_RECENT, PRESSURE_ELEVATED_FRACTION};
@@ -71,7 +70,6 @@ pub use event::{
     PermissionAnswer, PermissionGate, PlanGate,
 };
 use session::{Session, SessionEntry};
-pub(crate) use turn::TOOL_IMAGES_PREFIX;
 pub use turn::parse_bash_record;
 
 /// Everything a `/btw` side question needs, owned so it can run without

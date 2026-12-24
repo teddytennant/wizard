@@ -44,7 +44,6 @@ use tokio::task::JoinHandle;
 use self::bridge::{Bridge, Call};
 use crate::config::ProviderConfig;
 use crate::llm::provider::LlmProvider;
-use crate::llm::providers::tool_bridge::said_by_user;
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::{
     CacheTokens, ChatChunk, ChatMessage, ChatRequest, ChatStream, ContentBlock, FunctionCall, Role,
@@ -383,7 +382,7 @@ impl Session {
             .iter()
             .filter_map(ContentBlock::as_text)
             .collect();
-        if said.trim() != self.said.trim() || added.iter().any(said_by_user) {
+        if said.trim() != self.said.trim() || added.iter().any(ChatMessage::said_by_user) {
             return None;
         }
 

@@ -8,7 +8,7 @@ use super::*;
 use crate::config::StepBudget;
 use crate::ext::hooks::{HookDef, HookEvent};
 use crate::headless::rollback_failed_cycle;
-use crate::llm::{CacheTokens, ChatChunk, ChatStream};
+use crate::llm::{CONTEXT_PRESSURE_HEADING, CacheTokens, ChatChunk, ChatStream};
 use crate::platform::paths::rust_sources;
 use crate::tools::ToolOutput;
 

@@ -244,7 +244,7 @@ async fn dispatch(mut cli: cli::Cli) -> Result<i32> {
     if cli.harness.is_some() {
         anyhow::ensure!(cli.claude.wants_print(), "--harness runs headless; add -p");
         #[cfg(unix)]
-        return Ok(services::harness::run(config, cli).await);
+        return Ok(headless::harness::run(config, cli).await);
         #[cfg(not(unix))]
         anyhow::bail!("--harness needs Linux or macOS");
     }
@@ -411,7 +411,7 @@ async fn run_standalone(cli: &cli::Cli) -> Result<Option<i32>> {
             services::sample::run(editor_config().await?).await?
         }
         #[cfg(unix)]
-        C::Core => services::harness::core()?,
+        C::Core => headless::harness::core()?,
         #[cfg(not(unix))]
         C::Core => anyhow::bail!("`wizard core` needs Linux or macOS"),
         C::Lab { args } => {

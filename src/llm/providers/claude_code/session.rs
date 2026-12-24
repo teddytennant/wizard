@@ -29,7 +29,6 @@ use super::bridge::{Bridge, SERVER, TOOL_PREFIX};
 use super::{
     Cli, delta_chunk, encode, final_chunk, push_text, refusal_notice, split_system, user_line,
 };
-use crate::llm::providers::tool_bridge::said_by_user;
 use crate::llm::refusal::is_refusal;
 use crate::llm::{
     ChatChunk, ChatMessage, ChatRequest, ChatStream, ContentBlock, FunctionCall, Role, ToolCall,
@@ -369,7 +368,7 @@ impl Session {
         }
 
         let (said, added): (Vec<_>, Vec<_>) =
-            added.iter().partition(|message| said_by_user(message));
+            added.iter().partition(|message| message.said_by_user());
         let mut results: Vec<(String, Vec<Value>)> = Vec::new();
         let mut loose = Vec::new();
         for block in added.iter().flat_map(|message| &message.content) {

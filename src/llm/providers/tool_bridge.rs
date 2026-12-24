@@ -19,8 +19,7 @@ use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
-use crate::agent::{CONTEXT_PRESSURE_HEADING, TOOL_IMAGES_PREFIX, budget::TIME_BUDGET_HEADING};
-use crate::llm::{ChatMessage, Role, ToolSpec};
+use crate::llm::ToolSpec;
 use crate::platform::minihttp::{read_request, respond};
 
 /// The name the child knows the server by.
@@ -28,20 +27,6 @@ pub const SERVER: &str = "wizard";
 
 /// A JSON-RPC result, or the error object to send instead.
 pub type Reply = Result<Value, Value>;
-
-/// Whether this is something the model should listen to, and not the loop's
-/// note on the step or the images a tool returned.
-pub fn said_by_user(message: &ChatMessage) -> bool {
-    let text = message.text();
-    message.role == Role::User
-        && ![
-            CONTEXT_PRESSURE_HEADING,
-            TIME_BUDGET_HEADING,
-            TOOL_IMAGES_PREFIX,
-        ]
-        .iter()
-        .any(|heading| text.starts_with(heading))
-}
 
 pub struct Bridge {
     port: u16,

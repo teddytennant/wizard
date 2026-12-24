@@ -397,6 +397,17 @@ impl ContentBlock {
 /// Providers that don't cache the middle block separately use `ChatMessage::text`.
 pub(crate) const PROJECT_CACHE_MIN_BYTES: usize = 8 * 1024;
 
+/// Opens the agent loop's note on how full the context is. This note and the
+/// next are pushed before one model call and popped after it, and are never
+/// written to the session file.
+pub const CONTEXT_PRESSURE_HEADING: &str = "[context pressure]";
+
+/// Opens the agent loop's note on the time left.
+pub const TIME_BUDGET_HEADING: &str = "[time budget]";
+
+/// Opens the user message a tool's images ride back on.
+pub(crate) const TOOL_IMAGES_PREFIX: &str = "Image(s) returned by `";
+
 /// A single chat message. Session files and in-memory history use this shape;
 /// provider adapters translate it to each backend's wire format.
 ///
@@ -443,6 +454,20 @@ impl ChatMessage {
 
     pub fn user(content: impl Into<String>) -> Self {
         Self::text_message(Role::User, content)
+    }
+
+    /// Whether this is something the model should listen to, and not the agent
+    /// loop's note on the step or the images a tool returned.
+    pub(crate) fn said_by_user(&self) -> bool {
+        let text = self.text();
+        self.role == Role::User
+            && ![
+                CONTEXT_PRESSURE_HEADING,
+                TIME_BUDGET_HEADING,
+                TOOL_IMAGES_PREFIX,
+            ]
+            .iter()
+            .any(|heading| text.starts_with(heading))
     }
 
     /// User message carrying images alongside its text. This is how a tool's
