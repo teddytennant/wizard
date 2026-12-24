@@ -1,0 +1,68 @@
+# The lab
+
+`wizard lab` runs a small coding agent whose every step can be looked at, replayed and forked. It is for two things: handing work to an agent from a script or from another agent, and finding out which harness a model works best with.
+
+It is Python, compiled into the Wizard binary, and needs Python 3.10 or newer and git on the PATH. Replies come from the providers Wizard is signed in to. Forks need Linux with user namespaces; the rest works on macOS too.
+
+```sh
+wizard lab run 'calc.py should also take decimals and unary minus' --check 'python3 test_calc.py' --model claude-sonnet-5-6
+```
+
+The answer is printed, then one line: the run's id, how it went, steps, cost, time. The exit code is 0 if it worked, 1 if the task failed, 2 if it could not be done. `wizard lab` lists the commands and `wizard lab COMMAND -h` their options.
+
+## A run
+
+A run is a directory, `~/.wizard/lab/runs/r12`: what it is (`head.json`), its harness (`harness.json`), everything that happened (`log.jsonl`), and a snapshot of the files before each model call. The log is only ever appended to, and the process that writes it holds a lock on it, so the status of a run is read off the disk and is never out of date. Kill the process at any point and `wizard lab say r12 'go on'` continues it.
+
+The agent works in the directory itself. `/tmp` is private to the run, except for paths there that the task or the check names. That keeps runs out of each other's way and is not a security boundary: commands run as you, with your network and your home directory.
+
+`show` prints the steps, `show --step 7` one of them in full, and `show --step 7 --full` the exact request, rebuilt from the log and checked against the hash of what was sent. `replay` does that for every request.
+
+## Forks
+
+```sh
+wizard lab fork r12 --at 7 -n 4 --set system=@brief.md
+```
+
+starts four runs from just before step 7 of r12: the same conversation, on a copy of the files as they were at that step, with git's branch, index and commits and the run's `/tmp`. Each copy is mounted at the original path, since the conversation is full of that path. Ignored folders such as `target/` are shared copy-on-write, so a fork doesn't start with an hour of compiling. The original is not touched, and `apply` brings a fork's files and commits back, unless something they touch has changed in the meantime.
+
+Files outside the directory are not copied. A run that installs packages or writes elsewhere in your home does that for real, once per fork.
+
+Three things are built on forks:
+
+- **`run -n 4 --check CMD`** starts four copies and keeps the first that passes. `--all` lets every copy finish and keeps the cheapest that passes, and `--hint` gives each something different to try.
+- **`try`** is the same from inside a run. The agent has `lab` on its PATH, so it can fork itself when it isn't sure which way to go: the copies see the call return with their number, finish the task their way, and the original goes on with the files of one that passed. It can look at the others and apply one of those instead.
+- **`bisect r12`** finds the step where a failed run was lost. It continues from the middle several times, sees whether at least half of those still pass, and halves again.
+
+## Harnesses
+
+A harness is one JSON file. `wizard lab harness` prints the default and `wizard lab harness -h` says what each key does.
+
+```json
+{
+  "timeout": 300,
+  "models": {"claude-sonnet-*": {"shrink_at": 60000}},
+  "space": {"meter": [true, false], "effort": ["", "high"]}
+}
+```
+
+`models` is what a model gets instead, the longest matching pattern last. What a run used is stored with it, already compiled for its model, and is named by a hash.
+
+The logic behind it is a pure function, [`core.py`](../lab/lab/core.py): the log so far goes in, the next action comes out. It reads no clock and no file, which is what makes a replay exact. Earlier messages are never edited on the way. The one exception is a `rewrite` event, which drops old output, and it records how many tokens it saved and how many have to be cached again.
+
+### Measuring
+
+A task is a folder: `task.md` (what the model is told), `files/` (what it starts with) and `check.sh`, run afterwards with `$TASK` set to the folder. The folder is out of reach of the run.
+
+```sh
+wizard lab bench --tasks bench/hard --harness default --harness brief.json --harness 'claude=cmd:claude -p --output-format json' -n 4
+wizard lab search spec.json --tasks bench/hard --model claude-sonnet-5-6 --budget 40
+```
+
+`bench` runs every harness on every task and compares them task by task, since runs of one task are not independent. `cmd:` measures another agent the same way, with the task on its stdin.
+
+`search` tries the combinations in `space` on about six tenths of the tasks, halving the field each round, and measures the one that is left against the base on the tasks it hasn't seen. It writes the result under `models`, with the evidence beside it, only if it solves more (p < 0.05) or costs less without solving fewer. Otherwise the file stays as it was.
+
+## In Wizard's interface
+
+`wizard lab tui` opens the Wizard TUI on the lab, and `wizard lab tui r12` an earlier run. `wizard lab acp` speaks the [Agent Client Protocol](acp.md) for editors. A session there is a run, so it can be forked and bisected from a shell, and copies the agent makes of itself are listed as subagents.

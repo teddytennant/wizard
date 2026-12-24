@@ -20,6 +20,7 @@ New here: [Getting started](getting-started.md), then [Using the TUI](usage.md).
 | [Modes](modes.md) | Genie, sovereign, `--continuous`, chat, plan mode, quality gates, completion review |
 | [Headless](headless.md) | `wizard -p` and `--print`, JSON and stream-JSON output, exit codes |
 | [Sample](sample.md) | `wizard sample`: model calls for another program, JSON lines in and out |
+| [The lab](lab.md) | `wizard lab`: agent runs that can be replayed, forked and bisected, and measuring harnesses |
 | [Checkpoints](checkpoints.md) | `/rewind` and what it restores |
 | [Memory](memory.md) | Markdown memory under `~/.wizard/memory/` |
 | [Background tasks](tasks.md) | Shell commands that keep running, and `Monitor` |

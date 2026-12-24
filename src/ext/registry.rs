@@ -191,11 +191,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// and the checksum check needs the whole thing in memory.
 const MAX_ARTIFACT_BYTES: usize = 2 * 1024 * 1024;
 
-/// The two skills that ship inside the binary (`skills/coding`,
-/// `skills/evolve`). A `~/.wizard/skills/<name>` entry shadows the bundled
+/// The skills that ship inside the binary (`skills/coding`, `skills/evolve`,
+/// `skills/lab`). A `~/.wizard/skills/<name>` entry shadows the bundled
 /// root, so these are reserved even on an install whose bundled `skills/`
 /// directory is missing and cannot be enumerated.
-const BUNDLED_SKILL_NAMES: [&str; 2] = ["coding", "evolve"];
+const BUNDLED_SKILL_NAMES: [&str; 3] = ["coding", "evolve", "lab"];
 
 // ---------------------------------------------------------------------------
 // Schema
