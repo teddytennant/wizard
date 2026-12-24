@@ -3607,6 +3607,21 @@ fn esc_from_a_pane_lands_in_the_composer_in_one_press() {
 }
 
 #[test]
+fn a_command_hidden_in_a_folded_paste_is_sent_as_text() {
+    for hidden in ["!touch x", "/clear"] {
+        let mut app = app();
+        let pasted = format!("{hidden}\n{}", "line\n".repeat(20));
+        app.handle_paste(&pasted);
+        assert!(app.input.starts_with("[Pasted"), "{}", app.input);
+        let Some(AppAction::Submit(prepared)) = press(&mut app, KeyCode::Enter) else {
+            panic!("{hidden} was not sent as a prompt");
+        };
+        assert!(!prepared.shell);
+        assert!(prepared.text.starts_with(hidden), "{}", prepared.text);
+    }
+}
+
+#[test]
 fn an_aborted_turn_closes_out_the_panes_it_left_running() {
     let mut app = app_with_panes(3);
     // The first run finished before the interrupt; the other two were still

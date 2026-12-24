@@ -907,6 +907,13 @@ async fn load_session(
     // The whole conversation, for the replay below. The agent loads its own
     // context, which starts at the last compaction.
     let history = session.load_full_history().map_err(internal)?;
+    // Rebuilding under a running turn would orphan its cancel handle and put
+    // a second writer on the session file.
+    if let Some(entry) = state.sessions.lock().await.get(&id)
+        && entry.agent.try_lock().is_err()
+    {
+        return Err(acp::Error::invalid_request().data("a turn is running on this session"));
+    }
 
     // Loading a session that is already live on this connection rebuilds it;
     // a turn still holding the old agent keeps it until the turn ends. It

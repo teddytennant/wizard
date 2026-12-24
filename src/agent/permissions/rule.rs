@@ -143,6 +143,7 @@ impl Rule {
             let mut all = vec![command.trim().to_string()];
             for sub in shell::split(command).commands {
                 all.push(shell::strip_prefixes(&sub));
+                all.push(shell::unwrapped(&sub));
                 all.push(sub);
             }
             all
@@ -201,11 +202,15 @@ fn wildcard(pattern: &str, text: &str) -> bool {
     rest.is_empty()
 }
 
-fn host_of(url: &str) -> Option<String> {
+pub(super) fn host_of(url: &str) -> Option<String> {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let host = rest.split(['/', '?', '#']).next()?;
     let host = host.rsplit('@').next()?;
-    let host = host.split(':').next()?;
+    // An IPv6 address keeps its brackets and its colons.
+    let host = match host.find(']') {
+        Some(end) if host.starts_with('[') => &host[..=end],
+        _ => host.split(':').next()?,
+    };
     Some(host.trim_end_matches('.').to_ascii_lowercase())
 }
 
@@ -471,5 +476,15 @@ mod tests {
             "https://example.com/x"
         ));
         assert!(fetch("WebFetch(domain:*)", "https://anything.org"));
+    }
+
+    #[test]
+    fn hosts_drop_the_port_and_keep_an_ipv6_address_whole() {
+        assert_eq!(host_of("http://LocalHost:3000/x").unwrap(), "localhost");
+        assert_eq!(
+            host_of("https://[2001:db8::1]:8/x").unwrap(),
+            "[2001:db8::1]"
+        );
+        assert_eq!(host_of("https://u:p@example.com./").unwrap(), "example.com");
     }
 }

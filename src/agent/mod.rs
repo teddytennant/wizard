@@ -1440,6 +1440,10 @@ impl Agent {
     /// Set the reasoning effort (`/effort`) forwarded on subsequent turns.
     /// `None` leaves the provider default. Only reaches models that accept a
     /// `reasoning_effort` request field; others ignore it.
+    pub fn reasoning_effort(&self) -> Option<crate::config::ReasoningEffort> {
+        self.config.reasoning_effort
+    }
+
     pub fn set_reasoning_effort(&mut self, effort: Option<crate::config::ReasoningEffort>) {
         self.config.reasoning_effort = effort;
     }

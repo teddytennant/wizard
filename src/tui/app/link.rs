@@ -165,16 +165,13 @@ pub(crate) fn file(path: &str) -> Option<String> {
         Some(rest) => std::path::PathBuf::from(std::env::var_os("HOME")?).join(rest),
         None => Path::new(path).to_path_buf(),
     };
-    let meta = std::fs::metadata(&p).ok()?;
+    // What opens is the target, so a link is judged by both names.
+    let abs = std::fs::canonicalize(&p).ok()?;
+    let meta = std::fs::metadata(&abs).ok()?;
     #[cfg(unix)]
     let runs = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
     #[cfg(not(unix))]
     let runs = false;
-    let ext = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
     const RUNS: &[&str] = &[
         "app",
         "command",
@@ -206,10 +203,14 @@ pub(crate) fn file(path: &str) -> Option<String> {
         "zsh",
         "fish",
     ];
-    if !meta.is_file() || runs || RUNS.contains(&ext.as_str()) {
+    let runnable = [&p, &abs].iter().any(|name| {
+        name.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| RUNS.contains(&e.to_ascii_lowercase().as_str()))
+    });
+    if !meta.is_file() || runs || runnable {
         return None;
     }
-    let abs = std::fs::canonicalize(&p).ok()?;
     Some(format!("file://{}", encode(&abs.to_string_lossy())))
 }
 

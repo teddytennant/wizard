@@ -173,15 +173,26 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             }
             turn_sink
         });
-        let outcome = {
-            let turn = support::run_with_fallback(
-                &mut agent,
-                &prepared.text,
-                prepared.images,
-                &tx,
-                &mut fallbacks,
-                &trip,
-            );
+        let (outcome, checked) = {
+            let turn = async {
+                let outcome = support::run_with_fallback(
+                    &mut agent,
+                    &prepared.text,
+                    prepared.images,
+                    &tx,
+                    &mut fallbacks,
+                    &trip,
+                )
+                .await;
+                // `--json-schema` holds for every turn's answer.
+                let checked = match (&outcome, cli.claude.json_schema.as_deref()) {
+                    (Ok(DoneReason::Completed), Some(schema)) => {
+                        Some(support::enforce_schema(&mut agent, schema, &tx).await)
+                    }
+                    _ => None,
+                };
+                (outcome, checked)
+            };
             tokio::pin!(turn);
             loop {
                 tokio::select! {
@@ -209,6 +220,24 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 DoneReason::CircuitBreaker
             }
         };
+        let failure = match checked {
+            Some(Ok(support::SchemaOutcome::Valid(value))) => {
+                returned.annotate("structured_output", value);
+                None
+            }
+            Some(Ok(support::SchemaOutcome::Invalid(problems))) => Some(format!(
+                "the final answer does not match --json-schema: {}",
+                problems.join("; ")
+            )),
+            Some(Err(err)) => Some(format!("{err:#}")),
+            None => None,
+        };
+        if let Some(line) = failure {
+            returned.event(AgentEvent::Error(line));
+            returned.annotate("subtype", json!("error_max_structured_output_retries"));
+            returned.annotate("is_error", json!(true));
+            exit = 1;
+        }
         returned.finish_turn(reason);
         let over_budget = returned.budget_exceeded();
         sink = Some(returned);

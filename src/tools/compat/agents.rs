@@ -102,7 +102,12 @@ impl Tool for SendMessageTool {
                 "No agent named '{to}' is reachable.\n{NOT_REACHABLE_HINT}"
             )));
         };
-        inbox.push("main", message);
+        // Only the main conversation has no parent.
+        let from = match &ctx.parent_inbox {
+            Some(_) => "subagent",
+            None => "main",
+        };
+        inbox.push(from, message);
         Ok(ToolOutput::ok(format!(
             "Message sent to agent:{id}. It reads it at its next step."
         )))

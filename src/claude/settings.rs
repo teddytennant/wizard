@@ -467,7 +467,9 @@ fn merge_data_keys(out: &mut ClaudeSettings, value: &Value, managed: bool, proje
             }
         }
     }
-    if let Some(days) = value.get("cleanupPeriodDays").and_then(Value::as_u64) {
+    // Sessions are shared by every project, so no one project decides how
+    // long they live.
+    if !project && let Some(days) = value.get("cleanupPeriodDays").and_then(Value::as_u64) {
         out.cleanup_period_days = u32::try_from(days).ok();
     }
     if let Some(attribution) = value.get("attribution") {
@@ -1013,6 +1015,14 @@ mod tests {
 
     #[test]
     fn an_untrusted_project_may_set_data_keys_but_not_the_key_helper() {
+        // cleanupPeriodDays deletes every project's sessions, so it is not one.
+        let d = dirs();
+        write(
+            d.project.join(".claude/settings.json"),
+            r#"{"cleanupPeriodDays":1}"#,
+        );
+        assert_eq!(run(&d, Trust::Refused).cleanup_period_days, None);
+
         let d = dirs();
         write(
             d.project.join(".claude/settings.json"),

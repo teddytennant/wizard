@@ -1048,6 +1048,10 @@ impl Session {
     /// The completion review came back: accept the claim or queue the rework.
     fn completion_reviewed(&mut self, verdict: crate::agent::critic::ReviewVerdict) {
         self.app.review_inflight = false;
+        // Cleared, resumed or rewound since the review started.
+        if self.app.review_request.is_none() {
+            return;
+        }
         match crate::agent::critic::plan_after_review(
             crate::agent::critic::Claim::Finished(
                 self.app.review_request.as_deref().unwrap_or_default(),

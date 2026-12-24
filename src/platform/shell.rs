@@ -49,6 +49,13 @@ fn hidden_env() -> impl Iterator<Item = &'static str> {
         .chain(HARNESS_CREDENTIALS)
 }
 
+/// Drop the hidden variables from a child that does not go through the shell.
+pub fn scrub(command: &mut tokio::process::Command) {
+    for name in hidden_env() {
+        command.env_remove(name);
+    }
+}
+
 /// [`command`], for the async half of the codebase. Same shell, same flag: the
 /// two must never drift, so they read the same [`invocation`].
 pub fn tokio_command(command_line: &str) -> tokio::process::Command {

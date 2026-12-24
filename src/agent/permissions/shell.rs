@@ -129,9 +129,15 @@ fn take_substitution(
     depth: usize,
 ) -> usize {
     let mut level = 0usize;
+    let mut quote: Option<char> = None;
     let mut i = start + 1;
     while i < chars.len() {
         match chars[i] {
+            // A paren inside quotes opens and closes nothing.
+            '\\' if quote != Some('\'') => i += 1,
+            c if quote == Some(c) => quote = None,
+            _ if quote.is_some() => {}
+            c @ ('\'' | '"') => quote = Some(c),
             '(' => level += 1,
             ')' => {
                 level -= 1;
@@ -204,6 +210,36 @@ pub fn strip_prefixes(cmd: &str) -> String {
         }
     }
     words.join(" ")
+}
+
+/// The command a deny or ask rule should also see: grouping punctuation,
+/// shell keywords and `env`/`exec` taken off the front. Only for rules that
+/// stop a command, since it throws away options (`env -C dir`) that an allow
+/// rule must not ignore.
+pub fn unwrapped(cmd: &str) -> String {
+    let mut rest = cmd.to_string();
+    loop {
+        let bare = strip_prefixes(
+            rest.trim_start_matches(['(', '{', ' ', '\t'])
+                .trim_end_matches([')', '}', ' ', '\t']),
+        );
+        let mut words = bare.split_whitespace().peekable();
+        match words.peek().copied() {
+            Some("!" | "if" | "then" | "else" | "elif" | "while" | "until" | "do" | "builtin") => {
+                words.next();
+            }
+            Some("env" | "exec") => {
+                words.next();
+                while let Some(flag) = words.next_if(|w| w.starts_with('-') || is_assignment(w)) {
+                    if matches!(flag, "-a" | "-u" | "-C" | "--unset" | "--chdir") {
+                        words.next();
+                    }
+                }
+            }
+            _ => return bare,
+        }
+        rest = words.collect::<Vec<_>>().join(" ");
+    }
 }
 
 /// The flags a read-only program may get. Any other flag, including a
@@ -1682,22 +1718,38 @@ fn past_delimiter(s: &[char], mut from: usize, delim: char, regex: bool) -> Opti
     None
 }
 
-/// `path`, resolved against `cwd` with `..` folded away, is under `cwd` or
-/// any directory in `extra`.
+/// `path`, resolved against `cwd` the way the kernel would walk it, is under
+/// `cwd` or any directory in `extra`.
 pub fn within(cwd: &std::path::Path, extra: &[std::path::PathBuf], path: &str) -> bool {
+    let Some(target) = walked(&cwd.join(path)) else {
+        return false;
+    };
+    std::iter::once(cwd)
+        .chain(extra.iter().map(|dir| dir.as_path()))
+        .any(|dir| walked(dir).is_some_and(|dir| target.starts_with(dir)))
+}
+
+/// Absolute `path` with every link followed and `..` applied to where the
+/// link led. Components that do not exist yet are kept as written. `None` for
+/// a link whose target cannot be resolved.
+fn walked(path: &std::path::Path) -> Option<std::path::PathBuf> {
     use std::path::Component;
-    let joined = cwd.join(path);
-    let mut folded = std::path::PathBuf::new();
-    for part in joined.components() {
+    let mut real = std::path::PathBuf::new();
+    for part in path.components() {
         match part {
             Component::ParentDir => {
-                folded.pop();
+                real.pop();
             }
             Component::CurDir => {}
-            other => folded.push(other.as_os_str()),
+            other => {
+                real.push(other.as_os_str());
+                if real.symlink_metadata().is_ok_and(|meta| meta.is_symlink()) {
+                    real = real.canonicalize().ok()?;
+                }
+            }
         }
     }
-    folded.starts_with(cwd) || extra.iter().any(|dir| folded.starts_with(dir))
+    Some(real)
 }
 
 /// True when the command line has a `cd` next to something that is not read
@@ -1947,5 +1999,48 @@ mod tests {
         assert_eq!(strip_prefixes("timeout 1.5m rm x"), "rm x");
         assert_eq!(strip_prefixes("nice -n 5 time rm x"), "rm x");
         assert_eq!(strip_prefixes("rm FOO=1"), "rm FOO=1");
+    }
+
+    #[test]
+    fn a_quoted_paren_does_not_end_a_substitution() {
+        let parts = split(r#"echo $(printf "(" ; rm x)"#);
+        assert!(parts.commands.contains(&"rm x".to_string()), "{parts:?}");
+        assert!(!parts.unparseable);
+    }
+
+    #[test]
+    fn unwrapped_finds_the_program() {
+        for line in [
+            "(rm x)",
+            "{ rm x",
+            "then rm x",
+            "env rm x",
+            "exec rm x",
+            "env -u HOME A=1 rm x",
+            "( FOO=1 exec -a y rm x )",
+        ] {
+            assert_eq!(unwrapped(line), "rm x", "{line}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_project_is_not_inside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, project.join("out")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("gone"), project.join("dangling")).unwrap();
+        std::os::unix::fs::symlink(project.join("src"), project.join("alias")).unwrap();
+
+        for path in ["out/x", "out", "dangling", "out/../project/../x"] {
+            assert!(!within(&project, &[], path), "{path}");
+        }
+        for path in ["src/new.rs", "alias/new.rs", "new/dir/file"] {
+            assert!(within(&project, &[], path), "{path}");
+        }
+        assert!(within(&project, std::slice::from_ref(&outside), "out/x"));
     }
 }

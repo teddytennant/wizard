@@ -313,6 +313,14 @@ impl CommandContext<'_> {
         crate::agent::session_registry::remove(&self.app.session_id);
         self.app.session_id = id;
         crate::agent::session_registry::write(&self.app.session_record());
+        self.forget_verdicts();
+    }
+
+    /// A critic or review still running judges the conversation that was just
+    /// replaced; its rework must not land in this one.
+    fn forget_verdicts(&mut self) {
+        self.app.stop_goal_loop("the conversation changed");
+        self.app.review_request = None;
     }
 
     /// `/clear`: rotate the session and empty the transcript view.
@@ -333,9 +341,6 @@ impl CommandContext<'_> {
         // Drop any prompts queued behind a previous turn, a cleared
         // conversation shouldn't auto-fire messages the user typed mid-turn.
         self.app.message_queue.clear();
-        // That queue may have held the goal's next turn, and the conversation
-        // it was continuing is gone.
-        self.app.stop_goal_loop("the conversation was cleared");
         self.app.scroll_to_bottom();
         // Mirror the agent's counter reset so the status bar drops the previous
         // conversation's totals immediately (not after the next Usage event).
@@ -689,6 +694,7 @@ impl CommandContext<'_> {
                     // conversation into the transcript view (same as `/resume`).
                     let entries = agent.session().entries().unwrap_or_default();
                     self.app.load_transcript(&entries);
+                    self.forget_verdicts();
                 }
                 self.app.notice(said);
             }
@@ -1955,7 +1961,7 @@ impl CommandSurface for CommandContext<'_> {
             // split to report and `/cost` says so by pricing as all-fresh.
             cache_tokens: agent.map(|agent| agent.usage().session_cache_totals()),
             reasoning_tokens: agent.map(|agent| agent.usage().session_reasoning_tokens()),
-            context_tokens: None,
+            context_tokens: agent.map(|agent| agent.context_tokens()),
             background_tasks: agent.map(|agent| agent.running_tasks()),
             todos: crate::tools::todo::progress(&self.app.todos),
             plan: self.plan(),
@@ -2362,5 +2368,13 @@ mod tests {
         assert_ne!(new, old);
         assert_eq!(rig.app.session_id, new);
         assert_eq!(rig.app.session_record().id, new);
+    }
+
+    #[tokio::test]
+    async fn clearing_drops_the_review_in_flight() {
+        let mut rig = Rig::new().await;
+        rig.app.review_request = Some("do it".to_string());
+        rig.ctx().clear_conversation();
+        assert_eq!(rig.app.review_request, None);
     }
 }

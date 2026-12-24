@@ -632,7 +632,15 @@ fn prune_job_logs(jobs_dir: &Path, name: &str, keep: usize) {
         .filter(|path| {
             path.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".log"))
+                .and_then(|n| n.strip_prefix(&prefix)?.strip_suffix(".log"))
+                // Only the timestamp may follow, or `daily` takes `daily-extra`'s.
+                .is_some_and(|stamp| {
+                    stamp.len() == 15
+                        && stamp.bytes().enumerate().all(|(i, b)| match i {
+                            8 => b == b'-',
+                            _ => b.is_ascii_digit(),
+                        })
+                })
         })
         .collect();
     logs.sort();
@@ -880,18 +888,6 @@ pub async fn run_daemon() -> Result<i32> {
                 );
                 continue;
             }
-            if entry.spent_after_firing(now.with_timezone(&chrono::Utc)) {
-                match remove_entry(&schedule_path, &entry.name) {
-                    Ok(()) => log_line(
-                        &log_path,
-                        &format!("'{}' fires one last time and is removed", entry.name),
-                    ),
-                    Err(err) => log_line(
-                        &log_path,
-                        &format!("could not remove spent '{}': {err:#}", entry.name),
-                    ),
-                }
-            }
             match spawn_job(&entry, &jobs_dir) {
                 Ok(job) => {
                     log_line(
@@ -905,6 +901,20 @@ pub async fn run_daemon() -> Result<i32> {
                         ),
                     );
                     jobs.push(job);
+                    // Removed only once it has started, so a spawn that fails
+                    // does not cost the user the entry.
+                    if entry.spent_after_firing(now.with_timezone(&chrono::Utc)) {
+                        match remove_entry(&schedule_path, &entry.name) {
+                            Ok(()) => log_line(
+                                &log_path,
+                                &format!("'{}' fired one last time and is removed", entry.name),
+                            ),
+                            Err(err) => log_line(
+                                &log_path,
+                                &format!("could not remove spent '{}': {err:#}", entry.name),
+                            ),
+                        }
+                    }
                 }
                 Err(err) => {
                     log_line(
@@ -1507,5 +1517,21 @@ mod tests {
         assert_eq!(humanize_until(TimeDelta::seconds(150)), "in 2m");
         assert_eq!(humanize_until(TimeDelta::seconds(37_920)), "in 10h 32m");
         assert_eq!(humanize_until(TimeDelta::seconds(273_600)), "in 3d 4h");
+    }
+
+    #[test]
+    fn pruning_leaves_a_longer_named_entrys_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "daily-20260101-000000.log",
+            "daily-20260102-000000.log",
+            "daily-extra-20250101-000000.log",
+        ] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        prune_job_logs(dir.path(), "daily", 1);
+        assert!(!dir.path().join("daily-20260101-000000.log").exists());
+        assert!(dir.path().join("daily-20260102-000000.log").exists());
+        assert!(dir.path().join("daily-extra-20250101-000000.log").exists());
     }
 }

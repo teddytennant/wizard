@@ -505,11 +505,14 @@ fn split_absolute(pattern: &str) -> (Option<PathBuf>, String) {
     }
 }
 
+/// Directory entries the fallback walk looks at before it gives up.
+const WALK_BUDGET: usize = 200_000;
+
 /// Walk `root` for files matching `pattern`, oldest first, for when ripgrep is
 /// not installed. Same gitignore-style matching ripgrep's `--glob` gives a
 /// bare name (`*.rs` matches at any depth) is approximated with a leading
 /// `**/` when the pattern has no `/`.
-fn walk_glob(root: &Path, pattern: &str) -> Result<Vec<String>, String> {
+fn walk_glob(root: &Path, pattern: &str, budget: usize) -> Result<(Vec<String>, bool), String> {
     let effective = if pattern.contains('/') {
         pattern.trim_start_matches('/').to_string()
     } else {
@@ -527,8 +530,8 @@ fn walk_glob(root: &Path, pattern: &str) -> Result<Vec<String>, String> {
         };
         for entry in entries.flatten() {
             visited += 1;
-            if visited > 200_000 {
-                return Ok(sorted_paths(found));
+            if visited > budget {
+                return Ok((sorted_paths(found), true));
             }
             let Ok(kind) = entry.file_type() else {
                 continue;
@@ -547,7 +550,7 @@ fn walk_glob(root: &Path, pattern: &str) -> Result<Vec<String>, String> {
             }
         }
     }
-    Ok(sorted_paths(found))
+    Ok((sorted_paths(found), false))
 }
 
 fn sorted_paths(mut found: Vec<(SystemTime, String)>) -> Vec<String> {
@@ -618,6 +621,7 @@ impl Tool for GlobTool {
             "--hidden",
         ])
         .current_dir(&root);
+        let mut walk_cut = false;
         let all: Vec<String> = match run_command(self.name(), rg, SEARCH_TIMEOUT).await {
             Ok(result) if result.code.is_some_and(|c| c <= 1) => result
                 .stdout
@@ -632,17 +636,22 @@ impl Tool for GlobTool {
                     stderr.to_string()
                 }));
             }
-            Err(ToolError::Execution { .. }) => match walk_glob(&root, &relative_pattern) {
-                Ok(paths) => paths,
-                Err(message) => return Ok(invalid(self.name(), message)),
-            },
+            Err(ToolError::Execution { .. }) => {
+                match walk_glob(&root, &relative_pattern, WALK_BUDGET) {
+                    Ok((paths, cut)) => {
+                        walk_cut = cut;
+                        paths
+                    }
+                    Err(message) => return Ok(invalid(self.name(), message)),
+                }
+            }
             Err(err) => return Err(err),
         };
 
-        if all.is_empty() {
+        if all.is_empty() && !walk_cut {
             return Ok(ToolOutput::ok("No files found"));
         }
-        let truncated = all.len() > GLOB_LIMIT;
+        let truncated = walk_cut || all.len() > GLOB_LIMIT;
         let mut lines: Vec<String> = all
             .iter()
             .take(GLOB_LIMIT)
@@ -926,9 +935,14 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("a/b")).unwrap();
         std::fs::write(dir.path().join("a/b/x.rs"), "").unwrap();
         std::fs::write(dir.path().join("y.rs"), "").unwrap();
-        let found = walk_glob(dir.path(), "*.rs").unwrap();
+        let (found, cut) = walk_glob(dir.path(), "*.rs", 100).unwrap();
+        assert!(!cut);
+        assert!(
+            walk_glob(dir.path(), "*.rs", 1).unwrap().1,
+            "a cut walk says so"
+        );
         assert_eq!(found.len(), 2);
-        let nested = walk_glob(dir.path(), "a/**/*.rs").unwrap();
+        let nested = walk_glob(dir.path(), "a/**/*.rs", 100).unwrap().0;
         assert_eq!(nested.len(), 1);
     }
 }

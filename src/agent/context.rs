@@ -28,6 +28,7 @@ use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use serde_json::Value;
 
+use crate::ext::hooks::toolmap::{self, ToolClass};
 use crate::llm::provider::LlmProvider;
 use crate::llm::{
     CacheTokens, ChatMessage, ChatOptions, ChatRequest, ContentBlock, ProviderError, RetryAfter,
@@ -1402,9 +1403,14 @@ fn digest_line(result: &ToolResultBlock, call: Option<&ToolCall>) -> String {
     };
     let lines = result.content.lines().count();
     let subject = call.and_then(call_subject).unwrap_or_default();
+    // Only a call that changes nothing is safe to suggest repeating.
+    let again = match toolmap::class(&result.name) {
+        ToolClass::Read | ToolClass::Web => "run it again if you need it",
+        _ => "it has already run, so do not repeat it only to see the output",
+    };
     format!(
         "[{}{subject}: {status}, {lines} lines elided to reclaim context. The full output is \
-         in this session's transcript; run it again if you need it.]",
+         in this session's transcript; {again}.]",
         result.name
     )
 }
@@ -2542,6 +2548,11 @@ mod tests {
         assert!(
             digests[0].contains("execute `cargo test --lib step0`"),
             "the digest names what ran: {}",
+            digests[0]
+        );
+        assert!(
+            digests[0].contains("do not repeat it"),
+            "a command with side effects is not offered for a rerun: {}",
             digests[0]
         );
         assert!(

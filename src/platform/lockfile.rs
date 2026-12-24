@@ -97,6 +97,24 @@ pub fn exclusive(path: &Path, wait: Duration) -> Option<Guard> {
     }
 }
 
+/// [`exclusive`] on a directory itself, for stores that must not gain a
+/// sidecar file. `None` also where a directory cannot be opened.
+pub fn exclusive_dir(dir: &Path, wait: Duration) -> Option<Guard> {
+    if !SUPPORTED {
+        return None;
+    }
+    let file = std::fs::File::open(dir).ok()?;
+    let deadline = Instant::now() + wait;
+    while !take(&file) {
+        if Instant::now() >= deadline {
+            tracing::warn!("gave up waiting for the lock on {}", dir.display());
+            return None;
+        }
+        std::thread::sleep(RETRY_INTERVAL);
+    }
+    Some(Guard { _file: file })
+}
+
 /// Open (creating if needed) the file the lock is taken on.
 ///
 /// Owner-only, through [`super::secrets::open_private_file`]: the file carries

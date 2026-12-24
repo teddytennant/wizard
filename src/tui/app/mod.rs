@@ -4017,13 +4017,21 @@ impl App {
             }
         }
 
-        let input = self.expand_pastes(self.input.trim());
+        let typed = self.input.trim();
+        let input = self.expand_pastes(typed);
+        // The composer shows a folded paste as a placeholder, so a `!` or `/`
+        // that only the paste starts with is text the user never saw, not a
+        // command they gave.
+        let pasted_command = !typed.starts_with(['!', '/']) && input.starts_with(['!', '/']);
         if input.is_empty() {
             return None;
         }
         // A submitted prompt leaves the composer in INSERT, as `reset_to_insert`
         // documents; Enter in NORMAL reaches here without changing the mode.
         self.vim.reset_to_insert();
+        if pasted_command {
+            return self.submit_prompt_as(input, false);
+        }
         match SlashCommand::parse(&input) {
             Some(Ok(command)) => {
                 // A dispatched command counts as activity even though it adds
@@ -4158,6 +4166,11 @@ impl App {
     /// refuse, the agent slot is empty then, and a queued turn would only
     /// bounce again.
     fn submit_prompt(&mut self, input: String) -> Option<AppAction> {
+        self.submit_prompt_as(input, true)
+    }
+
+    /// With `commands` off, `input` goes to the model exactly as written.
+    fn submit_prompt_as(&mut self, input: String, commands: bool) -> Option<AppAction> {
         if self.rebuilding.is_some() {
             self.notice("the agent is rebuilding: try again in a moment");
             return None;
@@ -4166,6 +4179,7 @@ impl App {
         // output joins the conversation, as Claude Code's bash mode does.
         let shell = input
             .strip_prefix('!')
+            .filter(|_| commands)
             .map(str::trim)
             .filter(|c| !c.is_empty());
         let mut prepared = match shell {
@@ -4173,7 +4187,10 @@ impl App {
                 shell: true,
                 ..crate::commands::Preprocessed::text_only(command)
             },
-            None => crate::commands::preprocess(&input, &self.custom_commands, &self.project_root),
+            None if commands => {
+                crate::commands::preprocess(&input, &self.custom_commands, &self.project_root)
+            }
+            None => crate::commands::Preprocessed::text_only(&input),
         };
         // Merge staged paste attachments; prefer absolute unique paths.
         for path in self.pending_images.drain(..) {

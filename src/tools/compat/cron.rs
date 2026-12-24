@@ -425,13 +425,17 @@ impl Tool for ScheduleWakeupTool {
             Err(out) => return Ok(out),
         };
         let cancel = |names: &[String]| {
-            for name in names {
-                let _ = schedule::remove_entry(&path, name);
-            }
+            names
+                .iter()
+                .try_for_each(|name| schedule::remove_entry(&path, name))
         };
 
         if args.get("stop").and_then(Value::as_bool) == Some(true) {
-            cancel(&pending);
+            if let Err(err) = cancel(&pending) {
+                return Ok(ToolOutput::error(format!(
+                    "Could not stop the loop: {err:#}"
+                )));
+            }
             return Ok(ToolOutput::ok(format!(
                 "Loop stopped. Cancelled {} pending wakeup{}.",
                 pending.len(),
@@ -454,7 +458,6 @@ impl Tool for ScheduleWakeupTool {
         } else {
             prompt
         };
-        cancel(&pending);
         let entry = ScheduleEntry {
             name: format!("{WAKEUP_PREFIX}{}", new_id()),
             cron,
@@ -466,8 +469,14 @@ impl Tool for ScheduleWakeupTool {
             once: true,
             expires_at: Some(Utc::now() + ChronoDuration::days(1)),
         };
+        // The old wakeup goes only once the new one is saved.
         if let Err(out) = add(&self.0, entry) {
             return Ok(out);
+        }
+        if let Err(err) = cancel(&pending) {
+            return Ok(ToolOutput::error(format!(
+                "The new wakeup is scheduled, but the previous one could not be cancelled: {err:#}"
+            )));
         }
         let clamp_note = if clamped != wanted {
             format!(" (clamped from {wanted}s)")
@@ -706,5 +715,23 @@ mod tests {
         assert_eq!(rounded.minute(), 0);
         let exact = Local.with_ymd_and_hms(2026, 3, 4, 10, 15, 0).unwrap();
         assert_eq!(cron_at(exact).0, "15 10 4 3 *");
+    }
+
+    #[tokio::test]
+    async fn a_wakeup_that_cannot_be_saved_leaves_the_pending_one() {
+        let store = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let (_, _, _, wakeup) = tools_in(store.path());
+        let ctx = ToolContext::new(work.path());
+        let args = json!({ "delaySeconds": 600, "reason": "r", "prompt": "p" });
+        let first = wakeup.execute(args.clone(), &ctx).await.unwrap();
+        assert!(!first.is_error, "{}", first.content);
+
+        // Saving refuses a directory that is gone.
+        drop(work);
+        let second = wakeup.execute(args, &ctx).await.unwrap();
+        assert!(second.is_error, "{}", second.content);
+        let stored = schedule::load_schedule(&store.path().join("schedule.toml")).unwrap();
+        assert_eq!(stored.entries.len(), 1);
     }
 }

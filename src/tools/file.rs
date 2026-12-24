@@ -557,7 +557,7 @@ impl Tool for EditFileTool {
 /// `old` and `new` with the line endings of `content`, judged by its first
 /// line break. `read_file` shows every file with LF, so a model sends LF to a
 /// CRLF file; the text as sent is the fallback for files that mix both.
-fn in_line_endings_of(content: &str, old: &str, new: &str) -> (String, String) {
+pub(crate) fn in_line_endings_of(content: &str, old: &str, new: &str) -> (String, String) {
     let crlf = content
         .find('\n')
         .is_some_and(|i| content[..i].ends_with('\r'));

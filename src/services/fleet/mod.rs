@@ -34,6 +34,7 @@ mod plugin;
 
 pub use plugin::FleetPlugin;
 
+use crate::platform::lockfile;
 use crate::platform::text::clip;
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -790,7 +791,7 @@ impl FleetReporter {
 async fn stop_all(slots: &mut [Slot], dirs: &FleetDirs, reporter: &FleetReporter) {
     for slot in slots.iter_mut() {
         if let Some(mut worker) = slot.running.take() {
-            worker.child.kill().await.ok();
+            end_worker(&mut worker.child).await;
             reporter.println(format!("✗ killed task '{}' on shutdown", worker.task.id));
             if let Err(err) = write_result(
                 dirs,
@@ -804,6 +805,31 @@ async fn stop_all(slots: &mut [Slot], dirs: &FleetDirs, reporter: &FleetReporter
             }
         }
     }
+}
+
+/// How long a worker may run before the watchdog kills it; `max_minutes = 0`
+/// means no cap, as it does for the worker itself.
+fn watchdog_age(max_minutes: u64) -> Option<Duration> {
+    (max_minutes > 0).then(|| Duration::from_secs(max_minutes.saturating_mul(60)) + WATCHDOG_GRACE)
+}
+
+/// Ask a worker to stop, so it can take down the commands it started (they run
+/// in their own process groups), then kill it if it has not.
+async fn end_worker(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // SAFETY: the child has not been reaped, so the pid is still its own.
+        unsafe {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+        if tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+    }
+    child.kill().await.ok();
 }
 
 /// The real supervision loop around [`tick`]. Returns `true` when the queue
@@ -832,7 +858,7 @@ async fn supervise_loop(
     // The worker carries `--max-hours max_minutes` and stops itself inside
     // it, so this is the backstop for a child that did not. Same shape as the
     // scheduler daemon's `max_hours + KILL_GRACE`.
-    let max_age = Duration::from_secs(max_minutes.saturating_mul(60)) + WATCHDOG_GRACE;
+    let max_age = watchdog_age(max_minutes);
     loop {
         touch_heartbeat(dirs);
 
@@ -848,7 +874,9 @@ async fn supervise_loop(
                         worker.exit = exit.code();
                         SlotStatus::Exited
                     }
-                    Ok(None) if worker.started.elapsed() >= max_age => SlotStatus::Overdue,
+                    Ok(None) if max_age.is_some_and(|max| worker.started.elapsed() >= max) => {
+                        SlotStatus::Overdue
+                    }
                     Ok(None) => SlotStatus::Running,
                     Err(err) => {
                         tracing::warn!("try_wait failed for '{}': {err}", worker.task.id);
@@ -896,7 +924,7 @@ async fn supervise_loop(
                 TickAction::Kill(i) => {
                     let slot = &mut slots[i];
                     if let Some(mut worker) = slot.running.take() {
-                        worker.child.kill().await.ok();
+                        end_worker(&mut worker.child).await;
                         write_result(
                             dirs,
                             &worker.task,
@@ -1377,6 +1405,17 @@ fn reset_run_dirs(dirs: &FleetDirs) -> Result<()> {
     Ok(())
 }
 
+/// Held for the whole run: a second `fleet run` here would wipe the first
+/// one's queue and remove its worktrees.
+fn lock_run(dirs: &FleetDirs) -> Result<Option<lockfile::Guard>> {
+    dirs.ensure()?;
+    let lock = lockfile::exclusive(&dirs.root.join("lock"), Duration::ZERO);
+    if lock.is_none() && lockfile::SUPPORTED {
+        bail!("a fleet is already running in this project; stop it with `wizard fleet stop`");
+    }
+    Ok(lock)
+}
+
 /// `wizard fleet run -n N -p "<mission>"`: plan → spawn → supervise →
 /// synthesize. See the module docs for the lifecycle.
 async fn run_fleet(n: usize, mission: String) -> Result<i32> {
@@ -1393,6 +1432,7 @@ async fn run_fleet(n: usize, mission: String) -> Result<i32> {
     let config = Config::load()?;
 
     let dirs = FleetDirs::new(&root);
+    let _lock = lock_run(&dirs)?;
     reset_run_dirs(&dirs)?;
     let mut state = FleetState {
         mission: mission.clone(),
@@ -1416,6 +1456,13 @@ async fn run_fleet(n: usize, mission: String) -> Result<i32> {
         std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     }
     println!("fleet: {} task(s) queued", tasks.len());
+    if dirs.stop_requested() {
+        let _ = std::fs::remove_file(dirs.stop_path());
+        state.status = "stopped".to_string();
+        save_state(&dirs.state_path(), &state)?;
+        println!("fleet: stopped during planning");
+        return Ok(1);
+    }
 
     // 2. Worker slots: one worktree + branch per slot, at most N.
     let mission_slug = slug(&mission);
@@ -2156,5 +2203,22 @@ mod tests {
             gate,
         });
         assert_eq!(answers.try_recv().expect("interview answered"), None);
+    }
+
+    #[test]
+    fn no_minute_cap_means_no_watchdog() {
+        assert_eq!(watchdog_age(0), None);
+        assert_eq!(watchdog_age(1), Some(Duration::from_secs(90)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_run_cannot_start_over_a_live_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = FleetDirs::new(tmp.path());
+        let held = lock_run(&dirs).unwrap();
+        assert!(lock_run(&dirs).is_err());
+        drop(held);
+        assert!(lock_run(&dirs).is_ok());
     }
 }
