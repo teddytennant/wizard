@@ -1125,6 +1125,14 @@ class Measuring(Lab):
                     search.bench([task], {"default": {}}, "m", None, 1, 1, lambda info: None, log=log)
         self.assertEqual(len(ran), 2)
 
+    def test_what_a_stopped_bench_spent_counts(self):
+        task, log, ran = self.make(1, "x") / "t0", self.root / "log", []
+        trial = lambda *_, **__: ran.append(1) or {"trial": "t0", "status": "done", "passed": True, "usd": 1.0, "secs": 1.0, "id": "r1"}
+        with mock.patch.object(search, "trial", trial):
+            for n, budget, runs in ((2, 0, 2), (9, 5, 5), (9, 5, 5), (9, 1, 5), (9, 6, 6)):
+                rows = search.bench([task], {"default": {}}, "m", None, n, 1, lambda info: None, budget, log=log)
+                self.assertEqual((len(rows), len(ran)), (runs, runs), f"-n {n} --budget {budget}")
+
     def test_a_few_passes_prove_little(self):
         def of(tasks, n):
             rows = [{"arm": arm, "trial": f"t{t}", "passed": True} for t in range(tasks) for arm in "ab" for _ in range(n)]

@@ -162,23 +162,25 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
 
     An arm is a harness spec, or a command that runs some other agent. A trial the provider gave no answer in says nothing about
     its arm, so it is left out, and so are the trials it was to be compared with; `report` is told which. The trials already in
-    the file `log` are not run again.
+    the file `log` are not run again, but what they cost counts towards `budget`: a bench cut short ends up spending the same.
     """
     kept, digests = Kept(log, model, getattr(source, "provider", ""), limits, seed), {path: digest(path) for path in paths}
     words = {key: value for key, value in core.DATA.items() if key != "harness"}  # what the model is told that no harness can change
     order, rng = [], random.Random(seed)
     for k in range(n):
         for path in rng.sample(paths, len(paths)):
-            order += [(path, arm, k) for arm in rng.sample(list(arms), len(arms))]
-    spent, guard = [0.0], threading.Lock()
+            for arm in rng.sample(list(arms), len(arms)):
+                spec = arms[arm]  # a harness, or a command that runs some other agent
+                spec = spec if isinstance(spec, str) else [core.lower(spec, model), words]
+                order.append((path, arm, k, kept.key(path.name, digests[path], spec, k)))
+    spent, guard = [sum(kept.rows[key]["usd"] or 0 for *_, key in order if key in kept.rows)], threading.Lock()
 
-    def one(path, arm, k):
-        if budget and spent[0] >= budget:
-            return None
-        spec = arms[arm]  # a harness, or a command that runs some other agent
-        key = kept.key(path.name, digests[path], spec if isinstance(spec, str) else [core.lower(spec, model), words], k)
+    def one(path, arm, k, key):
         if key in kept.rows:
             return {**kept.rows[key], "arm": arm}
+        if budget and spent[0] >= budget:
+            return None
+        spec = arms[arm]
         info = {**(outside(path, model, spec, **limits) if isinstance(spec, str) else trial(path, model, spec, source, **limits)), "arm": arm, "k": k}
         kept.add(key, info)
         with guard:

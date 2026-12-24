@@ -907,7 +907,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--harness", metavar="FILE", action="append", help="one per arm, the first is the base: a spec, `default`, or NAME=cmd:COMMAND for another agent (the task is on its stdin)")
     p.add_argument("--only", metavar="TASK", action="append", help="just this task")
     p.add_argument("-n", type=number(int, 1), default=3, help="runs of each task under each harness (3)")
-    p.add_argument("--budget", type=number(float, 0), default=0.0, metavar="USD", help="start no more runs once this much is spent")
+    p.add_argument("--budget", type=number(float, 0), default=0.0, metavar="USD", help="start no more runs once this much is spent, the ones in --log included")
     p.add_argument("--log", type=Path, metavar="FILE", help="keep each finished trial here, and don't run the ones that are in it again")
     p = command("search", cmd_search, 'Find what a model does best with, from the choices in the spec\'s "space", and write it into the spec if held-out tasks agree.',
                 drive, which, where, many)
@@ -915,7 +915,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--tasks", metavar="DIR", required=True)
     p.add_argument("--only", metavar="TASK", action="append", help="just this task")
     p.add_argument("-n", type=number(int, 1), default=4, help="runs of each held-out task (4)")
-    p.add_argument("--budget", type=number(float, 0), default=0.0, metavar="USD", help="spend about this much at most")
+    p.add_argument("--budget", type=number(float, 0), default=0.0, metavar="USD", help="spend about this much at most, the runs in --log included")
     p.add_argument("--log", type=Path, metavar="FILE", help="keep each finished trial here, and don't run the ones that are in it again")
     p = command("verify", cmd_verify, "Check that another implementation of the harness takes the same next action after every event of recorded and made-up logs.")
     p.add_argument("ids", nargs="*", metavar="ID", help="recorded runs (default: all)")
