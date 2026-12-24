@@ -1,5 +1,7 @@
 # Harness comparison
 
+The scripts named here (`bench/better.py` and its task files) are gone from the tree. [`wizard lab bench`](lab.md) runs comparisons now, and its [76 small tasks](../bench/README.md) are the ones measured below. To repeat an old round exactly, check out `236f1d10`, the last commit with the scripts. Every attempt they recorded is still in `bench/*.jsonl`.
+
 ## R17 to R23: project instructions and harder repairs
 
 Wizard direct finished faster and cost less on average than native Codex and Microsoft FreeHand. It passed one more trial than FreeHand and two more than Codex. That's too few failures to establish an accuracy lead.
@@ -153,7 +155,7 @@ Deferral saved 4,204 tokens on the first request with either prompt. It didn't c
 
 ## Same backend, eight Python repairs
 
-The 18 trials per harness repeat the same tasks, not 18 independent problems. The comparison uses the `gpt` backend in [the runner](../bench/better.py), low effort requested, Codex CLI 0.179.0, stock `91b4b9ad` and candidate `819985bd`. The later compact argument fix passed two further repair runs outside this table.
+The 18 trials per harness repeat the same tasks, not 18 independent problems. The comparison uses the `gpt` backend in the runner, low effort requested, Codex CLI 0.179.0, stock `91b4b9ad` and candidate `819985bd`. The later compact argument fix passed two further repair runs outside this table.
 
 | Harness | Passed | Median wall | Mean wall | Mean estimated cost with usage |
 | --- | ---: | ---: | ---: | ---: |

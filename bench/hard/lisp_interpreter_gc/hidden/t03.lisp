@@ -1,0 +1,10 @@
+; sort with an allocating comparator
+(define (less a b) (< (car (list (car a) a b)) (car (list (car b) b a))))
+(define (make n) (if (= n 0) () (cons (list (mod (* n 37) 101) (number->string n)) (make (- n 1)))))
+(define data (make 120))
+(define s (sort less data))
+(print (map (lambda (p) (car p)) s))
+(print (car s) (car (reverse s)))
+(print (length s) (length data) (car data))
+(print (sort (lambda (a b) (< (mod a 10) (mod b 10))) (list 31 22 11 2 41 12 1)))
+(print (sort < ()) (sort < (list 1)))

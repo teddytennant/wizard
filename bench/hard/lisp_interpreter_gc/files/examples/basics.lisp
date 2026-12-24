@@ -1,0 +1,7 @@
+(define (range a b) (if (>= a b) () (cons a (range (+ a 1) b))))
+(define xs (range 0 10))
+(print (map (lambda (x) (* x x)) xs))
+(print (sort > xs))
+(define t (make-table))
+(table-set! t "k" 1)
+(print (table-ref t "k") (table-ref t "missing"))
