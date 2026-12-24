@@ -36,11 +36,14 @@ def sha(value) -> str:
 
 
 def lower(spec: dict, model: str) -> dict:
-    """Compile a spec for one model: its defaults, then every `models` pattern that matches, longest last."""
+    """Compile a spec for one model: its defaults, then every `models` pattern that matches, longest last, then its own name."""
     layers = [{k: v for k, v in spec.items() if k not in ("models", "space")}]
     models = spec.get("models", {})
-    for pattern in sorted(models, key=lambda p: (len(p), p)):
-        if fnmatch.fnmatchcase(model, pattern):
+    if not isinstance(models, dict) or not all(isinstance(v, dict) for v in models.values()):
+        raise BadHarness("`models` should be an object of objects, {PATTERN: {KEY: VALUE}}")
+    # The model's own name comes after any pattern, and names itself whatever is in it: some have brackets.
+    for pattern in sorted(models, key=lambda p: (p == model, len(p), p)):
+        if pattern == model or fnmatch.fnmatchcase(model, pattern):
             layers.append({k: v for k, v in models[pattern].items() if k != "evidence"})
     flat = dict(DEFAULT)
     for layer in layers:
@@ -51,7 +54,7 @@ def lower(spec: dict, model: str) -> dict:
                 raise BadHarness(f"harness key '{key}' should be {type(DEFAULT[key]).__name__}, not {type(value).__name__}")
             flat[key] = value
     for tool in flat["tools"]:
-        if tool not in TOOLS:
+        if not isinstance(tool, str) or tool not in TOOLS:
             raise BadHarness(f"unknown tool '{tool}' (have: {', '.join(TOOLS)})")
     return flat
 

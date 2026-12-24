@@ -64,7 +64,7 @@ def trial(task: Path, model: str, spec: dict, source, provider="", **limits) -> 
     """One run of one task in a fresh copy of its files, checked."""
     work = copy(task)
     run = create((task / "task.md").read_text().strip(), str(work), model, spec, provider, **limits)
-    run.update(trial=task.name, hide=[str(task.resolve().parent)])  # the answers are in there
+    run.update(trial=task.name, ceiling=True, hide=[str(task.resolve().parent)])  # the answers are in there
     with Driver(run, source) as driver:
         status = driver.drive()
         if status not in ("model error", "stopped"):
@@ -87,7 +87,7 @@ def outside(task: Path, model: str, command: str) -> dict:
         output, status = "", "out of time"
     secs = time.monotonic() - start
     try:
-        reply = json.loads(output.strip().splitlines()[-1])
+        reply = json.loads(output.strip().split("\n")[-1])
         usd, steps = float(reply.get("total_cost_usd", reply.get("cost_usd")) or 0), int(reply.get("num_turns") or 0)
     except (ValueError, IndexError, AttributeError, TypeError):
         usd, steps = 0.0, 0
@@ -96,12 +96,14 @@ def outside(task: Path, model: str, command: str) -> dict:
 
 
 SERIAL = itertools.count(1)
+MARGIN = 0.05  # a cheaper harness is taken if it solved no fewer, and the interval rules out that it really solves this much less
 
 
 def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report, budget=0.0, seed=0, **limits) -> list:
     """`n` trials of every task under every arm, shuffled inside each task so a slow hour hits all arms alike.
 
-    An arm is a harness spec, or a command that runs some other agent.
+    An arm is a harness spec, or a command that runs some other agent. A trial the provider gave no answer in says nothing about
+    its arm, so it is left out, and so are the trials it was to be compared with; `report` is told which.
     """
     order, rng = [], random.Random(seed)
     for k in range(n):
@@ -123,7 +125,14 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
     broken = [r for r in rows if r["status"] == "model error"]
     if len(broken) * 10 > len(rows):
         raise LabError(f"{len(broken)} of {len(rows)} trials ended in a model error, so this measures the provider, not the harness (see {broken[0]['id']})")
-    return [r for r in rows if r["status"] != "model error"]
+    out = {(r["trial"], r["k"]) for r in broken}
+    if out:
+        report({"left_out": sum((r["trial"], r["k"]) in out for r in rows), "errors": [r["id"] for r in broken]})
+    return [r for r in rows if (r["trial"], r["k"]) not in out]
+
+
+def left_out(info: dict) -> str:
+    return f"{info['left_out']} trials left out, the ones without an answer from the model and those they were to be compared with: {', '.join(info['errors'][:5])}"
 
 
 def by_task(rows: list, arm: str, key) -> dict:
@@ -177,8 +186,15 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
     """The best overrides for `model`, and the evidence. Halves the field each round, doubling the trials the rest get."""
     if not spec.get("space"):
         raise LabError('the spec has nothing to search: add "space", for example {"space": {"meter": [true, false]}}')
-    base = core.lower(spec, model)
+    base, space = core.lower(spec, model), spec["space"]
+    if not isinstance(space, dict) or not all(isinstance(v, list) and v for v in space.values()):
+        raise LabError('"space" should give a list of values for each key, for example {"meter": [true, false]}')
+    unknown = set(space) - set(core.DEFAULT)
+    if unknown:
+        raise LabError(f"\"space\" has unknown keys: {', '.join(sorted(unknown))}")
     field = [c for c in candidates(spec["space"]) if any(base.get(k) != v for k, v in c.items())]
+    if not field:
+        raise LabError("every choice in \"space\" is what the spec has already, so there is nothing to compare")
     for change in field:
         core.lower({**base, **change}, model)  # refuse a bad candidate before paying for the good ones
     train = [p for p in paths if not held_out(p.name)]
@@ -186,9 +202,13 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
     if len(held) < 6:
         raise LabError(f"only {len(held)} held-out tasks of {len(paths)}: no result on so few could be told from chance (6 is the least)")
     spent, rows, trials = 0.0, [], max(1, n // 2)
+
+    def heard(info):
+        if "left_out" in info:
+            say(left_out(info))
     arms = {"base": base, **{core.canonical(c): {**base, **c} for c in field}}
     while len(arms) > 2:
-        got = bench(train, arms, model, source, trials, jobs, lambda info: None, budget * 0.6 - spent if budget else 0, seed=len(rows), **limits)
+        got = bench(train, arms, model, source, trials, jobs, heard, budget * 0.6 - spent if budget else 0, seed=len(rows), **limits)
         spent += sum(r["usd"] for r in got)
         rows += got
         order = sorted((a for a in arms if a != "base"), key=lambda a: (-mean(by_task(rows, a, passed)), mean(by_task(rows, a, price))))
@@ -201,11 +221,10 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
             arms = {"base": base, keep[0]: arms[keep[0]]}
     best = next(a for a in arms if a != "base")
     say(f"held out: {best} against the base, {len(held)} tasks x {n}")
-    final = bench(held, arms, model, source, n, jobs, lambda info: None, max(budget - spent, 0.01) if budget else 0, seed=7, **limits)
+    final = bench(held, arms, model, source, n, jobs, heard, max(budget - spent, 0.01) if budget else 0, seed=7, **limits)
     score, cost = compare(final, "base", best, passed), compare(final, "base", best, price)
-    # Worth having if it solves more, or if it is cheaper and the interval leaves little room for it solving less.
     better = score["p"] < 0.05 and score["diff"] > 0
-    cheaper = cost["p"] < 0.05 and cost["diff"] < 0 and score["low"] > -0.05
+    cheaper = cost["p"] < 0.05 and cost["diff"] < 0 and score["low"] > -MARGIN and score["diff"] >= 0
     return {"change": json.loads(best), "accept": better or cheaper, "why": "solves more" if better else "costs less" if cheaper else "no difference that chance does not explain",
             "score": score, "cost": cost, "base": {"passed": mean(by_task(final, "base", passed)), "usd": mean(by_task(final, "base", price))},
             "trials": len(rows) + len(final), "usd": round(spent + sum(r["usd"] for r in final), 4), "held_out": len(held)}

@@ -30,6 +30,11 @@ def home() -> Path:
     return Path(os.environ.get("WIZARD_HOME") or Path.home() / ".wizard").absolute() / "lab"
 
 
+def clean(words: str) -> str:
+    """Text as it can be written down and sent: an argument that was not UTF-8 has its odd bytes replaced."""
+    return words.encode("utf-8", "replace").decode()
+
+
 def write(path: Path, content: str):
     """Replace a file in one step, so a reader sees the old one or the new one."""
     temp = path.with_name(f".{path.name}.{os.getpid()}.{time.monotonic_ns()}")
@@ -54,7 +59,9 @@ class Run:
     def create(cls, head: dict, harness: dict, events=()) -> "Run":
         runs = home() / "runs"
         runs.mkdir(parents=True, exist_ok=True)
-        n = max((int(p.name[1:]) for p in runs.iterdir() if re.fullmatch(r"r[0-9]+", p.name)), default=0) + 1
+        # A number is never used twice, not even that of a run removed since: a script may still have it.
+        last = home() / "last"
+        n = max([number(p) for p in runs.iterdir()] + [int(last.read_text()) if last.exists() else 0]) + 1
         while True:
             path = runs / f"r{n}"
             try:
@@ -62,11 +69,12 @@ class Run:
                 break
             except FileExistsError:  # another process took the number
                 n += 1
+        write(last, str(n))
         (path / "tmp").mkdir()
         (path / "log.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events))
         head = {"id": path.name, "created": int(time.time()), "harness": core.sha(harness)[:12], **head}
         write(path / "harness.json", json.dumps(harness, indent=1, ensure_ascii=False) + "\n")
-        write(path / "head.json", json.dumps(head, indent=1, ensure_ascii=False) + "\n")  # last: with it the run exists
+        write(path / "head.json", json.dumps(head, indent=1) + "\n")  # last: with it the run exists
         return cls(path.name)
 
     def save_harness(self):
@@ -74,30 +82,38 @@ class Run:
 
     def update(self, **head):
         self.head.update(head)
-        write(self.path / "head.json", json.dumps(self.head, indent=1, ensure_ascii=False) + "\n")
+        write(self.path / "head.json", json.dumps(self.head, indent=1) + "\n")
 
     def log(self) -> list:
-        events = []
-        for line in (self.path / "log.jsonl").read_text().splitlines():
+        return self.read()[0]
+
+    def read(self) -> tuple:
+        """The events, and how many bytes of the file they take up. What follows is a write cut short by a crash or a full disk."""
+        events, whole = [], 0
+        # Only a newline ends an event: text in one may have any of the other characters `splitlines` breaks at.
+        for line in (self.path / "log.jsonl").read_bytes().split(b"\n")[:-1]:
             try:
                 events.append(json.loads(line))
             except ValueError:
-                break  # a write cut short by a crash or a full disk; everything before it stands
-        return events
+                break
+            whole += len(line) + 1
+        return events, whole
 
     def acquire(self) -> "Run":
         self.lock = open(self.path / "log.jsonl", "r+")
-        try:
-            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        for patience in range(40, -1, -1):
+            try:
+                fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:  # `running` holds it for a moment too, only to look
+                if patience:
+                    time.sleep(0.01)
+        else:
             self.lock.close()
             self.lock = None
-            raise LabError(f"{self.id} is running; `lab wait {self.id}` or `lab stop {self.id}` first") from None
+            raise LabError(f"{self.id} is running; `lab wait {self.id}` or `lab stop {self.id}` first")
         # Drop a half-written last line, or the next event would be glued to it.
-        text = self.lock.read()
-        whole = sum(len(line) for line in text.splitlines(True)[: len(self.log())])
-        if whole < len(text):
-            self.lock.truncate(len(text[:whole].encode()))
+        self.lock.truncate(self.read()[1])
         self.lock.seek(0, os.SEEK_END)
         (self.path / "stop").unlink(missing_ok=True)
         return self
@@ -160,8 +176,12 @@ class Run:
         return out
 
 
+def number(path: Path) -> int:
+    return int(path.name[1:]) if re.fullmatch(r"r[1-9][0-9]*", path.name) else 0
+
+
 def runs(after=0) -> list:
     """Every run, oldest first, or those with a number above `after`."""
     root = home() / "runs"
-    ids = [p.name for p in root.iterdir() if int(p.name[1:]) > after and (p / "head.json").exists()] if root.exists() else []
+    ids = [p.name for p in root.iterdir() if number(p) > after and (p / "head.json").exists()] if root.exists() else []
     return [Run(id) for id in sorted(ids, key=lambda id: int(id[1:]))]

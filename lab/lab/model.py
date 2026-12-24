@@ -12,7 +12,11 @@ from .store import LabError
 
 
 class Refused(LabError):
-    """The provider answered with an error that trying again will not fix."""
+    """The provider answered with an error that trying again will not fix. `kind` is the one `wizard sample` gives."""
+
+    def __init__(self, message: str, kind=""):
+        super().__init__(message)
+        self.kind = kind
 
 
 def binary() -> str:
@@ -91,7 +95,7 @@ class Wizard:
                     if self.on_retry:
                         self.on_retry(message["retry"])
                 elif "error" in message:
-                    raise Refused(f"{request['model']}: {message['error']['message']}")
+                    raise Refused(f"{request['model']}: {message['error']['message']}", message["error"].get("kind", ""))
                 elif "done" in message:
                     return message["done"]
         except BrokenPipeError:

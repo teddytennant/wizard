@@ -13,7 +13,7 @@ from . import core
 from .box import Box, private_mounts
 from .files import Files, git_dirs
 from .model import Refused, timed
-from .store import LabError, Run, home, python, write
+from .store import LabError, Run, clean, home, python, write
 
 CHECK_TIMEOUT = 1800
 
@@ -46,7 +46,7 @@ class Driver:
         self.queue = []  # what others left for this run, waiting for the calls in progress to be answered
         self.stop, self.box = threading.Event(), None
         self.work = Path(run.head["files"])
-        self.files = Files(run.path / "files.git", self.work, run.path / "tmp") if run.head["snapshots"] else None
+        self.files = Files(run) if run.head["snapshots"] else None
 
     def __enter__(self):
         self.run.acquire()
@@ -54,14 +54,18 @@ class Driver:
             self.log = self.run.log()
             self.state = core.State(self.run.harness, self.run.head, self.log)
             info = self.run.info(self.log)
-            self.usd, self.secs = info["own_usd"], 0.0
+            self.usd = self.paid = info["own_usd"]  # the limit is on what this goes on to spend
+            self.run.update(paid=self.paid)
             self.window = next((e["window"] for e in reversed(self.log) if e.get("window")), 0)
             self.started = time.monotonic()
             shim()
             head = self.run.head
             self.scratch = "/tmp/lab" if head["private"] else str(self.run.path / "tmp/lab")
             (self.run.path / "tmp/lab").mkdir(exist_ok=True)
-            self.box = Box(head["dir"], head["files"], self.run.path / "tmp", head.get("layers", ()), head["private"], {**head.get("lent", {}), **self.shared()}, head.get("hide", ()), {
+            above = {"GIT_CEILING_DIRECTORIES": os.path.dirname(head["dir"])} if head.get("ceiling") else {}  # not the repository the lab's home is in
+            repo = {head["git_at"]: head["git"]} if head.get("git") else {}
+            self.box = Box(head["dir"], head["files"], self.run.path / "tmp", head.get("layers", ()), head["private"], {**head.get("lent", {}), **self.shared(), **repo}, head.get("hide", ()), {
+                **above,
                 "LAB_RUN": self.run.id, "LAB_HOME": str(home()), "LAB_DEPTH": str(int(os.environ.get("LAB_DEPTH", 0)) + 1),
                 "PATH": f"{home() / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                 "PAGER": "cat", "GIT_PAGER": "cat", "TERM": "dumb"})
@@ -83,7 +87,7 @@ class Driver:
                     copy.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(path, copy)
                 del paths[path]
-        for path in map(str, git_dirs(self.work) or ()):  # a worktree's repository is somewhere else
+        for path in map(str, git_dirs(self.work, up=not self.run.head.get("ceiling")) or () if not self.run.head.get("parent") else ()):  # it may be somewhere else
             if path.startswith("/tmp/"):
                 paths[path] = path
         return paths
@@ -117,7 +121,7 @@ class Driver:
     def say(self, words: str):
         """What the user says next. Calls a crash or an interrupt left open are answered first, or no provider takes the history."""
         self.settle("Interrupted. It may have run in part.")
-        self.add({"kind": "user", "text": words})
+        self.add({"kind": "user", "text": clean(words)})
 
     def settle(self, why: str):
         for call in list(self.state.pending):
@@ -131,16 +135,35 @@ class Driver:
             while (status := self.step()) is None:
                 pass
         except KeyboardInterrupt:
-            status = "stopped"
+            status = "stopped" if self.stop.is_set() or self.left() > 0 else "out of time"
         except Refused as error:
-            self.add({"kind": "end", "status": "model error", "why": str(error)})
-            return "model error"
+            status = "out of context" if error.kind == "context" else "model error"
+            self.add({"kind": "end", "status": status, "why": str(error)})
+            if status == "model error":
+                return status
+            if self.files:
+                self.run.update(final=self.files.save())
+            return status
         self.add({"kind": "end", "status": status})
         if self.run.head["private"] and not self.run.head.get("parent"):
             self.hand_over()
         if self.files:
             self.run.update(final=self.files.save())
         return status
+
+    def finish(self, check="") -> str:
+        """Drive the run and check it, and go on if somebody spoke to it meanwhile."""
+        while True:
+            status = self.drive()
+            if check and status not in ("stopped", "model error"):
+                self.check(check)
+            self.inbox()
+            if status in ("stopped", "model error") or not any(e["kind"] == "user" for e in self.queue):
+                return status
+            self.deliver()
+
+    def left(self) -> float:
+        return self.started + self.max_secs - time.monotonic() if self.max_secs else float("inf")
 
     def step(self):
         if self.stop.is_set():
@@ -162,16 +185,27 @@ class Driver:
         elif do == "exec":
             self.execute(list(todo["calls"]))
         else:
-            if self.max_usd and self.usd >= self.max_usd:
+            if self.max_usd and self.usd - self.paid >= self.max_usd:
                 return "out of money"
-            if self.max_secs and time.monotonic() - self.started >= self.max_secs:
+            if self.left() <= 0:
                 return "out of time"
             self.sample(todo["request"])
 
     def sample(self, request: dict):
         snap = self.files.save() if self.files else None
         self.add({"kind": "sample", "step": self.state.step + 1, "sha": core.sha(request), "snap": snap, "at": round(time.time(), 1)})
-        done = timed(self.source, request, lambda part: self.listen({"kind": "part", **part}), self.stop)
+        try:
+            done = timed(self.source, request, lambda part: self.listen({"kind": "part", **part}), Until(self))
+        except Refused as error:
+            # Too long for the model. Old output goes, and if there is none, all but the last step's.
+            results = error.kind == "context" and (self.state.droppable() or self.state.droppable(set(range(self.state.step))))
+            if not results:
+                raise
+            self.add(self.state.rewrite(results, "too long"))
+            return
+        for call in core.calls(done["message"]):  # some providers number the calls of each reply from 0
+            if call["id"] in self.state.where:
+                call["id"] = f"{call['id']}_{self.state.step + 1}"
         self.window = done["window"] or self.window
         self.usd += done["cost_usd"] or 0
         self.add({"kind": "reply", "message": done["message"], "stop": done["stop"] or "", "model": done["model"], "usage": done["usage"],
@@ -184,7 +218,7 @@ class Driver:
             try:
                 words, code, secs = getattr(self, f"tool_{name}")(args, f"{self.state.step}.{n + 1}") if name in self.run.harness["tools"] \
                     else (f"There is no tool '{name}'.", None, 0.0)
-            except (KeyError, TypeError, ValueError, AttributeError) as error:
+            except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as error:
                 words, code, secs = f"Not run: bad arguments for {name} ({error}).", None, 0.0
             except LabError:
                 if self.stop.is_set():
@@ -228,6 +262,7 @@ class Driver:
         if not isinstance(command, str) or "\0" in command:
             raise TypeError("`command` must be text")
         limit = max(1, min(int(args.get("timeout") or self.run.harness["timeout"]), self.run.harness["max_timeout"]))
+        limit = max(1, min(limit, int(min(self.left(), limit))))
         done = self.box.run(command, limit, f"{self.scratch}/{name}.txt", self.run.harness["output"])
         words = clip(done, self.run.harness["output"], f"{self.scratch}/{name}.txt").rstrip("\n")
         if done["killed"]:
@@ -259,6 +294,16 @@ class Driver:
             write(Path(path), words)
         self.add({"kind": "check", "command": command, "exit": done["exit"], "text": words, "secs": done["secs"]})
         return done["exit"] == 0
+
+
+class Until:
+    """Set when the run is told to stop, and when its time is up."""
+
+    def __init__(self, driver: Driver):
+        self.driver = driver
+
+    def is_set(self) -> bool:
+        return self.driver.stop.is_set() or self.driver.left() <= 0
 
 
 def watch(run: Run, action) -> threading.Event:
@@ -293,14 +338,16 @@ def create(task: str, dir: str, model: str, spec: dict, provider="", plain=False
     """A new run on a directory, which it changes in place."""
     work = Path(dir).resolve()
     if not work.is_dir():
-        raise LabError(f"no directory {dir}")
+        raise LabError(f"no directory {clean(dir)}")
+    if clean(str(work)) != str(work):
+        raise LabError(f"the name of {clean(dir)} is not UTF-8, so no model could be told it")
+    task = clean(task)
     why = "asked to run without private mounts" if plain else private_mounts()
     run = Run.create({"dir": str(work), "files": str(work), "model": model, "provider": provider, "private": not why, "snapshots": True, "why_plain": why,
                       "max_usd": max_usd, "max_secs": max_secs,
                       "named": [p for p in named(f"{task}\n{check}") if not Path(p).is_relative_to(work)]},
                      core.lower(spec, model), [{"kind": "user", "text": task}] if task else [])
-    files = Files(run.path / "files.git", work, run.path / "tmp")
-    if files.too_big():
+    if Files(run).too_big():
         run.update(snapshots=False)
     return run
 
@@ -312,24 +359,25 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
         raise LabError(f"{parent.id} has no file snapshots ({parent.head['dir']} has too many files), so it can't be forked")
     if not parent.head["private"]:
         raise LabError(f"{parent.id} can't be forked: {parent.head['why_plain'] or 'it ran without private mounts'}")
-    files = Files(parent.path / "files.git", Path(parent.head["files"]), parent.path / "tmp")
+    files = Files(parent)
+    now = files.save()
     if at is None:
         cut = next((i for i in range(len(log) - 1, -1, -1) if log[i]["kind"] not in ("end", "check")), 0) + 1
-        snap = files.save()
+        snap = now
     else:
         cut, snap = next(((i, e["snap"]) for i, e in enumerate(log) if e["kind"] == "sample" and e["step"] == at), (None, None))
         if cut is None:
             raise LabError(f"{parent.id} has no step {at} (it has {sum(e['kind'] == 'sample' for e in log)})")
-    head = {**{k: parent.head[k] for k in ("dir", "provider", "private", "snapshots", "why_plain", "max_usd", "max_secs", "named", "hide") if k in parent.head}, **limits}
+    head = {**{k: parent.head[k] for k in ("dir", "provider", "private", "snapshots", "why_plain", "max_usd", "max_secs", "named", "hide", "ceiling") if k in parent.head}, **limits}
     model = model or parent.head["model"]
     log = log[:cut]
     run = Run.create({**head, "files": "", "model": model, "parent": parent.id, "at": at or sum(e["kind"] == "sample" for e in log) + 1,
                       "inherited_usd": round(sum(e.get("usd") or 0 for e in log), 6), "start": snap},
                      core.lower({**parent.harness, **(changes or {})}, model), log)
     work = run.path / "files"
-    files.restore(snap, work, run.path / "tmp")
+    files.restore(snap, now, run)
     # The projects' objects this fork reads, by the path each is mounted at: its parent's, and those its parent read.
-    lent = {**parent.head.get("lent", {}), str(run.path / "objects"): str(git_dirs(files.work)[1] / "objects")} if "git" in snap else {}
+    lent = {**parent.head.get("lent", {}), str(run.path / "objects"): str(files.repo()[1] / "objects")} if "git" in snap else {}
     run.update(files=str(work), layers=layers(parent, files, run), lent=lent)
     with open(run.path / "log.jsonl", "a") as out:
         def add(event):
@@ -339,19 +387,28 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
         for call in pending:  # the parent is inside this very call: the copy sees it return
             add({"kind": "result", "id": call["id"], "text": answer or "Not run in this copy.", "exit": 0, "secs": 0.0})
         if say:
-            add({"kind": "user", "text": say})
+            add({"kind": "user", "text": clean(say)})
     return run
 
 
 def layers(parent: Run, files: Files, run: Run) -> list:
-    """An overlay for each ignored folder: the parent's below, this run's changes on top. Ignored files are copied."""
+    """An overlay for each ignored folder and each repository inside: the parent's below, this run's changes on top. Ignored
+    files are copied."""
     out, above = [], {l["path"]: l for l in parent.head.get("layers", ())}
-    for path in sorted(set(files.ignored()) | set(above)):
-        source = Path(parent.head["files"]) / path
+    paths = {path: Path(parent.head["files"]) / path for path in {p.rstrip("/") for p in files.ignored()} | set(files.loose()[0]) | set(above)}
+    mine, theirs = Files(run).repo(), files.repo()
+    for part in ("modules", "lfs") if mine else ():  # what submodules and git-lfs keep in the .git
+        old, new = str(theirs[1] / part), str(mine[1] / part)
+        if old in above:
+            above[new] = above.pop(old)
+            del paths[old]
+        if new in above or os.path.isdir(old):
+            paths[new] = Path(old)
+    for path, source in sorted(paths.items()):
         if path in above:
             lower = [above[path]["upper"], *above[path]["lower"]]
         elif source.is_dir() and not source.is_symlink():
-            lower = [str(source).rstrip("/")]
+            lower = [str(source)]
         else:
             target = run.path / "files" / path
             target.parent.mkdir(parents=True, exist_ok=True)

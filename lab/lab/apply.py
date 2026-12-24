@@ -1,0 +1,251 @@
+"""Bring what a fork did into the directory it was forked from, and take it back out.
+
+Both are the same three-way merge, of files, branches and staged changes alike: what is `new` goes in where the directory still
+has what is `old`, and if it has something else by now nothing is written at all.
+"""
+import fcntl
+import io
+import os
+import shutil
+import subprocess
+import tarfile
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+from .files import SHARED, Files
+from .store import LabError, Run
+
+PASSING = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "packed-refs", "gc.log", "gc.pid")  # handled below, or of no use to anyone else
+
+
+class Git:
+    """A snapshot of a .git, read by git itself: branches and tags, HEAD, the staged state of every file, and its other files."""
+
+    def __init__(self, files: Files, snap: dict, objects: list):
+        self.refs, self.index, self.rest, self.stash = {}, {}, {}, None
+        if "git" not in snap:
+            return
+        with tempfile.TemporaryDirectory() as place, tarfile.open(fileobj=io.BytesIO(files.git("cat-file", "blob", snap["git"], work=None))) as tar:
+            tar.extractall(place, filter="data")
+            for path in ("objects/info", "refs"):
+                Path(place, path).mkdir(parents=True, exist_ok=True)
+            Path(place, "objects/info/alternates").write_text("".join(f"{path}\n" for path in objects))
+            for line in git(place, "for-each-ref", "--format=%(refname) %(objectname) %(symref)").split("\n")[:-1]:
+                name, id, points = line.split(" ", 2)
+                if not points:
+                    self.refs[name] = id
+            head = git(place, "symbolic-ref", "-q", "HEAD", ok=(0, 1)).strip()
+            self.refs["HEAD"] = head or git(place, "rev-parse", "HEAD").strip()
+            for entry in git(place, "ls-files", "-s", "-z").split("\0")[:-1]:
+                what, _, path = entry.partition("\t")
+                self.index[path] = (*self.index.get(path, ()), what)
+            for path in Path(place).rglob("*"):
+                name = str(path.relative_to(place))
+                if name == "logs/refs/stash":
+                    self.stash = path.read_bytes()
+                elif path.is_file() and name not in PASSING and not name.startswith(("refs/", "logs/", "reftable/", "objects/", "sharedindex.")):
+                    self.rest[name] = path.read_bytes()
+
+
+def git(own, *args, input=None, ok=(0,), objects=()) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_DIR=str(own), GIT_WORK_TREE=str(own), LC_ALL="C", GIT_ALTERNATE_OBJECT_DIRECTORIES=":".join(map(str, objects)))
+    ran = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", *args], cwd=own, env=env,
+                         input=input and input.encode(errors="surrogateescape"), capture_output=True)
+    if ran.returncode not in ok:
+        raise LabError(f"git {args[0]} failed on {own}: {ran.stderr.decode(errors='replace').strip()[-300:]}")
+    return ran.stdout.decode(errors="surrogateescape")
+
+
+def differ(a: dict, b: dict) -> set:
+    return {key for key in a.keys() | b.keys() if a.get(key) != b.get(key)}
+
+
+class Merge:
+    """What it takes to bring the change from `old` to `new` into the directory of `files`, which is `now`.
+
+    `within` is a pair of snapshots: only what differs between those two is looked at. `force` overwrites what has changed.
+    """
+
+    def __init__(self, files: Files, old: dict, new: dict, now: dict, within=None, force=False, objects=()):
+        self.files, self.new, self.clash = files, new, []
+        self.trees = {}
+        for part, name in (("tree", ""), ("tmp", "/tmp/")):
+            root = files.work if part == "tree" else files.tmp
+            want = files.diff(now[part], new[part])
+            if not force:
+                asked, since = files.diff(old[part], new[part]), files.diff(old[part], now[part])
+                want = {path: what for path, what in want.items() if path in asked}
+                if within:
+                    mine = files.diff(within[0][part], within[1][part])
+                    want = {path: what for path, what in want.items() if path in mine}
+                self.clash += [name + path for path in want if path in since]
+            self.clash += [f"{name}{path} (not in any snapshot, so it would be lost)" for path in files.in_the_way(root, want)]
+            self.trees[part] = (root, want)
+        self.repo = files.repo()
+        self.refs, self.index, self.rest = set(), set(), set()
+        if len({state.get("git") for state in (old, new, now, *(within or ()))}) == 1 or not self.repo:
+            return
+        self.objects = [path for path in dict.fromkeys(map(str, (self.repo[1] / "objects", *objects))) if os.path.isdir(path)]
+        read = {}
+        for state in (old, new, now, *(within or (old, new))):
+            if state.get("git") not in read:
+                read[state.get("git")] = Git(files, state, self.objects)
+        a, b, live, first, last = (read[state.get("git")] for state in (old, new, now, *(within or (old, new))))
+        self.want, self.live = b, live
+        for part in ("refs", "index", "rest"):
+            then, goal, here = getattr(a, part), getattr(b, part), getattr(live, part)
+            # Forced or not, a branch the fork had nothing to do with is left alone.
+            want = differ(goal, here) & differ(then, goal) & differ(getattr(first, part), getattr(last, part))
+            setattr(self, part, want)
+            if not force:
+                self.clash += [f"{key} (staged)" if part == "index" else key if part == "refs" else f".git/{key}" for key in want & differ(then, here)]
+        tip = a.refs.get("HEAD")
+        if self.refs & {"HEAD", tip} and not force and "HEAD" not in self.clash and live.refs.get("HEAD") != tip:
+            self.clash.append("HEAD")
+        if (self.repo[0] / "index.lock").exists() and self.index:
+            raise LabError(f"git is at work in {files.work} ({self.repo[0] / 'index.lock'} exists)")
+
+    def changes(self) -> list:
+        """(status, path) of every file it will write."""
+        return [(what[0], path) for path, what in self.trees["tree"][1].items()]
+
+    def empty(self) -> bool:
+        return not (any(want for _, want in self.trees.values()) or self.refs or self.index or self.rest)
+
+    def write(self, made: Path, why: str):
+        if self.refs or self.index:
+            bring(made, self.repo[1] / "objects")
+        for part, (root, want) in self.trees.items():
+            self.files.adopt(root, want, self.new[part])
+        if self.refs:
+            self.write_refs(why)
+        if self.index:
+            lines, some = [], next(iter({**self.live.index, **self.want.index}.values()))[0]
+            for path in sorted(self.index):
+                lines.append(f"0 {'0' * len(some.split()[1])}\t{path}\0")
+                lines += [f"{what}\t{path}\0" for what in self.want.index.get(path, ())]
+            git(self.repo[0], "update-index", "-z", "--index-info", input="".join(lines), objects=self.objects)
+        for name in sorted(self.rest):
+            put(self.repo, name, self.want.rest.get(name))
+
+    def write_refs(self, why: str):
+        """Through git, so that each move is checked against what was read, and is in the reflog."""
+        own, goal, here = self.repo[0], self.want.refs, self.live.refs
+        moved, none = sorted(self.refs - {"HEAD"}), "0" * len(next((id for name, id in {**goal, **here}.items() if name != "HEAD"), ""))
+        put_in = "".join(f"update {name} {goal[name]} {here.get(name, none)}\n" for name in moved if name in goal)
+        if put_in:
+            git(own, "update-ref", "-m", why, "--stdin", input=put_in, objects=self.objects)
+        if "HEAD" in self.refs:
+            if goal["HEAD"].startswith("refs/"):
+                git(own, "symbolic-ref", "-m", why, "HEAD", goal["HEAD"])
+            else:
+                git(own, "update-ref", "--no-deref", "-m", why, "HEAD", goal["HEAD"], objects=self.objects)
+        taken_out = "".join(f"delete {name} {here[name]}\n" for name in moved if name not in goal)
+        if taken_out:
+            git(own, "update-ref", "-m", why, "--stdin", input=taken_out, objects=self.objects)
+        if "refs/stash" in self.refs and "refs/stash" in goal:  # the stashes below the first are only in its log
+            put(self.repo, "logs/refs/stash", self.want.stash)
+
+
+def bring(made: Path, into: Path):
+    """Copy the git objects a fork made. A pack's index goes last, since with it git takes the pack to be there."""
+    for path in sorted(made.rglob("*"), key=lambda path: path.suffix == ".idx") if made.is_dir() else ():
+        target = into / path.relative_to(made)
+        if path.is_file() and path.parent.name != "info" and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temp = target.with_name(f"tmp_{os.getpid()}_{target.name}")
+            shutil.copy2(path, temp)
+            os.replace(temp, target)
+
+
+def put(repo: tuple, name: str, content):
+    root = repo[1] if name.startswith(SHARED) else repo[0]
+    target = root / name
+    if content is None:
+        target.unlink(missing_ok=True)
+        while target.parent != root and target.parent.is_dir() and not any(target.parent.iterdir()):
+            target = target.parent  # git takes an empty rebase-merge/ for a rebase under way
+            target.rmdir()
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name(target.name + ".lab")
+    temp.write_bytes(content)
+    os.replace(temp, target)
+
+
+@contextmanager
+def held(folder: Path):
+    """One apply at a time for each directory."""
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+    except OSError as error:
+        raise LabError(f"{folder}: {error.strerror}") from None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def parts(run: Run) -> tuple:
+    if not run.head.get("parent"):
+        raise LabError(f"{run.id} worked in {run.head['dir']} itself, so its changes are already there")
+    if "final" not in run.head:
+        raise LabError(f"{run.id} has not finished, so it has no result to apply")
+    parent = Run(run.head["parent"])
+    mine = Files(run).repo()
+    made = mine[1] / "objects" if mine else run.path / "none"
+    return Files(parent), made, [made, *run.head.get("lent", {}).values()]
+
+
+def stop_at(clash: list, what: str, way_out: str):
+    if clash:
+        shown = "".join(f"\n  {path}" for path in sorted(clash)[:10]) + (f"\n  and {len(clash) - 10} more" if len(clash) > 10 else "")
+        raise LabError(f"{what}, so nothing was written:{shown}\n{way_out}")
+
+
+def apply(run: Run, force=False) -> list:
+    """Bring a fork's changes in, unless something it changed was changed there too. Gives (status, path) of what was written.
+
+    `force` makes the directory's files exactly the run's. Either way what was there is kept, and `undo` puts it back.
+    """
+    files, made, objects = parts(run)
+    start, final = run.head["start"], run.head["final"]
+    with held(files.work):
+        now = files.save()
+        merge = Merge(files, start, final, now, force=force, objects=objects)
+        lost = [path for path in merge.clash if "not in any snapshot" in path]
+        stop_at(lost, f"{files.work} has files in the way", "move them first")
+        stop_at(merge.clash, f"{files.work} has changed since {run.id} was forked",
+                f"`lab apply {run.id} --force` makes the files exactly {run.id}'s, and `--undo` can take that back")
+        if not merge.empty():
+            run.update(applied={"before": now, "force": force})  # first: an apply cut short can be undone as well
+            merge.write(made, f"lab apply {run.id}")
+        return merge.changes()
+
+
+def undo(run: Run) -> list:
+    """Put back what `apply` changed. Whatever else was done in the directory since stays."""
+    files, made, objects = parts(run)
+    applied = run.head.get("applied")
+    if not applied:
+        raise LabError(f"{run.id} is not applied")
+    start, final = run.head["start"], run.head["final"]
+    with held(files.work):
+        merge = Merge(files, final, applied["before"], files.save(), within=(applied["before"] if applied["force"] else start, final), objects=objects)
+        stop_at(merge.clash, f"{files.work} has changed since {run.id} was applied",
+                f"put those back by hand (`lab show {run.id} --diff` has what {run.id} changed), or commit what you have and use git")
+        merge.write(made, f"lab apply --undo {run.id}")
+        run.update(applied=None)
+        return merge.changes()
+
+
+def instead(run: Run) -> list:
+    """Take back the other fork of the same run that is applied, then apply this one."""
+    from .store import runs
+    for other in reversed(runs()):
+        if other.id != run.id and other.head.get("parent") == run.head.get("parent") and other.head.get("applied"):
+            undo(other)
+    return apply(run)

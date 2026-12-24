@@ -4,12 +4,15 @@ Git is only the storage: it dedupes, across runs too, and its index makes the se
 saved beside the tree (everything but the objects, which a fork borrows), so `git log`, the branch and the staged changes are
 as they were at that step.
 
-Ignored files (target/, node_modules/, .venv/) are not in the snapshots. A fork gets the ones there now, copy-on-write.
+Ignored files (target/, node_modules/, .venv/) and repositories inside this one are not in the snapshots. A fork gets the ones
+there now, copy-on-write.
 """
 import fcntl
+import hashlib
 import io
 import os
 import shutil
+import stat
 import subprocess
 import tarfile
 from pathlib import Path
@@ -18,17 +21,25 @@ from .store import LabError, home, write
 
 LIMIT = 200_000  # files; past this a snapshot per step costs more than it is worth
 SKIP = ("objects", "worktrees", "modules", "lfs", "hooks")
-SHARED = ("refs/", "logs/refs/", "packed-refs", "config", "info/", "description")  # in a worktree, the main repository's
+SHARED = ("refs/", "logs/refs/", "packed-refs", "reftable/", "config", "info/", "description")  # in a worktree, the main repository's
+RAW = "* -text -filter -ident -working-tree-encoding\n"  # the bytes on disk, whatever the project's .gitattributes make of them
 
 
-def git_dirs(work: Path):
-    """The directory with this checkout's HEAD and index, and the one with its objects, which differ in a worktree."""
-    dot = work / ".git"
-    if dot.is_file():
-        own = (work / dot.read_text().split("gitdir:", 1)[1].strip()).resolve()
-        common = own / "commondir"
-        return own, ((own / common.read_text().strip()).resolve() if common.exists() else own)
-    return (dot, dot) if dot.is_dir() else None
+def git_dirs(work: Path, up=True):
+    """The directory with this checkout's HEAD and index, and the one with its objects, which differ in a worktree. With `up`,
+    also a repository that `work` is somewhere inside of."""
+    for folder in (work, *work.parents) if up else (work,):
+        dot = folder / ".git"
+        try:
+            if dot.is_file():
+                own = (folder / dot.read_text().split("gitdir:", 1)[1].strip()).resolve()
+                common = own / "commondir"
+                return own, ((own / common.read_text().strip()).resolve() if common.exists() else own)
+            if (dot / "HEAD").is_file():
+                return dot, dot
+        except (OSError, IndexError):
+            continue
+    return None
 
 
 def objects() -> Path:
@@ -59,12 +70,21 @@ def prune(keep: list) -> int:
 
 
 class Files:
-    def __init__(self, store: Path, work: Path, tmp: Path):
-        self.store, self.work, self.tmp = store, work, tmp
-        if not store.exists():
-            self.git("init", "-q", "--bare", str(store), work=None)
-            if store.is_relative_to(work):  # a run in the home directory must not snapshot its own snapshots
-                (store / "info/exclude").write_text(f"/{store.parent.parent.parent.relative_to(work)}\n")
+    """The files of one run: its directory, its /tmp and its repository."""
+
+    def __init__(self, run):
+        self.head, self.store, self.work, self.tmp = run.head, run.path / "files.git", Path(run.head["files"]), run.path / "tmp"
+        if not self.store.exists():
+            self.git("init", "-q", "--bare", str(self.store), work=None)
+            (self.store / "info/attributes").write_text(RAW)
+            if home().is_relative_to(self.work):  # a run in the home directory must not snapshot its own snapshots
+                (self.store / "info/exclude").write_text(f"/{home().relative_to(self.work)}\n")
+
+    def repo(self):
+        """(own, common) as `git_dirs` gives them, or None. A fork has its own copy."""
+        if self.head.get("git"):
+            return (Path(self.head["git"]),) * 2
+        return git_dirs(self.work, up=not self.head.get("parent") and not self.head.get("ceiling"))
 
     def git(self, *args, work="work", index="index", input=None, ok=(0,)) -> bytes:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -104,51 +124,23 @@ class Files:
 
     def snapshot(self) -> dict:
         snap = {"tree": self.tree(self.work, "index"), "tmp": self.tree(self.tmp, "index-tmp")}
-        dirs = git_dirs(self.work)
+        dirs = self.repo()
         if dirs:
             snap["git"] = self.git("hash-object", "-w", "--stdin", input=self.pack(*dirs)).decode().strip()
         return snap
 
-    def git_state(self, snap: dict) -> dict:
-        """The files of the project's .git in a snapshot, path -> content."""
-        if "git" not in snap:
-            return {}
-        with tarfile.open(fileobj=io.BytesIO(self.git("cat-file", "blob", snap["git"], work=None))) as tar:
-            return {m.name: tar.extractfile(m).read() for m in tar}
-
-    def adopt_git(self, old: dict, new: dict, objects: Path = None):
-        """Bring the commits, branches and staged changes made between two snapshots into the live .git."""
-        dirs, before, after = git_dirs(self.work), self.git_state(old), self.git_state(new)
-        if not dirs or before == after:
-            return
-        own, common = dirs
-        for path in objects.rglob("*") if objects else ():
-            target = common / "objects" / path.relative_to(objects)
-            if path.is_file() and path.parent.name != "info" and not target.exists():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, target)
-        # Objects first and refs last, so that no ref names a commit that is not there yet.
-        for name in sorted(before.keys() | after.keys(), key=lambda n: (n.startswith("refs/"), n)):
-            if before.get(name) != after.get(name):
-                target = (common if name.startswith(SHARED) else own) / name
-                if name in after:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    temp = target.with_name(target.name + ".lab")
-                    temp.write_bytes(after[name])
-                    os.replace(temp, target)
-                else:
-                    target.unlink(missing_ok=True)
-
     def pack(self, own: Path, common: Path) -> bytes:
         """A repository without its objects, as a tar with nothing in it that varies between two equal ones."""
         paths = {}
-        for root in (common, own):
+        for root in dict.fromkeys((common, own)):
             for folder, names, files in os.walk(root):
                 rel = os.path.relpath(folder, root)
                 names[:] = sorted(n for n in names if rel != "." or n not in SKIP)
                 for name in files:
-                    if not name.endswith(".lock") and name not in ("commondir", "gitdir"):
-                        paths[os.path.normpath(os.path.join(rel, name))] = os.path.join(folder, name)
+                    path = os.path.normpath(os.path.join(rel, name))
+                    # A merge the main checkout is in the middle of is not this worktree's.
+                    if not name.endswith(".lock") and name not in ("commondir", "gitdir") and (root == own or path.startswith(SHARED)):
+                        paths[path] = os.path.join(folder, name)
         out = io.BytesIO()
         with tarfile.open(fileobj=out, mode="w") as tar:
             for name in sorted(paths):
@@ -161,57 +153,144 @@ class Files:
                 tar.addfile(info, io.BytesIO(data))
         return out.getvalue()
 
-    def restore(self, snap: dict, work: Path, tmp: Path):
-        """Write a snapshot into two empty directories."""
-        for tree, dest in ((snap["tree"], work), (snap["tmp"], tmp)):
-            dest.mkdir(parents=True, exist_ok=True)
-            index = f"index-restore-{os.getpid()}-{dest.parent.name}-{dest.name}"
-            self.git("read-tree", tree, work=dest, index=index)
-            self.git("checkout-index", "-a", "-f", work=dest, index=index)
+    def restore(self, snap: dict, now: dict, dest):
+        """Write a snapshot of this run into the empty directories of another. `now` is a snapshot of this run as it is.
+
+        A file that is the same as the one here now keeps its time and mode: the ignored build folders a fork gets are from now
+        too, and `make` would rebuild everything if its sources looked newer.
+        """
+        work, tmp = dest.path / "files", dest.path / "tmp"
+        for part, live, into in (("tree", self.work, work), ("tmp", self.tmp, tmp)):
+            into.mkdir(parents=True, exist_ok=True)
+            index = f"index-restore-{os.getpid()}-{dest.id}-{part}"
+            self.git("read-tree", snap[part], work=into, index=index)
+            self.git("checkout-index", "-a", "-f", work=into, index=index)
             (self.store / index).unlink()
-        if "git" in snap:
-            dot = work / ".git"
-            with tarfile.open(fileobj=io.BytesIO(self.git("cat-file", "blob", snap["git"]))) as tar:
-                tar.extractall(dot, filter="data")
-            (dot / "objects/info").mkdir(parents=True, exist_ok=True)
-            (dot / "refs").mkdir(exist_ok=True)
-            # The original's objects are mounted beside the fork: inside the box, their own path shows the fork's.
-            common = git_dirs(self.work)[1] / "objects"
-            (work.parent / "objects").mkdir()
-            lent = common / "info/alternates"
-            (dot / "objects/info/alternates").write_text(f"{work.parent / 'objects'}\n" + (lent.read_text() if lent.exists() else ""))
+            self.dress(snap[part], now[part], live, into)
+        for path in self.loose()[1]:  # git has no empty directories
+            if not os.path.lexists(work / path):
+                (work / path).mkdir(parents=True, exist_ok=True)
+        if "git" not in snap:
+            return
+        own, common = self.repo()
+        inside = os.path.lexists(self.work / ".git")
+        dot = work / ".git" if inside else dest.path / "git"
+        with tarfile.open(fileobj=io.BytesIO(self.git("cat-file", "blob", snap["git"], work=None))) as tar:
+            tar.extractall(dot, filter="data")
+        (dot / "objects/info").mkdir(parents=True, exist_ok=True)
+        (dot / "refs").mkdir(exist_ok=True)
+        if own != common:  # a worktree's copy is a repository by itself, and the main one may be bare
+            self.git("config", "--file", str(dot / "config"), "core.bare", "false", work=None)
+        for hook in (common / "hooks").glob("*") if (common / "hooks").is_dir() else ():
+            if hook.is_file() and hook.suffix != ".sample":
+                (dot / "hooks").mkdir(exist_ok=True)
+                shutil.copy2(hook, dot / "hooks" / hook.name)
+        # The original's objects are mounted beside the fork: inside the box, their own path shows the fork's.
+        (dest.path / "objects").mkdir()
+        lent = common / "objects/info/alternates"
+        (dot / "objects/info/alternates").write_text(f"{dest.path / 'objects'}\n" + (lent.read_text() if lent.exists() else ""))
+        if not inside:  # the copy goes where the repository is, somewhere above the directory
+            dest.update(git=str(dot), git_at=self.head.get("git_at") or str(own))
+
+    def dress(self, tree: str, now: str, live: Path, into: Path):
+        changed = {path for _, path in self.changes(tree, now)}
+        stirred = {os.path.dirname(path) for path in changed}
+        folders = set()
+        for path in self.git("ls-tree", "-r", "-z", "--name-only", tree, work=None).decode(errors="surrogateescape").split("\0")[:-1]:
+            folder = os.path.dirname(path)
+            while folder and folder not in folders:
+                folders.add(folder)
+                folder = os.path.dirname(folder)
+            if path not in changed:
+                try:
+                    was = os.lstat(live / path)
+                    os.utime(into / path, ns=(was.st_atime_ns, was.st_mtime_ns), follow_symlinks=False)
+                    if stat.S_ISREG(was.st_mode):
+                        os.chmod(into / path, stat.S_IMODE(was.st_mode))
+                except OSError:
+                    pass  # it was removed just now
+        for folder in sorted(folders - stirred, reverse=True):
+            try:
+                was = os.stat(live / folder)
+                os.utime(into / folder, ns=(was.st_atime_ns, was.st_mtime_ns))
+            except OSError:
+                pass
 
     def ignored(self) -> list:
         """Ignored paths in the live directory, whole folders where everything in one is ignored."""
         out = self.git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
         return [p for p in out.decode(errors="surrogateescape").split("\0") if p and not p.startswith(".git/")]
 
+    def loose(self) -> tuple:
+        """As of the last snapshot: the repositories inside the directory, and its empty folders."""
+        inner = [entry.partition("\t")[2] for entry in self.git("ls-files", "-s", "-z").decode(errors="surrogateescape").split("\0") if entry.startswith("160000")]
+        others = self.git("ls-files", "-z", "--others", "--exclude-standard", "--directory").decode(errors="surrogateescape").split("\0")
+        folders = [p.rstrip("/") for p in others if p.endswith("/") and p != ".git/"]
+        fresh = [p for p in folders if os.path.lexists(self.work / p / ".git")]  # one without a commit
+        return inner + fresh, [p for p in folders if p not in fresh]
+
+    def diff(self, old: str, new: str) -> dict:
+        """path -> (status, new mode, new id) for every file that differs between two trees. Repositories inside are left out."""
+        out = self.git("diff-tree", "-r", "-z", "--raw", "--no-renames", old, new, work=None).decode(errors="surrogateescape").split("\0")
+        found, inner = {}, []
+        for what, path in zip(out[::2], out[1::2]):
+            before, after, _, id, status = what[1:].split()
+            if "160000" in (before, after):
+                inner.append(path + "/")
+            else:
+                found[path] = (status, after, id)
+        return {path: what for path, what in found.items() if not path.startswith(tuple(inner))} if inner else found
+
     def changes(self, old: str, new: str) -> list:
-        """(status, path) for every file that differs between two trees."""
-        out = self.git("diff-tree", "-r", "-z", "--no-renames", "--name-status", old, new, work=None).decode(errors="surrogateescape").split("\0")
-        return list(zip(out[::2], out[1::2]))
+        return [(status, path) for path, (status, _, _) in self.diff(old, new).items()]
 
     def patch(self, old: str, new: str, *options) -> str:
         return self.git("diff-tree", *(options or ("-p",)), "--no-renames", "--no-ext-diff", old, new, work=None).decode(errors="replace")
 
-    def adopt(self, old: str, new: str) -> list:
-        """Make the live directory's files that differ between two trees match the second."""
-        changes = self.changes(old, new)
-        gone = [path for status, path in changes if status == "D"]
-        for path in gone:
-            target = self.work / path
+    def in_the_way(self, root: Path, todo: dict) -> list:
+        """What writing `todo` would destroy that no snapshot has: ignored files, and folders or files where the other should go."""
+        gone, out = {path for path, what in todo.items() if what[0] == "D"}, []
+        for path, (status, mode, id) in todo.items():
+            if status == "D":
+                continue
+            target = root / path
+            for above in target.relative_to(root).parents:
+                if str(above) != "." and os.path.lexists(root / above) and (not (root / above).is_dir() or (root / above).is_symlink()) and str(above) not in gone:
+                    out.append(str(above))
+            if target.is_symlink() or target.is_file():
+                if status == "A":  # there, but not in the snapshot, so ignored
+                    data = os.fsencode(os.readlink(target)) if target.is_symlink() else target.read_bytes()
+                    if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != id:
+                        out.append(path)
+            elif target.is_dir():
+                for folder, _, files in os.walk(target):
+                    out += [p for p in (os.path.relpath(os.path.join(folder, f), root) for f in files) if p not in gone]
+        return sorted(set(out))
+
+    def adopt(self, root: Path, todo: dict, tree: str):
+        """Make the paths in `todo`, as `diff` gives them, what they are in `tree`."""
+        for path in [path for path, what in todo.items() if what[0] == "D"]:
+            target = root / path
             target.unlink(missing_ok=True)
             for folder in target.parents:
-                if folder == self.work or not folder.is_dir() or any(folder.iterdir()):
+                if folder == root or not folder.is_dir() or any(folder.iterdir()):
                     break
                 folder.rmdir()
-        kept = "\0".join(path for status, path in changes if status != "D")
-        if kept:
-            for path in kept.split("\0"):  # a folder that became a file
-                if (self.work / path).is_dir() and not (self.work / path).is_symlink():
-                    shutil.rmtree(self.work / path)
-            index = f"index-adopt-{os.getpid()}"
-            self.git("read-tree", new, index=index)
-            self.git("checkout-index", "-f", "-z", "--stdin", index=index, input=kept.encode(errors="surrogateescape"))
-            (self.store / index).unlink()
-        return changes
+        kept = [path for path, what in todo.items() if what[0] != "D"]
+        if not kept:
+            return
+        modes = {}
+        for path in kept:
+            target = root / path
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)  # only empty folders are left in it, see in_the_way
+            elif target.is_file() and not target.is_symlink():
+                modes[path] = stat.S_IMODE(target.stat().st_mode)
+        index = f"index-adopt-{os.getpid()}"
+        self.git("read-tree", tree, work=root, index=index)
+        self.git("checkout-index", "-f", "-z", "--stdin", work=root, index=index, input="\0".join(kept).encode(errors="surrogateescape"))
+        (self.store / index).unlink()
+        for path, mode in modes.items():
+            if todo[path][1] in ("100644", "100755"):  # git only knows whether a file can be executed
+                run = (mode & 0o444) >> 2 if todo[path][1] == "100755" else 0
+                os.chmod(root / path, mode & ~0o111 | run)

@@ -26,10 +26,12 @@ import shutil
 import signal
 import sys
 import time
+import traceback
 from pathlib import Path
 
 from . import core
-from .attempts import Attempts, apply, attempt, bisect, depth_left
+from .apply import apply, instead, undo
+from .attempts import Attempts, attempt, bisect, depth_left
 from .files import Files, prune
 from .model import Wizard
 from .run import Driver, count, create, fork, named, span, watch
@@ -112,12 +114,13 @@ def model_of(args) -> str:
         return head["model"]
     model = os.environ.get("LAB_MODEL")
     if not model:
-        raise LabError("which model? Pass --model, or set LAB_MODEL (`wizard models` lists them)")
+        raise LabError("which model? Pass --model, or set LAB_MODEL (for example claude-sonnet-5-6)")
     return model
 
 
 def limits(args) -> dict:
-    return {"max_usd": args.max_usd, "max_secs": args.max_time}
+    """The limits that were given. A fork without its own has those of the run it came from."""
+    return {key: value for key, value in (("max_usd", args.max_usd), ("max_secs", args.max_time)) if value is not None}
 
 
 def source(args, provider="") -> Wizard:
@@ -159,7 +162,7 @@ def tell(args, info: dict, extra=()):
     print(summary(info))
     for line in extra:
         print(line)
-    if info["error"]:
+    if info["error"] and info["status"] != "out of context":
         print(f"lab: {info['error']}\n`lab say {info['id']} 'go on'` picks it up again", file=sys.stderr)
     elif info["passed"] is False:
         print(f"the check's output: {home() / 'runs' / info['id'] / 'check.txt'}")
@@ -232,8 +235,7 @@ def one(args, run: Run, words="") -> int:
         with Driver(run, model, lambda event: show(run, event)) as driver:
             if words:
                 driver.say(words)
-            if driver.drive() not in ("stopped", "model error") and args.check:
-                driver.check(args.check)
+            driver.finish(args.check)
     finally:
         model.close()
     info = run.info()
@@ -253,10 +255,10 @@ def several(args, parent: Run, n: int, changes=None) -> tuple:
 
 def outcome(winner, infos: list) -> list:
     lines = [f"  {summary(i)}" + ("  <- kept" if winner and i["id"] == winner["id"] else "") for i in infos]
-    if winner:
+    if winner and "unapplied" not in winner:
         names = [f"{status} {path}" for status, path in winner["changed"]]
         if sum(bool(i["passed"]) for i in infos) > 1:
-            lines.append("`lab apply ID` takes another one instead")
+            lines.append("`lab apply ID --instead` takes another one")
         lines.append("changed: " + (", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "") if names else "nothing"))
     return lines
 
@@ -278,16 +280,20 @@ def cmd_run(args) -> int:
     started = time.monotonic()
     try:
         stop = watch(run, lambda: os.kill(os.getpid(), signal.SIGTERM))
-        winner, infos, status = None, [], "stopped"
+        winner, infos, status, failure = None, [], "stopped", None
         try:
             winner, infos = several(args, run, args.n)
-            status = "done" if winner else infos[0]["status"]
-        except KeyboardInterrupt:
+            status = "not applied" if winner and "unapplied" in winner else "done" if winner else infos[0]["status"]
+        except (KeyboardInterrupt, LabError) as error:
+            failure = error if isinstance(error, LabError) else None
             infos = [r.info() for r in runs() if r.head.get("parent") == run.id]
         stop.set()
         run.append({"kind": "spent", "usd": round(sum(i["own_usd"] for i in infos), 6)})
-        run.append({"kind": "end", "status": status, "kept": winner and winner["id"], "copies": args.n, "secs": round(time.monotonic() - started, 1)})
-        if status != "stopped":
+        run.append({"kind": "end", "status": status, "kept": winner and winner["id"], "copies": args.n, "secs": round(time.monotonic() - started, 1),
+                    **({"why": str(failure)} if failure else {})})
+        if failure:
+            raise failure
+        if status not in ("stopped", "not applied"):
             run.append({"kind": "check", "command": args.check, "exit": 0 if winner else 1, "text": "", "secs": 0.0})
     finally:
         run.release()
@@ -296,7 +302,14 @@ def cmd_run(args) -> int:
         print(json.dumps(info, ensure_ascii=False))
     else:
         tell(args, {**info, "passed": info["passed"] or None}, outcome(winner, infos))
-    return code(info)
+    return unapplied(winner) or code(info)
+
+
+def unapplied(winner) -> int:
+    if not winner or "unapplied" not in winner:
+        return 0
+    print(f"lab: {winner['id']} worked, but {winner['unapplied']}", file=sys.stderr)
+    return BROKE
 
 
 def cmd_try(args) -> int:
@@ -312,10 +325,10 @@ def cmd_try(args) -> int:
         left = float(os.environ.get("LAB_LIMIT", "inf"))
         if left < 300 and not args.max_time:
             raise LabError(f"this command has {left:.0f}s, and copies need longer: call it again with `timeout` set to 1800 or so")
-        args.max_time = args.max_time or max(left - 60, 60)
+        args.max_time = args.max_time or (max(left - 60, 60) if left < float("inf") else None)
         head, info = parent.head, parent.info()
         if head["max_usd"]:
-            args.max_usd = args.max_usd or max((head["max_usd"] - info["own_usd"]) / args.n, 0.01)
+            args.max_usd = args.max_usd or max((head["max_usd"] - info["own_usd"] + head.get("paid", 0)) / args.n, 0.01)
     winner, infos = several(args, parent, args.n, settings(args.set))
     if args.json:
         print(json.dumps({"kept": winner and winner["id"], "tries": infos}, ensure_ascii=False))
@@ -325,7 +338,7 @@ def cmd_try(args) -> int:
         print("\n".join(outcome(winner, infos)))
         if not winner:
             print("none worked, so nothing here changed. `lab show ID` has what each one did.")
-    return WORKED if winner else BROKE if all(code(i) == BROKE for i in infos) else FAILED
+    return unapplied(winner) or (WORKED if winner else BROKE if all(code(i) == BROKE for i in infos) else FAILED)
 
 
 def cmd_fork(args) -> int:
@@ -357,15 +370,17 @@ def cmd_fork(args) -> int:
 def cmd_say(args) -> int:
     run, words = Run(args.id), task_text(args.text)
     if run.running():
+        if run.info()["status"] == "open":
+            raise LabError(f"{run.id} is open in an interface; write it there, or close that first")
         run.leave({"kind": "user", "text": words})
         deadline = time.monotonic() + 1
         while run.running() and time.monotonic() < deadline:
             time.sleep(0.05)
         if run.running():
-            print(f"{run.id} will read it after the step it is on")
+            print(f"{run.id} will read it after the step or check it is on")
             return WORKED
         words = ""  # it ended just now; what was left for it is read when it goes on
-    run.update(named=sorted({*run.head["named"], *named(words), *named(args.check)}))
+    run.update(named=sorted({*run.head["named"], *named(words), *named(args.check)}), **limits(args))
     return one(args, run, words)
 
 
@@ -446,7 +461,7 @@ def cmd_show(args) -> int:
         print(f"\n{info['answer'].strip()}")
     if "final" in head:
         start = head.get("start") or next((e["snap"] for e in log if e["kind"] == "sample"), None)
-        stat = start and Files(run.path / "files.git", Path(head["files"]), run.path / "tmp").patch(start["tree"], head["final"]["tree"], *(["--stat"] if not args.diff else []))
+        stat = start and Files(run).patch(start["tree"], head["final"]["tree"], *(["--stat"] if not args.diff else []))
         if stat:
             print("\n" + stat.rstrip())
     return WORKED
@@ -506,7 +521,7 @@ def cmd_diff(args) -> int:
     changed = {k: (a.harness[k], b.harness[k]) for k in a.harness if a.harness[k] != b.harness.get(k)}
     patch, ends = "", [r.head.get("final") for r in (a, b)]
     if all(ends):
-        patch = Files(a.path / "files.git", Path(a.head["files"]), a.path / "tmp").patch(ends[0]["tree"], ends[1]["tree"], *(["--stat"] if args.stat else []))
+        patch = Files(a).patch(ends[0]["tree"], ends[1]["tree"], *(["--stat"] if args.stat else []))
     if args.json:
         print(json.dumps({"same_steps": step, "harness": changed, "a": a.info(one), "b": b.info(two), "patch": patch}, ensure_ascii=False))
         return WORKED
@@ -591,7 +606,8 @@ def cmd_stop(args) -> int:
 
 
 def cmd_apply(args) -> int:
-    changed = apply(Run(args.id), args.force, args.undo)
+    run = Run(args.id)
+    changed = undo(run) if args.undo else instead(run) if args.instead else apply(run, args.force)
     print("\n".join(f"{status} {path}" for status, path in changed) or "nothing to change")
     return WORKED
 
@@ -623,7 +639,7 @@ def cmd_rm(args) -> int:
             if run.head.get("trial"):
                 shutil.rmtree(run.head["dir"], ignore_errors=True)  # a copy made for it
     kept = [run for run in every if run.id not in chosen]
-    freed += prune([snap for run in kept for snap in (*(e.get("snap") for e in run.log()), *(run.head.get(k) for k in ("start", "final", "before")))])
+    freed += prune([snap for run in kept for snap in (*(e.get("snap") for e in run.log()), run.head.get("start"), run.head.get("final"), (run.head.get("applied") or {}).get("before"))])
     print(f"removed {len(chosen)} runs, {freed / 1e6:.0f} MB")
     return WORKED
 
@@ -699,7 +715,9 @@ def cmd_bench(args) -> int:
     paths, provider = search.tasks(args.tasks, args.only or ()), source(args, args.provider or "")
 
     def report(info):
-        if args.json:
+        if "left_out" in info:
+            print(search.left_out(info), file=sys.stderr)
+        elif args.json:
             print(json.dumps(info, ensure_ascii=False), flush=True)
         elif args.verbose or sys.stderr.isatty():
             print(f"{info['arm']:<12} {info['trial']:<28} {summary({'own_usd': info['usd'], **info})}", file=sys.stderr, flush=True)
@@ -779,8 +797,8 @@ def parser() -> argparse.ArgumentParser:
     say.add_argument("--json", action="store_true", help="print the result as JSON")
     drive = argparse.ArgumentParser(add_help=False, parents=[say])
     drive.add_argument("--check", metavar="CMD", default="", help="a command that exits 0 if the work is right, run when the agent is done")
-    drive.add_argument("--max-usd", metavar="USD", type=number(float, 0), default=0.0, help="stop a run that has cost this much")
-    drive.add_argument("--max-time", metavar="TIME", type=duration, default=0.0, help="stop a run after this long (90s, 10m, 2h)")
+    drive.add_argument("--max-usd", metavar="USD", type=number(float, 0), help="stop a run once it has spent this much; `say` starts a new count")
+    drive.add_argument("--max-time", metavar="TIME", type=duration, help="stop a run after this long (90s, 10m, 2h)")
     drive.add_argument("-v", "--verbose", action="store_true", help="steps on stderr as they happen (the default on a terminal)")
     drive.add_argument("-q", "--quiet", action="store_true", help="no steps on stderr")
     change = argparse.ArgumentParser(add_help=False)
@@ -840,8 +858,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("ids", nargs="+", metavar="ID")
     p = command("apply", cmd_apply, "Bring a fork's changes into the directory it was forked from.")
     p.add_argument("id")
-    p.add_argument("--force", action="store_true", help="make the directory exactly the fork's, whatever changed there since")
-    p.add_argument("--undo", action="store_true", help="put back what was there before the apply")
+    p = p.add_mutually_exclusive_group()
+    p.add_argument("--force", action="store_true", help="make the files exactly the fork's, whatever changed there since")
+    p.add_argument("--instead", action="store_true", help="first take back the other fork of the same run that is applied")
+    p.add_argument("--undo", action="store_true", help="take back what the apply changed, and nothing else")
     p = command("rm", cmd_rm, "Delete runs and their snapshots.")
     p.add_argument("ids", nargs="*", metavar="ID")
     p.add_argument("--older", type=number(float, 0), metavar="DAYS", help="every run started longer ago than this")
@@ -889,6 +909,8 @@ def main(argv=None) -> int:
     def interrupt(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupt)
+    sys.stdout.reconfigure(errors="backslashreplace")  # a file's name can be any bytes
+    sys.stderr.reconfigure(errors="backslashreplace")
     try:
         return args.func(args)
     except (LabError, core.BadHarness) as error:
@@ -899,3 +921,9 @@ def main(argv=None) -> int:
     except BrokenPipeError:
         os.dup2(os.open(os.devnull, os.O_WRONLY), 1)  # `lab show r1 | head`
         return WORKED
+    except OSError as error:  # a full disk, a folder that is gone or not ours
+        print(f"lab: {error.strerror or error}" + (f": {error.filename}" if error.filename else ""), file=sys.stderr)
+        return BROKE
+    except Exception:  # ours to fix, but 1 would say the task failed
+        traceback.print_exc()
+        return BROKE

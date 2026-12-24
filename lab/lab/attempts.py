@@ -2,9 +2,8 @@
 import os
 import threading
 import time
-from pathlib import Path
 
-from .files import Files
+from .apply import apply
 from .run import Driver, fork
 from .store import LabError, Run
 
@@ -54,8 +53,7 @@ class Attempts:
             self.live[run.id] = driver
             if self.over:  # stopped while this one was starting
                 driver.cancel()
-            if driver.drive() not in ("stopped", "model error") and self.check:
-                driver.check(self.check)
+            driver.finish(self.check)
         return run.info()
 
     def stop(self):
@@ -90,48 +88,11 @@ def attempt(parent: Run, n: int, check: str, source, hints=(), first=True, liste
     infos = Attempts(runs, source, check, listen).drive(first, jobs)
     winner = next((i for i in sorted(infos, key=lambda i: (i["own_usd"], i["id"])) if i["passed"] or (not check and i["status"] == "done")), None)
     if winner:
-        winner = {**winner, "changed": apply(Run(winner["id"]))}
+        try:
+            winner = {**winner, "changed": apply(Run(winner["id"]))}
+        except LabError as error:
+            winner = {**winner, "changed": [], "unapplied": str(error)}
     return winner, infos
-
-
-def apply(run: Run, force=False, undo=False) -> list:
-    """Bring a fork's changes into the directory it was forked from, unless a file it changed was changed there too.
-
-    `force` makes the directory exactly the run's. Either way what was there is kept, and `undo` puts it back.
-    """
-    head = run.head
-    if not head.get("parent"):
-        raise LabError(f"{run.id} worked in {head['dir']} itself, so its changes are already there")
-    if "final" not in head:
-        raise LabError(f"{run.id} has not finished, so it has no result to apply")
-    parent = Run(head["parent"])
-    target = Path(parent.head["files"])
-    files = Files(run.path / "files.git", target, parent.path / "tmp")
-    start, final, now = head["start"], head["final"], files.save()
-    made = Path(head["files"]) / ".git/objects"
-
-    def adopt(old: dict, new: dict) -> list:
-        files.adopt_git(old, new, made if made.is_dir() else None)
-        Files(run.path / "files.git", parent.path / "tmp", parent.path / "tmp").adopt(old["tmp"], new["tmp"])
-        return files.adopt(old["tree"], new["tree"])
-    if undo:
-        if "before" not in head:
-            raise LabError(f"{run.id} was not applied")
-        return adopt(now, head["before"])
-    if force:
-        run.update(before=now)
-        return adopt(now, final)
-
-    def changes(old: dict, new: dict) -> set:
-        a, b = files.git_state(old), files.git_state(new)
-        moved = {f".git/{n}" for n in a.keys() | b.keys() if a.get(n) != b.get(n) and (n == "HEAD" or n.startswith("refs/"))}
-        return moved | {path for _, path in files.changes(old["tree"], new["tree"])}
-    clash = sorted(changes(start, final) & changes(start, now) & changes(now, final))
-    if clash:
-        raise LabError(f"{target} has changed since {run.id} was forked: {', '.join(clash[:5])}{' ...' if len(clash) > 5 else ''}\n"
-                       f"`lab apply {run.id} --force` makes the directory exactly {run.id}'s (`--undo` puts it back)")
-    run.update(before=now)
-    return adopt(start, final)
 
 
 def bisect(run: Run, check: str, source, n: int, report, jobs=8, **limits) -> dict:
@@ -139,11 +100,16 @@ def bisect(run: Run, check: str, source, n: int, report, jobs=8, **limits) -> di
 
     The reply recorded there is the one that lost the run: before it the run could be saved, after it not.
     """
-    last = sum(e["kind"] == "sample" for e in run.log())
+    last = max((e["step"] for e in run.log() if e["kind"] == "sample"), default=0)
+    if not last:
+        raise LabError(f"{run.id} has no steps")
     rates = {}
 
     def saved(step: int) -> bool:
         infos = Attempts([fork(run, step, **limits) for _ in range(n)], source, check).drive(jobs=jobs)
+        failed = next((i for i in infos if i["status"] == "model error"), None)
+        if failed:  # it says nothing about the step
+            raise LabError(f"{failed['id']}, a run from step {step}, got no answer from the model, so there is no telling: {failed['error']}")
         rates[step] = (sum(bool(i["passed"]) for i in infos), [i["id"] for i in infos], sum(i["own_usd"] for i in infos))
         report(step, *rates[step])
         return rates[step][0] * 2 >= n
