@@ -590,22 +590,53 @@ impl ModelPrice {
 ///    genuinely long single request under-states. Fixing it properly means
 ///    pricing per call, not per turn.
 ///
-/// Anthropic block: checked 2026-06-24 against Anthropic's published API
-/// pricing (platform.claude.com/docs/en/pricing, mirrored in the bundled
-/// `claude-api` skill's model table). Sonnet 5's $3/$15 is the standard rate,
-/// not the $2/$10 introductory rate that expires 2026-08-31, because
-/// over-stating a discount is the safer error.
+/// Anthropic block: checked 2026-12-24 against Anthropic's published API
+/// pricing (platform.claude.com/docs/en/about-claude/pricing). `cache_write`
+/// is the five-minute rate. Haiku 5.5 costs five times as much on a prompt
+/// over 100k tokens; it carries the standard rate (hazard 3).
 const PRICES: &[(&str, ModelPrice)] = &[
+    (
+        "claude-fable-5-2",
+        ModelPrice {
+            cache_read: 0.2,
+            ..ModelPrice::per_mtok(8.0, 40.0)
+        },
+    ),
+    (
+        "claude-fable-5-1",
+        ModelPrice {
+            cache_read: 0.25,
+            ..ModelPrice::per_mtok(10.0, 50.0)
+        },
+    ),
     ("claude-fable-5", ModelPrice::per_mtok(10.0, 50.0)),
+    (
+        "claude-mythos-5-2",
+        ModelPrice {
+            cache_read: 0.2,
+            ..ModelPrice::per_mtok(8.0, 40.0)
+        },
+    ),
+    (
+        "claude-mythos-5-1",
+        ModelPrice {
+            cache_read: 0.25,
+            ..ModelPrice::per_mtok(10.0, 50.0)
+        },
+    ),
     ("claude-mythos-5", ModelPrice::per_mtok(10.0, 50.0)),
-    // Opus 5.5 charges 5% for reads and 125% for five-minute writes.
+    (
+        "claude-opus-5-6",
+        ModelPrice {
+            cache_read: 0.2,
+            ..ModelPrice::per_mtok(4.0, 20.0)
+        },
+    ),
     (
         "claude-opus-5-5",
         ModelPrice {
-            input: 4.,
-            output: 20.,
             cache_read: 0.2,
-            cache_write: 5.,
+            ..ModelPrice::per_mtok(4.0, 20.0)
         },
     ),
     ("claude-opus-5", ModelPrice::per_mtok(5.0, 25.0)),
@@ -613,9 +644,24 @@ const PRICES: &[(&str, ModelPrice)] = &[
     ("claude-opus-4-7", ModelPrice::per_mtok(5.0, 25.0)),
     ("claude-opus-4-6", ModelPrice::per_mtok(5.0, 25.0)),
     ("claude-opus-4-5", ModelPrice::per_mtok(5.0, 25.0)),
-    ("claude-sonnet-5", ModelPrice::per_mtok(3.0, 15.0)),
+    (
+        "claude-sonnet-5-6",
+        ModelPrice {
+            cache_read: 0.1,
+            ..ModelPrice::per_mtok(2.0, 10.0)
+        },
+    ),
+    (
+        "claude-sonnet-5-5",
+        ModelPrice {
+            cache_read: 0.1,
+            ..ModelPrice::per_mtok(2.0, 10.0)
+        },
+    ),
+    ("claude-sonnet-5", ModelPrice::per_mtok(2.0, 10.0)),
     ("claude-sonnet-4-6", ModelPrice::per_mtok(3.0, 15.0)),
     ("claude-sonnet-4-5", ModelPrice::per_mtok(3.0, 15.0)),
+    ("claude-haiku-5-5", ModelPrice::per_mtok(0.1, 0.5)),
     ("claude-haiku-4-5", ModelPrice::per_mtok(1.0, 5.0)),
     // OpenAI: checked 2026-08-07 against developers.openai.com/api/docs/pricing.
     // Cached input is a flat 0.1x of input across the whole family, and the
@@ -976,12 +1022,20 @@ fn lookup_price(model: &str, endpoint: &str) -> Option<ModelPrice> {
         .filter(|(seller, _, _)| host.as_deref() == Some(*seller))
         .map(|(_, key, price)| (*key, *price, true));
     open.chain(sellers)
-        .filter(|(key, _, _)| id.contains(key))
+        .filter(|(key, _, _)| names(&id, key))
         .max_by_key(|(key, _, from_seller)| (key.len(), *from_seller))
         .map(|(key, price, from_seller)| match from_seller {
             true => price,
             false => openai_list_price(key).unwrap_or(price),
         })
+}
+
+/// Whether the model id carries `key`. A digit straight after it is part of a
+/// longer number: the date in `claude-fable-5-20260609` does not make it
+/// `claude-fable-5-2`.
+fn names(id: &str, key: &str) -> bool {
+    id.match_indices(key)
+        .any(|(at, _)| !id[at + key.len()..].starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// OpenAI's current list price for a table key, from the dated, id-exact
@@ -1060,7 +1114,7 @@ impl Contract {
         self.overrides
             .iter()
             .filter(|(key, _)| {
-                PRICES.iter().any(|(built_in, _)| built_in == key) && id.contains(key)
+                PRICES.iter().any(|(built_in, _)| built_in == key) && names(&id, key)
             })
             .max_by_key(|(key, _)| key.len())
             .map(|(_, price)| *price)
@@ -2001,6 +2055,43 @@ mod tests {
         ] {
             let p = lookup_price(model, "").unwrap();
             assert_eq!((p.input, p.output, p.cache_read, p.cache_write), rates);
+        }
+    }
+
+    #[test]
+    fn claude_models_price_at_their_published_rates() {
+        // Input, output, cache read, five-minute cache write.
+        for (model, rates) in [
+            ("claude-fable-5-2", (8., 40., 0.2, 10.)),
+            ("claude-mythos-5-2", (8., 40., 0.2, 10.)),
+            ("claude-fable-5-1", (10., 50., 0.25, 12.5)),
+            ("claude-mythos-5-1", (10., 50., 0.25, 12.5)),
+            ("claude-fable-5", (10., 50., 1., 12.5)),
+            ("claude-mythos-5", (10., 50., 1., 12.5)),
+            ("claude-opus-5-6", (4., 20., 0.2, 5.)),
+            ("claude-opus-5-5", (4., 20., 0.2, 5.)),
+            ("claude-opus-5", (5., 25., 0.5, 6.25)),
+            ("claude-sonnet-5-6", (2., 10., 0.1, 2.5)),
+            ("claude-sonnet-5-5", (2., 10., 0.1, 2.5)),
+            ("claude-sonnet-5", (2., 10., 0.2, 2.5)),
+            ("claude-sonnet-4-6", (3., 15., 0.3, 3.75)),
+            ("claude-haiku-5-5", (0.1, 0.5, 0.01, 0.125)),
+            ("claude-haiku-4-5-20251001", (1., 5., 0.1, 1.25)),
+            // A date is not a minor version.
+            (
+                "anthropic.claude-fable-5-20260609-v1:0",
+                (10., 50., 1., 12.5),
+            ),
+        ] {
+            let p = lookup_price(model, "").unwrap();
+            let got = [p.input, p.output, p.cache_read, p.cache_write];
+            let want = [rates.0, rates.1, rates.2, rates.3];
+            assert!(
+                got.iter()
+                    .zip(want)
+                    .all(|(got, want)| (got - want).abs() < 1e-9),
+                "{model}: {got:?}, expected {want:?}"
+            );
         }
     }
 

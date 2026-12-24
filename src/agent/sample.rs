@@ -463,7 +463,7 @@ mod tests {
         };
         assert_eq!(
             list_price(&subscription, "claude-sonnet-5-6", &usage),
-            Some(18.0)
+            Some(12.0)
         );
         assert_eq!(list_price(&subscription, "no-such-model", &usage), None);
     }
