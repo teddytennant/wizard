@@ -812,6 +812,63 @@ impl SearchBackend for TavilySearch {
     }
 }
 
+/// Keenable Search API backend (`Authorization: Bearer` header).
+pub struct KeenableSearch {
+    base_url: String,
+    api_key: String,
+}
+
+impl KeenableSearch {
+    pub fn new(api_key: impl Into<String>) -> Self {
+        Self::with_base_url("https://api.keenable.ai", api_key)
+    }
+
+    pub fn with_base_url(base_url: impl Into<String>, api_key: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+            api_key: api_key.into(),
+        }
+    }
+}
+
+#[async_trait]
+impl SearchBackend for KeenableSearch {
+    async fn search(&self, query: &str, count: usize) -> anyhow::Result<Vec<SearchResult>> {
+        let client = web_client()?;
+        let url = reqwest::Url::parse(&format!("{}/v1/search", self.base_url))?;
+        let request = json!({
+            "query": query,
+            "max_results": count,
+            "disable_cards": true,
+        });
+        let response = send_following_redirects(&client, url, REDIRECT_BUDGET, |client, url| {
+            client.post(url).bearer_auth(&self.api_key).json(&request)
+        })
+        .await?;
+        let body: Value = capped_json(response).await?;
+        let results = body["results"]
+            .as_array()
+            .map(|results| {
+                results
+                    .iter()
+                    .take(count)
+                    .filter_map(|hit| {
+                        let url = hit["url"].as_str()?.to_string();
+                        let title = hit["title"].as_str().unwrap_or(&url).to_string();
+                        let snippet = hit["snippet"].as_str().unwrap_or("").trim().to_string();
+                        Some(SearchResult {
+                            title,
+                            url,
+                            snippet,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(results)
+    }
+}
+
 /// Exa Search API backend (`x-api-key` header). Neural/keyword search tuned
 /// for agents; we ask for short text snippets alongside each result.
 pub struct ExaSearch {
@@ -1368,6 +1425,9 @@ impl WebSearchTool {
             "duckduckgo" => Ok(Box::new(DuckDuckGoHtml::new())),
             "brave" => Ok(Box::new(BraveSearch::new(Self::api_key(ctx, "brave")?))),
             "tavily" => Ok(Box::new(TavilySearch::new(Self::api_key(ctx, "tavily")?))),
+            "keenable" => Ok(Box::new(KeenableSearch::new(Self::api_key(
+                ctx, "keenable",
+            )?))),
             "exa" => Ok(Box::new(ExaSearch::new(Self::api_key(ctx, "exa")?))),
             "serper" => Ok(Box::new(SerperSearch::new(Self::api_key(ctx, "serper")?))),
             "grok" => Ok(Box::new(
@@ -1375,7 +1435,7 @@ impl WebSearchTool {
             )),
             other => Err(format!(
                 "unknown [web] search_backend '{other}' \
-                 (expected auto, grok, duckduckgo, brave, tavily, exa, or serper) — \
+                 (expected auto, grok, duckduckgo, brave, tavily, keenable, exa, or serper) — \
                  run /settings to configure web search"
             )),
         }
@@ -2410,6 +2470,25 @@ mod tests {
         let results = backend.search("anything", 5).await.expect("search ok");
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].snippet, "summary text");
+    }
+
+    #[tokio::test]
+    async fn keenable_backend_parses_the_api_shape() {
+        let body = json!({
+            "results": [
+                { "title": "Keenable Hit", "url": "https://keenable.example/", "snippet": "  markdown snippet  " },
+                { "url": "https://keenable.example/notitle", "snippet": "fallback title" }
+            ]
+        })
+        .to_string();
+        let addr = serve(http_response("application/json", &body)).await;
+        let backend = KeenableSearch::with_base_url(format!("http://{addr}"), "test-key");
+        let results = backend.search("anything", 5).await.expect("search ok");
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].title, "Keenable Hit");
+        assert_eq!(results[0].snippet, "markdown snippet");
+        assert_eq!(results[1].title, "https://keenable.example/notitle");
+        assert_eq!(results[1].snippet, "fallback title");
     }
 
     #[tokio::test]

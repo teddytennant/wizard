@@ -500,7 +500,7 @@ pub struct WebConfig {
     pub allow_local: bool,
     /// `web_search` backend: `"auto"` (default: `grok` when xAI credentials
     /// exist, else `duckduckgo`), `"duckduckgo"` (no key), `"brave"`,
-    /// `"tavily"`, `"exa"`, `"serper"` (all key-based), or `"grok"`/`"xai"`
+    /// `"tavily"`, `"keenable"`, `"exa"`, `"serper"` (all key-based), or `"grok"`/`"xai"`
     /// (xAI Grok web search via the Responses API, using the `wizard --login
     /// xai` OAuth session, else a stored key / `XAI_API_KEY`). Configure it
     /// interactively with `/settings` or during onboarding. Read it through
