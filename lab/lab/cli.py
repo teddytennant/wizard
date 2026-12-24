@@ -1,0 +1,870 @@
+"""lab: run a coding agent whose every step can be looked at, replayed and forked.
+
+  lab run TASK            run the agent on a directory (TASK is text, a file, or - for stdin)
+  lab try -n 3            copies of a run from where it is now; keep the result of one that passes
+  lab show ID             what a run did, step by step
+  lab fork ID --at 17     go again from before step 17, with a different harness, model or message
+  lab say ID TEXT         tell a run something, or continue one that ended
+  lab bisect ID           find the step where a run was lost
+  lab diff A B            where two runs part, and how their files differ
+  lab replay ID           rebuild every request a run sent and compare it with what was sent
+  lab apply ID            bring a fork's files into the directory it came from
+  lab ls, wait, stop, rm, forget
+  lab bench, search       measure harnesses on a set of tasks, or find the best one for a model
+  lab harness, verify     print a harness as compiled for a model, or check another implementation of it
+  lab acp                 serve runs to an editor or TUI
+
+`lab COMMAND -h` has the options. The result is on stdout; --json gives it as JSON.
+Exit code: 0 it worked, 1 the task failed (its check did, or it ran out of steps, time or money), 2 it could not be done.
+"""
+import argparse
+import difflib
+import json
+import os
+import re
+import shutil
+import signal
+import sys
+import time
+from pathlib import Path
+
+from . import core
+from .attempts import Attempts, apply, attempt, bisect, depth_left
+from .files import Files
+from .model import Wizard
+from .run import Driver, count, create, fork, named, span, watch
+from .store import LabError, Run, home, runs, write
+
+WORKED, FAILED, BROKE = 0, 1, 2
+
+
+# Reading what was asked
+
+def number(kind, least):
+    def parse(word):
+        value = kind(word)
+        if value < least:
+            raise argparse.ArgumentTypeError(f"should be at least {least}")
+        return value
+    parse.__name__ = "number"
+    return parse
+
+
+def duration(word: str) -> float:
+    found = re.fullmatch(r"([0-9.]+)([smh]?)", word)
+    if not found:
+        raise argparse.ArgumentTypeError(f"'{word}' is not a time (90, 90s, 10m, 2h)")
+    return float(found[1]) * {"": 1, "s": 1, "m": 60, "h": 3600}[found[2]]
+
+
+def spec_file(path: str) -> dict:
+    try:
+        spec = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as error:
+        raise LabError(f"can't read the harness {path}: {error}") from None
+    if not isinstance(spec, dict):
+        raise LabError(f"the harness {path} should be a JSON object")
+    return spec
+
+
+def settings(words: list) -> dict:
+    """KEY=VALUE pairs. The value is JSON for the keys that are not text, and @FILE is the text of a file."""
+    out = {}
+    for word in words or ():
+        key, eq, value = word.partition("=")
+        if not eq or key not in core.DEFAULT:
+            raise LabError(f"--set takes KEY=VALUE with one of {', '.join(core.DEFAULT)}, not '{word}'")
+        if value.startswith("@"):
+            try:
+                value = Path(value[1:]).read_text()
+            except OSError as error:
+                raise LabError(f"--set {key}: {error}") from None
+        if not isinstance(core.DEFAULT[key], str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                raise LabError(f"--set {key}: '{value}' is not JSON ({key} is {type(core.DEFAULT[key]).__name__}, for example {json.dumps(core.DEFAULT[key])})") from None
+        out[key] = value
+    return out
+
+
+def task_text(word: str) -> str:
+    if word == "-":
+        text = sys.stdin.read()
+    elif len(word) < 1000 and "\n" not in word and Path(word).is_file():
+        text = Path(word).read_text()
+    else:
+        text = word
+    if not text.strip():
+        raise LabError("the task is empty")
+    return text.strip()
+
+
+def model_of(args) -> str:
+    model = args.model or os.environ.get("LAB_MODEL")
+    if not model and os.environ.get("LAB_RUN"):
+        model = Run(os.environ["LAB_RUN"]).head["model"]
+    if not model:
+        raise LabError("which model? Pass --model, or set LAB_MODEL (`wizard models` lists them)")
+    return model
+
+
+def limits(args) -> dict:
+    return {"max_usd": args.max_usd, "max_secs": args.max_time}
+
+
+def source(args, provider="") -> Wizard:
+    def waiting(retry):
+        print(f"lab: {retry.get('error', 'the provider is busy')}; again in {retry.get('in_secs', '?')}s", file=sys.stderr, flush=True)
+    return Wizard(provider, waiting)
+
+
+# Saying what happened
+
+def first_line(text: str, width=100) -> str:
+    line = " ".join(text.split())
+    return line if len(line) <= width else line[: width - 3] + "..."
+
+
+def verdict(info: dict) -> str:
+    return "passed" if info["passed"] else "failed the check" if info["passed"] is False else info["status"]
+
+
+def summary(info: dict) -> str:
+    return f"{info['id']}  {verdict(info)}  {info['steps']} steps  ${info['own_usd']:.2f}  {span(info['secs'])}"
+
+
+def code(info: dict) -> int:
+    if info["status"] in ("model error", "died"):
+        return BROKE
+    good = info["passed"] if info["passed"] is not None else info["status"] in ("done", "running")
+    return WORKED if good else FAILED
+
+
+def tell(args, info: dict, extra=()):
+    """The outcome of one run: its answer, then one line about it."""
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False))
+        return
+    if info["answer"]:
+        print(info["answer"].strip() + "\n")
+    print(summary(info))
+    for line in extra:
+        print(line)
+    if info["error"]:
+        print(f"lab: {info['error']}\n`lab say {info['id']} 'go on'` picks it up again", file=sys.stderr)
+    elif info["passed"] is False:
+        print(f"the check's output: {home() / 'runs' / info['id'] / 'check.txt'}")
+
+
+def progress(args):
+    """Steps on stderr as they happen, for a person watching. An agent that merges stderr into stdout does not pay for them."""
+    if args.quiet or not (args.verbose or sys.stderr.isatty()):
+        return lambda run, event: None
+
+    def show(run, event):
+        kind, line = event["kind"], ""
+        if kind == "start":
+            line = f"$ {first_line(str(event['arguments'].get('command') or event['name'] + ' ' + str(event['arguments'].get('path', ''))))}"
+        elif kind == "result" and event["exit"]:
+            line = f"  exit {event['exit']}, {span(event['secs'])}"
+        elif kind == "check":
+            line = "check passed" if event["exit"] == 0 else f"check failed (exit {event['exit']})"
+        elif kind == "rewrite":
+            line = f"dropped {count(event['saved'])} tokens of old output ({count(event['uncached'])} to be cached again)"
+        elif kind == "end":
+            line = event["status"]
+        if line:
+            print(f"{run.id}  {line}", file=sys.stderr, flush=True)
+    return show
+
+
+# Running
+
+def detach(run: Run) -> bool:
+    """Split in two. The caller's half returns True once the other has the run in hand; the other goes on alone."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pid = os.fork()
+    if pid:
+        while not run.running():
+            done, _ = os.waitpid(pid, os.WNOHANG)
+            if done:
+                if any(e["kind"] == "end" for e in run.log()):
+                    break
+                raise LabError(f"{run.id} did not start: {(run.path / 'driver.txt').read_text().strip()[-500:]}")
+            time.sleep(0.02)
+        return True
+    os.setsid()
+    null, out = os.open(os.devnull, os.O_RDWR), os.open(run.path / "driver.txt", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    os.dup2(null, 0), os.dup2(out, 1), os.dup2(out, 2)
+    return False
+
+
+def background(args, run: Run) -> bool:
+    if not args.bg or not detach(run):
+        return False
+    print(json.dumps({"id": run.id}) if args.json else run.id)
+    return True
+
+
+def one(args, run: Run, words="") -> int:
+    """Drive a run to its end here, check it, report it."""
+    if background(args, run):
+        return WORKED
+    show, model = progress(args), source(args, run.head["provider"])
+    try:
+        with Driver(run, model, lambda event: show(run, event)) as driver:
+            if words:
+                driver.say(words)
+            if driver.drive() not in ("stopped", "model error") and args.check:
+                driver.check(args.check)
+    finally:
+        model.close()
+    info = run.info()
+    extra = [f"`lab apply {run.id}` brings its files into {Run(run.head['parent']).head['files']}"] if run.head.get("parent") and code(info) == WORKED else []
+    tell(args, info, extra)
+    return code(info)
+
+
+def several(args, parent: Run, n: int, changes=None, listen=None) -> tuple:
+    """Copies of `parent`, the best one's files applied. Gives (winner or None, infos)."""
+    model = source(args, parent.head["provider"])
+    try:
+        return attempt(parent, n, args.check, model, args.hint or (), not args.all, listen or progress(args), changes, args.jobs, **limits(args))
+    finally:
+        model.close()
+
+
+def outcome(winner, infos: list) -> list:
+    lines = [f"  {summary(i)}" + ("  <- kept" if winner and i["id"] == winner["id"] else "") for i in infos]
+    if winner:
+        names = [f"{status} {path}" for status, path in winner["changed"]]
+        lines.append("changed: " + (", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "") if names else "nothing"))
+    return lines
+
+
+def cmd_run(args) -> int:
+    if depth_left() <= 0:
+        raise LabError("a copy of a copy can't start more runs; do the work here")
+    if args.n > 1 and not args.check:
+        raise LabError("-n needs --check CMD: something has to say which run worked")
+    spec = {**(spec_file(args.harness) if args.harness else {}), **settings(args.set)}
+    run = create(task_text(args.task), args.dir, model_of(args), spec, args.provider or "", args.plain, args.check, **limits(args))
+    if args.n == 1:
+        return one(args, run)
+    # The run itself only holds the task. Its copies do the work, and it ends with the result of the one kept.
+    if background(args, run):
+        return WORKED
+    run.acquire()
+    try:
+        stop = watch(run, lambda: os.kill(os.getpid(), signal.SIGTERM))
+        winner, infos, status = None, [], "stopped"
+        try:
+            winner, infos = several(args, run, args.n)
+            status = "done" if winner else infos[0]["status"]
+        except KeyboardInterrupt:
+            infos = [r.info() for r in runs() if r.head.get("parent") == run.id]
+        stop.set()
+        run.append({"kind": "spent", "usd": round(sum(i["own_usd"] for i in infos), 6)})
+        run.append({"kind": "end", "status": status, "kept": winner and winner["id"]})
+        if status != "stopped":
+            run.append({"kind": "check", "command": args.check, "exit": 0 if winner else 1, "text": "", "secs": 0.0})
+    finally:
+        run.release()
+    info = {**run.info(), "tries": infos, "kept": winner and winner["id"], "answer": winner["answer"] if winner else ""}
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False))
+    else:
+        tell(args, {**info, "passed": info["passed"] or None}, outcome(winner, infos))
+    return code(info)
+
+
+def cmd_try(args) -> int:
+    inside = os.environ.get("LAB_RUN")
+    if not (args.id or inside):
+        raise LabError("which run? `lab try ID`, or call it from a command inside a run")
+    if depth_left() <= 0:
+        raise LabError("a copy of a copy can't make more copies; do the work here")
+    parent, show = Run(args.id or inside), progress(args)
+    mine = parent.id == inside
+    if mine:
+        # Our caller will be killed when its command's time is up, and the copies' work with it.
+        left = float(os.environ.get("LAB_LIMIT", "inf"))
+        if left < 300 and not args.max_time:
+            raise LabError(f"this command has {left:.0f}s, and copies need longer: call it again with `timeout` set to 1800 or so")
+        args.max_time = args.max_time or max(left - 60, 60)
+        head, info = parent.head, parent.info()
+        if head["max_usd"]:
+            args.max_usd = args.max_usd or max((head["max_usd"] - info["own_usd"]) / args.n, 0.01)
+
+    def listen(run, event):
+        show(run, event)
+        if mine and event["kind"] in ("reply", "spent") and event["usd"]:
+            parent.leave({"kind": "spent", "usd": event["usd"]})
+    winner, infos = several(args, parent, args.n, settings(args.set), listen)
+    if args.json:
+        print(json.dumps({"kept": winner and winner["id"], "tries": infos}, ensure_ascii=False))
+    else:
+        if winner and winner["answer"]:
+            print(winner["answer"].strip() + "\n")
+        print("\n".join(outcome(winner, infos)))
+        if not winner:
+            print("none worked, so nothing here changed. `lab show ID` has what each one did.")
+    return WORKED if winner else BROKE if all(code(i) == BROKE for i in infos) else FAILED
+
+
+def cmd_fork(args) -> int:
+    parent = Run(args.id)
+    changes = {**(spec_file(args.harness) if args.harness else {}), **settings(args.set)}
+    children = [fork(parent, args.at, args.say or "", changes, args.model or "", **limits(args)) for _ in range(args.n)]
+    if args.no_run:
+        print("\n".join(json.dumps(c.info()) if args.json else f"{c.id}  {c.head['files']}" for c in children))
+        return WORKED
+    if args.n == 1:
+        return one(args, children[0])
+    if args.bg:
+        raise LabError("--bg starts one run; leave out -n, or call it once for each")
+    model = source(args, parent.head["provider"])
+    try:
+        infos = Attempts(children, model, args.check, progress(args)).drive(jobs=args.jobs)
+    finally:
+        model.close()
+    for info in infos:
+        print(json.dumps(info, ensure_ascii=False) if args.json else summary(info))
+    good = sum(code(i) == WORKED for i in infos)
+    if not args.json:
+        print(f"{good} of {len(infos)} {'passed' if args.check else 'finished'}  ${sum(i['own_usd'] for i in infos):.2f}")
+    return WORKED if good else BROKE if all(code(i) == BROKE for i in infos) else FAILED
+
+
+def cmd_say(args) -> int:
+    run, words = Run(args.id), task_text(args.text)
+    if run.running():
+        run.leave({"kind": "user", "text": words})
+        deadline = time.monotonic() + 1
+        while run.running() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if run.running():
+            print(f"{run.id} will read it after the step it is on")
+            return WORKED
+        words = ""  # it ended just now; what was left for it is read when it goes on
+    run.update(named=sorted({*run.head["named"], *named(words), *named(args.check)}))
+    return one(args, run, words)
+
+
+# Looking
+
+def answered(log: list) -> list:
+    """The log as steps: (sample event or None, what was said before it, reply or None, results and notes after)."""
+    out = [[None, [], None, []]]
+    for e in log:
+        if e["kind"] == "sample":
+            before = [x for x in out[-1][3] if x["kind"] in ("user", "note", "rewrite")] if out[-1][2] else out[-1][1]
+            if out[-1][2]:
+                out[-1][3] = [x for x in out[-1][3] if x not in before]
+            else:
+                out.pop()
+            out.append([e, before, None, []])
+        elif e["kind"] == "reply":
+            out[-1][2] = e
+        elif out[-1][2]:
+            out[-1][3].append(e)
+        else:
+            out[-1][1].append(e)
+    return out
+
+
+def called(call: dict) -> str:
+    args = call["function"]["arguments"]
+    if call["function"]["name"] == "bash" and isinstance(args, dict) and "command" in args:
+        return f"$ {args['command']}"
+    return f"{call['function']['name']} {core.canonical(args)}"
+
+
+def usage(reply: dict) -> str:
+    u = reply["usage"]
+    cached = f", {100 * u['cache_read'] // u['prompt']}% from cache" if u["prompt"] else ""
+    return f"{count(u['prompt'])} tokens in{cached}, {count(u['output'])} out, ${reply['usd'] or 0:.3f}, {span(reply['secs'])}"
+
+
+def print_steps(log: list):
+    for sample, before, reply, after in answered(log):
+        for e in before:
+            if e["kind"] == "rewrite":
+                print(f"      dropped {count(e['saved'])} tokens of old output, {count(e['uncached'])} to be cached again ({e['why']})")
+            else:
+                print(f"      > {first_line(e['text'], 150)}")
+        if not sample:
+            continue
+        if not reply:
+            print(f"{sample['step']:4}  no reply")
+            continue
+        results = {e["id"]: e for e in after if e["kind"] == "result"}
+        calls = core.calls(reply["message"])
+        if not calls:
+            print(f"{sample['step']:4}  {first_line(core.text(reply['message']), 150) or '(empty reply)'}")
+        for n, call in enumerate(calls):
+            done = results.get(call["id"])
+            mark = "  no result" if not done else f"  exit {done['exit']}" if done["exit"] else ""
+            print(f"{sample['step'] if not n else '':4}  {first_line(called(call), 130)}{mark}" + (f"  {span(done['secs'])}" if done and done["secs"] >= 1 else ""))
+
+
+def cmd_show(args) -> int:
+    run = Run(args.id)
+    log = run.log()
+    if args.step:
+        return show_step(run, log, args)
+    info = run.info(log)
+    if args.json:
+        print(json.dumps({**info, "head": run.head, "log": log} if args.full else info, ensure_ascii=False))
+        return WORKED
+    head = run.head
+    came = f", forked from {head['parent']} at step {head['at']}" if head.get("parent") else ""
+    print(f"{summary(info)}  {info['model']}  harness {head['harness']}{came}\n{head['dir']}" + (f" (files in {head['files']})" if head["files"] != head["dir"] else ""))
+    print()
+    print_steps(log)
+    if info["error"]:
+        print(f"      {info['error']}")
+    if info["answer"] and info["status"] != "running":
+        print(f"\n{info['answer'].strip()}")
+    if "final" in head:
+        start = head.get("start") or next((e["snap"] for e in log if e["kind"] == "sample"), None)
+        stat = start and Files(run.path / "files.git", Path(head["files"]), run.path / "tmp").patch(start["tree"], head["final"]["tree"], *(["--stat"] if not args.diff else []))
+        if stat:
+            print("\n" + stat.rstrip())
+    return WORKED
+
+
+def show_step(run: Run, log: list, args) -> int:
+    step = next((s for s in answered(log) if s[0] and s[0]["step"] == args.step), None)
+    if not step:
+        raise LabError(f"{run.id} has no step {args.step} (it has {run.info(log)['steps']})")
+    sample, before, reply, after = step
+    if args.full:
+        request = core.State(run.harness, run.head, log[: log.index(sample)]).request()
+        if core.sha(request) != sample["sha"]:
+            print(f"lab: this is not byte for byte what was sent, the harness code has changed since {run.id} ran", file=sys.stderr)
+        print(core.canonical(request))
+        return WORKED
+    if args.json:
+        print(json.dumps({"sample": sample, "before": before, "reply": reply, "after": after}, ensure_ascii=False))
+        return WORKED
+    for e in before:
+        print(f"> {e['text']}\n" if "text" in e else f"[{e['why']}: {len(e['results'])} old results dropped]\n")
+    if not reply:
+        print("no reply")
+        return WORKED
+    results = {e["id"]: e for e in after if e["kind"] == "result"}
+    for block in reply["message"]["content"]:
+        if block["type"] == "tool_use":
+            print(f"{called(block)}\n{results.get(block['id'], {}).get('text', '(no result)')}\n")
+        elif block["type"] == "text" and block["text"].strip():
+            print(f"{block['text'].strip()}\n")
+        elif block["type"] == "thinking" and block.get("thinking"):
+            print("".join(f"| {line}\n" for line in block["thinking"].strip().splitlines()))
+    print(f"[{usage(reply)}]")
+    return WORKED
+
+
+def cmd_ls(args) -> int:
+    infos = [run.info() for run in runs()]
+    if args.running:
+        infos = [i for i in infos if i["status"] == "running"]
+    if not args.all:
+        infos = infos[-20:]
+    for info in infos:
+        if args.json:
+            print(json.dumps(info, ensure_ascii=False))
+        else:
+            came = f"  <{info['parent']}" if info["parent"] else ""
+            print(f"{info['id']:>5}  {verdict(info):<16}  {info['steps']:>3} steps  ${info['own_usd']:<6.2f}  {span(info['secs']):>7}  {first_line(info['task'], 60)}{came}")
+    return WORKED
+
+
+def bare(event: dict) -> dict:
+    return {k: v for k, v in event.items() if k not in ("secs", "at", "snap", "usd", "window")}
+
+
+def cmd_diff(args) -> int:
+    a, b = Run(args.a), Run(args.b)
+    one, two = a.log(), b.log()
+    same = next((i for i, (x, y) in enumerate(zip(one, two)) if bare(x) != bare(y)), min(len(one), len(two)))
+    step = sum(e["kind"] == "reply" for e in one[:same])
+    changed = {k: (a.harness[k], b.harness[k]) for k in a.harness if a.harness[k] != b.harness.get(k)}
+    patch, ends = "", [r.head.get("final") for r in (a, b)]
+    if all(ends):
+        left, right = (Files(r.path / "files.git", Path(r.head["files"]), r.path / "tmp") for r in (a, b))
+        patch = right.patch(ends[0]["tree"], ends[1]["tree"], *(["--stat"] if args.stat else []), also=left)
+    if args.json:
+        print(json.dumps({"same_steps": step, "harness": changed, "a": a.info(one), "b": b.info(two), "patch": patch}, ensure_ascii=False))
+        return WORKED
+    for key, (x, y) in changed.items():
+        if isinstance(x, str):
+            print("".join(f"{line}\n" for line in difflib.unified_diff(x.splitlines(), y.splitlines(), f"{a.id} {key}", f"{b.id} {key}", lineterm="", n=1)), end="")
+        else:
+            print(f"{key}: {json.dumps(x)} in {a.id}, {json.dumps(y)} in {b.id}")
+    print(f"the same through step {step}, then:" if step else "different from the start:")
+    for run, log in ((a, one), (b, two)):
+        print(f"\n{summary(run.info(log))}")
+        print_steps(log[same:] if log[same:] and log[same]["kind"] != "reply" else log[max(same - 1, 0):])
+    print("\n" + (patch.rstrip() if patch else "the files came out the same" if all(ends) else "one of them has not finished, so the files are not compared"))
+    return WORKED
+
+
+def flat(request: dict) -> list:
+    """A request as lines, for a diff someone can read."""
+    out = [f"model {request['model']}", f"effort {request['effort']}", f"tools {core.canonical(request['tools'])}"]
+    for message in request["messages"]:
+        for block in message["content"]:
+            out.append(f"--- {message['role']} {block['type']}")
+            out += str(block.get("text") or block.get("content") or core.canonical(block)).splitlines()
+    return out
+
+
+def cmd_replay(args) -> int:
+    run = Run(args.id)
+    log, changes = run.log(), {**(spec_file(args.harness) if args.harness else {}), **settings(args.set)}
+    harness = core.lower({**run.harness, **changes}, run.head["model"])
+    old, new = core.State(run.harness, run.head, []), core.State(harness, run.head, [])
+    sent = 0
+    for event in log:
+        if event["kind"] == "sample":
+            sent += 1
+            request = new.request()
+            if core.sha(request) != event["sha"]:
+                before = old.request()
+                print(f"step {event['step']}: a different request")
+                if core.sha(before) != event["sha"]:
+                    print(f"the harness code itself has changed since {run.id} ran, so what was sent is not known any more")
+                    return FAILED
+                print("\n".join(difflib.unified_diff(flat(before), flat(request), "sent", "now", lineterm="", n=2)))
+                return FAILED
+        old.add(event), new.add(event)
+    print(f"{sent} requests, every one the same as it was sent")
+    return WORKED
+
+
+# Handling runs
+
+def cmd_wait(args) -> int:
+    chosen, seen = [Run(id) for id in args.ids], {}
+    deadline = time.monotonic() + args.timeout if args.timeout else None
+    while len(seen) < (1 if args.any else len(chosen)):
+        for run in chosen:
+            if run.id not in seen and not run.running():
+                info = seen[run.id] = Run(run.id).info()
+                print(json.dumps(info, ensure_ascii=False) if args.json else summary(info), flush=True)
+                if args.any:
+                    break
+        else:
+            if deadline and time.monotonic() > deadline:
+                print(f"still running: {' '.join(r.id for r in chosen if r.id not in seen)}", file=sys.stderr)
+                return FAILED
+            if len(seen) < len(chosen):
+                time.sleep(0.1)
+    return max(code(i) for i in seen.values())
+
+
+def cmd_stop(args) -> int:
+    chosen = [Run(id) for id in args.ids]
+    live = [run for run in chosen if run.running()]
+    for run in live:
+        (run.path / "stop").touch()
+    deadline = time.monotonic() + 30
+    while any(run.running() for run in live) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    for run in chosen:
+        print(f"{run.id}  {'still stopping' if run.running() else 'stopped' if run in live else 'was not running'}")
+    return FAILED if any(run.running() for run in live) else WORKED
+
+
+def cmd_apply(args) -> int:
+    changed = apply(Run(args.id), args.force, args.undo)
+    print("\n".join(f"{status} {path}" for status, path in changed) or "nothing to change")
+    return WORKED
+
+
+def cmd_rm(args) -> int:
+    every = runs()
+    if args.older:
+        chosen = {r.id for r in every if r.head["created"] < time.time() - args.older * 86400 and not r.running()}
+        while keep := {r.head["parent"] for r in every if r.id not in chosen and r.head.get("parent")} & chosen:
+            chosen -= keep  # a fork that stays needs the files of the run it came from
+    else:
+        chosen = {Run(id).id for id in args.ids}
+    if not chosen and not args.older:
+        raise LabError("which runs? `lab rm ID...`, or --older DAYS")
+    for run in every:
+        if run.id in chosen and run.running():
+            raise LabError(f"{run.id} is running; `lab stop {run.id}` first")
+        if run.id not in chosen and run.head.get("parent") in chosen:
+            raise LabError(f"{run.id} was forked from {run.head['parent']} and still uses its files; remove it too")
+    freed = 0
+    for run in reversed(every):
+        if run.id in chosen:
+            for path in run.path.rglob("*"):
+                if not path.is_symlink():
+                    freed += path.stat().st_size if path.is_file() else 0
+                    if path.is_dir() and not os.access(path, os.W_OK | os.X_OK):
+                        path.chmod(0o700)  # the kernel leaves an overlay's work folder closed
+            shutil.rmtree(run.path)
+    print(f"removed {len(chosen)} runs, {freed / 1e6:.0f} MB")
+    return WORKED
+
+
+def cmd_forget(args) -> int:
+    inside = os.environ.get("LAB_RUN")
+    if not inside:
+        raise LabError("`lab forget` is for a command inside a run, which then drops the output of its own old steps")
+    Run(inside).leave({"kind": "forget", "steps": args.steps})
+    print("ok, from the next step on. The commands' effects stay.")
+    return WORKED
+
+
+def cmd_bisect(args) -> int:
+    run = Run(args.id)
+    test = args.check or next((e["command"] for e in reversed(run.log()) if e["kind"] == "check"), "")
+    if not test:
+        raise LabError(f"{run.id} was not checked, so say what passing means: --check CMD")
+    model = source(args, run.head["provider"])
+
+    def report(step, passed, ids, usd):
+        if not args.json:
+            print(f"from step {step:>3}  {passed} of {len(ids)} pass  ${usd:.2f}  ({' '.join(ids)})", flush=True)
+    try:
+        found = bisect(run, test, model, args.n, report, args.jobs, **limits(args))
+    finally:
+        model.close()
+    if args.json:
+        print(json.dumps({**found, "rates": {str(k): {"passed": v[0], "runs": v[1], "usd": v[2]} for k, v in found["rates"].items()}}))
+    elif found["lost"] is None:
+        print("it is not a step: fresh runs from the start fail too, so look at the task, the model or the check")
+    elif found["lost"] == run.info()["steps"] and found["rates"].get(found["lost"], (0,))[0]:
+        print(f"lost at the last step, {found['lost']}: `lab show {run.id} --step {found['lost']}`")
+    else:
+        print(f"lost at step {found['lost']}: before it most runs still pass, after it most do not. `lab show {run.id} --step {found['lost']}`")
+    return WORKED
+
+
+# Harnesses
+
+def cmd_harness(args) -> int:
+    spec = {**(spec_file(args.file) if args.file else {}), **settings(args.set)}
+    flat = core.lower(spec, args.model or os.environ.get("LAB_MODEL", ""))
+    print(json.dumps(flat, indent=1, ensure_ascii=False))
+    print(core.sha(flat)[:12], file=sys.stderr)
+    return WORKED
+
+
+def arms_of(args) -> dict:
+    arms = {}
+    for word in args.harness or ["default"]:
+        name, eq, value = word.partition("=")
+        if eq and value.startswith("cmd:"):
+            arms[name] = value[4:]
+        else:
+            arms[Path(word).stem] = {} if word == "default" else spec_file(word)
+    if len(arms) < len(args.harness or [1]):
+        raise LabError("two harnesses have the same name")
+    return arms
+
+
+def cmd_bench(args) -> int:
+    from . import search
+    arms, model = arms_of(args), model_of(args)
+    for spec in arms.values():
+        if isinstance(spec, dict):
+            core.lower(spec, model)
+    paths, provider = search.tasks(args.tasks, args.only or ()), source(args, args.provider or "")
+
+    def report(info):
+        if args.json:
+            print(json.dumps(info, ensure_ascii=False), flush=True)
+        elif args.verbose or sys.stderr.isatty():
+            print(f"{info['arm']:<12} {info['trial']:<28} {summary({'own_usd': info['usd'], **info})}", file=sys.stderr, flush=True)
+    try:
+        rows = search.bench(paths, arms, model, provider, args.n, args.jobs, report, args.budget, **limits(args))
+    finally:
+        provider.close()
+    if args.json:
+        return WORKED
+    base = next(iter(arms))
+    for arm in arms:
+        got = [r for r in rows if r["arm"] == arm]
+        if not got:
+            continue
+        solved = sum(bool(r["passed"]) for r in got)
+        line = f"{arm:<12} {solved}/{len(got)} passed  ${sum(r['usd'] for r in got) / len(got):.3f} and {span(sum(r['secs'] for r in got) / len(got))} a run"
+        if arm != base:
+            score, cost = search.compare(rows, base, arm, search.passed), search.compare(rows, base, arm, search.price)
+            line += (f"\n{'':<12} against {base}: {score['diff']:+.1%} solved (95% {score['low']:+.1%} to {score['high']:+.1%}, p {score['p']:.2g}), "
+                     f"${cost['diff']:+.3f} (p {cost['p']:.2g}), {score['tasks']} tasks")
+        print(line)
+    return WORKED
+
+
+def cmd_search(args) -> int:
+    from . import search
+    spec, model = spec_file(args.spec), model_of(args)
+    provider = source(args, args.provider or "")
+    say = (lambda line: None) if args.json else (lambda line: print(line, flush=True))
+    try:
+        found = search.search(spec, model, search.tasks(args.tasks, args.only or ()), provider, args.n, args.jobs, say, args.budget, **limits(args))
+    finally:
+        provider.close()
+    if found["accept"]:
+        entry = spec.setdefault("models", {}).setdefault(model, {})
+        entry.update(found["change"])
+        entry["evidence"] = {k: found[k] for k in ("why", "score", "cost", "base", "trials", "held_out")}
+        write(Path(args.spec), json.dumps(spec, indent=1, ensure_ascii=False) + "\n")
+    if args.json:
+        print(json.dumps(found))
+    else:
+        score, cost = found["score"], found["cost"]
+        print(f"{score['diff']:+.1%} solved (95% {score['low']:+.1%} to {score['high']:+.1%}, p {score['p']:.2g}), ${cost['diff']:+.3f} a run (p {cost['p']:.2g})")
+        print(f"{found['why']}: {'written to ' + args.spec if found['accept'] else args.spec + ' is unchanged'}  ({found['trials']} runs, ${found['usd']:.2f})")
+    return WORKED if found["accept"] else FAILED
+
+
+def cmd_verify(args) -> int:
+    from . import verify
+    return verify.main(args)
+
+
+def cmd_acp(args) -> int:
+    from . import acp
+    return acp.main(args)
+
+
+# The command line
+
+def parser() -> argparse.ArgumentParser:
+    top = argparse.ArgumentParser(prog="lab", usage="lab COMMAND ...", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, add_help=False)
+    top.add_argument("-h", "--help", action="help", help=argparse.SUPPRESS)
+    commands = top.add_subparsers(dest="command", prog="lab", metavar="COMMAND", help=argparse.SUPPRESS)
+
+    def command(name, func, about, *parents):
+        p = commands.add_parser(name, description=about, parents=parents)
+        p.set_defaults(func=func)
+        return p
+
+    say = argparse.ArgumentParser(add_help=False)
+    say.add_argument("--json", action="store_true", help="print the result as JSON")
+    drive = argparse.ArgumentParser(add_help=False, parents=[say])
+    drive.add_argument("--check", metavar="CMD", default="", help="a command that exits 0 if the work is right, run when the agent is done")
+    drive.add_argument("--max-usd", metavar="USD", type=number(float, 0), default=0.0, help="stop a run that has cost this much")
+    drive.add_argument("--max-time", metavar="TIME", type=duration, default=0.0, help="stop a run after this long (90s, 10m, 2h)")
+    drive.add_argument("-v", "--verbose", action="store_true", help="steps on stderr as they happen (the default on a terminal)")
+    drive.add_argument("-q", "--quiet", action="store_true", help="no steps on stderr")
+    change = argparse.ArgumentParser(add_help=False)
+    change.add_argument("--harness", metavar="FILE", help="a harness spec (`lab harness` prints the default)")
+    alter = argparse.ArgumentParser(add_help=False)
+    alter.add_argument("--set", metavar="KEY=VALUE", action="append", help="change one harness key; @FILE takes the value from a file")
+    which = argparse.ArgumentParser(add_help=False)
+    which.add_argument("--model", help="default: $LAB_MODEL, or the calling run's")
+    where = argparse.ArgumentParser(add_help=False)
+    where.add_argument("--provider", help="default: the one Wizard would use for the model")
+    many = argparse.ArgumentParser(add_help=False)
+    many.add_argument("-j", "--jobs", metavar="N", type=number(int, 1), default=8, help="runs at once (8)")
+    pick = argparse.ArgumentParser(add_help=False)
+    pick.add_argument("--hint", metavar="TEXT", action="append", help="something for one copy to try; give it once per copy")
+    pick.add_argument("--all", action="store_true", help="let every copy finish and keep the cheapest that passes")
+    behind = argparse.ArgumentParser(add_help=False)
+    behind.add_argument("--bg", action="store_true", help="print the run's id and go on without waiting (`lab wait ID`)")
+
+    p = command("run", cmd_run, "Run the agent on a task in a directory, which it changes in place.", drive, which, where, change, alter, many, pick, behind)
+    p.add_argument("task", help="what to do: text, a file with it, or - for stdin")
+    p.add_argument("--dir", default=".", help="where to work (here)")
+    p.add_argument("-n", type=number(int, 1), default=1, help="run this many at once, each on its own copy, and keep one that passes --check")
+    p.add_argument("--plain", action="store_true", help="use the real /tmp; the run can't be forked")
+    p = command("try", cmd_try, "Fork a run where it is now, several times, and keep the files of one that passes. Without --check, of the cheapest that finishes.",
+                drive, alter, many, pick)
+    p.add_argument("id", nargs="?", help="default: the run this is called from")
+    p.add_argument("-n", type=number(int, 1), default=3, help="copies (3)")
+    p = command("fork", cmd_fork, "Continue a run from an earlier step on a copy of its files as they were then. The original is not touched.",
+                drive, which, change, alter, many, behind)
+    p.add_argument("id")
+    p.add_argument("--at", metavar="STEP", type=number(int, 1), help="go again from before this step (default: from where the run is)")
+    p.add_argument("--say", metavar="TEXT", help="a message to continue with")
+    p.add_argument("-n", type=number(int, 1), default=1, help="this many forks at once")
+    p.add_argument("--no-run", action="store_true", help="only make the forks and print where their files are")
+    p = command("say", cmd_say, "Tell a running run something, or continue one that ended.", drive, behind)
+    p.add_argument("id")
+    p.add_argument("text", help="text, a file with it, or - for stdin")
+    p = command("show", cmd_show, "What a run did. With --step, everything about one step.", say)
+    p.add_argument("id")
+    p.add_argument("--step", type=number(int, 1), metavar="STEP")
+    p.add_argument("--full", action="store_true", help="with --step: the exact request sent. With --json: the whole log")
+    p.add_argument("--diff", action="store_true", help="the changes to the files, not only their names")
+    p = command("ls", cmd_ls, "The last 20 runs.", say)
+    p.add_argument("--all", action="store_true", help="all of them")
+    p.add_argument("--running", action="store_true", help="only the ones running")
+    p = command("diff", cmd_diff, "Where two runs part, and how their files differ in the end.", say)
+    p.add_argument("a")
+    p.add_argument("b")
+    p.add_argument("--stat", action="store_true", help="only name the files")
+    p = command("replay", cmd_replay, "Rebuild every request of a run from its log and compare with what was sent. With a change, show the first request it alters.", change, alter)
+    p.add_argument("id")
+    p = command("wait", cmd_wait, "Wait for runs to end and print how each went.", say)
+    p.add_argument("ids", nargs="+", metavar="ID")
+    p.add_argument("--any", action="store_true", help="return when one has ended")
+    p.add_argument("--timeout", type=duration, default=0.0, metavar="TIME", help="give up after this long (exit 1)")
+    p = command("stop", cmd_stop, "Stop runs. What they did so far is kept, and `lab say` continues them.")
+    p.add_argument("ids", nargs="+", metavar="ID")
+    p = command("apply", cmd_apply, "Bring a fork's changes into the directory it was forked from.")
+    p.add_argument("id")
+    p.add_argument("--force", action="store_true", help="make the directory exactly the fork's, whatever changed there since")
+    p.add_argument("--undo", action="store_true", help="put back what was there before the apply")
+    p = command("rm", cmd_rm, "Delete runs and their snapshots.")
+    p.add_argument("ids", nargs="*", metavar="ID")
+    p.add_argument("--older", type=number(float, 0), metavar="DAYS", help="every run started longer ago than this")
+    p = command("forget", cmd_forget, "Inside a run: drop the output of old steps from the context.")
+    p.add_argument("steps", nargs="+", type=int, metavar="STEP")
+    p = command("bisect", cmd_bisect, "Find the step where a run went wrong, by continuing from earlier steps and seeing how often that still works.", drive, many)
+    p.add_argument("id")
+    p.add_argument("-n", type=number(int, 1), default=4, help="continuations from each step tried (4)")
+    p = command("harness", cmd_harness, "Print a harness as compiled for a model, its hash on stderr.", which, alter)
+    p.add_argument("file", nargs="?")
+    p = command("bench", cmd_bench, "Run harnesses over a folder of tasks and compare them.", drive, which, where, many)
+    p.add_argument("--tasks", metavar="DIR", required=True, help="a folder of tasks, each with task.md, files/ and check.sh")
+    p.add_argument("--harness", metavar="FILE", action="append", help="one per arm, the first is the base: a spec, `default`, or NAME=cmd:COMMAND for another agent (the task is on its stdin)")
+    p.add_argument("--only", metavar="TASK", action="append", help="just this task")
+    p.add_argument("-n", type=number(int, 1), default=3, help="runs of each task under each harness (3)")
+    p.add_argument("--budget", type=number(float, 0), default=0.0, metavar="USD", help="start no more runs once this much is spent")
+    p = command("search", cmd_search, 'Find what a model does best with, from the choices in the spec\'s "space", and write it into the spec if held-out tasks agree.',
+                drive, which, where, many)
+    p.add_argument("spec")
+    p.add_argument("--tasks", metavar="DIR", required=True)
+    p.add_argument("--only", metavar="TASK", action="append", help="just this task")
+    p.add_argument("-n", type=number(int, 1), default=4, help="runs of each held-out task (4)")
+    p.add_argument("--budget", type=number(float, 0), default=0.0, metavar="USD", help="spend about this much at most")
+    p = command("verify", cmd_verify, "Check that another implementation of the harness takes the same next action after every event of recorded and made-up logs.")
+    p.add_argument("ids", nargs="*", metavar="ID", help="recorded runs (default: all)")
+    p.add_argument("--core", metavar="CMD", required=True, help="a command that reads one {spec, model, dir, log} a line and answers {harness, next}")
+    p.add_argument("--fuzz", type=number(int, 0), default=200, metavar="N", help="made-up logs to try as well (200)")
+    p.add_argument("--seed", type=int, default=0)
+    command("acp", cmd_acp, "Speak the Agent Client Protocol on stdin and stdout.", which, where, change, alter)
+    return top
+
+
+def main(argv=None) -> int:
+    top = parser()
+    args = top.parse_args(argv)
+    if not args.command:
+        top.print_help()
+        return BROKE
+
+    def interrupt(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, interrupt)
+    try:
+        return args.func(args)
+    except (LabError, core.BadHarness) as error:
+        print(f"lab: {error}", file=sys.stderr)
+        return BROKE
+    except KeyboardInterrupt:
+        return 130
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)  # `lab show r1 | head`
+        return WORKED

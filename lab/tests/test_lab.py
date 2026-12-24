@@ -1,0 +1,577 @@
+"""End to end, through the command line, with a model that follows a script (fake_wizard.py)."""
+import json
+import os
+import random
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE.parent))
+from lab import box, core, search, verify  # noqa: E402
+
+NO_FORKS = box.private_mounts()
+
+
+def alive(marker: str) -> list:
+    """Processes whose command line has `marker` in it."""
+    out = []
+    for p in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            if marker in p.read_bytes().decode(errors="replace") and int(p.parent.name) != os.getpid():
+                out.append(int(p.parent.name))
+        except OSError:
+            pass
+    return out
+
+
+class Lab(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="labtest", dir=os.environ.get("LAB_TEST_DIR")))
+        self.addCleanup(self.remove)
+        self.work = self.root / "work"
+        self.work.mkdir()
+        self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("LAB_")}, "LAB_HOME": str(self.root / "home"),
+                    "WIZARD_BIN": str(HERE / "fake_wizard.py"), "LAB_MODEL": "fake", "T": "/tmp", "PYTHONPATH": str(HERE.parent)}
+        (self.work / "a.txt").write_text("hello\n")
+
+    def remove(self):
+        for path in self.root.rglob("work/work"):
+            path.chmod(0o700)
+        shutil.rmtree(self.root)
+
+    def start(self, *args, **more):
+        return subprocess.Popen([sys.executable, "-m", "lab", *map(str, args)], cwd=self.work, env={**self.env, **more}, text=True,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def lab(self, *args, code=0, **more) -> str:
+        proc = self.start(*args, **more)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, code, f"lab {args}\n{out}\n{err}")
+        self.err = err
+        return out
+
+    def info(self, *args, **more) -> dict:
+        return json.loads(self.lab(*args, "--json", **more))
+
+    def log(self, id) -> list:
+        return [json.loads(line) for line in (self.root / "home/runs" / id / "log.jsonl").read_text().splitlines()]
+
+    def results(self, id) -> list:
+        return [e["text"] for e in self.log(id) if e["kind"] == "result"]
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd or self.work, check=True, capture_output=True, text=True).stdout
+
+    def until(self, test, what, secs=20):
+        end = time.monotonic() + secs
+        while not test():
+            self.assertLess(time.monotonic(), end, f"waited too long for {what}")
+            time.sleep(0.02)
+
+
+class Running(Lab):
+    def test_does_the_work_and_says_so(self):
+        out = self.lab("run", "$ echo two >> a.txt\n= wrote two", "--check", "grep two a.txt")
+        self.assertIn("wrote two", out)
+        self.assertIn("r1  passed  2 steps", out)
+        self.assertEqual((self.work / "a.txt").read_text(), "hello\ntwo\n")
+
+    def test_exit_codes(self):
+        self.lab("run", "= nothing to do", "--check", "false", code=1)
+        self.lab("run", "= fine")
+        self.lab("run", "! not signed in", code=2)
+        self.assertIn("not signed in", self.err)
+        self.lab("run", "$ true\n$ true\n= x", "--set", "steps=1", code=1)
+        self.assertEqual(self.info("show", "r4")["status"], "out of steps")
+        self.lab("run", "$ true\n$ true\n$ true\n= x", "--max-usd", "0.02", code=1)
+        self.assertEqual(self.info("show", "r5")["steps"], 2)
+
+    def test_mistakes_are_one_line_and_exit_2(self):
+        for args, says in {("show", "r9"): "no run r9", ("show", "x"): "not a run id", ("run", " "): "empty", ("run", "x", "--set", "nope=1"): "--set takes",
+                           ("run", "x", "--set", "timeout=abc"): "not JSON", ("run", "x", "--set", 'timeout="1"'): "should be int",
+                           ("run", "x", "--set", 'tools=["fly"]'): "unknown tool", ("run", "x", "--dir", "/nowhere"): "no directory",
+                           ("run", "x", "-n", "2"): "needs --check", ("try",): "which run", ("forget", "1"): "inside a run",
+                           ("run", "x", "--harness", "/nowhere"): "can't read"}.items():
+            self.assertEqual(self.lab(*args, code=2), "")
+            self.assertIn(says, self.err)
+            self.assertNotIn("Traceback", self.err)
+        self.lab("run", "x", code=2, LAB_MODEL="")
+        self.assertIn("which model", self.err)
+        self.lab("run", "x", code=2, WIZARD_BIN="/nowhere/wizard")
+        self.assertNotIn("Traceback", self.err)
+
+    def test_long_output_is_cut_and_kept(self):
+        self.lab("run", '$ seq 1 100000\n$ tail -1 /tmp/lab/1.1.txt\n= x' if not NO_FORKS else "$ seq 1 100000\n= x")
+        first, *rest = self.results("r1")
+        self.assertLess(len(first), 17000)
+        self.assertIn("[cut here: this is 589k bytes long", first)
+        self.assertTrue(first.startswith("1\n2\n"))
+        self.assertIn("\n100000", first)
+        if rest:
+            self.assertTrue(rest[0].startswith("100000"))
+
+    def test_output_that_is_not_text(self):
+        self.lab("run", "$ head -c 300 /dev/urandom; printf '\\0\\xff'\n$ printf ''\n= x")
+        self.assertIn("[no output]", self.results("r1")[1])
+
+    def test_tmp_is_private_but_for_what_the_task_names(self):
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="labshared") as shared:
+            (Path(shared) / "spec").write_text("from outside\n")
+            (Path(shared) / "check.sh").write_text("grep -q mine $T/made-by-lab\n")
+            (Path(shared) / "note").write_text("not named\n")
+            self.lab("run", f"$ cat {shared}/spec; ls {shared[:-3]}*; N={shared[5:]}; echo out > $T/$N/made; echo mine > $T/made-by-lab\n= wrote {shared}/made.",
+                     "--check", f"bash {shared}/check.sh")
+            self.assertIn("from outside", self.results("r1")[0])
+            if not NO_FORKS:
+                self.assertNotIn("note", self.results("r1")[0])
+                self.assertFalse(Path("/tmp/made-by-lab").exists())
+                self.assertEqual((Path(shared) / "made").read_text(), "out\n")
+                self.lab("fork", "r1", "--say", f"$ cat {shared}/spec $T/made-by-lab; echo changed > {shared}/spec; cat {shared}/spec\n= x")
+                self.assertEqual(self.results("r2")[-1].split("\n")[:3], ["from outside", "mine", "changed"])
+                self.assertEqual((Path(shared) / "spec").read_text(), "from outside\n")
+
+    def test_timeout_kills_the_whole_command(self):
+        started = time.monotonic()
+        self.lab("run", '$ {"command": "echo early; sleep 61.5 & sleep 61.5", "timeout": 1}\n= x')
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertIn("early", self.results("r1")[0])
+        self.assertIn("killed after 1s", self.results("r1")[0])
+        self.assertEqual(alive("sleep\x0061.5"), [])
+
+    def test_background_jobs_last_until_the_run_ends(self):
+        self.lab("run", "$ (setsid sleep 62.5 &) ; sleep 62.5 & echo started\n$ pgrep -fc 'sleep 62.5'\n= x")
+        self.assertEqual(self.results("r1")[1].split("\n")[0], "3")  # both, and pgrep's own shell
+        self.assertEqual(alive("sleep\x0062.5"), [])
+
+    def test_bad_calls_are_answered_not_fatal(self):
+        self.lab("run", '$ {"command": 5}\n$ {"nope": 1}\n$ {"command": "true", "timeout": "soon"}\n$ {"command": "a\\u0000b"}\n= x')
+        self.assertTrue(all("bad arguments" in r for r in self.results("r1")))
+
+    def test_several_calls_in_one_reply(self):
+        self.lab("run", "$ echo a && $ echo b && $ echo c\n= x")
+        self.assertEqual([r[0] for r in self.results("r1")], ["a", "b", "c"])
+        self.assertEqual([("context" in r) for r in self.results("r1")], [False, False, True])
+
+    def test_in_a_huge_line_free_tree_and_odd_names(self):
+        for name in ("sp ace", "new\nline", "-dash", "ünï", "tab\t", '"q"'):
+            (self.work / name).write_text(name)
+        (self.work / "link").symlink_to("/nowhere")
+        self.lab("run", "$ rm -- '-dash'; printf changed > 'sp ace'\n= x", "--check", "true")
+        if NO_FORKS:
+            return
+        self.lab("fork", "r1", "--at", "1", "--say", "= nothing")
+        files = self.root / "home/runs/r2/files"
+        self.assertEqual(sorted(p.name for p in files.iterdir()), sorted(["a.txt", "sp ace", "new\nline", "-dash", "ünï", "tab\t", '"q"', "link"]))
+        self.assertEqual((files / "sp ace").read_text(), "sp ace")
+        self.lab("fork", "r1", "--at", "1", "--say", "$ rm -- '-dash'; printf other > 'new\nline'\n= x".replace("\n'", "'"))
+
+    def test_edit_tool(self):
+        def edit(**args):
+            return "$ " + json.dumps({"tool": "edit", **args})
+        # The script speaks bash only, so call the tool directly.
+        from lab.run import Driver, create
+        from lab.model import Script
+        os.environ["LAB_HOME"] = str(self.root / "home")
+        self.addCleanup(os.environ.pop, "LAB_HOME")
+        (self.work / "crlf").write_bytes(b"one\r\ntwo\r\n")
+        replies = [{"tool": "edit", "path": "a.txt", "old": "hello", "new": "bye"}, {"tool": "edit", "path": "a.txt", "old": "nope", "new": "x"},
+                   {"tool": "edit", "path": "sub/new", "old": "", "new": "made\n"}, {"tool": "edit", "path": "a.txt", "old": "", "new": "x"},
+                   {"tool": "edit", "path": "crlf", "old": "one\ntwo", "new": "1\n2"}, {"tool": "edit", "path": "/nowhere/x", "old": "a", "new": "x"}, "ok"]
+        run = create("t", str(self.work), "m", {"tools": ["bash", "edit"], "meter": False})
+        with Driver(run, Script(replies)) as driver:
+            self.assertEqual(driver.drive(), "done")
+        self.assertEqual((self.work / "a.txt").read_text(), "bye\n")
+        self.assertEqual((self.work / "sub/new").read_text(), "made\n")
+        self.assertEqual((self.work / "crlf").read_bytes(), b"1\r\n2\r\n")
+        said = [e["text"] for e in run.log() if e["kind"] == "result"]
+        self.assertIn("0 times", said[1])
+        self.assertIn("already exists", said[3])
+        self.assertIn("No such file", said[5])
+
+
+class Stopping(Lab):
+    def test_background_wait_and_stop(self):
+        id = self.lab("run", "$ sleep 63.5\n= x", "--bg").strip()
+        self.assertEqual(self.info("show", id)["status"], "running")
+        self.lab("say", id, "$ echo steered\n= heard you")
+        self.lab("wait", id, "--timeout", "0.3", code=1)
+        self.assertIn("stopped", self.lab("stop", id))
+        self.assertEqual(self.info("show", id)["status"], "stopped")
+        self.assertEqual(alive("sleep\x0063.5"), [])
+        self.assertIn("heard you", self.lab("say", id, "= x"))  # what was said before the stop comes first, then this
+
+    def test_say_reaches_a_running_run(self):
+        id = self.lab("run", "$ touch go; sleep 1\n$ echo not this\n= x", "--bg").strip()
+        self.until((self.work / "go").exists, "the first command")
+        self.lab("say", id, "$ echo steered\n= heard you")
+        self.assertIn("done", self.lab("wait", id))
+        self.assertIn("steered", self.results(id)[1])
+
+    def test_killed_run_is_seen_as_dead_and_goes_on(self):
+        proc = self.start("run", "$ echo one >> a.txt\n$ touch go; sleep 64.5\n= x")
+        self.until((self.work / "go").exists, "the second command")
+        proc.kill()
+        proc.communicate()
+        self.until(lambda: not alive("sleep\x0064.5"), "the command to die with its run")
+        self.assertEqual(self.info("show", "r1")["status"], "died")
+        with open(self.root / "home/runs/r1/log.jsonl", "a") as f:
+            f.write('{"kind": "resu')  # and it was writing when it died
+        self.assertIn("carried on", self.lab("say", "r1", "= carried on"))
+        self.assertIn("Interrupted", self.results("r1")[1])
+        self.assertIn("every one the same", self.lab("replay", "r1"))
+
+    def test_ctrl_c_stops_cleanly(self):
+        proc = self.start("run", "$ touch go; sleep 65.5\n= x")
+        self.until((self.work / "go").exists, "the command")
+        proc.send_signal(signal.SIGINT)
+        out, err = proc.communicate(timeout=20)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(self.info("show", "r1")["status"], "stopped")
+        self.assertEqual(alive("sleep\x0065.5"), [])
+
+    def test_a_running_run_is_not_driven_twice(self):
+        id = self.lab("run", "$ touch go; sleep 66.5\n= x", "--bg").strip()
+        self.lab("rm", id, code=2)
+        self.assertIn("is running", self.err)
+        self.lab("stop", id)
+        self.lab("rm", id)
+        self.lab("show", id, code=2)
+
+    def test_many_at_once_get_their_own_ids(self):
+        procs = [self.start("run", f"$ echo {n} > f{n}\n= x", "--json") for n in range(12)]
+        infos = [json.loads(p.communicate(timeout=60)[0]) for p in procs]
+        self.assertEqual(sorted(i["id"] for i in infos), sorted(f"r{n}" for n in range(1, 13)))
+        self.assertTrue(all((self.work / f"f{n}").exists() for n in range(12)))
+
+
+@unittest.skipIf(NO_FORKS, NO_FORKS)
+class Forking(Lab):
+    SCRIPT = "$ echo one >> a.txt; echo t1 > $T/note\n$ echo two >> a.txt; echo t2 > $T/note\n$ echo three >> a.txt; rm -f b.txt\n= done"
+
+    def setUp(self):
+        super().setUp()
+        (self.work / "b.txt").write_text("b\n")
+        self.lab("run", self.SCRIPT)
+
+    def files(self, id):
+        return self.root / "home/runs" / id / "files"
+
+    def test_starts_from_the_files_and_tmp_of_that_step(self):
+        self.lab("fork", "r1", "--at", "3", "--say", f"$ cat a.txt $T/note b.txt; pwd; echo mine > {self.work}/a.txt\n= x")
+        self.assertEqual(self.results("r2")[2].split("\n")[:6], ["hello", "one", "two", "t2", "b", str(self.work)])
+        self.assertEqual((self.work / "a.txt").read_text(), "hello\none\ntwo\nthree\n")  # the original is not touched
+        self.assertEqual((self.files("r2") / "a.txt").read_text(), "mine\n")
+
+    def test_same_history_same_requests(self):
+        self.lab("fork", "r1", "--at", "3")
+        a, b = ([e["sha"] for e in self.log(id) if e["kind"] == "sample"] for id in ("r1", "r2"))
+        self.assertEqual(a[:3], b[:3])
+        self.assertIn("files came out the same", self.lab("diff", "r1", "r2"))
+
+    def test_fork_of_a_fork(self):
+        self.lab("fork", "r1", "--at", "3", "--say", "$ echo x > c.txt\n$ echo y > d.txt\n= x")
+        self.lab("fork", "r2", "--at", "4", "--say", "$ ls; cat a.txt\n= x")
+        self.assertIn("c.txt", self.results("r3")[-1])
+        self.assertNotIn("d.txt", self.results("r3")[-1])
+
+    def test_costs_are_counted_once(self):
+        info = self.info("fork", "r1", "--at", "3")
+        self.assertAlmostEqual(info["usd"], 0.04)
+        self.assertAlmostEqual(info["own_usd"], 0.02)
+
+    def test_a_changed_harness(self):
+        self.lab("fork", "r1", "--at", "2", "--set", "system=Be brief.", "--set", "meter=false")
+        self.assertNotIn("[step", self.results("r2")[-1])
+        self.assertIn("Be brief.", self.lab("diff", "r1", "r2"))
+        self.lab("replay", "r1", "--set", "system=Be brief.", code=1)
+        self.assertIn("every one the same", self.lab("replay", "r1"))
+
+    def test_apply_and_undo(self):
+        self.lab("fork", "r1", "--say", "$ echo new > c.txt; rm a.txt; mkdir -p d/e; echo f > d/e/f\n= x")
+        self.assertEqual(sorted(self.lab("apply", "r2").split("\n")[:3]), ["A c.txt", "A d/e/f", "D a.txt"])
+        self.assertFalse((self.work / "a.txt").exists())
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual((self.work / "a.txt").read_text(), "hello\none\ntwo\nthree\n")
+        self.assertFalse((self.work / "d").exists())
+
+    def test_apply_refuses_to_lose_work(self):
+        self.lab("fork", "r1", "--say", "$ echo fork >> a.txt; echo c > c.txt\n= x")
+        (self.work / "a.txt").write_text("mine now\n")
+        (self.work / "z.txt").write_text("unrelated\n")
+        self.lab("apply", "r2", code=2)
+        self.assertIn("a.txt", self.err)
+        self.assertFalse((self.work / "c.txt").exists())
+        self.lab("apply", "r2", "--force")
+        self.assertIn("fork", (self.work / "a.txt").read_text())
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual((self.work / "a.txt").read_text(), "mine now\n")
+        self.assertEqual((self.work / "z.txt").read_text(), "unrelated\n")
+
+    def test_git_state_goes_with_the_files(self):
+        self.git("init", "-q", "-b", "main")
+        self.git("add", ".")
+        self.git("commit", "-qm", "first")
+        commit = "git -c user.name=t -c user.email=t@t commit -q"
+        self.lab("run", f"$ echo c > c.txt; git add c.txt; {commit} -m second\n$ git checkout -qb side; echo d > d.txt; git add d.txt\n$ {commit} -m third\n= x")
+        self.lab("fork", "r2", "--at", "3", "--say", f"$ git status --short --branch; git log --format=%s\n$ {commit} -m mine; git log --format=%s\n= x")
+        self.assertEqual(self.results("r3")[2].split("\n")[:4], ["## side", "A  d.txt", "second", "first"])
+        self.assertEqual(self.results("r3")[3].split("\n")[:3], ["mine", "second", "first"])
+        self.assertEqual(self.git("log", "--format=%s").split(), ["third", "second", "first"])
+
+    def test_commits_come_along(self):
+        self.git("init", "-q", "-b", "main")
+        self.git("add", ".")
+        self.git("commit", "-qm", "first")
+        commit = "git -c user.name=t -c user.email=t@t commit -q"
+        script = f"$ echo c > c.txt; git add c.txt; {commit} -m second; git checkout -qb side; echo d > d.txt; git add d.txt\n= x"
+        self.lab("run", script, "-n", "2", "--check", "test -e d.txt")
+        self.assertEqual(self.git("log", "--format=%s").split(), ["second", "first"])
+        self.assertEqual(self.git("status", "--short", "--branch").split("\n")[:2], ["## side", "A  d.txt"])
+        self.git("fsck", "--strict")
+        kept = json.loads(self.lab("ls", "--json").splitlines()[-1])["id"]
+        self.lab("fork", kept, "--say", f"$ {commit} -m third\n= x")
+        fork = json.loads(self.lab("ls", "--json").splitlines()[-1])["id"]
+        self.assertEqual(self.results(fork)[-1].split("\n")[0], "[no output]")
+
+    def test_undo_takes_commits_back(self):
+        self.git("init", "-q", "-b", "main")
+        self.git("add", ".")
+        self.git("commit", "-qm", "first")
+        self.lab("run", "= x")
+        self.lab("fork", "r2", "--say", "$ echo c > c.txt; git add c.txt; git -c user.name=t -c user.email=t@t commit -qm second\n= x")
+        self.lab("apply", "r3")
+        self.assertEqual(self.git("log", "--format=%s").split(), ["second", "first"])
+        self.assertEqual(self.git("status", "--short"), "")
+        self.lab("apply", "r3", "--undo")
+        self.assertEqual(self.git("log", "--format=%s").split(), ["first"])
+        self.assertFalse((self.work / "c.txt").exists())
+        self.git("commit", "-q", "--allow-empty", "-m", "mine")
+        self.lab("apply", "r3", code=2)
+        self.assertIn("refs/heads/main", self.err)
+
+    def test_in_a_git_worktree(self):
+        main = self.root / "main"
+        main.mkdir()
+        self.git("init", "-q", "-b", "main", cwd=main)
+        (main / "f").write_text("f\n")
+        self.git("add", ".", cwd=main)
+        self.git("commit", "-qm", "first", cwd=main)
+        self.git("worktree", "add", "-q", str(self.root / "tree"), "-b", "side", cwd=main)
+        self.lab("run", "$ echo g >> f; git add f\n$ true\n= x", "--dir", self.root / "tree")
+        self.lab("fork", "r2", "--at", "2", "--say", "$ git status --short --branch; git log --format=%s\n= x")
+        self.assertEqual(self.results("r3")[1].split("\n")[:3], ["## side", "M  f", "first"])
+        self.lab("fork", "r2", "--say", "$ git -c user.name=t -c user.email=t@t commit -qam second\n= x")
+        self.lab("apply", "r4")
+        self.assertEqual(self.git("log", "--format=%s", cwd=self.root / "tree").split(), ["second", "first"])
+        self.assertEqual(self.git("log", "--format=%s", cwd=main).split(), ["first"])
+
+    def test_ignored_folders_are_shared_until_written(self):
+        self.git("init", "-q")
+        (self.work / ".gitignore").write_text("target/\n*.o\n")
+        (self.work / "target/deep").mkdir(parents=True)
+        (self.work / "target/deep/obj").write_text("built")
+        (self.work / "x.o").write_text("o")
+        self.lab("run", "$ true\n= x")
+        self.lab("fork", "r2", "--at", "1", "--say", "$ cat target/deep/obj x.o; echo changed > target/deep/obj; rm x.o; echo new > target/new\n= x")
+        self.assertIn("builto", self.results("r3")[0])
+        self.assertEqual((self.work / "target/deep/obj").read_text(), "built")
+        self.assertFalse((self.work / "target/new").exists())
+        self.lab("fork", "r3", "--say", "$ cat target/deep/obj target/new\n= x")
+        self.assertEqual(self.results("r4")[-1].split("\n")[:2], ["changed", "new"])
+        for id in ("r4", "r3"):
+            self.lab("rm", id)
+
+    def test_rm_keeps_what_forks_need(self):
+        self.lab("fork", "r1", "--at", "2")
+        self.lab("rm", "r1", code=2)
+        self.assertIn("r2", self.err)
+        self.lab("rm", "r1", "r2")
+        self.assertEqual(self.lab("ls"), "")
+
+    def test_many_forks_at_once(self):
+        out = self.lab("fork", "r1", "--at", "2", "-n", "8", "--check", "grep three a.txt")
+        self.assertIn("8 of 8 passed", out)
+
+
+@unittest.skipIf(NO_FORKS, NO_FORKS)
+class Trying(Lab):
+    def test_run_n_keeps_one_that_passes(self):
+        info = self.info("run", "$ echo $LAB_RUN > who; test $LAB_RUN = r3 && echo good > a.txt; true\n= I did it", "-n", "3", "--check", "grep good a.txt")
+        self.assertEqual((info["id"], info["kept"], info["passed"], info["answer"]), ("r1", "r3", True, "I did it"))
+        self.assertEqual((self.work / "who").read_text(), "r3\n")
+        self.assertGreater(info["usd"], 0)
+
+    def test_run_n_changes_nothing_when_none_pass(self):
+        self.lab("run", "$ echo bad > a.txt\n= x", "-n", "2", "--check", "false", code=1)
+        self.assertEqual((self.work / "a.txt").read_text(), "hello\n")
+
+    def test_the_first_to_pass_stops_the_rest(self):
+        started = time.monotonic()
+        self.lab("run", "$ if [ $LAB_RUN = r2 ]; then echo good > a.txt; else sleep 67.5; fi\n= x", "-n", "3", "--check", "grep good a.txt")
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(self.info("show", "r3")["status"], "stopped")
+        self.assertEqual(alive("sleep\x0067.5"), [])
+
+    def test_a_model_forks_itself(self):
+        call = json.dumps({"command": "lab try -n 2 --check 'grep good a.txt'", "timeout": 900})
+        # The copies see the call return, with their number, and go on from there. The run itself sees the result.
+        self.lab("run", f"$ echo before > b.txt\n$ {call}\n$ case $LAB_RUN in r1) cat a.txt b.txt;; r3) echo good > a.txt;; esac\n= x", "--check", "grep good a.txt")
+        said = self.results("r1")
+        self.assertIn("r3", said[1])
+        self.assertIn("<- kept", said[1])
+        self.assertIn("changed: M a.txt", said[1])
+        self.assertEqual(said[2].split("\n")[:2], ["good", "before"])
+        self.assertIn("You are copy 1 of 2", self.results("r2")[1])
+        self.assertAlmostEqual(self.info("show", "r1")["usd"], 0.04 + 2 * 0.02)
+
+    def test_try_needs_time(self):
+        self.lab("run", "$ lab try -n 2\n= x")
+        self.assertIn("timeout", self.results("r1")[0])
+
+    def test_copies_stop_making_copies(self):
+        call = json.dumps({"command": "lab try -n 1; echo code $?", "timeout": 900})
+        self.lab("run", f"$ {call}\n$ {call}\n$ {call}\n= x")
+        self.assertIn("a copy of a copy", "".join(self.results("r3") + self.results("r4")))
+
+    def test_forget(self):
+        self.lab("run", "$ seq 1 2000\n$ echo keep\n$ lab forget 1\n$ true\n= x")
+        event = next(e for e in self.log("r1") if e["kind"] == "rewrite")
+        self.assertGreater(event["saved"], 1000)
+        request = json.loads(self.lab("show", "r1", "--step", "5", "--full"))
+        self.assertIn("[dropped to save context", core.canonical(request))
+        self.assertNotIn("1999", core.canonical(request))
+        self.assertIn("1999", self.lab("show", "r1", "--step", "1"))
+        self.assertIn("every one the same", self.lab("replay", "r1"))
+
+    def test_bisect_finds_the_step(self):
+        # Only the original makes the mistake at step 4, so whatever starts before it passes.
+        self.lab("run", "$ echo 1\n$ echo 2\n$ echo 3\n$ if [ $LAB_RUN = r1 ]; then rm a.txt; fi\n$ echo 5\n$ echo 6\n$ echo 7\n= x", "--check", "test -e a.txt", code=1)
+        found = self.info("bisect", "r1", "-n", "2")
+        self.assertEqual(found["lost"], 4)
+        self.assertLessEqual(len(found["rates"]), 5)
+        self.assertIn("lost at step 4", self.lab("bisect", "r1", "-n", "1"))
+
+
+class Core(unittest.TestCase):
+    def test_what_was_sent_is_never_changed_silently(self):
+        """Every request starts with the one before it, unless a rewrite event sits between them."""
+        for seed in range(400):
+            rng = random.Random(seed)
+            harness = core.lower(verify.made_up_spec(rng), "claude-sonnet-5-6")
+            state, last, rewritten = core.State(harness, {"dir": "/w", "model": "m"}, []), [], False
+            for event in verify.made_up_log(rng, harness):
+                rewritten |= event["kind"] == "rewrite"
+                if event["kind"] == "sample":
+                    now = [core.canonical(b) for m in state.messages for b in m["content"]]
+                    if not rewritten:
+                        self.assertEqual(now[: len(last)], last)
+                    last, rewritten = now, False
+                state.add(event)
+
+    def test_every_call_is_answered_before_the_next_request(self):
+        for seed in range(400):
+            rng = random.Random(seed)
+            harness = core.lower(verify.made_up_spec(rng), "m")
+            state = core.State(harness, {"dir": "/w", "model": "m"}, [])
+            for event in verify.made_up_log(rng, harness):
+                state.add(event)
+                todo = state.next()
+                if todo["do"] == "sample":
+                    asked = [b["id"] for m in state.messages if m["role"] == "assistant" for b in core.calls(m)]
+                    given = [b["tool_use_id"] for m in state.messages if m["role"] == "tool" for b in m["content"]]
+                    self.assertEqual(sorted(asked), sorted(given))
+
+    def test_the_log_is_the_whole_state(self):
+        for seed in range(200):
+            rng = random.Random(seed)
+            harness = core.lower(verify.made_up_spec(rng), "m")
+            log = verify.made_up_log(rng, harness)
+            head = {"dir": "/w", "model": "m"}
+            state = core.State(harness, head, [])
+            for event in log:
+                state.add(event)
+            self.assertEqual(core.canonical(state.next()), core.canonical(core.State(harness, head, json.loads(json.dumps(log))).next()))
+
+    def test_lowering(self):
+        spec = {"timeout": 5, "space": {"timeout": [1]}, "models": {"claude-*": {"timeout": 6}, "claude-sonnet-*": {"timeout": 7, "evidence": {}}}}
+        self.assertEqual([core.lower(spec, m)["timeout"] for m in ("gpt", "claude-opus", "claude-sonnet-5-6")], [5, 6, 7])
+
+
+class Measuring(Lab):
+    def make(self, count, script):
+        tasks = self.root / "tasks"
+        for n in range(count):
+            task = tasks / f"t{n}"
+            (task / "files").mkdir(parents=True)
+            (task / "files/x").write_text("x\n")
+            (task / "task.md").write_text(script)
+            (task / "check.sh").write_text("grep -q good x\n")
+        return tasks
+
+    def test_bench_compares_arms(self):
+        tasks = self.make(4, "$ echo good >> x\n= x")
+        (self.root / "slow.json").write_text('{"steps": 1}')
+        out = self.lab("bench", "--tasks", tasks, "--harness", "default", "--harness", self.root / "slow.json", "--harness", "other=cmd:cat > /dev/null; echo bad > x", "-n", "2")
+        self.assertIn("default      8/8 passed", out)
+        self.assertIn("slow         8/8 passed", out)
+        self.assertIn("other        0/8 passed", out)
+        self.assertIn("-100.0% solved", out)
+
+    def test_chance(self):
+        rows = [{"arm": arm, "trial": f"t{t}", "x": x} for t in range(8) for arm, x in (("a", 0), ("b", 1))]
+        got = search.compare(rows, "a", "b", lambda r: r["x"])
+        self.assertAlmostEqual(got["p"], 2 / 256)
+        same = search.compare(rows, "a", "a", lambda r: r["x"])
+        self.assertEqual((same["diff"], same["p"]), (0, 1.0))
+
+    def test_no_false_alarms(self):
+        """Two arms that are the same are called different about one time in twenty, not more."""
+        alarms = 0
+        for seed in range(300):
+            rng = random.Random(seed)
+            hard = [rng.random() for _ in range(10)]
+            rows = [{"arm": a, "trial": t, "x": float(rng.random() < h)} for t, h in enumerate(hard) for a in "ab" for _ in range(3)]
+            alarms += search.compare(rows, "a", "b", lambda r: r["x"])["p"] < 0.05
+        self.assertLess(alarms, 27)
+
+    def test_search_writes_only_what_held_up(self):
+        tasks = self.make(20, "$ true\n$ echo good >> x\n= x")
+        spec = self.root / "spec.json"
+        spec.write_text(json.dumps({"steps": 1, "space": {"steps": [1, 5]}}))
+        self.lab("search", spec, "--tasks", tasks, "-n", "2")
+        got = json.loads(spec.read_text())["models"]["fake"]
+        self.assertEqual(got["steps"], 5)
+        self.assertLess(got["evidence"]["score"]["p"], 0.05)
+        spec.write_text(before := json.dumps({"steps": 5, "space": {"timeout": [50]}}))
+        self.lab("search", spec, "--tasks", tasks, "-n", "2", code=1)
+        self.assertEqual(spec.read_text(), before)
+
+
+class Verifying(Lab):
+    def test_agrees_with_itself_and_catches_a_change(self):
+        self.lab("run", "$ echo é\n= x")
+        serve = f"{sys.executable} -m lab.verify"
+        self.assertIn("every one the same", self.lab("verify", "--core", serve))
+        wrong = self.root / "wrong"
+        wrong.mkdir()
+        shutil.copytree(HERE.parent / "lab", wrong / "lab")
+        source = (wrong / "lab/core.py").read_text()
+        for old, new in {"SMALL = 400": "SMALL = 401", "NUDGES = 2": "NUDGES = 1", "* 4 >= self.tokens": "* 4 > self.tokens + 900", "int(saved * per)": "round(saved * per)",
+                         "self.step - self.harness": "self.step - 1 - self.harness", "ensure_ascii=False, sep": "ensure_ascii=True, sep",
+                         "(len(p), p)": "(p, len(p))", "self.turn >= h": "self.turn > h", "self.turn, self.finished": "self.turn, self.nope",
+                         "and not self.finished": "and self.nudges", "size += len(canonical(block))": "size += len(str(block))", "not text(last).strip()": "not text(last)",
+                         "fnmatch.fnmatchcase(model, pattern)": "model.startswith(pattern.rstrip('*'))"}.items():
+            self.assertIn(old, source)
+            (wrong / "lab/core.py").write_text(source.replace(old, new))
+            self.lab("verify", "--core", f"env PYTHONPATH={wrong} {serve}", code=2)
+            self.assertIn("differ", self.err, old)
+
+
+if __name__ == "__main__":
+    unittest.main()

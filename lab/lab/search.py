@@ -1,0 +1,213 @@
+"""Run a harness over a set of tasks, and search for the harness a model does best with.
+
+A task is a folder: `task.md` (what the model is told), `files/` (what it starts with), and `check.sh`, run afterwards in the
+run's directory with $TASK set to the task folder. The model never sees check.sh or anything beside files/.
+
+Search only believes held-out tasks. It picks a candidate on one part of the tasks, then measures that one candidate against
+the base on the rest, and writes it into the spec only if the difference would be a surprise under chance.
+"""
+import hashlib
+import itertools
+import json
+import math
+import os
+import random
+import shlex
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from . import core
+from .attempts import together
+from .run import CHECK_TIMEOUT, Driver, create
+from .store import LabError, home
+
+
+def tasks(folder: str, names=()) -> list:
+    found = sorted(p.parent for p in Path(folder).glob("*/task.md"))
+    if not found:
+        raise LabError(f"no tasks in {folder} (a task is a folder with task.md, files/ and check.sh)")
+    for path in found:
+        if not (path / "check.sh").exists():
+            raise LabError(f"{path} has no check.sh")
+    unknown = set(names) - {p.name for p in found}
+    if unknown:
+        raise LabError(f"no task {', '.join(sorted(unknown))} in {folder}")
+    return [p for p in found if not names or p.name in names]
+
+
+def held_out(name: str) -> bool:
+    """Four tasks in ten, by name, so adding a task never moves another one."""
+    return hashlib.sha256(name.encode()).digest()[0] % 10 < 4
+
+
+def copy(task: Path) -> Path:
+    """A task's files in a fresh directory."""
+    place = home() / "tasks"
+    place.mkdir(parents=True, exist_ok=True)
+    while True:  # other processes may be using this folder
+        work = place / f"{task.name}-{next(SERIAL)}"
+        try:
+            work.mkdir()
+            break
+        except FileExistsError:
+            pass
+    if (task / "files").exists():
+        shutil.copytree(task / "files", work, dirs_exist_ok=True, symlinks=True)
+    return work
+
+
+def trial(task: Path, model: str, spec: dict, source, provider="", **limits) -> dict:
+    """One run of one task in a fresh copy of its files, checked."""
+    work = copy(task)
+    run = create((task / "task.md").read_text().strip(), str(work), model, spec, provider, **limits)
+    run.update(trial=task.name)
+    with Driver(run, source) as driver:
+        status = driver.drive()
+        if status not in ("model error", "stopped"):
+            answers = run.path / "task"  # beside the run's files, where its own /tmp can't hide it
+            shutil.copytree(task, answers, symlinks=True)
+            driver.check(f"TASK={shlex.quote(str(answers))} bash {shlex.quote(str(answers / 'check.sh'))}")
+    return {**run.info(), "trial": task.name}
+
+
+def outside(task: Path, model: str, command: str) -> dict:
+    """The same trial for any other agent: `command` is run in the copy with the task on stdin. A JSON reply's cost is read."""
+    work = copy(task)
+    env, start = {**os.environ, "MODEL": model}, time.monotonic()
+    try:
+        ran = subprocess.run(["bash", "-c", command], cwd=work, env=env, input=(task / "task.md").read_text().strip(), text=True,
+                             capture_output=True, timeout=CHECK_TIMEOUT)
+        output, status = ran.stdout, "done" if ran.returncode == 0 else f"exit {ran.returncode}"
+    except subprocess.TimeoutExpired:
+        output, status = "", "out of time"
+    secs = time.monotonic() - start
+    try:
+        reply = json.loads(output.strip().splitlines()[-1])
+        usd, steps = float(reply.get("total_cost_usd", reply.get("cost_usd")) or 0), int(reply.get("num_turns") or 0)
+    except (ValueError, IndexError, AttributeError, TypeError):
+        usd, steps = 0.0, 0
+    check = subprocess.run(["bash", str((task / "check.sh").resolve())], cwd=work, env={**env, "TASK": str(task.resolve())}, capture_output=True)
+    return {"id": str(work), "status": status, "passed": check.returncode == 0, "usd": usd, "secs": round(secs, 1), "steps": steps, "trial": task.name}
+
+
+SERIAL = itertools.count(1)
+
+
+def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report, budget=0.0, seed=0, **limits) -> list:
+    """`n` trials of every task under every arm, shuffled inside each task so a slow hour hits all arms alike.
+
+    An arm is a harness spec, or a command that runs some other agent.
+    """
+    order, rng = [], random.Random(seed)
+    for k in range(n):
+        for path in rng.sample(paths, len(paths)):
+            order += [(path, arm, k) for arm in rng.sample(list(arms), len(arms))]
+    spent, guard = [0.0], threading.Lock()
+
+    def one(path, arm, k):
+        if budget and spent[0] >= budget:
+            return None
+        spec = arms[arm]  # a harness, or a command that runs some other agent
+        info = {**(outside(path, model, spec) if isinstance(spec, str) else trial(path, model, spec, source, **limits)), "arm": arm, "k": k}
+        with guard:
+            spent[0] += info["usd"]
+        report(info)
+        return info
+
+    rows = [row for _, row in together([lambda job=job: one(*job) for job in order], jobs) if row]
+    broken = [r for r in rows if r["status"] == "model error"]
+    if len(broken) * 10 > len(rows):
+        raise LabError(f"{len(broken)} of {len(rows)} trials ended in a model error, so this measures the provider, not the harness (see {broken[0]['id']})")
+    return [r for r in rows if r["status"] != "model error"]
+
+
+def by_task(rows: list, arm: str, key) -> dict:
+    out = {}
+    for row in rows:
+        if row["arm"] == arm:
+            out.setdefault(row["trial"], []).append(key(row))
+    return {task: sum(values) / len(values) for task, values in out.items()}
+
+
+def compare(rows: list, base: str, other: str, key, draws=20000) -> dict:
+    """`other` minus `base`, task by task: the mean difference, its 95% interval, and how often chance alone does as well.
+
+    Trials of one task are not independent, so the task is the unit. The p-value flips the sign of whole tasks, the interval
+    resamples them.
+    """
+    a, b = by_task(rows, base, key), by_task(rows, other, key)
+    diffs = [b[t] - a[t] for t in sorted(a.keys() & b.keys())]
+    if not diffs:
+        return {"diff": 0.0, "low": 0.0, "high": 0.0, "p": 1.0, "tasks": 0}
+    mean, rng = sum(diffs) / len(diffs), random.Random(1)
+    moved = [d for d in diffs if d]
+    if len(moved) <= 14:
+        sums = [abs(sum(s * d for s, d in zip(signs, moved))) for signs in itertools.product((1, -1), repeat=len(moved))]
+        p = sum(s >= abs(sum(diffs)) - 1e-12 for s in sums) / len(sums)
+    else:
+        hits = sum(abs(sum(d if rng.random() < 0.5 else -d for d in moved)) >= abs(sum(diffs)) - 1e-12 for _ in range(draws))
+        p = (hits + 1) / (draws + 1)
+    means = sorted(sum(rng.choices(diffs, k=len(diffs))) / len(diffs) for _ in range(2000))
+    return {"diff": mean, "low": means[49], "high": means[1949], "p": p, "tasks": len(diffs)}
+
+
+def passed(row) -> float:
+    return float(bool(row["passed"]))
+
+
+def price(row) -> float:
+    return row["usd"]
+
+
+def candidates(space: dict) -> list:
+    """Every combination of the choices in a spec's `space`, the spec's own values left out as the base."""
+    keys = sorted(space)
+    out = []
+    for values in itertools.product(*(space[k] for k in keys)):
+        out.append(dict(zip(keys, values)))
+    return out
+
+
+def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, budget=0.0, **limits) -> dict:
+    """The best overrides for `model`, and the evidence. Halves the field each round, doubling the trials the rest get."""
+    if not spec.get("space"):
+        raise LabError('the spec has nothing to search: add "space", for example {"space": {"meter": [true, false]}}')
+    base = core.lower(spec, model)
+    field = [c for c in candidates(spec["space"]) if any(base.get(k) != v for k, v in c.items())]
+    for change in field:
+        core.lower({**base, **change}, model)  # refuse a bad candidate before paying for the good ones
+    train = [p for p in paths if not held_out(p.name)]
+    held = [p for p in paths if held_out(p.name)]
+    if len(held) < 6:
+        raise LabError(f"only {len(held)} held-out tasks of {len(paths)}: no result on so few could be told from chance (6 is the least)")
+    spent, rows, trials = 0.0, [], max(1, n // 2)
+    arms = {"base": base, **{core.canonical(c): {**base, **c} for c in field}}
+    while len(arms) > 2:
+        got = bench(train, arms, model, source, trials, jobs, lambda info: None, budget * 0.6 - spent if budget else 0, seed=len(rows), **limits)
+        spent += sum(r["usd"] for r in got)
+        rows += got
+        order = sorted((a for a in arms if a != "base"), key=lambda a: (-mean(by_task(rows, a, passed)), mean(by_task(rows, a, price))))
+        keep = order[: max(1, math.ceil(len(order) / 2))]
+        for name in ("base", *order):
+            say(f"  {'keep' if name in keep else '    '} {mean(by_task(rows, name, passed)):6.1%}  ${mean(by_task(rows, name, price)):.3f}  {name}")
+        arms = {"base": base, **{a: arms[a] for a in keep}}
+        trials *= 2
+        if budget and spent >= budget * 0.6:
+            arms = {"base": base, keep[0]: arms[keep[0]]}
+    best = next(a for a in arms if a != "base")
+    say(f"held out: {best} against the base, {len(held)} tasks x {n}")
+    final = bench(held, arms, model, source, n, jobs, lambda info: None, max(budget - spent, 0.01) if budget else 0, seed=7, **limits)
+    score, cost = compare(final, "base", best, passed), compare(final, "base", best, price)
+    # Worth having if it solves more, or if it is cheaper and the interval leaves little room for it solving less.
+    better = score["p"] < 0.05 and score["diff"] > 0
+    cheaper = cost["p"] < 0.05 and cost["diff"] < 0 and score["low"] > -0.05
+    return {"change": json.loads(best), "accept": better or cheaper, "why": "solves more" if better else "costs less" if cheaper else "no difference that chance does not explain",
+            "score": score, "cost": cost, "base": {"passed": mean(by_task(final, "base", passed)), "usd": mean(by_task(final, "base", price))},
+            "trials": len(rows) + len(final), "usd": round(spent + sum(r["usd"] for r in final), 4), "held_out": len(held)}
+
+
+def mean(values: dict) -> float:
+    return sum(values.values()) / len(values) if values else 0.0

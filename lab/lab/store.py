@@ -1,0 +1,154 @@
+"""Runs on disk. A run is a directory: head.json (what it is), harness.json, log.jsonl (what happened), and its files.
+
+The log is appended to and never edited, and the process writing it holds a lock on it, so a run's status is read off the
+disk and cannot be stale: locked is running, an `end` event is ended, anything else died.
+"""
+import fcntl
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+from . import core
+
+
+class LabError(Exception):
+    """Something the caller has to fix. The message says what and how."""
+
+
+def home() -> Path:
+    if os.environ.get("LAB_HOME"):
+        return Path(os.environ["LAB_HOME"]).absolute()
+    return Path(os.environ.get("WIZARD_HOME") or Path.home() / ".wizard").absolute() / "lab"
+
+
+def write(path: Path, content: str):
+    """Replace a file in one step, so a reader sees the old one or the new one."""
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{time.monotonic_ns()}")
+    temp.write_text(content)
+    os.replace(temp, path)
+
+
+class Run:
+    def __init__(self, id: str, root: Path = None):
+        if not re.fullmatch(r"r[1-9][0-9]*", id):
+            raise LabError(f"'{id}' is not a run id (they look like r12; `lab ls` lists them)")
+        self.id = id
+        self.path = (root or home()) / "runs" / id
+        try:
+            self.head = json.loads((self.path / "head.json").read_text())
+            self.harness = json.loads((self.path / "harness.json").read_text())
+        except FileNotFoundError:
+            raise LabError(f"no run {id} (`lab ls` lists them)") from None
+        self.lock = None
+
+    @classmethod
+    def create(cls, head: dict, harness: dict, events=()) -> "Run":
+        runs = home() / "runs"
+        runs.mkdir(parents=True, exist_ok=True)
+        n = max((int(p.name[1:]) for p in runs.iterdir() if re.fullmatch(r"r[0-9]+", p.name)), default=0) + 1
+        while True:
+            path = runs / f"r{n}"
+            try:
+                path.mkdir()
+                break
+            except FileExistsError:  # another process took the number
+                n += 1
+        (path / "tmp").mkdir()
+        (path / "log.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events))
+        write(path / "harness.json", json.dumps(harness, indent=1, ensure_ascii=False) + "\n")
+        head = {"id": path.name, "created": int(time.time()), "harness": core.sha(harness)[:12], **head}
+        write(path / "head.json", json.dumps(head, indent=1, ensure_ascii=False) + "\n")
+        return cls(path.name)
+
+    def update(self, **head):
+        self.head.update(head)
+        write(self.path / "head.json", json.dumps(self.head, indent=1, ensure_ascii=False) + "\n")
+
+    def log(self) -> list:
+        events = []
+        for line in (self.path / "log.jsonl").read_text().splitlines():
+            try:
+                events.append(json.loads(line))
+            except ValueError:
+                break  # a write cut short by a crash or a full disk; everything before it stands
+        return events
+
+    def acquire(self) -> "Run":
+        self.lock = open(self.path / "log.jsonl", "r+")
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.lock.close()
+            self.lock = None
+            raise LabError(f"{self.id} is running; `lab wait {self.id}` or `lab stop {self.id}` first") from None
+        # Drop a half-written last line, or the next event would be glued to it.
+        text = self.lock.read()
+        whole = sum(len(line) for line in text.splitlines(True)[: len(self.log())])
+        if whole < len(text):
+            self.lock.truncate(len(text[:whole].encode()))
+        self.lock.seek(0, os.SEEK_END)
+        (self.path / "stop").unlink(missing_ok=True)
+        return self
+
+    def release(self):
+        if self.lock:
+            self.lock.close()
+            self.lock = None
+
+    def append(self, event: dict):
+        self.lock.write(json.dumps(event, ensure_ascii=False) + "\n")
+        self.lock.flush()
+
+    def running(self) -> bool:
+        if self.lock:
+            return True
+        with open(self.path / "log.jsonl") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return False
+            except BlockingIOError:
+                return True
+
+    def leave(self, event: dict):
+        """Put something where the process driving this run will find it before the next step."""
+        folder = self.path / "inbox"
+        folder.mkdir(exist_ok=True)
+        write(folder / f"{time.time_ns()}.json", json.dumps(event))
+
+    def info(self, log=None) -> dict:
+        """Everything worth a line in a listing, computed from the log."""
+        log = self.log() if log is None else log
+        out = {"id": self.id, "status": "died", "passed": None, "steps": 0, "usd": 0.0, "secs": 0.0,
+               "model": self.head["model"], "dir": self.head["dir"], "parent": self.head.get("parent"), "task": "", "answer": "", "error": ""}
+        for e in log:
+            kind = e["kind"]
+            if kind == "user":
+                out["task"] = out["task"] or e["text"]
+                out["passed"], out["status"], out["error"] = None, "died", ""
+            elif kind == "reply":
+                out["steps"] += 1
+                out["usd"] += e["usd"] or 0
+                out["secs"] += e["secs"]
+                out["answer"] = core.text(e["message"]) or out["answer"]
+            elif kind == "result":
+                out["secs"] += e["secs"]
+            elif kind == "spent":
+                out["usd"] += e["usd"]
+            elif kind == "end":
+                out["status"], out["error"] = e["status"], e.get("why", "")
+            elif kind == "check":
+                out["passed"] = e["exit"] == 0
+        if self.running():
+            out["status"] = "running"
+        # What a fork inherited was paid for once, by its parent.
+        out["own_usd"] = round(out["usd"] - self.head.get("inherited_usd", 0), 6)
+        out["usd"], out["secs"] = round(out["usd"], 6), round(out["secs"], 1)
+        return out
+
+
+def runs() -> list:
+    root = home() / "runs"
+    ids = [p.name for p in root.iterdir() if (p / "head.json").exists()] if root.exists() else []
+    return [Run(id) for id in sorted(ids, key=lambda id: int(id[1:]))]

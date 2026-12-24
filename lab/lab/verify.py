@@ -1,0 +1,155 @@
+"""Check another implementation of the core against this one.
+
+The other side is a command that reads one JSON object a line, {spec, model, dir, log}, and answers each with one line:
+{"harness": the spec compiled for the model, "next": [the action before any event, after one event, after two, ...]}. Every
+action has to come out as the same bytes. Recorded runs show it on real logs; made-up ones reach what those did not.
+"""
+import json
+import random
+import shlex
+import subprocess
+import sys
+
+from . import core
+from .store import LabError, Run, runs
+
+WORDS = ["ok", "", " ", "\n", "line one\nline two\n", "é", "日本語", "🙂", "\u2028", "\x00\x1b[31m", '"quoted" \\ back', "</script>", "x" * 401, "y" * 5000,
+         "[dropped", "1e-7", "\u007f\u0080"]
+NUMBERS = [0, 1, -1, 1.0, 0.1, 1e-7, 1.5e-5, 0.0001, 123456789.125, 1e16, 1e22, 2**53, 2**63, -0.0, 5e-324, 1.7976931348623157e308]
+
+
+def words(rng) -> str:
+    return "".join(rng.choices(WORDS, k=rng.randrange(4)))
+
+
+def value(rng, depth=0):
+    kind = rng.randrange(7 if depth < 3 else 5)
+    if kind < 2:
+        return words(rng)
+    if kind == 2:
+        return rng.choice(NUMBERS)
+    if kind == 3:
+        return rng.choice([True, False, None])
+    if kind == 4:
+        return rng.randrange(-10**6, 10**6) / rng.choice([1, 7, 1000])
+    if kind == 5:
+        return [value(rng, depth + 1) for _ in range(rng.randrange(4))]
+    return {words(rng) + str(i): value(rng, depth + 1) for i in range(rng.randrange(4))}
+
+
+def made_up_spec(rng) -> dict:
+    def some():
+        out = {}
+        for key, choices in {"system": ["", "in {dir} at {dir}", words(rng)], "tools": [["bash"], ["edit", "bash"], []], "effort": ["", "high"],
+                             "timeout": [1, 600], "max_timeout": [7], "output": [10], "meter": [True, False], "finish": ["", "Sure?", words(rng)],
+                             "shrink_at": [0, 1, 3000], "shrink_keep": [0, 1, 6], "steps": [0, 1, 5]}.items():
+            if rng.random() < (0.6 if key.startswith("shrink") else 0.3):
+                out[key] = rng.choice(choices)
+        return out
+    patterns = ["*", "claude-*", "claude-sonnet-5-6", "*sonnet*", "gpt-?", "[a-c]*", "[!a-c]*", "c[l]aude*", "", "claude-opus-*", "[", "[]a]*", "a]*"]
+    return {**some(), "space": {"meter": [True]}, "models": {p: {**some(), "evidence": {"p": 0.01}} for p in rng.sample(patterns, rng.randrange(5))}}
+
+
+def made_up_log(rng, harness: dict) -> list:
+    """A log this core could have written, followed only as far as it allows."""
+    log, state, ids = [], core.State(harness, {"dir": "/work", "model": "m"}, []), 0
+
+    def add(event):
+        log.append(event)
+        state.add(event)
+    add({"kind": "user", "text": words(rng)})
+    for _ in range(rng.randrange(1, 40)):
+        if state.pending:
+            call = rng.choice(state.pending)
+            add({"kind": "result", "id": call["id"], "text": rng.choice([words(rng), "x" * 400, "x" * 401, "y" * 3000]), "exit": rng.choice([0, 1, None]), "secs": 0.1})
+            continue
+        todo = state.next()
+        if todo["do"] == "note" and rng.random() < 0.8:
+            add({"kind": "note", "why": todo["why"], "text": todo["text"]})
+        elif todo["do"] == "rewrite" and rng.random() < 0.8:
+            add(todo["event"])
+        elif rng.random() < 0.1:
+            add({"kind": "user", "text": words(rng)})
+        elif state.where and rng.random() < 0.15:
+            add(state.rewrite(state.droppable(set(rng.choices(range(state.step + 1), k=3))), "forget"))
+        elif rng.random() < 0.1:
+            add(rng.choice([{"kind": "spent", "usd": 0.1}, {"kind": "end", "status": "stopped"}, {"kind": "check", "command": "x", "exit": 1, "text": "", "secs": 0.1}]))
+        else:
+            add({"kind": "sample", "step": state.step + 1, "sha": "", "snap": None, "at": 0.5})
+            content = [{"type": "text", "text": words(rng)}] if rng.random() < 0.7 else []
+            if rng.random() < 0.3:
+                content.insert(0, {"type": "thinking", "thinking": words(rng), "signature": "s"})
+            for _ in range(rng.choice([0, 0, 1, 1, 2, 3])):
+                ids += 1
+                content.append({"type": "tool_use", "id": f"c{ids}", "function": {"name": rng.choice(["bash", "edit", "nope"]), "arguments": value(rng)}})
+            add({"kind": "reply", "message": {"role": "assistant", "content": content}, "stop": rng.choice(["end_turn", "tool_use", "length", "max_tokens", ""]),
+                 "model": "m", "usage": {"prompt": rng.randrange(20000), "cache_read": 0, "cache_write": 0, "output": rng.randrange(2000), "reasoning": 0},
+                 "usd": rng.choice([None, 0.01]), "window": 200000, "secs": 1.5})
+    return log
+
+
+def cases(ids: list, fuzz: int, seed: int):
+    for run in [Run(id) for id in ids] or runs():
+        yield run.id, {"spec": run.harness, "model": run.head["model"], "dir": run.head["dir"], "log": run.log()}
+    for n in range(fuzz):
+        rng = random.Random(seed * 1_000_003 + n)
+        spec, model = made_up_spec(rng), rng.choice(["claude-sonnet-5-6", "gpt-6", "x", "[", "a]b"])
+        yield f"made up {n} (--seed {seed})", {"spec": spec, "model": model, "dir": "/work/{dir}", "log": made_up_log(rng, core.lower(spec, model))}
+
+
+def actions(harness: dict, case: dict):
+    state = core.State(harness, case, [])
+    yield state.next()
+    for event in case["log"]:
+        state.add(event)
+        yield state.next()
+
+
+def compare(name: str, case: dict, answer: dict) -> int:
+    """How many actions agree. Raises with the first that does not."""
+    if "error" in answer:
+        raise LabError(f"{name}: the other core said: {answer['error']}")
+    harness = core.lower(case["spec"], case["model"])
+    if core.canonical(harness) != core.canonical(answer["harness"]):
+        raise LabError(f"{name}: compiled harness differs\n  here  {core.canonical(harness)[:2000]}\n  there {core.canonical(answer['harness'])[:2000]}")
+    n = -1
+    for n, action in enumerate(actions(harness, case)):
+        want, got = core.canonical(action), answer["next"][n] if n < len(answer["next"]) else "nothing"
+        if want != got:
+            at = next((i for i, (x, y) in enumerate(zip(want, got)) if x != y), min(len(want), len(got)))
+            raise LabError(f"{name}: after event {n} the next action differs at character {at}\n  here  {want[max(at - 80, 0):at + 120]!r}\n  there {got[max(at - 80, 0):at + 120]!r}")
+    return n + 1
+
+
+def serve():
+    """This core as the other side: what an implementation has to do, and a check of the checker."""
+    for line in sys.stdin:
+        case = json.loads(line)
+        harness = core.lower(case["spec"], case["model"])
+        print(json.dumps({"harness": harness, "next": [core.canonical(a) for a in actions(harness, case)]}), flush=True)
+
+
+def main(args) -> int:
+    proc = subprocess.Popen(shlex.split(args.core), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    total = count = 0
+    try:
+        for name, case in cases(args.ids, args.fuzz, args.seed):
+            try:
+                proc.stdin.write(json.dumps(case, ensure_ascii=False) + "\n")
+                proc.stdin.flush()
+                line = proc.stdout.readline()
+            except BrokenPipeError:
+                line = ""
+            if not line:
+                raise LabError(f"`{args.core}` died on {name}")
+            total += compare(name, case, json.loads(line))
+            count += 1
+    finally:
+        proc.stdin.close()
+        proc.wait()
+    print(f"{count} logs, {total} actions, every one the same")
+    return 0
+
+
+if __name__ == "__main__":
+    serve()

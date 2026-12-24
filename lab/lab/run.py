@@ -1,0 +1,363 @@
+"""Drive a run: ask the core what to do next, do it, write down what happened."""
+import json
+import os
+import re
+import shutil
+import signal
+import threading
+import time
+from pathlib import Path
+
+from . import core
+from .box import Box, private_mounts
+from .files import Files, git_dirs
+from .model import Refused, timed
+from .store import LabError, Run, home, write
+
+CHECK_TIMEOUT = 1800
+
+
+def clip(done: dict, limit: int, path: str) -> str:
+    """A command's output as the model gets it: all of it, or the start and the end, cut where a line ends if it can be."""
+    if not done["end"]:
+        return done["start"]
+    head, tail = done["start"][: limit // 2], done["end"][-(limit // 2):]
+    head = head[: head.rfind("\n") + 1] or head
+    tail = tail[tail.find("\n") + 1:] or tail
+    return f"{head}\n[cut here: this is {count(done['size'])} bytes long, all of it in {path}]\n\n{tail}"
+
+
+def span(secs: float) -> str:
+    secs = int(secs)
+    return f"{secs}s" if secs < 60 else f"{secs // 60}m {secs % 60:02}s" if secs < 3600 else f"{secs // 3600}h {secs % 3600 // 60:02}m"
+
+
+def count(n: int) -> str:
+    return str(n) if n < 1000 else f"{n / 1000:.0f}k" if n < 1e6 else f"{n / 1e6:.1f}M"
+
+
+class Driver:
+    """One run and everything alive because of it: its command box, its model, its lock."""
+
+    def __init__(self, run: Run, source, listen=None):
+        self.run, self.source, self.listen = run, source, listen or (lambda event: None)
+        self.max_usd, self.max_secs = run.head.get("max_usd", 0), run.head.get("max_secs", 0)
+        self.queue = []  # what others left for this run, waiting for the calls in progress to be answered
+        self.stop, self.box = threading.Event(), None
+        self.work = Path(run.head["files"])
+        self.files = Files(run.path / "files.git", self.work, run.path / "tmp") if run.head["snapshots"] else None
+
+    def __enter__(self):
+        self.run.acquire()
+        try:
+            self.log = self.run.log()
+            self.state = core.State(self.run.harness, self.run.head, self.log)
+            info = self.run.info(self.log)
+            self.usd, self.secs = info["own_usd"], 0.0
+            self.window = next((e["window"] for e in reversed(self.log) if e.get("window")), 0)
+            self.started = time.monotonic()
+            shim()
+            head = self.run.head
+            self.scratch = "/tmp/lab" if head["private"] else str(self.run.path / "tmp/lab")
+            (self.run.path / "tmp/lab").mkdir(exist_ok=True)
+            self.box = Box(head["dir"], head["files"], self.run.path / "tmp", head.get("layers", ()), head["private"], {**head.get("lent", {}), **self.shared()}, {
+                "LAB_RUN": self.run.id, "LAB_HOME": str(home()), "LAB_DEPTH": str(int(os.environ.get("LAB_DEPTH", 0)) + 1),
+                "PATH": f"{home() / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                "PAGER": "cat", "GIT_PAGER": "cat", "TERM": "dumb"})
+        except BaseException:
+            self.run.release()
+            raise
+        self.watch = watch(self.run, self.cancel)
+        return self
+
+    def shared(self) -> dict:
+        """The paths in /tmp the task names that exist. The run works on the real ones, a fork on copies."""
+        if not self.run.head["private"]:
+            return {}
+        paths = {path: path for path in self.run.head["named"] if os.path.exists(path)}
+        if self.run.head.get("parent"):
+            for path in [p for p in paths if not os.path.isdir(p)]:
+                copy = self.run.path / "tmp" / os.path.relpath(path, "/tmp")
+                if not copy.exists() or not copy.stat().st_size:  # an empty one is where the original was mounted
+                    copy.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, copy)
+                del paths[path]
+        for path in map(str, git_dirs(self.work) or ()):  # a worktree's repository is somewhere else
+            if path.startswith("/tmp/"):
+                paths[path] = path
+        return paths
+
+    def hand_over(self):
+        """What the run made at a path in /tmp its task names goes where whoever wrote the task will look for it."""
+        for path in self.run.head["named"]:
+            made = self.run.path / "tmp" / os.path.relpath(path, "/tmp")
+            if made.exists() and not os.path.exists(path):
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                shutil.copytree(made, path, symlinks=True) if made.is_dir() else shutil.copy2(made, path)
+
+    def __exit__(self, *_):
+        self.watch.set()
+        if self.box:
+            self.box.close()
+        self.run.release()
+
+    def cancel(self):
+        """Stop from another thread: the reply in flight is dropped and the command running is killed."""
+        self.stop.set()
+        if self.box and self.box.proc.poll() is None:
+            self.box.proc.send_signal(signal.SIGTERM)
+
+    def add(self, event: dict):
+        self.run.append(event)
+        self.log.append(event)
+        self.state.add(event)
+        self.listen(event)
+
+    def say(self, words: str):
+        """What the user says next. Calls a crash or an interrupt left open are answered first, or no provider takes the history."""
+        self.settle("Interrupted. It may have run in part.")
+        self.add({"kind": "user", "text": words})
+
+    def settle(self, why: str):
+        for call in list(self.state.pending):
+            self.add({"kind": "result", "id": call["id"], "text": why, "exit": None, "secs": 0.0})
+
+    def drive(self) -> str:
+        """Run until the model is done or something stops it. Returns the status."""
+        try:
+            if self.log and self.log[-1]["kind"] not in ("user", "end", "check"):
+                self.settle("Interrupted. It may have run in part.")
+            while (status := self.step()) is None:
+                pass
+        except KeyboardInterrupt:
+            status = "stopped"
+        except Refused as error:
+            self.add({"kind": "end", "status": "model error", "why": str(error)})
+            return "model error"
+        self.add({"kind": "end", "status": status})
+        if self.run.head["private"] and not self.run.head.get("parent"):
+            self.hand_over()
+        if self.files:
+            self.run.update(final=self.files.save())
+        return status
+
+    def step(self):
+        if self.stop.is_set():
+            raise KeyboardInterrupt
+        if not self.state.pending:
+            self.inbox()
+            self.deliver()
+        todo = self.state.next()
+        do = todo["do"]
+        if do == "end":
+            return todo["status"]
+        if do == "note":
+            self.add({"kind": "note", "why": todo["why"], "text": todo["text"]})
+        elif do == "rewrite":
+            self.add(todo["event"])
+        elif do == "refuse":
+            for call in list(todo["calls"]):
+                self.add({"kind": "result", "id": call["id"], "text": todo["text"], "exit": None, "secs": 0.0})
+        elif do == "exec":
+            self.execute(list(todo["calls"]))
+        else:
+            if self.max_usd and self.usd >= self.max_usd:
+                return "out of money"
+            if self.max_secs and time.monotonic() - self.started >= self.max_secs:
+                return "out of time"
+            self.sample(todo["request"])
+
+    def sample(self, request: dict):
+        snap = self.files.save() if self.files else None
+        self.add({"kind": "sample", "step": self.state.step + 1, "sha": core.sha(request), "snap": snap, "at": round(time.time(), 1)})
+        done = timed(self.source, request, lambda part: self.listen({"kind": "part", **part}), self.stop)
+        self.window = done["window"] or self.window
+        self.usd += done["cost_usd"] or 0
+        self.add({"kind": "reply", "message": done["message"], "stop": done["stop"] or "", "model": done["model"], "usage": done["usage"],
+                  "usd": done["cost_usd"], "window": done["window"], "secs": done["secs"]})
+
+    def execute(self, calls: list):
+        for n, call in enumerate(calls):
+            name, args = call["function"]["name"], call["function"]["arguments"]
+            self.listen({"kind": "start", "name": name, "arguments": args})
+            try:
+                words, code, secs = getattr(self, f"tool_{name}")(args, f"{self.state.step}.{n + 1}") if name in self.run.harness["tools"] \
+                    else (f"There is no tool '{name}'.", None, 0.0)
+            except (KeyError, TypeError, ValueError, AttributeError) as error:
+                words, code, secs = f"Not run: bad arguments for {name} ({error}).", None, 0.0
+            except LabError:
+                if self.stop.is_set():
+                    raise KeyboardInterrupt from None
+                raise
+            self.inbox()
+            if n == len(calls) - 1 and self.run.harness["meter"]:
+                words += f"\n\n{self.meter()}"
+            self.add({"kind": "result", "id": call["id"], "text": words, "exit": code, "secs": secs})
+
+    def inbox(self):
+        """Take what `lab` commands left for this run: money spent on copies, steps to forget, something the user said."""
+        folder, spent = self.run.path / "inbox", 0.0
+        for path in sorted(folder.glob("*.json")) if folder.exists() else []:
+            event = json.loads(path.read_text())
+            path.unlink()
+            if event["kind"] == "spent":
+                spent += event["usd"]
+            else:
+                self.queue.append(event)
+        if spent:
+            self.usd += spent
+            self.add({"kind": "spent", "usd": round(spent, 6)})
+
+    def deliver(self):
+        for event in self.queue:
+            if event["kind"] == "user":
+                self.add(event)
+            else:
+                results = self.state.droppable(set(event["steps"]))
+                if results:
+                    self.add(self.state.rewrite(results, "forget"))
+        self.queue = []
+
+    def meter(self) -> str:
+        used = f"{count(self.state.tokens)} of {count(self.window)} tokens" if self.window else f"{count(self.state.tokens)} tokens"
+        return f"[step {self.state.step}, context {used}, ${self.usd:.2f}, {span(time.monotonic() - self.started)}]"
+
+    def tool_bash(self, args: dict, name: str):
+        command = args["command"]
+        if not isinstance(command, str) or "\0" in command:
+            raise TypeError("`command` must be text")
+        limit = max(1, min(int(args.get("timeout") or self.run.harness["timeout"]), self.run.harness["max_timeout"]))
+        done = self.box.run(command, limit, f"{self.scratch}/{name}.txt", self.run.harness["output"])
+        words = clip(done, self.run.harness["output"], f"{self.scratch}/{name}.txt").rstrip("\n")
+        if done["killed"]:
+            words += f"\n[killed {done['killed']}]"
+        elif done["exit"]:
+            words += f"\n[exit {done['exit']}]"
+        return words.lstrip("\n") or "[no output]", done["exit"], done["secs"]
+
+    def tool_edit(self, args: dict, name: str):
+        path, old, new = args["path"], args["old"], args["new"]
+        if not all(isinstance(x, str) for x in (path, old, new)) or "\0" in path:
+            raise TypeError("`path`, `old` and `new` must be text")
+        done = self.box.edit(path, old, new)
+        if "error" in done:
+            return f"{path} was not changed: {done['error']}.", 1, 0.0
+        return f"{'Created' if done['created'] else 'Edited'} {path}.", 0, 0.0
+
+    def check(self, command: str) -> bool:
+        """Run the test of the outcome where the run's commands ran."""
+        path = str(self.run.path / "check.txt")
+        try:
+            done = self.box.run(command, CHECK_TIMEOUT, path, 8000)
+        except LabError:
+            if self.stop.is_set():
+                return False
+            raise
+        words = clip(done, 8000, path)
+        if not done["end"]:
+            write(Path(path), words)
+        self.add({"kind": "check", "command": command, "exit": done["exit"], "text": words, "secs": done["secs"]})
+        return done["exit"] == 0
+
+
+def watch(run: Run, action) -> threading.Event:
+    """Call `action` once if `lab stop` asks for this run. Set the event to stop watching."""
+    over = threading.Event()
+
+    def look():
+        while not over.wait(0.3):
+            if (run.path / "stop").exists():
+                action()
+                return
+    threading.Thread(target=look, daemon=True).start()
+    return over
+
+
+def shim():
+    """`lab` on the PATH of every command, running this same code."""
+    import sys
+    path = home() / "bin" / "lab"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = f'#!/bin/sh\nPYTHONPATH="{Path(__file__).parent.parent}" exec "{sys.executable}" -m lab "$@"\n'
+    if not path.exists() or path.read_text() != body:
+        write(path, body)
+        path.chmod(0o755)
+
+
+def named(text: str) -> list:
+    """The paths in /tmp a text mentions."""
+    return sorted({os.path.normpath(p.rstrip(".")) for p in re.findall(r"/tmp/[^\s'\"`;|&<>()$*?,:\\]+", text)} - {"/tmp"})
+
+
+def create(task: str, dir: str, model: str, spec: dict, provider="", plain=False, check="", max_usd=0.0, max_secs=0.0) -> Run:
+    """A new run on a directory, which it changes in place."""
+    work = Path(dir).resolve()
+    if not work.is_dir():
+        raise LabError(f"no directory {dir}")
+    why = "asked to run without private mounts" if plain else private_mounts()
+    run = Run.create({"dir": str(work), "files": str(work), "model": model, "provider": provider, "private": not why, "snapshots": True, "why_plain": why,
+                      "max_usd": max_usd, "max_secs": max_secs,
+                      "named": [p for p in named(f"{task}\n{check}") if not Path(p).is_relative_to(work)]},
+                     core.lower(spec, model), [{"kind": "user", "text": task}])
+    files = Files(run.path / "files.git", work, run.path / "tmp")
+    if files.too_big():
+        run.update(snapshots=False)
+    return run
+
+
+def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model: str = "", answer: str = "", **limits) -> Run:
+    """A new run that starts where `parent` was before model call `at` (default: where it is now)."""
+    log = parent.log()
+    if not parent.head["snapshots"]:
+        raise LabError(f"{parent.id} has no file snapshots ({parent.head['dir']} has too many files), so it can't be forked")
+    if not parent.head["private"]:
+        raise LabError(f"{parent.id} can't be forked: {parent.head['why_plain'] or 'it ran without private mounts'}")
+    files = Files(parent.path / "files.git", Path(parent.head["files"]), parent.path / "tmp")
+    if at is None:
+        cut = next((i for i in range(len(log) - 1, -1, -1) if log[i]["kind"] not in ("end", "check")), 0) + 1
+        snap = files.save()
+    else:
+        cut, snap = next(((i, e["snap"]) for i, e in enumerate(log) if e["kind"] == "sample" and e["step"] == at), (None, None))
+        if cut is None:
+            raise LabError(f"{parent.id} has no step {at} (it has {sum(e['kind'] == 'sample' for e in log)})")
+    head = {**{k: parent.head[k] for k in ("dir", "provider", "private", "snapshots", "why_plain", "max_usd", "max_secs", "named")}, **limits}
+    model = model or parent.head["model"]
+    log = log[:cut]
+    run = Run.create({**head, "files": "", "model": model, "parent": parent.id, "at": at or sum(e["kind"] == "sample" for e in log) + 1,
+                      "inherited_usd": round(sum(e.get("usd") or 0 for e in log), 6), "start": snap},
+                     core.lower({**parent.harness, **(changes or {})}, model), log)
+    work = run.path / "files"
+    files.restore(snap, work, run.path / "tmp")
+    Files(run.path / "files.git", work, run.path / "tmp").borrow(files)
+    # The projects' objects this fork reads, by the path each is mounted at: its parent's, and those its parent read.
+    lent = {**parent.head.get("lent", {}), str(run.path / "objects"): str(git_dirs(files.work)[1] / "objects")} if "git" in snap else {}
+    run.update(files=str(work), layers=layers(parent, files, run), lent=lent)
+    with open(run.path / "log.jsonl", "a") as out:
+        def add(event):
+            log.append(event)
+            out.write(json.dumps(event, ensure_ascii=False) + "\n")
+        pending = core.State(run.harness, run.head, log).pending
+        for call in pending:  # the parent is inside this very call: the copy sees it return
+            add({"kind": "result", "id": call["id"], "text": answer or "Not run in this copy.", "exit": 0, "secs": 0.0})
+        if say:
+            add({"kind": "user", "text": say})
+    return run
+
+
+def layers(parent: Run, files: Files, run: Run) -> list:
+    """An overlay for each ignored folder: the parent's below, this run's changes on top. Ignored files are copied."""
+    out, above = [], {l["path"]: l for l in parent.head.get("layers", ())}
+    for path in sorted(set(files.ignored()) | set(above)):
+        source = Path(parent.head["files"]) / path
+        if path in above:
+            lower = [above[path]["upper"], *above[path]["lower"]]
+        elif source.is_dir() and not source.is_symlink():
+            lower = [str(source).rstrip("/")]
+        else:
+            target = run.path / "files" / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target, follow_symlinks=False)
+            continue
+        base = run.path / "over" / str(len(out))
+        out.append({"path": path, "lower": lower, "upper": str(base / "upper"), "work": str(base / "work")})
+    return out

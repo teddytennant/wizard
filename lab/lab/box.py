@@ -1,0 +1,265 @@
+"""Where a run's commands execute: one helper process per run, alive as long as the run.
+
+On Linux the helper has its own mount namespace. `/tmp` is private to the run, but for the paths there its task names. A fork's
+copy of the files is mounted at the path the original had, because the conversation it inherited is full of that path and would
+otherwise edit the original. Ignored folders come from the parent through an overlay, so eight forks of a project share one 5 GB
+`target/`.
+
+This keeps runs out of each other's way. It is not a security boundary: commands run as you, with your network and your home.
+
+Every process a command leaves behind is adopted by the helper and killed when the run ends.
+"""
+import functools
+import json
+import os
+import select
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from .store import LabError
+
+LINUX = sys.platform == "linux"
+MOST = 1 << 30  # bytes a command may print before it is killed: `yes` fills a disk in a minute
+
+
+class Box:
+    """The driver's side."""
+
+    def __init__(self, dir: str, files: str, tmp: Path, layers=(), private=True, mounts=None, env=None):
+        self.dir, self.tmp, self.private = dir, tmp, private
+        setup = {"dir": dir, "files": files, "tmp": str(tmp), "layers": list(layers), "private": private, "mounts": mounts or {}}
+        path = str(Path(__file__).parent.parent)
+        self.proc = subprocess.Popen([sys.executable, "-m", "lab.box"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     env={**os.environ, **(env or {}), "PYTHONPATH": path}, start_new_session=True, text=True)
+        ready = self.ask(setup)
+        if "error" in ready:
+            self.close()
+            raise LabError(ready["error"])
+
+    def ask(self, message: dict) -> dict:
+        try:
+            self.proc.stdin.write(json.dumps(message) + "\n")
+            self.proc.stdin.flush()
+            line = self.proc.stdout.readline()
+        except (BrokenPipeError, ValueError):
+            line = ""
+        if not line:
+            raise LabError(f"the process running this run's commands died (exit {self.proc.wait()})")
+        return json.loads(line)
+
+    def run(self, command: str, timeout: float, out: str, limit: int) -> dict:
+        """Run a command with its output going to the file `out`, a path in the box.
+
+        Gives exit, secs, killed (why, or ""), the size of the output in bytes, and its text: all of it as `start` if it has at
+        most `limit` characters, and then the file is removed, else as much from the `start` and the `end`.
+        """
+        return self.ask({"command": command, "timeout": timeout, "out": out, "limit": limit})
+
+    def edit(self, path: str, old: str, new: str) -> dict:
+        """Replace `old` by `new` in a file. Gives an error, or whether the file was created."""
+        return self.ask({"edit": os.path.join(self.dir, path), "old": old, "new": new})
+
+    def close(self):
+        try:
+            self.proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            self.proc.wait(10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        self.proc.stdout.close()
+
+
+@functools.cache
+def private_mounts() -> str:
+    """Why this machine cannot give a run its own mounts, or "" if it can."""
+    if not LINUX:
+        return "forks need Linux (each one mounts its files at the original path)"
+    probe = subprocess.run([sys.executable, "-c", "from lab.box import isolate; isolate()"], capture_output=True, text=True,
+                           env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent)})
+    if probe.returncode:
+        return f"forks need user namespaces, which are off here ({probe.stderr.strip().splitlines()[-1]})"
+    return ""
+
+
+# The helper's side, in its own process.
+
+def syscall(name: str, *args):
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    if getattr(libc, name)(*args) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, f"{name}: {os.strerror(code)}")
+
+
+def mount(source, target, kind=None, flags=0, options=None):
+    encode = lambda s: None if s is None else os.fsencode(s)
+    syscall("mount", encode(source), encode(target), encode(kind), flags, encode(options))
+
+
+BIND, REC, PRIVATE = 4096, 16384, 1 << 18
+
+
+def isolate():
+    """Enter a mount namespace where nothing mounted is visible outside, still as the same user."""
+    uid, gid = os.getuid(), os.getgid()
+    syscall("unshare", 0x10000000 | 0x00020000)  # CLONE_NEWUSER | CLONE_NEWNS
+    Path("/proc/self/setgroups").write_text("deny")
+    Path("/proc/self/uid_map").write_text(f"{uid} {uid} 1")
+    Path("/proc/self/gid_map").write_text(f"{gid} {gid} 1")
+    mount(None, "/", None, REC | PRIVATE)
+
+
+def overlay(target: str, lower: list, upper: str, work: str):
+    for path in (target, upper, work):
+        os.makedirs(path, exist_ok=True)
+    escape = lambda p: p.replace("\\", "\\\\").replace(":", "\\:").replace(",", "\\,")
+    mount("overlay", target, "overlay", 0, f"lowerdir={':'.join(map(escape, lower))},upperdir={escape(upper)},workdir={escape(work)},userxattr")
+
+
+def arrange(setup: dict):
+    isolate()
+    # Folders the new /tmp would hide are held open and mounted back.
+    home = os.environ["LAB_HOME"]
+    keep = dict(sorted({**setup["mounts"], home: home, setup["dir"]: setup["files"]}.items(), key=lambda item: len(item[0])))
+    held = {target: os.open(source, os.O_PATH) for target, source in keep.items()}
+    for layer in setup["layers"]:
+        if os.path.isdir(layer["lower"][-1]):
+            overlay(os.path.join(setup["files"], layer["path"]), layer["lower"], layer["upper"], layer["work"])
+    mount(setup["tmp"], "/tmp", None, BIND | REC)
+    for target, fd in held.items():
+        if target != keep[target] or target.startswith("/tmp/"):
+            source = f"/proc/self/fd/{fd}"
+            if os.path.isdir(source):
+                os.makedirs(target, exist_ok=True)
+            elif not os.path.exists(target):
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                open(target, "x").close()
+            mount(source, target, None, BIND | REC)
+        os.close(fd)
+
+
+def children(pid: int) -> list:
+    try:
+        return [int(p) for t in os.listdir(f"/proc/{pid}/task") for p in Path(f"/proc/{pid}/task/{t}/children").read_text().split()]
+    except OSError:
+        return []
+
+
+def reap():
+    """Kill everything below this process. Killing a parent hands its children to us, so go round until there are none."""
+    while pids := children(os.getpid()):
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+            except (ProcessLookupError, ChildProcessError):
+                pass
+
+
+def kill(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()
+
+
+def execute(ask: dict, dir: str) -> dict:
+    start = time.monotonic()
+    with open(ask["out"], "wb") as out:
+        proc = subprocess.Popen(["bash", "-c", ask["command"]], cwd=dir, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                start_new_session=True, env={**os.environ, "LAB_LIMIT": str(ask["timeout"])})
+    killed = ""
+    done = os.pidfd_open(proc.pid) if LINUX else None
+    while proc.poll() is None:
+        left = ask["timeout"] - (time.monotonic() - start)
+        if left <= 0:
+            killed = f"after {ask['timeout']}s; pass a longer timeout if it needs one"
+        elif os.path.getsize(ask["out"]) > MOST:
+            killed = f"because it printed more than {MOST >> 30} GB"
+        else:
+            # The driver only writes again after we answer, so stdin being readable means it is gone.
+            ready = select.select([sys.stdin] + ([done] if LINUX else []), [], [], min(left, 1 if LINUX else 0.05))[0]
+            if sys.stdin not in ready:
+                continue
+        kill(proc)
+        if not killed:
+            raise EOFError
+    if LINUX:
+        os.close(done)
+    # A shell killed by a signal is 128 + the signal, as in any shell.
+    code = proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
+    return {"exit": code, "killed": killed, "secs": round(time.monotonic() - start, 3), **read(ask["out"], ask["limit"])}
+
+
+def read(path: str, limit: int) -> dict:
+    with open(path, "rb") as file:
+        start, end, size = file.read(4 * limit + 4), b"", os.fstat(file.fileno()).st_size  # a character has at most 4 bytes
+        if size > len(start):
+            file.seek(max(size - 4 * limit, len(start)))
+            end = file.read()
+    text = start.decode(errors="replace")
+    if not end and len(text) <= limit:
+        os.unlink(path)
+        return {"size": size, "start": text, "end": ""}
+    return {"size": size, "start": text[:limit], "end": (text + end.decode(errors="replace"))[-limit:]}
+
+
+def edit(ask: dict) -> dict:
+    path, old, new = Path(ask["edit"]), ask["old"], ask["new"]
+    try:
+        if not old:
+            if path.exists():
+                return {"error": "it already exists; give the text to replace in `old`"}
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(new.encode())
+            return {"created": True}
+        data = path.read_bytes().decode()
+        if "\r\n" in data and "\r\n" not in old:
+            old, new = old.replace("\n", "\r\n"), new.replace("\n", "\r\n")
+        found = data.count(old)
+        if found != 1:
+            return {"error": f"`old` appears {found} times in it, not once. " + ("Include more of the lines around it" if found else "Read the file again")}
+        path.write_bytes(data.replace(old, new).encode())
+        return {"created": False}
+    except UnicodeDecodeError:
+        return {"error": "it is not UTF-8 text"}
+    except OSError as error:
+        return {"error": error.strerror}
+
+
+def leave(*_):
+    raise EOFError
+
+
+def serve():
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, leave)
+    setup = json.loads(sys.stdin.readline())
+    try:
+        if setup["private"]:
+            arrange(setup)
+        if LINUX:
+            syscall("prctl", 36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+        reply = {"ok": True}
+    except OSError as error:
+        reply = {"error": f"could not set up {setup['dir']} for this run: {error}"}
+    print(json.dumps(reply), flush=True)
+    try:
+        for line in iter(sys.stdin.readline, ""):
+            ask = json.loads(line)
+            print(json.dumps(edit(ask) if "edit" in ask else execute(ask, setup["dir"])), flush=True)
+    except (EOFError, BrokenPipeError):
+        pass
+    if LINUX:
+        reap()
+
+
+if __name__ == "__main__":
+    serve()
