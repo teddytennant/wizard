@@ -613,6 +613,8 @@ def cmd_rm(args) -> int:
                     if path.is_dir() and not os.access(path, os.W_OK | os.X_OK):
                         path.chmod(0o700)  # the kernel leaves an overlay's work folder closed
             shutil.rmtree(run.path)
+            if run.head.get("trial"):
+                shutil.rmtree(run.head["dir"], ignore_errors=True)  # a copy made for it
     print(f"removed {len(chosen)} runs, {freed / 1e6:.0f} MB")
     return WORKED
 

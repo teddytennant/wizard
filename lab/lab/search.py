@@ -63,13 +63,14 @@ def trial(task: Path, model: str, spec: dict, source, provider="", **limits) -> 
     """One run of one task in a fresh copy of its files, checked."""
     work = copy(task)
     run = create((task / "task.md").read_text().strip(), str(work), model, spec, provider, **limits)
-    run.update(trial=task.name)
+    run.update(trial=task.name, hide=[str(task.resolve().parent)])  # the answers are in there
     with Driver(run, source) as driver:
         status = driver.drive()
         if status not in ("model error", "stopped"):
             answers = run.path / "task"  # beside the run's files, where its own /tmp can't hide it
             shutil.copytree(task, answers, symlinks=True)
             driver.check(f"TASK={shlex.quote(str(answers))} bash {shlex.quote(str(answers / 'check.sh'))}")
+            shutil.rmtree(answers)
     return {**run.info(), "trial": task.name}
 
 

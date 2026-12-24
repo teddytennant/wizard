@@ -60,7 +60,7 @@ class Driver:
             head = self.run.head
             self.scratch = "/tmp/lab" if head["private"] else str(self.run.path / "tmp/lab")
             (self.run.path / "tmp/lab").mkdir(exist_ok=True)
-            self.box = Box(head["dir"], head["files"], self.run.path / "tmp", head.get("layers", ()), head["private"], {**head.get("lent", {}), **self.shared()}, {
+            self.box = Box(head["dir"], head["files"], self.run.path / "tmp", head.get("layers", ()), head["private"], {**head.get("lent", {}), **self.shared()}, head.get("hide", ()), {
                 "LAB_RUN": self.run.id, "LAB_HOME": str(home()), "LAB_DEPTH": str(int(os.environ.get("LAB_DEPTH", 0)) + 1),
                 "PATH": f"{home() / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                 "PAGER": "cat", "GIT_PAGER": "cat", "TERM": "dumb"})
@@ -320,7 +320,7 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
         cut, snap = next(((i, e["snap"]) for i, e in enumerate(log) if e["kind"] == "sample" and e["step"] == at), (None, None))
         if cut is None:
             raise LabError(f"{parent.id} has no step {at} (it has {sum(e['kind'] == 'sample' for e in log)})")
-    head = {**{k: parent.head[k] for k in ("dir", "provider", "private", "snapshots", "why_plain", "max_usd", "max_secs", "named")}, **limits}
+    head = {**{k: parent.head[k] for k in ("dir", "provider", "private", "snapshots", "why_plain", "max_usd", "max_secs", "named", "hide") if k in parent.head}, **limits}
     model = model or parent.head["model"]
     log = log[:cut]
     run = Run.create({**head, "files": "", "model": model, "parent": parent.id, "at": at or sum(e["kind"] == "sample" for e in log) + 1,

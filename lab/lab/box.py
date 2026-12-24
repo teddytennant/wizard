@@ -28,9 +28,9 @@ MOST = 1 << 30  # bytes a command may print before it is killed: `yes` fills a d
 class Box:
     """The driver's side."""
 
-    def __init__(self, dir: str, files: str, tmp: Path, layers=(), private=True, mounts=None, env=None):
+    def __init__(self, dir: str, files: str, tmp: Path, layers=(), private=True, mounts=None, hide=(), env=None):
         self.dir, self.tmp, self.private = dir, tmp, private
-        setup = {"dir": dir, "files": files, "tmp": str(tmp), "layers": list(layers), "private": private, "mounts": mounts or {}}
+        setup = {"dir": dir, "files": files, "tmp": str(tmp), "layers": list(layers), "private": private, "mounts": mounts or {}, "hide": list(hide)}
         path = str(Path(__file__).parent.parent)
         self.proc = subprocess.Popen([sys.executable, "-m", "lab.box"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      env={**os.environ, **(env or {}), "PYTHONPATH": path}, start_new_session=True, text=True)
@@ -142,6 +142,11 @@ def arrange(setup: dict):
                 open(target, "x").close()
             mount(source, target, None, BIND | REC)
         os.close(fd)
+    for path in setup["hide"]:
+        if os.path.isdir(path):
+            empty = os.path.join(home, "empty")
+            os.makedirs(empty, exist_ok=True)
+            mount(empty, path, None, BIND)
 
 
 def children(pid: int) -> list:

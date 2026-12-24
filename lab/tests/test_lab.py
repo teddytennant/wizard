@@ -529,6 +529,16 @@ class Measuring(Lab):
         self.assertIn("other        0/8 passed", out)
         self.assertIn("-100.0% solved", out)
 
+    @unittest.skipIf(NO_FORKS, NO_FORKS)
+    def test_the_answers_are_out_of_reach(self):
+        tasks = self.make(1, "x")
+        (tasks / "t0/task.md").write_text(f"$ cat {tasks}/t0/check.sh; ls {tasks}; echo good >> x\n$ find {self.root}/home -name check.sh\n= x")
+        self.assertIn("1/1 passed", self.lab("bench", "--tasks", tasks, "-n", "1"))
+        self.assertNotIn("grep", self.results("r1")[0])
+        self.assertTrue(self.results("r1")[1].startswith("[no output]"), self.results("r1")[1])
+        self.lab("rm", "r1")
+        self.assertEqual(list((self.root / "home/tasks").iterdir()), [])
+
     def test_chance(self):
         rows = [{"arm": arm, "trial": f"t{t}", "x": x} for t in range(8) for arm, x in (("a", 0), ("b", 1))]
         got = search.compare(rows, "a", "b", lambda r: r["x"])
