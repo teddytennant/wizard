@@ -12,7 +12,7 @@ The answer is printed, then one line: the run's id, how it went, steps, cost, ti
 
 ## A run
 
-A run is a directory, `~/.wizard/lab/runs/r12`: what it is (`head.json`), its harness (`harness.json`), everything that happened (`log.jsonl`), and a snapshot of the files before each model call. The log is only ever appended to, and the process that writes it holds a lock on it, so the status of a run is read off the disk and is never out of date. Kill the process at any point and `wizard lab say r12 'go on'` continues it.
+A run is a directory, `~/.wizard/lab/runs/r12`: what it is (`head.json`), its harness (`harness.json`), everything that happened (`log.jsonl`), and a snapshot of the files before each model call. The log is only ever appended to, and the process that writes it holds a lock on it, so the status of a run is read off the disk and is never out of date. Kill the process at any point and `wizard lab say r12 'go on'` continues it. A run started with `--check` is held to it again after each `say`.
 
 The agent works in the directory itself. `/tmp` is private to the run, except for paths there that the task or the check names. That keeps runs out of each other's way and is not a security boundary: commands run as you, with your network and your home directory.
 
@@ -28,7 +28,7 @@ starts four runs from just before step 7 of r12: the same conversation, on a cop
 
 What a fork can't see a copy of is anything outside the directory, except the git repository the directory is part of. A run that installs packages or writes elsewhere in your home does that for real, once per fork.
 
-`apply` brings a fork's work into the directory it came from: files, commits, branches, stashes and what is staged. It is a three-way merge by file and by branch. If something the fork changed has been changed there too, or an ignored file is in the way, it writes nothing and says what. `apply --undo` takes back what the apply changed and leaves what you did since; if you built on it, it refuses in the same way. `--instead` first takes back the other fork that is applied, and `--force` makes the files exactly the fork's. Changes a fork made inside an ignored folder or an inner repository stay in the fork.
+`apply` brings a fork's work into the directory it came from: files, commits, branches, stashes and what is staged. It is a three-way merge by file and by branch. If something the fork changed has been changed there too, or an ignored file is in the way, it writes nothing and says what. The new files are prepared beside the old ones first, so a full disk or a kill halfway leaves every file whole, and the next `apply` or `--undo` takes back what was done. `apply --undo` takes back what the apply changed and leaves what you did since; if you built on it, it refuses in the same way. `--instead` first takes back the other fork that is applied, and `--force` makes the files exactly the fork's. Changes a fork made inside an ignored folder or an inner repository stay in the fork, and for a repository `apply` says so.
 
 Three things are built on forks:
 
@@ -61,9 +61,9 @@ wizard lab bench --tasks bench/hard --harness default --harness brief.json --har
 wizard lab search spec.json --tasks bench/hard --model claude-sonnet-5-6 --budget 40
 ```
 
-`bench` runs every harness on every task and compares them task by task, since runs of one task are not independent. `cmd:` measures another agent the same way, with the task on its stdin and the same `--max-time`. With `--log FILE` every finished trial is kept there, and running the same command again goes on where it was; add a harness or raise `-n` and only what is new runs.
+`bench` runs every harness on every task and compares them task by task, since runs of one task are not independent. `cmd:` measures another agent the same way, with the task on its stdin, the same `--max-time` and the task's folder hidden the same way. Out of time, it is asked to stop first, so that it can say what it spent; if it doesn't, its cost counts as unknown and not as nothing. With `--log FILE` every finished trial is kept there, and running the same command again goes on where it was; add a harness or raise `-n` and only what is new runs.
 
-`search` tries the combinations in `space` on about six tenths of the tasks, halving the field each round, and measures the one that is left against the base on the tasks it hasn't seen. It writes the result under `models`, with the evidence beside it, only if it solves more (p < 0.05), or costs less (p < 0.05), solved at least as many, and the 95% interval rules out that it solves 5 points fewer. Otherwise the file stays as it was.
+`search` tries the combinations in `space` on about six tenths of the tasks, halving the field each round, and measures the one that is left against the base on the tasks it hasn't seen. It writes the result under `models`, with the evidence beside it, only if it solves more (p < 0.05), or costs less (p < 0.05), solved at least as many, and the 95% interval rules out that it solves 5 points fewer. That interval takes the number of runs into account, not only how they went: even if every run passes it takes 73 held-out ones to rule it out, and `search` says so at the start if `-n` is too low. Otherwise the file stays as it was.
 
 A prompt too long for the model counts as a failed trial. A trial the provider gave no answer in says nothing about the harness, so it is left out together with the trials it would be compared with, and the output says how many. Past one in ten, there is no result.
 

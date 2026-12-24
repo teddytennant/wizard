@@ -36,7 +36,7 @@
   "shrink_at": {
    "default": 0,
    "least": 0,
-   "about": "prompt tokens at which old results are dropped, 0 for never"
+   "about": "prompt tokens at which old results are dropped, once that frees a quarter of them; 0 for never"
   },
   "shrink_keep": {
    "default": 6,
@@ -91,6 +91,10 @@
    }
   }
  },
+ "private": [
+  "/tmp is private to you and goes away afterwards, except for paths there that you were told about. ",
+  "`lab try -n 3 --check CMD` runs three copies of you from this moment, each on its own copy of the files, and keeps the result of one that passes CMD. It is worth it when you are unsure which way to go and can test the outcome. "
+ ],
  "small": 400,
  "nudges": 2,
  "cut": "Your reply was cut off at the output limit. Go on from where it stopped, in smaller pieces.",

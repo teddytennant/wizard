@@ -758,6 +758,18 @@ pub fn lower(spec: &Json, model: &str) -> Result<Map> {
     Ok(flat)
 }
 
+/// The harness of a run without private mounts: it is not told of a /tmp of
+/// its own, or of copies it can't make.
+pub fn plain(harness: &mut Map) -> Result<()> {
+    let system = harness.get("system").and_then(Json::as_str);
+    let mut system = system.context("a system prompt")?.to_string();
+    for words in DATA.list_at("private")? {
+        system = system.replace(words.as_str().context("text")?, "");
+    }
+    harness.insert("system", system);
+    Ok(())
+}
+
 pub fn tools(harness: &Map) -> Result<Vec<Json>> {
     let mut out = Vec::new();
     let number = |key: &str| {

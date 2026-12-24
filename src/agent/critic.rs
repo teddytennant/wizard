@@ -712,7 +712,9 @@ const RECORD_OUTPUT_CHARS: usize = 600;
 /// It is built from the tool results, never from what the agent said, so the
 /// reviewer stays independent of the claim and can still take a slow check
 /// that already passed as evidence instead of paying for it twice. `access`
-/// says how each tool touches the world; read-only calls are left out.
+/// says how each tool touches the world; read-only calls are left out. A
+/// command that went to the background is there twice: when it started, and
+/// how it ended, wherever the run learned that.
 pub fn run_record(history: &[ChatMessage], access: impl Fn(&str) -> Option<ToolAccess>) -> String {
     let results: HashMap<&str, &ToolResultBlock> = history
         .iter()
@@ -720,49 +722,95 @@ pub fn run_record(history: &[ChatMessage], access: impl Fn(&str) -> Option<ToolA
         .map(|result| (result.tool_use_id.as_str(), result))
         .collect();
     let mut entries = Vec::new();
-    for call in history.iter().flat_map(ChatMessage::tool_calls) {
-        let (name, args) = (&call.function.name, &call.function.arguments);
-        let result = results.get(call.id.as_str());
-        let status = match result {
-            None => "no result",
-            Some(result) if result.is_error == Some(true) => "failed",
-            Some(_) => "ok",
-        };
-        let entry = match access(name) {
-            None | Some(ToolAccess::ReadOnly) => continue,
-            Some(ToolAccess::Edit) => {
-                let path = ["path", "file_path", "notebook_path"]
-                    .iter()
-                    .find_map(|key| args.get(*key).and_then(Value::as_str))
-                    .unwrap_or_default();
-                format!("- {name} {path}\n  {status}")
-            }
-            Some(ToolAccess::Execute) => {
-                let what = args
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .map_or_else(|| args.to_string(), str::to_string);
-                let what = brief(&what.replace('\n', " "), RECORD_COMMAND_CHARS);
-                let mut entry = format!("- {name}: {what}\n  {status}");
-                let output = result.map_or("", |result| result.content.trim_end());
-                let start = output.len().saturating_sub(RECORD_OUTPUT_CHARS);
-                let start = (start..=output.len())
-                    .find(|at| output.is_char_boundary(*at))
-                    .unwrap_or(output.len());
-                if !output.is_empty() {
-                    entry.push_str(", output ends:");
-                    for line in output[start..].lines() {
-                        entry.push_str("\n    ");
-                        entry.push_str(line);
-                    }
+    let mut commands: HashMap<u32, String> = HashMap::new();
+    for message in history {
+        for (id, status, output) in ended_tasks(message) {
+            let what = commands
+                .get(&id)
+                .map_or(String::new(), |what| format!(": {what}"));
+            let mut entry = format!("- background task #{id}{what}\n  {status}");
+            push_output(&mut entry, output);
+            entries.push(entry);
+        }
+        for call in message.tool_calls() {
+            let (name, args) = (&call.function.name, &call.function.arguments);
+            let result = results.get(call.id.as_str());
+            let status = match result {
+                None => "no result",
+                Some(result) if result.is_error == Some(true) => "failed",
+                Some(_) => "ok",
+            };
+            let entry = match access(name) {
+                None | Some(ToolAccess::ReadOnly) => continue,
+                Some(ToolAccess::Edit) => {
+                    let path = ["path", "file_path", "notebook_path"]
+                        .iter()
+                        .find_map(|key| args.get(*key).and_then(Value::as_str))
+                        .unwrap_or_default();
+                    format!("- {name} {path}\n  {status}")
                 }
-                entry
-            }
-        };
-        entries.push(entry);
+                Some(ToolAccess::Execute) => {
+                    let what = args
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .map_or_else(|| args.to_string(), str::to_string);
+                    let what = brief(&what.replace('\n', " "), RECORD_COMMAND_CHARS);
+                    let mut entry = format!("- {name}: {what}\n  {status}");
+                    let output = result.map_or("", |result| result.content.trim_end());
+                    if let Some(id) = background_id(output) {
+                        commands.insert(id, what);
+                    }
+                    push_output(&mut entry, output);
+                    entry
+                }
+            };
+            entries.push(entry);
+        }
     }
     let skip = entries.len().saturating_sub(RECORD_CALLS);
     entries[skip..].join("\n")
+}
+
+/// The end of a command's output, under its entry in the record.
+fn push_output(entry: &mut String, output: &str) {
+    let start = output.len().saturating_sub(RECORD_OUTPUT_CHARS);
+    let start = (start..=output.len())
+        .find(|at| output.is_char_boundary(*at))
+        .unwrap_or(output.len());
+    if !output.is_empty() {
+        entry.push_str(", output ends:");
+        for line in output[start..].lines() {
+            entry.push_str("\n    ");
+            entry.push_str(line);
+        }
+    }
+}
+
+/// The background tasks this message says are over: a `task_output` that saw
+/// the end, or the loop's note on it. Each is its id, how it ended and the end
+/// of its output.
+fn ended_tasks(message: &ChatMessage) -> Vec<(u32, &str, &str)> {
+    let read = |text: &'_ str, open: &str, status: [&str; 2]| -> Option<(u32, usize, usize)> {
+        let rest = text.strip_prefix(open)?;
+        let (id, rest) = rest.split_once(status[0])?;
+        let from = text.len() - rest.len();
+        Some((id.parse().ok()?, from, from + rest.find(status[1])?))
+    };
+    let polled = message.tool_results().into_iter().filter_map(|result| {
+        let text = result.content.as_str();
+        let (id, from, to) = read(text, "Background task #", [" [", "]"])?;
+        Some((id, &text[from..to], text[to + 1..].trim()))
+    });
+    let noted = message.content.iter().filter_map(|block| {
+        let text = block.as_text().filter(|_| message.role == Role::System)?;
+        let (id, from, to) = read(text, "[background task #", [" finished (", ")] "])?;
+        let output = text[to..].split_once('\n').map_or("", |(_, output)| output);
+        Some((id, &text[from..to], output.trim()))
+    });
+    polled
+        .chain(noted)
+        .filter(|(_, status, _)| *status != "running")
+        .collect()
 }
 
 /// The record as it sits in a verifier's task, or nothing when the run left
@@ -1391,6 +1439,51 @@ mod tests {
              - execute: ./check.sh\n  failed, output ends:\n    FAIL: 3 tests\n    exit code: 1\n\
              - execute: rm config.json\n  no result"
         );
+    }
+
+    /// Two runs had waited for their check in the background, seen it pass and
+    /// were sent back because the reviewer was never told how it ended.
+    #[test]
+    fn the_record_says_how_a_background_command_ended() {
+        let run = ToolCall::new("execute", json!({"command": "./check.sh --all"}));
+        let poll = |id: u32| ToolCall::new("task_output", json!({"id": id, "wait": true}));
+        let (first, second, server) = (
+            poll(1),
+            poll(1),
+            ToolCall::new(
+                "execute",
+                json!({"command": "make test", "run_in_background": true}),
+            ),
+        );
+        let handed_over = "[still running after 200s; moved to background task #1. Output above \
+                           is what it had produced by then]";
+        let history = vec![
+            ChatMessage::assistant_turn("", vec![], vec![run.clone()]),
+            answered(&run, handed_over, false),
+            ChatMessage::assistant_turn("", vec![], vec![first.clone()]),
+            answered(&first, "Background task #1 [running]\nhalf", false),
+            ChatMessage::assistant_turn("", vec![], vec![second.clone(), server.clone()]),
+            answered(&second, "Background task #1 [exit 0]\nall 9 ok", false),
+            answered(
+                &server,
+                "Background task #2 started. You will be notified",
+                false,
+            ),
+            ChatMessage::system("[background task #2 finished (exit 2)] make test\nno rule"),
+        ];
+        let record = run_record(&history, access);
+        assert!(
+            record.contains(
+                "- background task #1: ./check.sh --all\n  exit 0, output ends:\n    all 9 ok"
+            ),
+            "{record}"
+        );
+        assert!(
+            record
+                .ends_with("- background task #2: make test\n  exit 2, output ends:\n    no rule"),
+            "{record}"
+        );
+        assert!(!record.contains("half"), "{record}");
     }
 
     #[test]

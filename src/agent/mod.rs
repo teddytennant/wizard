@@ -71,6 +71,7 @@ pub use event::{
     PermissionAnswer, PermissionGate, PlanGate,
 };
 use session::{Session, SessionEntry};
+pub(crate) use turn::TOOL_IMAGES_PREFIX;
 pub use turn::parse_bash_record;
 
 /// Everything a `/btw` side question needs, owned so it can run without

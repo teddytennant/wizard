@@ -7,6 +7,7 @@ as they were at that step.
 Ignored files (target/, node_modules/, .venv/) and repositories inside this one are not in the snapshots. A fork gets the ones
 there now, copy-on-write.
 """
+import errno
 import fcntl
 import hashlib
 import io
@@ -15,9 +16,11 @@ import shutil
 import stat
 import subprocess
 import tarfile
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
-from .store import LabError, home, write
+from .store import LabError, home, unlock, write
 
 LIMIT = 200_000  # files; past this a snapshot per step costs more than it is worth
 SKIP = ("objects", "worktrees", "modules", "lfs", "hooks")
@@ -25,7 +28,20 @@ SHARED = ("refs/", "logs/refs/", "packed-refs", "reftable/", "config", "info/", 
 RAW = "* -text -filter -ident -working-tree-encoding\n"  # the bytes on disk, whatever the project's .gitattributes make of them
 
 
-HOLDS = set()  # open locks that every git started meanwhile shares, so that they last until it is done even if we are killed
+HOLDS = ContextVar("holds", default=())  # this thread's open locks. Its gits share them, so they last until git is done even if we are killed
+STAGE = ".lab-apply"  # where `apply` prepares files, in the directory they are for
+
+
+@contextmanager
+def hold(fd: int):
+    """A lock on an open file, for this thread and every git it starts."""
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    before = HOLDS.set((*HOLDS.get(), fd))
+    try:
+        yield
+    finally:
+        HOLDS.reset(before)
+        unlock(fd)
 
 
 def git_dirs(work: Path, up=True):
@@ -77,11 +93,12 @@ class Files:
 
     def __init__(self, run):
         self.head, self.store, self.work, self.tmp = run.head, run.path / "files.git", Path(run.head["files"]), run.path / "tmp"
-        if not self.store.exists():
+        if not (self.store / "info/attributes").exists():  # written last, so a store only half made is made again
             self.git("init", "-q", "--bare", str(self.store), work=None)
-            (self.store / "info/attributes").write_text(RAW)
+            (self.store / "info").mkdir(exist_ok=True)
             if home().is_relative_to(self.work):  # a run in the home directory must not snapshot its own snapshots
                 (self.store / "info/exclude").write_text(f"/{home().relative_to(self.work)}\n")
+            write(self.store / "info/attributes", RAW)
 
     def repo(self):
         """(own, common) as `git_dirs` gives them, or None. A fork has its own copy."""
@@ -96,9 +113,9 @@ class Files:
         if work:
             env["GIT_WORK_TREE"] = str(self.work if work == "work" else work)
         run = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.quotePath=false", "-c", "gc.auto=0", *args],
-                             cwd=env.get("GIT_WORK_TREE", "/"), env=env, input=input, capture_output=True, pass_fds=tuple(HOLDS))
+                             cwd=env.get("GIT_WORK_TREE", "/"), env=env, input=input, capture_output=True, pass_fds=HOLDS.get())
         if run.returncode not in ok:
-            raise LabError(f"git {args[0]} failed on {self.work}: {run.stderr.decode(errors='replace').strip()[-300:]}")
+            raise LabError(f"git {args[0]} failed on {self.work}: {run.stderr.decode(errors='replace').strip()[-1000:]}")
         return run.stdout
 
     def too_big(self) -> bool:
@@ -117,13 +134,15 @@ class Files:
 
     def tree(self, work: Path, index: str) -> str:
         # Exit 1 is a file git cannot read or a nested repository with no commit: the rest is still added.
-        self.git("add", "-A", "--ignore-errors", ".", work=work, index=index, ok=(0, 1, 128))
+        self.git("add", "-A", "--ignore-errors", ".", f":(exclude,top){STAGE}", work=work, index=index, ok=(0, 1, 128))
         return self.git("write-tree", work=work, index=index).decode().strip()
 
     def save(self) -> dict:
         with open(self.store / "saving", "w") as lock:  # a run and the copies being made of it may save at once
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            return self.snapshot()
+            with hold(lock.fileno()):
+                for name in ("index.lock", "index-tmp.lock"):  # of a git that was killed: whoever made it had the lock we have now
+                    (self.store / name).unlink(missing_ok=True)
+                return self.snapshot()
 
     def snapshot(self) -> dict:
         snap = {"tree": self.tree(self.work, "index"), "tmp": self.tree(self.tmp, "index-tmp")}
@@ -250,6 +269,11 @@ class Files:
     def patch(self, old: str, new: str, *options) -> str:
         return self.git("diff-tree", *(options or ("-p",)), "--no-renames", "--no-ext-diff", old, new, work=None).decode(errors="replace")
 
+    def unsaved(self, part: str) -> set:
+        """The files that are not as the last snapshot has them: git could not read them, or they were just written to."""
+        root, index = (self.work, "index") if part == "tree" else (self.tmp, "index-tmp")
+        return set(self.git("diff-files", "-z", "--name-only", "--ignore-submodules=all", work=root, index=index).decode(errors="surrogateescape").split("\0")[:-1])
+
     def in_the_way(self, root: Path, todo: dict) -> list:
         """What writing `todo` would destroy that no snapshot has: ignored files, and folders or files where the other should go."""
         gone, out = {path for path, what in todo.items() if what[0] == "D"}, []
@@ -261,17 +285,35 @@ class Files:
                 if str(above) != "." and os.path.lexists(root / above) and (not (root / above).is_dir() or (root / above).is_symlink()) and str(above) not in gone:
                     out.append(str(above))
             if target.is_symlink() or target.is_file():
-                if status == "A":  # there, but not in the snapshot, so ignored
-                    data = os.fsencode(os.readlink(target)) if target.is_symlink() else target.read_bytes()
-                    if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != id:
+                if status == "A":  # there, but not in the snapshot, so ignored, or not ours to read
+                    try:
+                        data = os.fsencode(os.readlink(target)) if target.is_symlink() else target.read_bytes()
+                    except OSError:
+                        data = None
+                    if data is None or hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != id:
                         out.append(path)
             elif target.is_dir():
                 for folder, _, files in os.walk(target):
                     out += [p for p in (os.path.relpath(os.path.join(folder, f), root) for f in files) if p not in gone]
         return sorted(set(out))
 
-    def adopt(self, root: Path, todo: dict, tree: str):
-        """Make the paths in `todo`, as `diff` gives them, what they are in `tree`."""
+    def stage(self, root: Path, todo: dict, tree: str):
+        """Write the new files of `todo`, as `diff` gives it, into a folder beside the old ones. A disk that fills up does it here."""
+        kept = [path for path, what in todo.items() if what[0] != "D"]
+        if not kept:
+            return
+        index = f"index-stage-{os.getpid()}"
+        self.git("read-tree", tree, work=root, index=index)
+        self.git("checkout-index", "-f", "-z", "--stdin", f"--prefix={STAGE}/", work=root, index=index, input="\0".join(kept).encode(errors="surrogateescape"))
+        (self.store / index).unlink()
+        for path in kept:
+            target, executable = root / path, todo[path][1] == "100755"
+            if todo[path][1] in ("100644", "100755") and target.is_file() and not target.is_symlink():
+                mode = stat.S_IMODE(target.stat().st_mode)  # git only knows whether a file can be executed
+                os.chmod(root / STAGE / path, mode & ~0o111 | ((mode & 0o444) >> 2 if executable else 0))
+
+    def adopt(self, root: Path, todo: dict):
+        """Put what `stage` prepared in place and delete what goes. Every file is the old one or the new one, whole, at any moment."""
         for path in [path for path, what in todo.items() if what[0] == "D"]:
             target = root / path
             target.unlink(missing_ok=True)
@@ -279,21 +321,20 @@ class Files:
                 if folder == root or not folder.is_dir() or any(folder.iterdir()):
                     break
                 folder.rmdir()
-        kept = [path for path, what in todo.items() if what[0] != "D"]
-        if not kept:
-            return
-        modes = {}
-        for path in kept:
-            target = root / path
+        for path in [path for path, what in todo.items() if what[0] != "D"]:
+            target, made = root / path, root / STAGE / path
             if target.is_dir() and not target.is_symlink():
                 shutil.rmtree(target)  # only empty folders are left in it, see in_the_way
-            elif target.is_file() and not target.is_symlink():
-                modes[path] = stat.S_IMODE(target.stat().st_mode)
-        index = f"index-adopt-{os.getpid()}"
-        self.git("read-tree", tree, work=root, index=index)
-        self.git("checkout-index", "-f", "-z", "--stdin", work=root, index=index, input="\0".join(kept).encode(errors="surrogateescape"))
-        (self.store / index).unlink()
-        for path, mode in modes.items():
-            if todo[path][1] in ("100644", "100755"):  # git only knows whether a file can be executed
-                run = (mode & 0o444) >> 2 if todo[path][1] == "100755" else 0
-                os.chmod(root / path, mode & ~0o111 | run)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.replace(made, target)
+            except OSError as error:
+                if error.errno != errno.EXDEV:  # something else is mounted there
+                    raise
+                near = target.with_name(f"{STAGE}-{target.name}")
+                shutil.copy2(made, near, follow_symlinks=False)
+                os.replace(near, target)
+
+    def unstage(self):
+        for root in (self.work, self.tmp):
+            shutil.rmtree(root / STAGE, ignore_errors=True)

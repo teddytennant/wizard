@@ -29,6 +29,7 @@ use super::bridge::{Bridge, SERVER, TOOL_PREFIX};
 use super::{
     Cli, delta_chunk, encode, final_chunk, push_text, refusal_notice, split_system, user_line,
 };
+use crate::llm::providers::tool_bridge::said_by_user;
 use crate::llm::refusal::is_refusal;
 use crate::llm::{
     ChatChunk, ChatMessage, ChatRequest, ChatStream, ContentBlock, FunctionCall, Role, ToolCall,
@@ -63,6 +64,9 @@ pub struct Session {
     /// How the results just handed over begin, by call id, until the child
     /// says it gave them to the model.
     given: HashMap<String, String>,
+    /// The user said something with those results, and the child has not said
+    /// yet that the model read it.
+    unread: bool,
     calls: Vec<ToolCall>,
     /// The text of the reply in progress, then of the last one given.
     said: String,
@@ -77,7 +81,8 @@ pub struct Session {
 
 /// What a request adds to a live session.
 enum Next {
-    Results(Vec<(String, Vec<Value>)>),
+    /// What each call gave, then what the user said meanwhile.
+    Results(Vec<(String, Vec<Value>)>, Option<Value>),
     User(Value),
 }
 
@@ -88,7 +93,14 @@ pub async fn chat(cli: &Cli, request: ChatRequest, keyless: bool) -> Result<Chat
     let mut session = match take(key, &request.messages) {
         Some((mut session, next)) => {
             match next {
-                Next::Results(results) => {
+                Next::Results(results, said) => {
+                    // Claude Code reads what arrives during a turn along with
+                    // the turn's next tool result, so it has to be there first.
+                    if let Some(line) = said {
+                        session.send(&line).await?;
+                        session.unread = true;
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
                     for (id, content) in results {
                         session.given.insert(id.clone(), opening(&json!(content)));
                         session.bridge.answer(&id, content);
@@ -248,7 +260,7 @@ impl Session {
         command
             .args(["-p", "--input-format", "stream-json"])
             .args(["--output-format", "stream-json", "--verbose"])
-            .arg("--include-partial-messages")
+            .args(["--include-partial-messages", "--replay-user-messages"])
             .args(["--tools", "", "--strict-mcp-config", "--mcp-config"])
             .arg(config_file.path())
             .args(["--allowedTools", &format!("mcp__{SERVER}")])
@@ -297,6 +309,7 @@ impl Session {
             head: 0,
             pending: Vec::new(),
             given: HashMap::new(),
+            unread: false,
             calls: Vec::new(),
             said: String::new(),
             usage: Value::Null,
@@ -355,6 +368,8 @@ impl Session {
             return Some(Next::User(user_line(added, None)));
         }
 
+        let (said, added): (Vec<_>, Vec<_>) =
+            added.iter().partition(|message| said_by_user(message));
         let mut results: Vec<(String, Vec<Value>)> = Vec::new();
         let mut loose = Vec::new();
         for block in added.iter().flat_map(|message| &message.content) {
@@ -375,10 +390,15 @@ impl Session {
         if !self.pending.iter().all(answered) {
             return None;
         }
-        // Anything else the loop added rides along with the last result,
-        // which is where the model reads it from.
+        // The loop's own notes ride along with the last result. What the user
+        // said must not: the model takes orders from a user, and rightly
+        // ignores the ones it finds in the output of a command.
         results.last_mut()?.1.extend(loose);
-        Some(Next::Results(results))
+        let said: Vec<ChatMessage> = said.into_iter().cloned().collect();
+        Some(Next::Results(
+            results,
+            (!said.is_empty()).then(|| user_line(&said, None)),
+        ))
     }
 
     async fn next(&mut self) -> Result<ChatChunk> {
@@ -398,6 +418,11 @@ impl Session {
                     // Only `message_start` says how long the cache writes are
                     // kept for.
                     if inner["type"] == "message_start" {
+                        if self.unread {
+                            bail!(
+                                "Claude Code answered before it read what the user said; starting it again"
+                            );
+                        }
                         self.cache_creation = inner["message"]["usage"]["cache_creation"].clone();
                     }
                     if inner["type"] == "message_delta" {
@@ -462,6 +487,9 @@ impl Session {
     /// next is a reply to something Wizard never sent. The error drops the
     /// child, and the retry starts another one from the transcript.
     fn check_results(&mut self, event: &Value) -> Result<()> {
+        if event["isReplay"] == true {
+            self.unread = false;
+        }
         for block in event["message"]["content"].as_array().into_iter().flatten() {
             let id = block["tool_use_id"].as_str().unwrap_or_default();
             let Some(given) = self.given.remove(id) else {
@@ -618,6 +646,69 @@ mod tests {
         let args = fake.read("args");
         assert!(args.lines().any(|arg| arg == "--mcp-config"), "{args}");
         assert!(args.lines().any(|arg| arg == "mcp__wizard"), "{args}");
+    }
+
+    /// An order found in the output of a command is one the model does well to
+    /// ignore, so what the user says while a tool runs goes in as the user's.
+    #[tokio::test]
+    async fn what_the_user_says_after_an_interrupt_is_a_user_message() {
+        let _serial = SERIAL.lock().await;
+        if std::process::Command::new("curl")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: the fake claude needs curl to reach the bridge");
+            return;
+        }
+        let never_mind = json!({"type": "user", "isReplay": true, "message": {
+            "role": "user", "content": [{"type": "text", "text": "Never mind."}]}});
+        // The second child answers without having read it.
+        for (echoed, read) in [
+            (format!("{never_mind}\n{EVENTS}"), true),
+            (EVENTS.into(), false),
+        ] {
+            let fake = FakeClaude::signed_in();
+            fake.write("call-events", CALL_EVENTS);
+            fake.write("call", CALL);
+            fake.write("events", &echoed);
+            let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+            let mut messages = vec![ChatMessage::user(format!("What is in a? {read}"))];
+            let (_, last) = reply(&cli, &messages).await;
+            let calls = last.message.expect("the tool call").take_tool_calls();
+            messages.push(ChatMessage::assistant_turn("Reading.", Vec::new(), calls));
+            let result = "(not executed: interrupted by user)";
+            messages.push(ChatMessage::tool_result("toolu_1", "read_file", result));
+            messages.push(ChatMessage::user("Never mind."));
+            messages.push(ChatMessage::user("[time budget] 5m left"));
+
+            let stream = chat(&cli, request(messages), false).await.expect("goes on");
+            let chunks: Vec<Result<ChatChunk>> = stream.collect().await;
+            let reply = chunks.into_iter().collect::<Result<Vec<_>>>();
+            assert_eq!(reply.is_ok(), read);
+            if let Err(err) = reply {
+                assert!(crate::llm::error_is_transient(&err), "{err:#}");
+                continue;
+            }
+            let given: Value = serde_json::from_str(&fake.read("tool-result")).expect("JSON-RPC");
+            assert_eq!(
+                given["result"]["content"],
+                json!([{"type": "text", "text": result}, {"type": "text", "text": "[time budget] 5m left"}])
+            );
+            let ended = Instant::now();
+            while fake.read("stdin").lines().count() < 2 {
+                assert!(ended.elapsed() < Duration::from_secs(10), "never sent");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let sent = fake.read("stdin");
+            let sent: Value =
+                serde_json::from_str(sent.lines().nth(1).expect("a line")).expect("JSON");
+            assert_eq!(
+                sent["message"]["content"],
+                json!([{"type": "text", "text": "Never mind."}])
+            );
+            assert_eq!(fake.read("starts").lines().count(), 1);
+        }
     }
 
     /// Recorded from 2.1.358, which stopped waiting on a server that was quiet

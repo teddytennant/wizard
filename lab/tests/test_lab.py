@@ -9,11 +9,13 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent))
-from lab import box, core, search, verify  # noqa: E402
+from lab import apply, box, core, search, store, verify  # noqa: E402
 
 NO_FORKS = box.private_mounts()
 
@@ -113,6 +115,31 @@ class Running(Lab):
         self.lab("say", "r1", "= more")
         self.assertGreater((self.root / "home/runs/r1/log.jsonl").stat().st_size, size)
         self.assertIn("4 requests, every one the same", self.lab("replay", "r1"))
+
+    def test_say_is_held_to_the_check_too(self):
+        self.lab("run", "= no", "--check", "grep two a.txt", code=1)
+        self.lab("say", "r1", "= still no", code=1)
+        self.assertIn("failed the check", self.lab("say", "r1", "= nor now", code=1))
+        self.assertIn("passed", self.lab("say", "r1", "$ echo two >> a.txt\n= yes"))
+
+    def test_started_with_its_streams_closed(self):
+        lab = f"{sys.executable} -m lab"
+        for command, code in ((f"{lab} run '= x' >&-", 0), (f"{lab} run - <&-", 2), (f"{lab} ls >/dev/full", 2)):
+            done = subprocess.run(["bash", "-c", command], cwd=self.work, env=self.env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, code, done.stderr)
+            self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_run_in_the_open_is_not_told_otherwise(self):
+        self.lab("run", "= x", "--plain")
+        told = self.lab("show", "r1", "--step", "1", "--full")
+        self.assertNotIn("private to you", told)
+        self.assertNotIn("lab try", told)
+        self.assertIn("lab forget", told)
+        if not NO_FORKS:
+            self.lab("run", "= x")
+            told = self.lab("show", "r2", "--step", "1", "--full")
+            self.assertIn("private to you", told)
+            self.assertIn("lab try", told)
 
     def test_a_limit_counts_from_each_say(self):
         self.lab("run", "$ true\n$ true\n$ true\n$ true\n= x", "--max-usd", "0.02", code=1)
@@ -307,6 +334,27 @@ class Stopping(Lab):
         self.assertIn("Interrupted", self.results("r1")[1])
         self.assertIn("every one the same", self.lab("replay", "r1"))
 
+    def test_a_git_killed_halfway_is_no_trouble(self):
+        self.lab("run", "= x")
+        for name in ("index.lock", "index-tmp.lock"):
+            (self.root / "home/runs/r1/files.git" / name).touch()
+        self.lab("say", "r1", "= more")
+        (self.root / "home/runs/r1/files.git/info/attributes").unlink()  # or while it made the store
+        self.lab("say", "r1", "= more")
+
+    def test_a_program_being_started_does_not_keep_the_lock(self):
+        self.lab("run", "= x")
+        with mock.patch.dict(os.environ, LAB_HOME=str(self.root / "home")):
+            run = store.Run("r1").acquire()
+            other = subprocess.Popen(["sleep", "60"], pass_fds=(run.lock.fileno(),))  # as any other is, for a moment
+            try:
+                self.assertTrue(store.Run("r1").running())
+                run.release()
+                self.assertFalse(store.Run("r1").running())
+            finally:
+                other.kill()
+                other.wait()
+
     def test_ctrl_c_stops_cleanly(self):
         proc = self.start("run", "$ touch go; sleep 65.5\n= x")
         self.until((self.work / "go").exists, "the command")
@@ -472,6 +520,12 @@ class Forking(Lab):
         for id in ("r4", "r3"):
             self.lab("rm", id)
 
+    def test_rm_older_than_now_is_everything(self):
+        self.lab("run", "= x")
+        time.sleep(1.1)
+        self.assertIn("removed 2 runs", self.lab("rm", "--older", "0"))
+        self.assertEqual(self.lab("ls"), "")
+
     def test_rm_keeps_what_forks_need(self):
         self.lab("fork", "r1", "--at", "2")
         self.lab("rm", "r1", code=2)
@@ -488,7 +542,7 @@ class Forking(Lab):
         old = time.time() - 7200
         for path in objects.rglob("*"):
             os.utime(path, (old, old))
-        self.assertIn("removed 1 runs, 3 MB", self.lab("rm", "r2"))
+        self.assertIn("removed 1 run, 3 MB", self.lab("rm", "r2"))
         for id in ("r1", "r3"):
             self.lab("fork", id, "--at", "1", "--say", "= x")
         self.assertEqual(self.lab("show", "r1", "--diff").count("+three"), 1)
@@ -625,6 +679,96 @@ class Applying(Lab):
             _, err = undone.communicate()
             self.assertTrue(undone.returncode == 0 or "not applied" in err, err)
             self.assertEqual(self.seen(), before)
+
+    @contextmanager
+    def cut_short(self, error, after):
+        """The process gets `error` once it has put `after` files in place."""
+        real, count = os.replace, [0]
+
+        def replace(source, target):
+            if str(target).startswith(str(self.work)):
+                count[0] += 1
+                if count[0] == after + 1:
+                    raise error
+            real(source, target)
+        with mock.patch.dict(os.environ, LAB_HOME=str(self.root / "home")), mock.patch("os.replace", replace):
+            yield store.Run("r2")
+
+    def test_forcing_it_through_keeps_the_way_back(self):
+        self.forked("$ echo theirs > a.txt; echo theirs > b; echo theirs > c")
+        for name in ("a.txt", "b", "c"):
+            (self.work / name).write_text("mine\n")
+        with self.cut_short(SystemExit(), 2) as run, self.assertRaises(SystemExit):  # as good as killed
+            apply.apply(run, force=True)
+        now = {(self.work / name).read_text() for name in ("a.txt", "b", "c")}
+        self.assertEqual(now, {"mine\n", "theirs\n"})
+        (self.work / "a.txt").write_text("mine, later\n")
+        self.lab("apply", "r2", "--undo", code=2)
+        self.lab("apply", "r2", "--force")
+        self.assertEqual({(self.work / name).read_text() for name in ("a.txt", "b", "c")}, {"theirs\n"})
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual([(self.work / name).read_text() for name in ("a.txt", "b", "c")], ["mine, later\n", "mine\n", "mine\n"])
+
+    def test_trouble_halfway_takes_it_back(self):
+        self.forked("$ echo theirs > a.txt; rm b; echo theirs > c")
+        before = self.seen()
+        with self.cut_short(PermissionError(13, "Permission denied"), 1) as run, self.assertRaisesRegex(store.LabError, "as it was before"):
+            apply.apply(run)
+        self.assertEqual(self.seen(), before)
+        self.lab("apply", "r2", "--undo", code=2)
+        self.assertIn("not applied", self.err)
+
+    def test_a_full_disk_changes_nothing(self):
+        """On a disk of 4 MB, with a fork that made a file of 6."""
+        script = r"""
+            set -e; cd "$W"; echo hello > a.txt; echo b > b
+            python3 -m lab run '= x' > /dev/null
+            python3 -m lab fork r1 --say "\$ echo theirs > a.txt; echo theirs > b; head -c 6000000 /dev/urandom > z.bin
+            = x" > /dev/null
+            echo mine > a.txt; echo mine > b
+            python3 -m lab apply r2 --force && exit 9
+            echo "$? $(cat a.txt b) $(ls -A)"
+            python3 -m lab apply r2 --undo || echo "$? $(cat a.txt b)"
+        """
+        code = f"from lab.box import isolate, mount; import os; isolate(); mount('tmpfs', {str(self.work)!r}, 'tmpfs', 0, 'size=4m'); os.execvp('bash', ['bash', '-c', os.environ['SCRIPT']])"
+        done = subprocess.run([sys.executable, "-c", code], env={**self.env, "SCRIPT": script, "W": str(self.work)}, capture_output=True, text=True)
+        self.assertEqual(done.stdout.split(), ["2", "mine", "mine", "a.txt", "b", "2", "mine", "mine"], done.stderr)
+        self.assertIn("not applied", done.stderr)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read any file")
+    def test_a_file_it_cannot_read_is_not_written_over(self):
+        self.forked("$ echo theirs > b; rm c")
+        for name in ("b", "c"):
+            (self.work / name).write_text("precious")
+            (self.work / name).chmod(0)
+        for way in ((), ("--force",)):
+            self.lab("apply", "r2", *way, code=2)
+            self.assertIn("would be lost", self.err)
+        for name in ("b", "c"):
+            (self.work / name).chmod(0o600)
+            self.assertEqual((self.work / name).read_text(), "precious")
+
+    def test_it_says_what_stays_behind(self):
+        inner = self.work / "sub"
+        inner.mkdir()
+        self.git("init", "-q", cwd=inner)
+        (inner / "kept").write_text("committed")
+        self.git("add", "-A", cwd=inner)
+        self.git("commit", "-qm", "inner", cwd=inner)
+        self.forked("$ echo new > sub/new; echo new > a.txt")
+        self.lab("apply", "r2")
+        self.assertIn("sub is a repository of its own", self.err)
+        self.assertEqual((self.root / "home/runs/r2").joinpath(*Path(self.err.split("/runs/r2/")[1].strip()).parts, "new").read_text(), "new\n")
+
+    def test_the_labs_home_inside_the_directory(self):
+        home = {"LAB_HOME": str(self.work / ".wizard/lab")}
+        self.lab("run", "= x", **home)
+        call = json.dumps({"command": "lab try -n 2", "timeout": 900})
+        self.lab("fork", "r1", "--say", f"$ lab ls\n$ {call}\n= x", **home)
+        said = [e["text"] for e in map(json.loads, (self.work / ".wizard/lab/runs/r2/log.jsonl").read_text().splitlines()) if e["kind"] == "result"]
+        self.assertIn("running", said[0])
+        self.assertIn("<- kept", said[1])
+        self.lab("apply", "r2", **home)
 
     def test_another_one_instead(self):
         self.lab("run", "= x")
@@ -903,6 +1047,9 @@ class Measuring(Lab):
         self.assertTrue(self.results("r1")[1].startswith("[no output]"), self.results("r1")[1])
         self.lab("rm", "r1")
         self.assertEqual(list((self.root / "home/tasks").iterdir()), [])
+        out = self.lab("bench", "--tasks", tasks, "--harness", f"other=cmd:cat {tasks}/t0/check.sh > x; id -u >> x; ls {tasks} >> x; echo good >> x", "-n", "1")
+        self.assertIn("1/1 passed", out)
+        self.assertEqual(next((self.root / "home/tasks").iterdir()).joinpath("x").read_text(), f"{os.getuid()}\ngood\n")
 
     def test_a_harness_that_overflows_has_failed(self):
         tasks = self.make(2, "! context")
@@ -925,8 +1072,22 @@ class Measuring(Lab):
         self.assertIn("0/1 passed", out)
         self.assertLess(time.monotonic() - start, 30)
         self.assertNotIn("sleep\x0077", self.processes())
+        polite = search.outside(tasks / "t0", "m", """trap 'echo "{\\"total_cost_usd\\":0.5}"; exit 1' TERM; sleep 78 & wait""", max_secs=1)
+        self.assertEqual((polite["status"], polite["usd"]), ("out of time", 0.5))
+        out = self.lab("bench", "--tasks", tasks, "--harness", "mute=cmd:cat > /dev/null", "-n", "1")
+        self.assertIn("cost not reported", out)
+        self.enterContext(mock.patch.dict(os.environ, LAB_HOME=str(self.root / "home")))
         down = search.outside(tasks / "t0", "m", """echo '{"subtype":"error_during_execution","is_error":true,"errors":["503"]}'; exit 1""")
         self.assertEqual((down["status"], down["passed"], down["error"]), ("model error", None, "['503']"))
+
+    def test_nothing_outlives_a_bench(self):
+        tasks = self.make(1, "x")
+        for sign in (signal.SIGTERM, signal.SIGKILL):
+            proc = self.start("bench", "--tasks", tasks, "--harness", "other=cmd:setsid setsid sleep 79 & sleep 79", "-n", "1")
+            self.until(lambda: self.processes().count("sleep\x0079") == 2, "the agent")
+            proc.send_signal(sign)
+            proc.communicate()
+            self.until(lambda: "sleep\x0079" not in self.processes(), "it to be gone")
 
     def processes(self):
         out = []
@@ -953,6 +1114,29 @@ class Measuring(Lab):
         (tasks / "t0/check.sh").write_text("grep -q good x # another\n")
         self.lab(*bench, "-n", "1", T=str(self.root))
         self.assertEqual(len((self.root / "ran").read_text()), ran + 4)
+
+    def test_other_words_to_the_model_are_other_trials(self):
+        task, log, ran = self.make(1, "x") / "t0", self.root / "log", []
+        trial = lambda *_, **__: ran.append(1) or {"trial": "t0", "status": "done", "passed": True, "usd": 0.0, "secs": 1.0, "id": "r1"}
+        with mock.patch.object(search, "trial", trial):
+            for more in ({}, {}, {"tools": {}}):
+                with mock.patch.dict(core.DATA, more):
+                    search.bench([task], {"default": {}}, "m", None, 1, 1, lambda info: None, log=log)
+        self.assertEqual(len(ran), 2)
+
+    def test_a_few_passes_prove_little(self):
+        def of(tasks, n):
+            rows = [{"arm": arm, "trial": f"t{t}", "passed": True} for t in range(tasks) for arm in "ab" for _ in range(n)]
+            return search.compare(rows, "a", "b", search.passed)["low"]
+        self.assertLess(of(6, 4), -search.MARGIN)
+        self.assertGreater(of(30, 4), -search.MARGIN)
+        wrong = 0
+        for seed in range(200):  # one that solves 5 points fewer
+            rng = random.Random(seed)
+            rows = [{"arm": arm, "trial": t, "passed": rng.random() < rate} for t in range(15) for arm, rate in (("a", 1), ("b", 0.95)) for _ in range(4)]
+            got = search.compare(rows, "a", "b", search.passed, draws=10)
+            wrong += got["diff"] >= 0 and got["low"] > -search.MARGIN
+        self.assertLess(wrong, 10)
 
     def test_chance(self):
         rows = [{"arm": arm, "trial": f"t{t}", "x": x} for t in range(8) for arm, x in (("a", 0), ("b", 1))]

@@ -44,6 +44,7 @@ use tokio::task::JoinHandle;
 use self::bridge::{Bridge, Call};
 use crate::config::ProviderConfig;
 use crate::llm::provider::LlmProvider;
+use crate::llm::providers::tool_bridge::said_by_user;
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::{
     CacheTokens, ChatChunk, ChatMessage, ChatRequest, ChatStream, ContentBlock, FunctionCall, Role,
@@ -366,8 +367,9 @@ impl Session {
     /// for each call. The reply is found as the last assistant turn, not by
     /// counting messages, since the loop adds notes of its own that come and go
     /// between requests (a sovereign run ends each one with a fresh one).
-    /// Anything else after the reply rides along with the last result, which
-    /// is where the model reads it from.
+    /// They ride along with the last result. What the user said meanwhile must
+    /// not, since the model ignores orders in the output of a command, and
+    /// Cursor takes nothing else during a turn: a new child reads it instead.
     fn continues(&self, messages: &[ChatMessage]) -> Option<Results> {
         if self.bridge.expired() || self.pending.is_empty() {
             return None;
@@ -381,7 +383,7 @@ impl Session {
             .iter()
             .filter_map(ContentBlock::as_text)
             .collect();
-        if said.trim() != self.said.trim() {
+        if said.trim() != self.said.trim() || added.iter().any(said_by_user) {
             return None;
         }
 
@@ -1022,7 +1024,7 @@ mod tests {
             ChatMessage::system("You are Wizard."),
             ChatMessage::user("What is in a?"),
         ];
-        let note = ChatMessage::user("[budget: 2h 59m left]");
+        let note = ChatMessage::user("[time budget] 2h 59m left");
         let (_, last) = reply(&provider, &[messages.clone(), vec![note.clone()]].concat()).await;
         let calls = last.message.expect("the tool call").take_tool_calls();
 
@@ -1040,6 +1042,25 @@ mod tests {
         let (text, _) = reply(&provider, &messages).await;
         assert_eq!(text, "Plinth.");
         assert_eq!(fake.read("starts").lines().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn what_the_user_says_after_an_interrupt_starts_a_new_child() {
+        let fake = FakeCursor::signed_in();
+        fake.write("call-events", CALL_EVENTS);
+        fake.write("call", CALL);
+        fake.write("events", EVENTS);
+        let provider = provider(&fake);
+        let mut messages = vec![ChatMessage::user("What is in a?")];
+        let (_, last) = reply(&provider, &messages).await;
+        let calls = last.message.expect("the tool call").take_tool_calls();
+        let id = calls[0].id.clone();
+        messages.push(ChatMessage::assistant_turn("Reading.", Vec::new(), calls));
+        messages.push(ChatMessage::tool_result(id, "read_file", "(interrupted)"));
+        messages.push(ChatMessage::user("Never mind."));
+        fake.write("call-events", "");
+        reply(&provider, &messages).await;
+        assert_eq!(fake.read("starts").lines().count(), 2);
     }
 
     #[tokio::test]
