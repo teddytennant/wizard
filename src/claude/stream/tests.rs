@@ -496,3 +496,24 @@ fn a_budget_reports_the_cost_it_counted() {
     assert_eq!(result["total_cost_usd"], 0.01);
     assert_eq!(result["subtype"], "error_max_budget_usd");
 }
+
+/// Haiku 5.5 charges a request over 100k prompt tokens five times as much,
+/// each request on its own.
+#[test]
+fn a_long_haiku_prompt_is_priced_at_the_long_rate() {
+    let cost = |prompts: &[u64]| {
+        let mut meter = meter::Meter::new("claude-haiku-5-5", Price::default(), None);
+        for &prompt in prompts {
+            meter.add(crate::llm::usage::TurnTokens {
+                prompt,
+                ..Default::default()
+            });
+        }
+        meter.cost_usd()
+    };
+    // $0.10 per million up to 100k, $0.50 over it.
+    assert!((cost(&[100_000]) - 0.01).abs() < 1e-12);
+    assert!((cost(&[200_000]) - 0.1).abs() < 1e-12);
+    assert!((cost(&[60_000, 60_000]) - 0.012).abs() < 1e-12);
+    assert!((cost(&[200_000, 60_000]) - 0.106).abs() < 1e-12);
+}

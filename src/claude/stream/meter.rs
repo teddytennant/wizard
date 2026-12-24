@@ -1,7 +1,9 @@
 //! Token and cost accounting for `--max-budget-usd`.
 
 use crate::agent::CancelHandle;
-use crate::llm::usage::{PriceInputs, PriceSource, PricedTurn, TurnTokens, estimate_cost};
+use crate::llm::usage::{
+    PriceInputs, PriceSource, PricedTurn, TurnTokens, estimate_cost, long_prompt_surcharge,
+};
 
 use super::Price;
 
@@ -15,6 +17,8 @@ pub struct Meter {
     cancel: Option<CancelHandle>,
     /// Everything billed so far. `prompt` includes both cache counts.
     pub total: TurnTokens,
+    /// What single calls cost over the price of the total: long prompts.
+    surcharge: f64,
     exceeded: bool,
 }
 
@@ -37,17 +41,20 @@ impl Meter {
         self.exceeded
     }
 
+    fn inputs(&self) -> PriceInputs<'_> {
+        PriceInputs {
+            model: &self.model,
+            endpoint: &self.price.endpoint,
+            usd_per_mtok_in: self.price.usd_per_mtok_in,
+            usd_per_mtok_out: self.price.usd_per_mtok_out,
+            self_hosted: self.price.self_hosted,
+        }
+    }
+
     fn priced(&self) -> PricedTurn {
-        estimate_cost(
-            self.total,
-            &PriceInputs {
-                model: &self.model,
-                endpoint: &self.price.endpoint,
-                usd_per_mtok_in: self.price.usd_per_mtok_in,
-                usd_per_mtok_out: self.price.usd_per_mtok_out,
-                self_hosted: self.price.self_hosted,
-            },
-        )
+        let mut priced = estimate_cost(self.total, &self.inputs());
+        priced.usd += self.surcharge;
+        priced
     }
 
     /// Estimated cost so far, in USD. A model with no known price is billed at
@@ -85,6 +92,7 @@ impl Meter {
         self.total.cache_read += call.cache_read;
         self.total.cache_write += call.cache_write;
         self.total.cache_write_1h += call.cache_write_1h;
+        self.surcharge += long_prompt_surcharge(call, &self.inputs());
         let crossed = !self.exceeded && self.limit.is_some_and(|limit| self.cost_usd() >= limit);
         if crossed {
             self.exceeded = true;

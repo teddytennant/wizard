@@ -611,7 +611,8 @@ impl ModelPrice {
 /// Anthropic block: checked 2026-12-24 against Anthropic's published API
 /// pricing (platform.claude.com/docs/en/about-claude/pricing). `cache_write`
 /// is the five-minute rate. Haiku 5.5 costs five times as much on a prompt
-/// over 100k tokens; it carries the standard rate (hazard 3).
+/// over 100k tokens. The table carries the standard rate (hazard 3), and
+/// [`long_prompt_surcharge`] adds the rest where each call is seen.
 const PRICES: &[(&str, ModelPrice)] = &[
     (
         "claude-fable-5-2",
@@ -1175,6 +1176,28 @@ pub fn estimate_cost(tokens: TurnTokens, inputs: &PriceInputs<'_>) -> PricedTurn
         usd: usd * contract.multiplier.unwrap_or(1.0),
         source: priced.source,
     }
+}
+
+/// What one request with a long prompt costs over its table price. Haiku 5.5
+/// bills every rate five times over once the prompt, cache reads and writes
+/// included, passes 100k tokens. `call` must be a single request: a turn's
+/// sum crosses the line without any request doing so.
+pub fn long_prompt_surcharge(call: TurnTokens, inputs: &PriceInputs<'_>) -> f64 {
+    let model = inputs.model.to_ascii_lowercase();
+    if call.prompt <= 100_000 || !names(&model, "claude-haiku-5-5") {
+        return 0.0;
+    }
+    let priced = estimate_cost(call, inputs);
+    let contracted = contract()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .price_for(inputs.model)
+        .is_some();
+    // Rates someone set, in config or by contract, are the whole price.
+    if priced.source != PriceSource::Table || contracted {
+        return 0.0;
+    }
+    priced.usd * 4.0
 }
 
 fn estimate_list_cost(tokens: TurnTokens, inputs: &PriceInputs<'_>) -> PricedTurn {
