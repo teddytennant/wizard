@@ -200,7 +200,7 @@ fn brief(err: &anyhow::Error) -> String {
             status: Some(status),
             ..
         }) => return format!("HTTP {status}"),
-        Some(provider) => provider.message.clone(),
+        Some(_) => crate::llm::plain_error(err),
         None => err.to_string(),
     };
     let line = text.lines().next().unwrap_or_default();

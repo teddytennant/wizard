@@ -196,6 +196,74 @@ impl ProviderError {
     }
 }
 
+/// A failed model call in the words a person needs: what was tried, what the
+/// server or the network said, and nothing about which layer of Wizard saw it.
+///
+/// `{err:#}` is for the log. It repeats a refused connection's URL and cause
+/// once per layer and quotes the response body as raw JSON. Errors that are
+/// not a [`ProviderError`] come back as `{err:#}`.
+pub fn plain_error(err: &anyhow::Error) -> String {
+    let Some(provider) = err.downcast_ref::<ProviderError>() else {
+        return format!("{err:#}");
+    };
+    let chain: Vec<String> = err.chain().map(ToString::to_string).collect();
+    // What the retry loop said about giving up is worth keeping; the layers
+    // that only name the step that failed are not.
+    let gave_up = chain
+        .iter()
+        .take_while(|layer| **layer != provider.message)
+        .find(|layer| layer.contains("gave up ") || layer.starts_with("giving up "));
+    let said = match provider.status {
+        Some(_) => server_message(&provider.message),
+        None => {
+            let cause = chain.last().filter(|last| **last != provider.message);
+            unreachable_message(&provider.message, cause.map(String::as_str))
+        }
+    };
+    match gave_up {
+        Some(gave_up) => format!("{gave_up}: {said}"),
+        None => said,
+    }
+}
+
+/// `... returned HTTP 401 Unauthorized: {"error": {"message": "bad key"}}` with
+/// the JSON replaced by its message.
+fn server_message(message: &str) -> String {
+    let Some(at) = message.find(": {") else {
+        return message.to_string();
+    };
+    let (head, body) = (&message[..at], &message[at + 2..]);
+    let mut values = serde_json::Deserializer::from_str(body).into_iter::<serde_json::Value>();
+    let Some(Ok(body)) = values.next() else {
+        return message.to_string();
+    };
+    let text = [&body["error"]["message"], &body["message"], &body["error"]]
+        .into_iter()
+        .find_map(serde_json::Value::as_str);
+    match text {
+        Some(text) => format!("{head}: {text}"),
+        None => message.to_string(),
+    }
+}
+
+/// A connection that failed before any response. reqwest's own words name the
+/// URL again and not the reason, which is at the bottom of the chain.
+fn unreachable_message(message: &str, cause: Option<&str>) -> String {
+    let url = message
+        .strip_prefix("HTTP request to ")
+        .and_then(|rest| rest.split_once(" failed: "))
+        .or_else(|| {
+            message
+                .strip_prefix("cannot reach ")
+                .and_then(|rest| rest.split_once(": error sending request"))
+        })
+        .map(|(url, _)| url);
+    match (url, cause) {
+        (Some(url), Some(cause)) => format!("cannot reach {url}: {cause}"),
+        _ => message.to_string(),
+    }
+}
+
 /// Whether a provider's error text says the prompt does not fit the model's
 /// context window. A case-insensitive substring match on the phrases the
 /// endpoints Wizard is pointed at really send:

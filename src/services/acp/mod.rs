@@ -2234,8 +2234,8 @@ fn prompt_failed(err: anyhow::Error) -> acp::Error {
         return internal(err);
     }
     let advice = crate::config::providers::advice(&err).unwrap_or_default();
-    let detail = format!("{err:#}\n{advice}");
-    tracing::warn!("acp: {detail}");
+    tracing::warn!("acp: {err:#}");
+    let detail = format!("{}\n{advice}", crate::llm::plain_error(&err));
     acp::Error::auth_required().data(detail)
 }
 

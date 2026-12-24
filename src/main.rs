@@ -80,7 +80,7 @@ fn main() {
             // Make sure the error lands on a sane terminal even when the TUI
             // errored out mid-frame.
             wizard::tui::app::restore_terminal_best_effort();
-            eprintln!("error: {err:#}");
+            eprintln!("error: {}", wizard::llm::plain_error(&err));
             1
         }
     };
