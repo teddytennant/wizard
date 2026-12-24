@@ -311,9 +311,33 @@ fn escape_on_the_first_screen_gives_the_terminal_back() {
     let written = tty.written();
     let said = written.find("cancelled").expect("said");
     assert!(
-        written
-            .find("\x1b[?1049l")
-            .is_some_and(|left| left < said),
+        written.find("\x1b[?1049l").is_some_and(|left| left < said),
         "the alternate screen is left before the goodbye: {written:?}"
+    );
+}
+
+#[test]
+fn a_key_that_cannot_be_checked_is_said_on_the_screen() {
+    let mock = Mock::start(Vec::new());
+    let home = Home::new(&mock);
+    let tty = Tty::spawn(first_run(&home));
+    tty.wait_for("How do you want to run Wizard?");
+    // Down to "Paste an API key", then the second provider, Anthropic.
+    for keys in ["\x1b[B", "\x1b[B", "\x1b[B", "\r"] {
+        tty.press(keys);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    tty.wait_for("xAI (Grok)");
+    tty.press("\x1b[B");
+    std::thread::sleep(Duration::from_millis(50));
+    tty.press("\r");
+    tty.wait_for("credentials.toml");
+    tty.press("sk-ant-fake");
+    std::thread::sleep(Duration::from_millis(50));
+    tty.press("\r");
+    tty.wait_for("anyway");
+    assert!(
+        !home.0.join(".wizard/config.toml").exists(),
+        "nothing is saved until it is agreed to"
     );
 }
