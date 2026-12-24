@@ -134,6 +134,8 @@ A model that returns nothing at all, four times in a row, is a hard error (exit 
 
 SIGINT, SIGTERM and SIGHUP stop a headless run within a few seconds, whatever it is doing: waiting on the provider, sleeping between retries, running a command, a subagent or a gate. The command in flight is killed with everything it started, its call is saved with a result saying it was interrupted, and the session can be resumed. Background tasks the run started are killed too. A service started with `nohup <cmd> > log 2>&1 &` is left running. A second signal exits at once.
 
+In the structured formats a stopped run, whether by a signal or by `.wizard/loop-control`, is not a success: its `result` has `subtype` `error_during_execution`, `is_error` true and `terminal_reason` `aborted_streaming`.
+
 A one-shot run exits `128 + signal`. A `--continuous` run stops the same way and exits 0, with `mission.toml` stamped, so a service manager stopping a mission does not read it as a failure.
 
 So a CI invocation can distinguish "the agent finished" from "the agent gave up":

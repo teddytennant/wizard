@@ -261,6 +261,7 @@ fn run_outcomes_map_to_claudes_subtypes() {
         ("max_steps", "error_max_turns", true),
         ("circuit_breaker", "error_during_execution", true),
         ("time_limit", "error_during_execution", true),
+        ("stopped", "error_during_execution", true),
     ] {
         let result = run.result(reason, Map::new());
         assert_eq!(result["subtype"], subtype, "{reason}");

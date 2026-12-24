@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 /// What the scripted server does with one chat request.
+#[derive(Clone)]
 enum Reply {
     Text(&'static str),
     Call(&'static str, Value),
@@ -197,6 +198,10 @@ impl Home {
     }
 
     fn spawn(&self, args: &[&str]) -> Child {
+        self.spawn_to(args, Stdio::null())
+    }
+
+    fn spawn_to(&self, args: &[&str], stdout: Stdio) -> Child {
         Command::new(env!("CARGO_BIN_EXE_wizard"))
             .args(["-p", "Do the task."])
             .args(args)
@@ -206,7 +211,7 @@ impl Home {
             .env_remove("WIZARD_MODEL")
             .current_dir(&self.0)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(stdout)
             .stderr(Stdio::null())
             .spawn()
             .expect("binary runs")
@@ -312,6 +317,39 @@ fn a_signal_ends_a_run_whose_request_is_pending() {
         kill(child.id() as i32, signal);
         let (exit, _) = exit_within(&mut child, FEW_SECONDS);
         assert_eq!(exit, Some(code), "signal {signal}");
+    }
+}
+
+/// A run cut short is not a success, whatever had been said by then.
+#[test]
+fn a_killed_structured_run_reports_an_error() {
+    for (signal, reply) in [
+        (libc::SIGINT, Reply::Hang),
+        (libc::SIGTERM, Reply::Status(429)),
+    ] {
+        for format in ["json", "stream-json"] {
+            let held = reply.clone();
+            let mock = Mock::start(move |_| held.clone());
+            let home = Home::new(&mock);
+            let mut child = home.spawn_to(
+                &["--no-completion-review", "--output-format", format],
+                Stdio::piped(),
+            );
+            mock.asked(1);
+            std::thread::sleep(Duration::from_millis(300));
+            kill(child.id() as i32, signal);
+            let (exit, _) = exit_within(&mut child, FEW_SECONDS);
+            assert_eq!(exit, Some(128 + signal), "{format}");
+            let mut stdout = String::new();
+            std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut stdout).unwrap();
+            let result: Value =
+                serde_json::from_str(stdout.lines().last().expect("a result")).expect("JSON");
+            assert_eq!(result["type"], "result", "{stdout}");
+            assert_eq!(result["subtype"], "error_during_execution", "{stdout}");
+            assert_eq!(result["is_error"], true, "{stdout}");
+            assert_eq!(result["terminal_reason"], "aborted_streaming", "{stdout}");
+            assert!(result["stop_reason"].is_null(), "{stdout}");
+        }
     }
 }
 

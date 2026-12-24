@@ -1969,6 +1969,12 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         persist(mission, &project_root);
     }
 
+    // A run a signal cut short did not finish, even when the signal landed
+    // after a turn had: the outcome says so, and so does the `result`.
+    if shutdown_requested() {
+        final_reason = DoneReason::Stopped;
+    }
+
     // The gate verdict is the run's last word on whether the work is verified,
     // and it has to be legible on every output format. The notice covers text
     // and stream-json; the json sink keeps stdout to one summary object and

@@ -43,6 +43,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - Cost estimates use the current Claude list prices. Fable, Mythos, Opus and Sonnet 5.x point releases were priced as the older model, and Sonnet 5 at $3/$15 instead of $2/$10.
 - A failed model call says it once, in words: a refused key shows the server's message instead of the response body, a dead server says `cannot reach <url>: Connection refused`, and the retry line in the Wizard TUI says what it is retrying.
 - `wizard -p --output-format json` and `stream-json` write a `result` with `is_error` when the run dies on the model or before it starts (a refused key, a dead server, a bad config), where they wrote nothing.
+- A run stopped by Ctrl-C, `timeout` or another signal no longer reports `success` in its `result`.
 - A refused API key shows what the server said and where the key comes from.
 - Esc on the first setup screen gives the terminal back. A refused key is asked for again, and a key that could not be checked is said before it is saved.
 - The Wizard TUI shows a command's output without the labels written for the model, counts search matches, and keeps the end of a long project path in its header.
