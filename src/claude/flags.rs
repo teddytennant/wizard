@@ -904,11 +904,11 @@ fn edit_distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// `wizard login` and `wizard logout [provider]` are what other programs call
+/// `wizard login`, `signin` and `logout [provider]` are what other programs call
 /// signing in and out. As a task they would open a session and send the words
 /// to the model.
 fn refuse_sign_in_words(task: &[String]) -> anyhow::Result<()> {
-    if let [verb @ ("login" | "logout"), rest @ ..] = task
+    if let [word @ ("login" | "signin" | "logout"), rest @ ..] = task
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>()
@@ -916,8 +916,9 @@ fn refuse_sign_in_words(task: &[String]) -> anyhow::Result<()> {
         && rest.len() <= 1
     {
         let provider = rest.first().map(|p| format!(" {p}")).unwrap_or_default();
+        let verb = if *word == "logout" { "logout" } else { "login" };
         anyhow::bail!(
-            "`wizard {verb}` is not a command. Use `wizard auth {verb}{provider}` \
+            "`wizard {word}` is not a command. Use `wizard auth {verb}{provider}` \
              (to run it as a task, use -p \"{}\")",
             task.join(" ")
         );
@@ -956,6 +957,10 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     if cli.prompt.is_none()
         && let Some(task) = cli.claude.task_text()
     {
+        // Before the typo check, which would offer `plugin` for `login`.
+        if cli.command.is_none() {
+            refuse_sign_in_words(&cli.claude.task)?;
+        }
         if cli.command.is_none() && cli.claude.task.len() == 1 {
             use clap::CommandFactory;
             let names: Vec<String> = crate::cli::Cli::command()
@@ -967,9 +972,6 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
                     "unrecognized subcommand '{task}'. Did you mean `wizard {name}`? (to run it as a task, use -p \"{task}\")"
                 );
             }
-        }
-        if cli.command.is_none() {
-            refuse_sign_in_words(&cli.claude.task)?;
         }
         cli.prompt = Some(task);
     }

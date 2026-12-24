@@ -230,3 +230,26 @@ fn the_acp_child_of_a_look_applies_the_runs_provider() {
         text(&output)
     );
 }
+
+/// `login` is two letters from `plugin`; the sign-in answer comes first.
+#[test]
+fn sign_in_words_get_the_sign_in_help() {
+    let home = Home::new("signin");
+    for (args, verb) in [
+        (&["login"][..], "login"),
+        (&["signin"], "login"),
+        (&["logout"], "logout"),
+        (&["login", "xai"], "login xai"),
+        (&["signin", "xai"], "login xai"),
+        (&["logout", "xai"], "logout xai"),
+    ] {
+        let out = wizard(&home, args);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {said}");
+        assert!(
+            said.contains(&format!("`wizard auth {verb}`")),
+            "{args:?}: {said}"
+        );
+        assert!(!said.contains("Did you mean"), "{args:?}: {said}");
+    }
+}
