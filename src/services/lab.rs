@@ -8,6 +8,8 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 
+use crate::config::Config;
+
 /// Each file of the package, by its path under `lab/lab/`. A new `.py` file
 /// needs its name here; a test says so when one is missing.
 macro_rules! files {
@@ -16,13 +18,31 @@ macro_rules! files {
     };
 }
 
-const FILES: &[(&str, &str)] = files!["__init__.py", "__main__.py"];
+const FILES: &[(&str, &str)] = files![
+    "__init__.py",
+    "__main__.py",
+    "attempts.py",
+    "box.py",
+    "cli.py",
+    "core.py",
+    "files.py",
+    "model.py",
+    "run.py",
+    "search.py",
+    "store.py",
+    "verify.py",
+];
 
 /// Use the package in this directory (the one holding `lab/`) instead of the
 /// compiled one, to work on it.
 const SOURCE_ENV: &str = "WIZARD_LAB_SRC";
 
 const OLDEST: (u32, u32) = (3, 10);
+
+/// The wizard the package calls for replies: this one, unless already set.
+const BIN_ENV: &str = "WIZARD_BIN";
+/// The model a run uses when the command names none.
+const MODEL_ENV: &str = "LAB_MODEL";
 
 /// Hand this process over to `python3 -m lab <args>`. Returns only when that
 /// cannot start, or where there is no `exec`, with its exit code.
@@ -48,7 +68,7 @@ pub fn run(args: &[OsString]) -> Result<i32> {
             );
             dir
         }
-        None => unpack(&crate::config::Config::wizard_dir()?.join("cache"))?,
+        None => unpack(&Config::wizard_dir()?.join("cache"))?,
     };
 
     let mut path = source.into_os_string();
@@ -65,11 +85,16 @@ pub fn run(args: &[OsString]) -> Result<i32> {
     command
         .args(["-m", "lab"])
         .args(args)
-        .env("PYTHONPATH", path)
-        .env(
-            "WIZARD_BIN",
-            std::env::current_exe().context("finding the wizard binary")?,
-        );
+        .env("PYTHONPATH", path);
+    if std::env::var_os(BIN_ENV).is_none_or(|bin| bin.is_empty()) {
+        let bin = std::env::current_exe().context("finding the wizard binary")?;
+        command.env(BIN_ENV, bin);
+    }
+    if std::env::var_os(MODEL_ENV).is_none()
+        && let Some(model) = default_model()
+    {
+        command.env(MODEL_ENV, model);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -80,6 +105,15 @@ pub fn run(args: &[OsString]) -> Result<i32> {
         let status = command.status().context("starting python3")?;
         Ok(status.code().unwrap_or(1))
     }
+}
+
+/// The active provider's model. `None` on a fresh install, whose built-in
+/// default nobody chose, and when the config does not load: what needs a model
+/// then says so itself.
+fn default_model() -> Option<String> {
+    Config::path().ok()?.exists().then_some(())?;
+    let model = Config::load().ok()?.active().model;
+    (!model.is_empty()).then_some(model)
 }
 
 fn python_version() -> Result<(u32, u32), String> {
