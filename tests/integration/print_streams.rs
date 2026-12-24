@@ -253,7 +253,7 @@ fn a_plain_answer_is_all_stdout_holds() {
     assert_eq!(
         text(&out.stderr),
         format!(
-            "{}[turn done: Completed]\n[run finished: Completed — 100 prompt + 10 completion tokens]\n",
+            "{}[finished]\n[finished: 100 prompt + 10 completion tokens]\n",
             banner(&mock, "say hi")
         )
     );
@@ -291,7 +291,7 @@ fn a_plain_run_is_quiet_on_stderr_unless_verbose() {
     let out = home.run(&["-p", "say hi", "--mode", "genie", "--verbose"]);
     let err = text(&out.stderr);
     assert!(err.contains("— model fake-model"), "{err}");
-    assert!(err.contains("[run finished: Completed"), "{err}");
+    assert!(err.contains("[finished"), "{err}");
 }
 
 #[test]
@@ -312,8 +312,8 @@ fn text_said_before_a_tool_call_is_progress_not_the_answer() {
         text(&out.stderr),
         format!(
             "{}hmm, a shell\nLet me look around.\n→ execute {{\"command\":\"echo hi\"}}\n← execute [ok]\n\
-             [turn done: Completed]\n\
-             [run finished: Completed — 200 prompt + 20 completion tokens]\n",
+             [finished]\n\
+             [finished: 200 prompt + 20 completion tokens]\n",
             banner(&mock, "say bash")
         ),
         "no ANSI codes off a terminal, and the reasoning is on stderr"
@@ -519,7 +519,7 @@ fn a_closed_stdout_does_not_panic_or_change_the_exit_code() {
     assert_eq!(out.status.code(), Some(0));
     let err = text(&out.stderr);
     assert!(!err.contains("panicked"), "{err}");
-    assert!(err.contains("[run finished: Completed"), "{err}");
+    assert!(err.contains("[finished"), "{err}");
 }
 
 #[test]

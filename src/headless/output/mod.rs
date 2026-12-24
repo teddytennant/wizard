@@ -443,7 +443,7 @@ impl EventSink for TextSink {
             | AgentEvent::ConsoleClosed { .. } => {}
             AgentEvent::Done { reason } => {
                 self.spinner.hide();
-                self.note(&format!("[turn done: {reason:?}]"));
+                self.note(&format!("[{}]", reason.ending()));
                 self.turn_over = true;
             }
         }
@@ -469,11 +469,13 @@ impl EventSink for TextSink {
         }
         if self.prompt_tokens > 0 || self.completion_tokens > 0 {
             eprint_line(&format!(
-                "[run finished: {reason:?} — {} prompt + {} completion tokens]",
-                self.prompt_tokens, self.completion_tokens
+                "[{}: {} prompt + {} completion tokens]",
+                reason.ending(),
+                self.prompt_tokens,
+                self.completion_tokens
             ));
         } else {
-            eprint_line(&format!("[run finished: {reason:?}]"));
+            eprint_line(&format!("[{}]", reason.ending()));
         }
     }
 }
