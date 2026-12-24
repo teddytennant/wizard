@@ -19,6 +19,7 @@ pub mod fusion;
 pub mod gates;
 pub mod images;
 pub mod instructions;
+pub mod kernel;
 pub mod memory;
 pub mod mission;
 pub mod permissions;
