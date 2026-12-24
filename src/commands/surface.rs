@@ -261,14 +261,14 @@ pub struct SessionSnapshot {
     pub session: Option<String>,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
-    /// `(cache_read, cache_write)` prompt tokens, both subsets of
+    /// The cached prompt tokens, subsets of
     /// `prompt_tokens`, when the surface can see them.
     ///
     /// `None` where a surface genuinely cannot know, the terminal mid-turn,
     /// where the agent is out of its slot and only the status bar's mirror of
     /// the flat totals survives. `/cost` prices `None` as all-fresh input,
     /// which overstates it; it is the fallback answer when this is `None`.
-    pub cache_tokens: Option<(u64, u64)>,
+    pub cache_tokens: Option<crate::llm::CacheTokens>,
     /// Completion tokens the model spent reasoning, a subset of
     /// `completion_tokens`. `None` on the surfaces that cannot see it, for the
     /// same reason `cache_tokens` is; 0 on a backend that reports no split.
@@ -1019,13 +1019,14 @@ fn cost_report(session: &SessionSnapshot) -> String {
     if let Some(reasoning) = session.reasoning_tokens.filter(|count| *count > 0) {
         let _ = write!(text, " ({reasoning} of them reasoning)");
     }
-    let (cache_read, cache_write) = session.cache_tokens.unwrap_or((0, 0));
+    let cache = session.cache_tokens.unwrap_or_default();
     match crate::llm::usage::cost_usd(
         crate::llm::usage::TurnTokens {
             prompt: session.prompt_tokens,
             completion: session.completion_tokens,
-            cache_read,
-            cache_write,
+            cache_read: cache.read,
+            cache_write: cache.write,
+            cache_write_1h: cache.write_1h,
             reasoning: 0,
         },
         session.usd_per_mtok_in,

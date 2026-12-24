@@ -795,6 +795,9 @@ fn final_chunk(usage: &Value, stop: Option<&str>, message: Option<ChatMessage>) 
     let cache = CacheTokens {
         read: count("cache_read_input_tokens"),
         write: count("cache_creation_input_tokens"),
+        write_1h: usage["cache_creation"]["ephemeral_1h_input_tokens"]
+            .as_u64()
+            .unwrap_or(0),
     };
     ChatChunk {
         message,
@@ -899,7 +902,7 @@ mod tests {
 {"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"nth."}}}
 {"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Plinth."}]}}
 {"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}
-{"duration_api_ms":2178,"stop_reason":"end_turn","total_cost_usd":0.0003028,"usage":{"input_tokens":2,"cache_creation_input_tokens":717,"cache_read_input_tokens":40,"output_tokens":7,"output_tokens_details":{"thinking_tokens":3}},"is_error":false,"type":"result","subtype":"success","result":"Plinth."}
+{"duration_api_ms":2178,"stop_reason":"end_turn","total_cost_usd":0.0003028,"usage":{"input_tokens":2,"cache_creation_input_tokens":717,"cache_creation":{"ephemeral_5m_input_tokens":17,"ephemeral_1h_input_tokens":700},"cache_read_input_tokens":40,"output_tokens":7,"output_tokens_details":{"thinking_tokens":3}},"is_error":false,"type":"result","subtype":"success","result":"Plinth."}
 "#;
 
     fn provider(fake: &FakeClaude) -> ClaudeCodeProvider {
@@ -966,7 +969,8 @@ mod tests {
             last.cache,
             CacheTokens {
                 read: 40,
-                write: 717
+                write: 717,
+                write_1h: 700,
             }
         );
         assert_eq!(last.eval_count, Some(7));

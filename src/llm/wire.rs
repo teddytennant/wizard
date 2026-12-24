@@ -1241,6 +1241,7 @@ fn build_final<S>(state: &SseState<S>) -> ChatChunk {
         cache: CacheTokens {
             read: state.cached_prompt_tokens.unwrap_or(0),
             write: state.cache_write_tokens.unwrap_or(0),
+            write_1h: 0,
         },
         reasoning_eval_count: state.reasoning_tokens,
         billed_ticks: state.billed_ticks,
@@ -1953,7 +1954,8 @@ mod tests {
                 read: 1_920,
                 // DeepSeek's cache fills as a side effect of the miss and is
                 // billed at the plain miss rate, so there is no write to bill.
-                write: 0
+                write: 0,
+                write_1h: 0,
             },
         );
     }
@@ -1979,7 +1981,8 @@ mod tests {
             last.cache,
             CacheTokens {
                 read: 10_318,
-                write: 21
+                write: 21,
+                write_1h: 0,
             },
         );
         assert!(
@@ -2056,7 +2059,8 @@ mod tests {
                 read: 1_920,
                 // OpenAI's prompt cache is automatic and bills no cache
                 // write, so there is no honest number to put here but zero.
-                write: 0
+                write: 0,
+                write_1h: 0,
             },
             "the cached count has to leave the adapter, not just be logged"
         );

@@ -883,7 +883,7 @@ impl Host for SubRun<'_> {
         let completion = usage.completion.unwrap_or(0);
         if let Some(tracker) = &self.ctx.usage {
             tracker.record_delegated(prompt, completion);
-            tracker.record_cache(usage.cache.read, usage.cache.write);
+            tracker.record_cache(usage.cache);
             tracker.record_reasoning(usage.reasoning.unwrap_or(0));
             if let Some(ticks) = usage.billed_ticks {
                 tracker.record_billed(ticks);
@@ -943,7 +943,7 @@ impl Host for SubRun<'_> {
         if compacted.usage.reported() {
             if let Some(tracker) = &self.ctx.usage {
                 tracker.record_delegated(compacted.usage.prompt, compacted.usage.completion);
-                tracker.record_cache(compacted.usage.cache_read, compacted.usage.cache_write);
+                tracker.record_cache(compacted.usage.cache());
                 tracker.record_reasoning(compacted.usage.reasoning);
                 if let Some(ticks) = compacted.usage.billed_ticks() {
                     tracker.record_billed(ticks);
@@ -954,6 +954,7 @@ impl Host for SubRun<'_> {
                 completion: compacted.usage.completion,
                 cache_read: compacted.usage.cache_read,
                 cache_write: compacted.usage.cache_write,
+                cache_write_1h: compacted.usage.cache_write_1h,
                 reasoning: compacted.usage.reasoning,
             })
             .await;
@@ -2527,7 +2528,11 @@ mod tests {
                     vec![ToolCall::new("probe".to_string(), json!({}))],
                 )),
                 prompt_eval_count: Some(100),
-                cache: CacheTokens { read: 0, write: 80 },
+                cache: CacheTokens {
+                    read: 0,
+                    write: 80,
+                    write_1h: 0,
+                },
                 eval_count: Some(20),
                 ..chunk("", false, true)
             }],
@@ -2536,6 +2541,7 @@ mod tests {
                 cache: CacheTokens {
                     read: 240,
                     write: 0,
+                    write_1h: 0,
                 },
                 eval_count: Some(40),
                 ..chunk("the report", false, true)
@@ -2586,7 +2592,11 @@ mod tests {
         );
         assert_eq!(
             usage.session_cache_totals(),
-            (240, 80),
+            CacheTokens {
+                read: 240,
+                write: 80,
+                write_1h: 0
+            },
             "the cache split is delegated the same way the counts are: it lands on the parent's \
              record, which is where the turn is priced. Without it the 240 cached tokens bill at \
              the full input rate and the saving disappears from the cost column"
@@ -2595,7 +2605,11 @@ mod tests {
         // What that is worth. The second figure is the same turn with the
         // split dropped, which is what this priced before the threading.
         let (prompt, completion) = usage.session_totals();
-        let (cache_read, cache_write) = usage.session_cache_totals();
+        let CacheTokens {
+            read: cache_read,
+            write: cache_write,
+            ..
+        } = usage.session_cache_totals();
         let inputs = crate::llm::usage::PriceInputs {
             model: "claude-opus-5",
             endpoint: "https://api.anthropic.com",
@@ -2610,6 +2624,7 @@ mod tests {
                 cache_read,
                 cache_write,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
             &inputs,
         );
@@ -2620,6 +2635,7 @@ mod tests {
                 cache_read: 0,
                 cache_write: 0,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
             &inputs,
         );

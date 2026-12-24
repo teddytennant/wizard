@@ -80,6 +80,8 @@ pub struct Usage {
     pub prompt: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    /// The part of `cache_write` kept for an hour.
+    pub cache_write_1h: u64,
     pub output: u64,
     /// The part of `output` spent reasoning.
     pub reasoning: u64,
@@ -100,6 +102,7 @@ impl Usage {
             prompt,
             cache_read: tokens.cache_read,
             cache_write: tokens.cache_write,
+            cache_write_1h: tokens.cache_write_1h,
             output: tokens.completion,
             reasoning: tokens.reasoning,
         }
@@ -427,6 +430,7 @@ mod tests {
             cache: CacheTokens {
                 read: 900,
                 write: 60,
+                write_1h: 0,
             },
             reasoning: Some(3),
             billed_ticks: None,
@@ -437,6 +441,7 @@ mod tests {
             cache_write: 60,
             output: 7,
             reasoning: 3,
+            cache_write_1h: 0,
         };
         assert_eq!(Usage::from_step(&step(1000)), whole);
         // Anthropic's wire counts only the uncached part.
@@ -449,6 +454,7 @@ mod tests {
                 cache_write: 0,
                 output: 0,
                 reasoning: 0,
+                cache_write_1h: 0,
             }
         );
     }

@@ -20,6 +20,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- Claude cache writes kept for an hour are priced at 2x input instead of 1.25x.
 - Cost estimates use the current Claude list prices. Fable, Mythos, Opus and Sonnet 5.x point releases were priced as the older model, and Sonnet 5 at $3/$15 instead of $2/$10.
 - A failed model call says it once, in words: a refused key shows the server's message instead of the response body, a dead server says `cannot reach <url>: Connection refused`, and the retry line in the Wizard TUI says what it is retrying.
 - `wizard -p --output-format json` and `stream-json` write a `result` with `is_error` when the run dies on the model, where they wrote nothing.

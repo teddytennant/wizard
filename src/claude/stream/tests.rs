@@ -29,6 +29,7 @@ fn echo_run() -> Vec<AgentEvent> {
             completion_tokens: 20,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
         },
         AgentEvent::ToolStarted {
             name: "execute".into(),
@@ -46,6 +47,7 @@ fn echo_run() -> Vec<AgentEvent> {
             completion_tokens: 20,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
         },
         AgentEvent::StepCompleted { step: 2 },
         AgentEvent::Done {
@@ -203,6 +205,7 @@ fn cache_tokens_are_reported_beside_input_like_claude() {
         completion_tokens: 20,
         cache_read_tokens: 5_000,
         cache_write_tokens: 300,
+        cache_write_1h_tokens: 100,
     };
     let out = frames(
         &mut run,
@@ -227,6 +230,10 @@ fn cache_tokens_are_reported_beside_input_like_claude() {
     assert_eq!(result["usage"]["cache_read_input_tokens"], 10_000);
     assert_eq!(result["usage"]["cache_creation_input_tokens"], 600);
     assert_eq!(
+        result["usage"]["cache_creation"],
+        serde_json::json!({"ephemeral_1h_input_tokens": 200, "ephemeral_5m_input_tokens": 400})
+    );
+    assert_eq!(
         result["usage"]["prompt_tokens"], 10_800,
         "Wizard's own total"
     );
@@ -241,6 +248,7 @@ fn cache_tokens_are_reported_beside_input_like_claude() {
         completion_tokens: 40,
         cache_read_tokens: 0,
         cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
     });
     assert!(run.cost_usd() < uncached.cost_usd());
 }
@@ -350,6 +358,7 @@ fn a_retried_stream_drops_the_partial_text() {
                 completion_tokens: 1,
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
+                cache_write_1h_tokens: 0,
             },
             AgentEvent::StepCompleted { step: 1 },
         ],
@@ -371,6 +380,7 @@ fn thinking_becomes_a_thinking_block_before_the_text() {
                 completion_tokens: 1,
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
+                cache_write_1h_tokens: 0,
             },
         ],
     );
@@ -392,6 +402,7 @@ fn the_budget_cancels_the_turn_once_the_estimate_passes_it() {
         completion_tokens: 10,
         cache_read_tokens: 0,
         cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
     });
     assert!(!cancel.is_cancelled(), "$0.00003 is under the limit");
     run.on_event(&AgentEvent::Usage {
@@ -399,6 +410,7 @@ fn the_budget_cancels_the_turn_once_the_estimate_passes_it() {
         completion_tokens: 0,
         cache_read_tokens: 0,
         cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
     });
     assert!(cancel.is_cancelled());
     let result = run.result("stopped", Map::new());

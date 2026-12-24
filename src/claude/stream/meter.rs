@@ -69,6 +69,7 @@ impl Meter {
         self.total.completion += call.completion;
         self.total.cache_read += call.cache_read;
         self.total.cache_write += call.cache_write;
+        self.total.cache_write_1h += call.cache_write_1h;
         let crossed = !self.exceeded && self.limit.is_some_and(|limit| self.cost_usd() >= limit);
         if crossed {
             self.exceeded = true;
@@ -88,11 +89,13 @@ pub fn tokens(event: &crate::agent::AgentEvent) -> Option<TurnTokens> {
             completion_tokens,
             cache_read_tokens,
             cache_write_tokens,
+            cache_write_1h_tokens,
         } => Some(TurnTokens {
             prompt: prompt_tokens,
             completion: completion_tokens,
             cache_read: cache_read_tokens,
             cache_write: cache_write_tokens,
+            cache_write_1h: cache_write_1h_tokens,
             reasoning: 0,
         }),
         _ => None,

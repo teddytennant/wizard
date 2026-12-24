@@ -63,6 +63,8 @@ pub struct Session {
     /// The text of the reply in progress, then of the last one given.
     said: String,
     usage: Value,
+    /// `cache_creation` of the reply now streaming.
+    cache_creation: Value,
     used: Instant,
     /// The model the child fell back to when safeguards flagged a request. It
     /// stays on it for as long as it lives.
@@ -274,6 +276,7 @@ impl Session {
             calls: Vec::new(),
             said: String::new(),
             usage: Value::Null,
+            cache_creation: Value::Null,
             used: Instant::now(),
             served_by: None,
         })
@@ -368,8 +371,16 @@ impl Session {
                         }
                         return Ok(chunk);
                     }
+                    // Only `message_start` says how long the cache writes are
+                    // kept for.
+                    if inner["type"] == "message_start" {
+                        self.cache_creation = inner["message"]["usage"]["cache_creation"].clone();
+                    }
                     if inner["type"] == "message_delta" {
                         self.usage = inner["usage"].clone();
+                        if self.usage.is_object() {
+                            self.usage["cache_creation"] = self.cache_creation.take();
+                        }
                         // The retry on the fallback model makes its own calls.
                         if is_refusal(inner["delta"]["stop_reason"].as_str()) {
                             self.calls.clear();
@@ -453,12 +464,14 @@ mod tests {
     use super::*;
     use crate::llm::ToolSpec;
 
-    const CALL_EVENTS: &str = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Reading."}}}
+    const CALL_EVENTS: &str = r#"{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":100}}}}}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Reading."}}}
 {"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"mcp__wizard__read_file","input":{"path":"a"}}]}}
 {"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"input_tokens":2,"cache_creation_input_tokens":100,"cache_read_input_tokens":0,"output_tokens":9}}}
 "#;
     const CALL: &str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"a"},"_meta":{"claudecode/toolUseId":"toolu_1"}}}"#;
-    const EVENTS: &str = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Plinth."}}}
+    const EVENTS: &str = r#"{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":20}}}}}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Plinth."}}}
 {"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":3,"cache_creation_input_tokens":20,"cache_read_input_tokens":100,"output_tokens":4}}}
 {"type":"result","is_error":false,"stop_reason":"end_turn","usage":{"input_tokens":5,"cache_creation_input_tokens":120,"cache_read_input_tokens":100,"output_tokens":13}}
 "#;
@@ -521,6 +534,7 @@ mod tests {
         assert_eq!(text, "Reading.");
         assert_eq!(last.done_reason.as_deref(), Some("tool_use"));
         assert_eq!(last.prompt_eval_count, Some(102));
+        assert_eq!(last.cache.write_1h, 100);
         let mut turn = last.message.expect("the tool call");
         let calls = turn.take_tool_calls();
         assert_eq!(calls.len(), 1);
@@ -534,6 +548,7 @@ mod tests {
         assert_eq!(text, "Plinth.");
         assert_eq!(last.done_reason.as_deref(), Some("end_turn"));
         assert_eq!(last.prompt_eval_count, Some(123));
+        assert_eq!(last.cache.write_1h, 20);
         let result: Value = serde_json::from_str(&fake.read("tool-result")).expect("JSON-RPC");
         assert_eq!(result["id"], 7);
         assert_eq!(

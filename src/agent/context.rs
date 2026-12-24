@@ -628,6 +628,8 @@ pub struct CompactUsage {
     pub cache_read: u64,
     /// Prompt tokens written into the provider's cache, also a subset.
     pub cache_write: u64,
+    /// The part of `cache_write` kept for an hour.
+    pub cache_write_1h: u64,
     /// Completion tokens the summarizer spent reasoning, a subset of
     /// [`Self::completion`].
     pub reasoning: u64,
@@ -639,6 +641,15 @@ pub struct CompactUsage {
 }
 
 impl CompactUsage {
+    /// The cache split, as a chunk carries it.
+    pub fn cache(&self) -> CacheTokens {
+        CacheTokens {
+            read: self.cache_read,
+            write: self.cache_write,
+            write_1h: self.cache_write_1h,
+        }
+    }
+
     /// Whether any backend reported anything at all.
     pub fn reported(&self) -> bool {
         self.prompt > 0 || self.completion > 0
@@ -667,6 +678,7 @@ impl CompactUsage {
         self.completion = self.completion.saturating_add(completion.unwrap_or(0));
         self.cache_read = self.cache_read.saturating_add(cache.read);
         self.cache_write = self.cache_write.saturating_add(cache.write);
+        self.cache_write_1h = self.cache_write_1h.saturating_add(cache.write_1h);
         self.reasoning = self.reasoning.saturating_add(reasoning.unwrap_or(0));
     }
 }
@@ -1737,6 +1749,7 @@ mod tests {
     const STUB_CACHE: CacheTokens = CacheTokens {
         read: 900,
         write: 100,
+        write_1h: 0,
     };
 
     #[async_trait::async_trait]

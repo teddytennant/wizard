@@ -1958,6 +1958,7 @@ async fn cached_prompt_tokens_reach_the_usage_record_and_the_price() {
         CacheTokens {
             read: 90_000,
             write: 5_000,
+            write_1h: 0,
         },
     )]]);
     let session = Session::create(&tmp.0).expect("create session");
@@ -1983,8 +1984,22 @@ async fn cached_prompt_tokens_reach_the_usage_record_and_the_price() {
     agent.run_turn("go", tx).await.expect("turn ok");
 
     // 1. The counters saw it.
-    assert_eq!(agent.usage().turn_cache_totals(), (90_000, 5_000));
-    assert_eq!(agent.usage().session_cache_totals(), (90_000, 5_000));
+    assert_eq!(
+        agent.usage().turn_cache_totals(),
+        CacheTokens {
+            read: 90_000,
+            write: 5_000,
+            write_1h: 0
+        }
+    );
+    assert_eq!(
+        agent.usage().session_cache_totals(),
+        CacheTokens {
+            read: 90_000,
+            write: 5_000,
+            write_1h: 0
+        }
+    );
     assert_eq!(
         agent.usage().turn_totals(),
         (100_000, 1_000),
@@ -2019,6 +2034,7 @@ async fn cached_prompt_tokens_reach_the_usage_record_and_the_price() {
             cache_read: 0,
             cache_write: 0,
             reasoning: 0,
+            cache_write_1h: 0,
         },
         &crate::llm::usage::PriceInputs {
             model: "claude-opus-5",
@@ -2113,6 +2129,7 @@ async fn reasoning_tokens_reach_the_usage_record() {
             cache_read: 0,
             cache_write: 0,
             reasoning: 0,
+            cache_write_1h: 0,
         },
         &crate::llm::usage::PriceInputs {
             model: "grok-4.5",
