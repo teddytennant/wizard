@@ -332,6 +332,38 @@ fn a_failed_call_leaves_stdout_empty_and_says_why_on_stderr() {
     assert!(err.contains("scripted failure"), "{err}");
 }
 
+/// One failure, one line that says it, in words: not the turn's copy and then
+/// the process's, and not the response body as JSON.
+#[test]
+fn a_failed_call_is_said_once_and_closes_the_structured_output() {
+    let mock = Mock::start(vec![Reply::Status(401)]);
+    let home = Home::new(&mock);
+    let out = home.run(&["-p", "say hi"]);
+    let err = text(&out.stderr);
+    assert_eq!(err.matches("scripted failure").count(), 1, "{err}");
+    assert!(!err.contains('{'), "no raw JSON: {err}");
+    assert!(!err.contains("chat completion"), "{err}");
+
+    for format in ["json", "stream-json"] {
+        let mock = Mock::start(vec![Reply::Status(401)]);
+        let home = Home::new(&mock);
+        let out = home.run(&["-p", "say hi", "--output-format", format, "--verbose"]);
+        assert_eq!(out.status.code(), Some(1), "{format}");
+        let stdout = text(&out.stdout);
+        let result: Value =
+            serde_json::from_str(stdout.lines().last().expect("a result")).expect("JSON");
+        assert_eq!(result["type"], "result", "{format}: {stdout}");
+        assert_eq!(result["is_error"], true, "{format}: {stdout}");
+        assert_eq!(result["subtype"], "error_during_execution", "{format}");
+        assert!(
+            result["result"]
+                .as_str()
+                .is_some_and(|said| said.contains("scripted failure")),
+            "{format}: {stdout}"
+        );
+    }
+}
+
 #[test]
 fn a_retried_stream_does_not_repeat_or_keep_the_partial_text() {
     let mock = Mock::start(vec![

@@ -2070,6 +2070,12 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     }
 
     if let Some(err) = run_error {
+        // The turn has usually said it already, and saying it twice reads as
+        // two failures. A structured consumer still gets its `result`.
+        let said = crate::llm::plain_error(&err);
+        if sink.as_mut().is_some_and(|sink| sink.fail(&said)) {
+            return Ok(1);
+        }
         return Err(err);
     }
     // The sink emits the run summary (the text trailer line, or the final
