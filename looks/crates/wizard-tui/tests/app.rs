@@ -4,7 +4,7 @@
 use agent_core::{Event, Request, RewindPreview, StopReason};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
-use wizard_tui::app::App;
+use wizard_tui::app::{retry_summary, App};
 use wizard_tui::keys;
 use wizard_tui::termcap::Caps;
 
@@ -343,6 +343,23 @@ fn a_permission_is_a_number_or_enter_once_it_has_been_seen() {
         }] => assert_eq!(note, "use cargo nextest"),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_retry_says_why() {
+    let why = retry_summary(
+        "LLM unavailable (cannot reach https://api.example.com: Connection refused \
+         (os error 111)); sleeping 5.0s then retrying (attempt 2)",
+    );
+    assert_eq!(
+        why,
+        "retrying · attempt 2 · cannot reach https://api.example.com: Connection refused \
+         (os error 111)"
+    );
+    assert_eq!(
+        retry_summary("LLM unavailable (HTTP 500); sleeping 5.0s then retrying (attempt 1)"),
+        "retrying · attempt 1 · HTTP 500"
+    );
 }
 
 #[test]

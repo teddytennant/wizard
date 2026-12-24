@@ -2609,12 +2609,16 @@ pub fn retry_summary(text: &str) -> String {
         .and_then(|(_, r)| r.split(')').next())
         .map(|n| format!(" · attempt {n}"))
         .unwrap_or_default();
+    let reason = t
+        .strip_prefix("LLM unavailable (")
+        .and_then(|r| r.rsplit_once("); sleeping "))
+        .map(|(reason, _)| reason);
     let why = if t.to_ascii_lowercase().contains("authentication") || t.contains("login") {
-        " · the provider wants a login"
+        " · the provider wants a login".to_string()
     } else if t.contains("429") || t.to_ascii_lowercase().contains("rate limit") {
-        " · rate limited"
+        " · rate limited".to_string()
     } else {
-        ""
+        reason.map(|r| format!(" · {r}")).unwrap_or_default()
     };
     format!("retrying{attempt}{why}")
 }
