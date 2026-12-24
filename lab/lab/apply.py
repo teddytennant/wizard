@@ -3,7 +3,6 @@
 Both are the same three-way merge, of files, branches and staged changes alike: what is `new` goes in where the directory still
 has what is `old`, and if it has something else by now nothing is written at all.
 """
-import fcntl
 import io
 import os
 import shutil
@@ -13,7 +12,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from .files import HOLDS, SHARED, Files
+from .files import HOLDS, SHARED, Files, hold
 from .store import LabError, Run
 
 PASSING = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "packed-refs", "gc.log", "gc.pid")  # handled below, or of no use to anyone else
@@ -52,9 +51,9 @@ def git(own, *args, input=None, ok=(0,), objects=()) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_DIR=str(own), GIT_WORK_TREE=str(own), LC_ALL="C", GIT_ALTERNATE_OBJECT_DIRECTORIES=":".join(map(str, objects)))
     ran = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", *args], cwd=own, env=env,
-                         input=input and input.encode(errors="surrogateescape"), capture_output=True, pass_fds=tuple(HOLDS))
+                         input=input and input.encode(errors="surrogateescape"), capture_output=True, pass_fds=HOLDS.get())
     if ran.returncode not in ok:
-        raise LabError(f"git {args[0]} failed on {own}: {ran.stderr.decode(errors='replace').strip()[-300:]}")
+        raise LabError(f"git {args[0]} failed on {own}: {ran.stderr.decode(errors='replace').strip()[-1000:]}")
     return ran.stdout.decode(errors="surrogateescape")
 
 
@@ -65,10 +64,11 @@ def differ(a: dict, b: dict) -> set:
 class Merge:
     """What it takes to bring the change from `old` to `new` into the directory of `files`, which is `now`.
 
-    `within` is a pair of snapshots: only what differs between those two is looked at. `force` overwrites what has changed.
+    `within` is a pair of snapshots: only what differs between those two is looked at. `force` overwrites what
+    has something else by now, `leave` leaves that as it is.
     """
 
-    def __init__(self, files: Files, old: dict, new: dict, now: dict, within=None, force=False, objects=()):
+    def __init__(self, files: Files, old: dict, new: dict, now: dict, within=None, force=False, leave=False, objects=()):
         self.files, self.new, self.clash = files, new, []
         self.trees = {}
         for part, name in (("tree", ""), ("tmp", "/tmp/")):
@@ -80,8 +80,11 @@ class Merge:
                 if within:
                     mine = files.diff(within[0][part], within[1][part])
                     want = {path: what for path, what in want.items() if path in mine}
+                if leave:
+                    want = {path: what for path, what in want.items() if path not in since}
                 self.clash += [name + path for path in want if path in since]
-            self.clash += [f"{name}{path} (not in any snapshot, so it would be lost)" for path in files.in_the_way(root, want)]
+            lost = {*files.in_the_way(root, want), *(files.unsaved(part) & want.keys() if want else ())}
+            self.clash += [f"{name}{path} (not in any snapshot, so it would be lost)" for path in sorted(lost)]
             self.trees[part] = (root, want)
         self.repo = files.repo()
         self.refs, self.index, self.rest = set(), set(), set()
@@ -98,12 +101,17 @@ class Merge:
             then, goal, here = getattr(a, part), getattr(b, part), getattr(live, part)
             # Forced or not, a branch the fork had nothing to do with is left alone.
             want = differ(goal, here) & differ(then, goal) & differ(getattr(first, part), getattr(last, part))
+            if leave:
+                want -= differ(then, here)
             setattr(self, part, want)
             if not force:
                 self.clash += [f"{key} (staged)" if part == "index" else key if part == "refs" else f".git/{key}" for key in want & differ(then, here)]
         tip = a.refs.get("HEAD")
         if self.refs & {"HEAD", tip} and not force and "HEAD" not in self.clash and live.refs.get("HEAD") != tip:
-            self.clash.append("HEAD")
+            if leave:
+                self.refs -= {"HEAD", tip}
+            else:
+                self.clash.append("HEAD")
         if (self.repo[0] / "index.lock").exists() and self.index:
             raise LabError(f"git is at work in {files.work} ({self.repo[0] / 'index.lock'} exists)")
 
@@ -114,11 +122,16 @@ class Merge:
     def empty(self) -> bool:
         return not (any(want for _, want in self.trees.values()) or self.refs or self.index or self.rest)
 
-    def write(self, made: Path, why: str):
+    def prepare(self, made: Path):
+        """Everything that needs room on the disk. It changes nothing anyone can see."""
         if self.refs or self.index:
             bring(made, self.repo[1] / "objects")
         for part, (root, want) in self.trees.items():
-            self.files.adopt(root, want, self.new[part])
+            self.files.stage(root, want, self.new[part])
+
+    def write(self, why: str):
+        for root, want in self.trees.values():
+            self.files.adopt(root, want)
         if self.refs:
             self.write_refs(why)
         if self.index:
@@ -176,18 +189,20 @@ def put(repo: tuple, name: str, content):
 
 
 @contextmanager
-def held(folder: Path):
+def held(files: Files):
     """One apply at a time for each directory."""
     try:
-        fd = os.open(folder, os.O_RDONLY)
+        fd = os.open(files.work, os.O_RDONLY)
     except OSError as error:
-        raise LabError(f"{folder}: {error.strerror}") from None
+        raise LabError(f"{files.work}: {error.strerror}") from None
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        HOLDS.add(fd)
-        yield
+        with hold(fd):
+            files.unstage()  # of one that was killed
+            try:
+                yield
+            finally:
+                files.unstage()
     finally:
-        HOLDS.discard(fd)
         os.close(fd)
 
 
@@ -215,14 +230,10 @@ def apply(run: Run, force=False) -> list:
     """
     files, made, objects = parts(run)
     start, final = run.head["start"], run.head["final"]
-    with held(files.work):
+    with held(files):
         run.head.update(Run(run.id).head)  # another process may have applied it while this one waited
         if (run.head.get("applied") or {}).get("under_way"):  # cut short: what is there now is not what was there before
-            try:
-                take_back(run, files, made, objects)
-            except LabError:
-                if not force:
-                    raise
+            take_back(run, files, made, objects, leave=force)
         now = files.save()
         merge = Merge(files, start, final, now, force=force, objects=objects)
         lost = [path for path in merge.clash if "not in any snapshot" in path]
@@ -231,8 +242,14 @@ def apply(run: Run, force=False) -> list:
                 f"`lab apply {run.id} --force` makes the files exactly {run.id}'s, and `--undo` can take that back")
         if not merge.empty():
             applied = {"before": now, "force": force}
+            merge.prepare(made)
             run.update(applied={**applied, "under_way": True})  # first: an apply cut short can be undone as well
-            merge.write(made, f"lab apply {run.id}")
+            try:
+                merge.write(f"lab apply {run.id}")
+            except (LabError, OSError) as error:
+                files.unstage()
+                take_back(run, files, made, objects)
+                raise LabError(f"{error}\n{files.work} is as it was before") from None
             run.update(applied=applied)
         return merge.changes()
 
@@ -240,22 +257,35 @@ def apply(run: Run, force=False) -> list:
 def undo(run: Run) -> list:
     """Put back what `apply` changed. Whatever else was done in the directory since stays."""
     files, made, objects = parts(run)
-    with held(files.work):
+    with held(files):
         run.head.update(Run(run.id).head)
         if not run.head.get("applied"):
             raise LabError(f"{run.id} is not applied")
         return take_back(run, files, made, objects)
 
 
-def take_back(run: Run, files: Files, made: Path, objects: list) -> list:
+def take_back(run: Run, files: Files, made: Path, objects: list, leave=False) -> list:
     applied, start, final = run.head["applied"], run.head["start"], run.head["final"]
-    merge = Merge(files, final, applied["before"], files.save(), within=(applied["before"] if applied["force"] else start, final), objects=objects)
+    merge = Merge(files, final, applied["before"], files.save(), within=(applied["before"] if applied["force"] else start, final), leave=leave, objects=objects)
     stop_at(merge.clash, f"{files.work} has changed since {run.id} was applied",
             f"put those back by hand (`lab show {run.id} --diff` has what {run.id} changed), or commit what you have and use git")
+    merge.prepare(made)
     run.update(applied={**applied, "under_way": True})
-    merge.write(made, f"lab apply --undo {run.id}")
+    merge.write(f"lab apply --undo {run.id}")
+    files.unstage()
     run.update(applied=None)
     return merge.changes()
+
+
+def left(run: Run) -> list:
+    """What `apply` leaves where it is: changes in repositories inside the directory, each with a history of its own."""
+    inner = Files(Run(run.head["parent"])).loose()[0]
+    out = []
+    for layer in run.head.get("layers", ()):
+        upper = Path(layer["upper"])
+        if layer["path"] in inner and any(".git" not in path.relative_to(upper).parts and not path.is_dir() for path in upper.rglob("*")):
+            out.append(f"{layer['path']} is a repository of its own, so what {run.id} changed in it is still in {upper}")
+    return out
 
 
 def instead(run: Run) -> list:

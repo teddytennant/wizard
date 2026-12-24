@@ -42,6 +42,11 @@ def write(path: Path, content: str):
     os.replace(temp, path)
 
 
+def unlock(file):
+    """Closing it is not enough: a program another thread is just starting has a copy of the file until it runs, and with it the lock."""
+    fcntl.flock(file, fcntl.LOCK_UN)
+
+
 class Run:
     def __init__(self, id: str, root: Path = None):
         if not re.fullmatch(r"r[1-9][0-9]*", id):
@@ -120,6 +125,7 @@ class Run:
 
     def release(self):
         if self.lock:
+            unlock(self.lock)
             self.lock.close()
             self.lock = None
 
@@ -133,6 +139,7 @@ class Run:
         with open(self.path / "log.jsonl") as f:
             try:
                 fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                unlock(f)
                 return False
             except BlockingIOError:
                 return True
