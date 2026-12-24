@@ -190,6 +190,10 @@ impl<'de> Deserialize<'de> for ProviderKind {
                 if value.is_empty() {
                     return Err(E::custom("provider kind is empty"));
                 }
+                // `--provider` takes both spellings, so the file does too.
+                if value == "claude-code" {
+                    return Ok(ProviderKind::CLAUDE_CODE);
+                }
                 Ok(ProviderKind::new(value))
             }
         }
@@ -346,6 +350,14 @@ impl ProviderDescriptor {
 
     /// Build the client for `config`.
     pub fn build(&self, config: &ProviderConfig) -> Result<Arc<dyn LlmProvider>> {
+        // These two are programs on this machine and never read it.
+        let program = [ProviderKind::CLAUDE_CODE, ProviderKind::CURSOR].contains(&config.kind);
+        if !program && config.base_url.trim().is_empty() {
+            anyhow::bail!(
+                "provider '{}' in config.toml needs a `base_url`",
+                config.name
+            );
+        }
         (self.build)(config)
     }
 

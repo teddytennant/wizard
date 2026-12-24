@@ -470,6 +470,19 @@ pub enum DoneReason {
     CircuitBreaker,
 }
 
+impl DoneReason {
+    /// How the run ended, in words, with the flag that would change it.
+    pub fn ending(self) -> &'static str {
+        match self {
+            DoneReason::Completed => "finished",
+            DoneReason::MaxSteps => "stopped at the step limit (--max-turns)",
+            DoneReason::TimeLimit => "stopped at the time limit (--max-hours)",
+            DoneReason::Stopped => "stopped",
+            DoneReason::CircuitBreaker => "gave up after repeated failures",
+        }
+    }
+}
+
 /// Process exit code for a finished headless run. Hard errors exit 1 from
 /// `main`; a user-requested stop is a success.
 pub fn exit_code(reason: DoneReason) -> i32 {
@@ -2376,9 +2389,9 @@ impl Agent {
             }
         }
         let min = crate::agent::token_profile::current().min();
-        let descriptive = prompts::descriptive_context();
+        let fast = prompts::fast();
         if !min
-            && descriptive.is_none()
+            && !fast
             && self
                 .dispatcher
                 .registry()
@@ -2392,8 +2405,8 @@ impl Agent {
         // are always on, and the agent should compact / reset deliberately
         // rather than wait for the window to overflow.
         prompt.push_str("\n\n");
-        prompt.push_str(if let Some(context) = descriptive {
-            context
+        prompt.push_str(if fast {
+            prompts::FAST_CONTEXT
         } else if min {
             prompts::MIN_CONTEXT_PROMPT
         } else {
@@ -3010,9 +3023,7 @@ fn apply_tool_deferral(
     if !profile.safe() {
         return;
     }
-    // Measure schema deferral without also changing prompt or output caps.
-    let minimal_tools = std::env::var("WIZARD_MINIMAL_TOOLS").as_deref() == Ok("1");
-    if !profile.lean() && !minimal_tools {
+    if !profile.lean() {
         // `safe` defers MCP tools only, and only when a server brought some:
         // one server can cost more than every native tool together.
         if !registry.has_mcp_tools() && !registry.has_default_deferred() {
@@ -3020,9 +3031,9 @@ fn apply_tool_deferral(
         }
     }
     let deferral = existing.unwrap_or_else(|| {
-        Arc::new(if !profile.lean() && !minimal_tools {
+        Arc::new(if !profile.lean() {
             crate::tools::registry::Deferral::mcp_only()
-        } else if profile.min() || minimal_tools {
+        } else if profile.min() {
             crate::tools::registry::Deferral::new(
                 tool_search::MIN_CORE,
                 tool_search::terse_core_specs(),

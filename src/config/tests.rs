@@ -1915,3 +1915,18 @@ fn saving_does_not_write_what_the_environment_supplied() {
     config.model = "picked".into();
     assert_eq!(config.without_env().model, "picked");
 }
+
+#[test]
+fn a_subscription_needs_no_base_url_and_takes_either_spelling() {
+    let raw = "[[providers]]\nname = \"claude-code\"\nkind = \"claude-code\"\nmodel = \"m\"\n";
+    let config = Config::from_toml(raw).expect("parses");
+    assert_eq!(config.providers[0].kind, ProviderKind::CLAUDE_CODE);
+
+    let raw = "[[providers]]\nname = \"mine\"\nkind = \"openai\"\nmodel = \"m\"\n";
+    let config = Config::from_toml(raw).expect("parses");
+    let error = config.providers[0].build().err().expect("refused");
+    assert_eq!(
+        error.to_string(),
+        "provider 'mine' in config.toml needs a `base_url`"
+    );
+}

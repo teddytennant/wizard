@@ -342,7 +342,6 @@ pub(super) struct Policy {
     /// has a deadline. `None` leaves every request exactly as it was.
     pub time_budget: Option<TimeBudget>,
     /// Opt-in usage note, independent of the deadline and pressure signals.
-    resource_meter: Option<ResourceMeter>,
     /// The interrupt this run observes, between tool calls and inside the
     /// retry ladder's waits.
     pub cancel: Option<super::CancelHandle>,
@@ -409,8 +408,6 @@ impl Policy {
             max_steps: agent.config.max_steps.last_step(),
             deadline: agent.deadline,
             time_budget: agent.time_budget.clone(),
-            resource_meter: (std::env::var("WIZARD_RESOURCE_METER").as_deref() == Ok("1"))
-                .then(|| ResourceMeter::new(agent)),
             cancel: Some(agent.cancel.clone()),
             model: agent.model.clone(),
             native_tools: agent.native_tools,
@@ -491,7 +488,6 @@ impl Policy {
             // a clock this run can act on.
             time_budget: None,
             // Session totals belong to the parent, not the delegated run.
-            resource_meter: None,
             cancel: None,
             model,
             native_tools,
@@ -950,13 +946,13 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                 context::MIN_RECLAIM_CHARS,
             );
         }
-        let notes = attach_notes(host, policy, &reading, step);
+        let notes = attach_notes(host, policy, &reading);
 
         let completion = completion(host, policy, sink).await;
         detach_notes(host, notes);
         let completion = match completion {
             Err(err) if crate::llm::error_is_context_overflow(&err) => {
-                recover_overflow(host, policy, sink, step, err).await
+                recover_overflow(host, policy, sink, err).await
             }
             other => other,
         };
@@ -979,7 +975,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                     Ok(truncated) => return Err(truncated.into()),
                     Err(err) => return Err(err),
                 };
-                match recover_truncated(host, policy, sink, step, &truncated).await? {
+                match recover_truncated(host, policy, sink, &truncated).await? {
                     Some(retried) => retried,
                     None => {
                         return Ok(Ran::ended(cancelled_reason(policy), steps_used, last_text));
@@ -1002,7 +998,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             && !is_refusal(streamed.done_reason.as_deref())
         {
             empty_retries += 1;
-            match nudge_once(host, policy, sink, step).await? {
+            match nudge_once(host, policy, sink).await? {
                 Some(retried) => streamed = retried,
                 None => {
                     return Ok(Ran::ended(cancelled_reason(policy), steps_used, last_text));
@@ -1439,67 +1435,6 @@ async fn measure(host: &impl Host, policy: &Policy) -> super::ContextPressure {
     )
 }
 
-const RESOURCE_METER_HEADING: &str = "[resource meter]";
-
-struct ResourceMeter {
-    started: Instant,
-    provider: crate::config::ProviderConfig,
-    usage: Arc<crate::llm::usage::UsageTracker>,
-}
-
-impl ResourceMeter {
-    fn new(agent: &Agent) -> Self {
-        Self {
-            started: Instant::now(),
-            provider: agent.config.active(),
-            usage: Arc::clone(&agent.usage),
-        }
-    }
-
-    fn signal_line(&self, policy: &Policy, step: u32, reading: &super::ContextPressure) -> String {
-        use crate::llm::usage::{PriceInputs, PriceSource, TurnTokens, estimate_cost, self_hosted};
-
-        let steps = match policy.max_steps {
-            u32::MAX => step.to_string(),
-            cap => format!("{step}/{cap}"),
-        };
-        let context = match reading.window {
-            Some(window) => format!("{}/{window} ({:.0}%)", reading.tokens, reading.fill * 100.0),
-            None => format!("{} tokens (window unknown)", reading.tokens),
-        };
-        let (prompt, completion) = self.usage.session_totals();
-        let (cache_read, cache_write) = self.usage.session_cache_totals();
-        // Session totals may span model changes. Quote an estimate at current
-        // rates, never the fallback used for budget enforcement.
-        let price = estimate_cost(
-            TurnTokens {
-                prompt,
-                completion,
-                cache_read,
-                cache_write,
-                reasoning: self.usage.session_reasoning_tokens(),
-            },
-            &PriceInputs {
-                model: &policy.model,
-                endpoint: &self.provider.base_url,
-                usd_per_mtok_in: self.provider.usd_per_mtok_in,
-                usd_per_mtok_out: self.provider.usd_per_mtok_out,
-                self_hosted: self_hosted(&self.provider.kind),
-            },
-        );
-        let cost = if price.source == PriceSource::Fallback {
-            String::new()
-        } else {
-            format!(" · est. ${:.4}", price.usd)
-        };
-        let elapsed = self.started.elapsed().as_secs();
-        format!(
-            "{RESOURCE_METER_HEADING} step {steps} · context {context} · session {prompt} in + \
-             {completion} out tokens{cost} · turn elapsed {elapsed}s"
-        )
-    }
-}
-
 /// Push the ephemeral notes the next completion rides with and report how many went on.
 ///
 /// Each is a **user** message at the very end of the history, and that is
@@ -1514,18 +1449,8 @@ impl ResourceMeter {
 /// move.
 ///
 /// By default a run with no deadline and comfortable headroom pushes nothing.
-fn attach_notes(
-    host: &mut impl Host,
-    policy: &Policy,
-    reading: &super::ContextPressure,
-    step: u32,
-) -> usize {
+fn attach_notes(host: &mut impl Host, policy: &Policy, reading: &super::ContextPressure) -> usize {
     let mut pushed = 0;
-    if let Some(meter) = &policy.resource_meter {
-        let line = meter.signal_line(policy, step, reading);
-        host.history_mut().push(ChatMessage::user(line));
-        pushed += 1;
-    }
     if policy.pressure_signal && reading.level != PressureLevel::Ok {
         host.history_mut()
             .push(ChatMessage::user(reading.signal_line()));
@@ -1552,8 +1477,7 @@ fn detach_notes(host: &mut impl Host, pushed: usize) {
         let history = host.history_mut();
         let last_is_note = history.last().is_some_and(|message| {
             message.role == Role::User
-                && (message.text().starts_with(RESOURCE_METER_HEADING)
-                    || message.text().starts_with(CONTEXT_PRESSURE_HEADING)
+                && (message.text().starts_with(CONTEXT_PRESSURE_HEADING)
                     || message.text().starts_with(budget::TIME_BUDGET_HEADING))
         });
         debug_assert!(
@@ -1586,11 +1510,10 @@ async fn nudge_once(
     host: &mut impl Host,
     policy: &Policy,
     sink: &Sink,
-    step: u32,
 ) -> Result<Option<Streamed>> {
     timing::reasked();
     let reading = measure(host, policy).await;
-    let notes = attach_notes(host, policy, &reading, step);
+    let notes = attach_notes(host, policy, &reading);
     host.history_mut()
         .push(ChatMessage::user(EMPTY_COMPLETION_NUDGE));
     let retried = completion(host, policy, sink).await;
@@ -1637,7 +1560,6 @@ async fn recover_truncated(
     host: &mut impl Host,
     policy: &Policy,
     sink: &Sink,
-    step: u32,
     truncated: &TruncatedToolCall,
 ) -> Result<Option<Streamed>> {
     timing::reasked();
@@ -1657,7 +1579,7 @@ async fn recover_truncated(
         host.compact(sink, None).await;
     }
     let reading = measure(host, policy).await;
-    let notes = attach_notes(host, policy, &reading, step);
+    let notes = attach_notes(host, policy, &reading);
     let nudge = if overflowed {
         super::CONTEXT_OVERFLOW_NUDGE.to_string()
     } else {
@@ -1700,7 +1622,6 @@ async fn recover_overflow(
     host: &mut impl Host,
     policy: &Policy,
     sink: &Sink,
-    step: u32,
     mut refusal: anyhow::Error,
 ) -> Result<retry::Climbed<Streamed>> {
     for _ in 0..OVERFLOW_RETRIES {
@@ -1713,7 +1634,7 @@ async fn recover_overflow(
             )));
         }
         let reading = measure(host, policy).await;
-        let notes = attach_notes(host, policy, &reading, step);
+        let notes = attach_notes(host, policy, &reading);
         let retried = completion(host, policy, sink).await;
         detach_notes(host, notes);
         match retried {
@@ -3530,68 +3451,6 @@ mod tests {
         assert_eq!(provider.requests().len(), 1 + CONTINUE_LIMIT as usize);
     }
 
-    #[tokio::test]
-    async fn resource_meter_tracks_usage_without_growing_history_or_moving_the_clock() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let provider = Arc::new(ScriptedProvider::with_window(vec![], 200_000));
-        let mut agent = test_agent(dir.path(), provider, ToolRegistry::new());
-        agent.push(ChatMessage::user("go"));
-        let mut policy = Policy::turn(&agent);
-        policy.max_steps = 5;
-        let mut meter = ResourceMeter::new(&agent);
-        meter.provider.usd_per_mtok_in = Some(1.0);
-        meter.provider.usd_per_mtok_out = Some(2.0);
-        policy.resource_meter = Some(meter);
-        let mut host = TurnHost { agent: &mut agent };
-        let prefix = serde_json::to_string(host.history()).unwrap();
-        let reading = measure(&host, &policy).await;
-        let count = attach_notes(&mut host, &policy, &reading, 1);
-        assert_eq!(count, 1);
-        let first = host.history().last().unwrap();
-        assert_eq!(first.role, Role::User);
-        assert!(first.text().starts_with("[resource meter] step 1/5"));
-        detach_notes(&mut host, count);
-
-        host.agent.usage.record(Some(120_000), Some(500));
-        policy.time_budget = Some(TimeBudget::new(
-            Instant::now(),
-            Duration::from_secs(3600),
-            budget::DEFAULT_WRAP_UP_AT,
-            budget::DEFAULT_FINISH_AT,
-        ));
-        let reading = measure(&host, &policy).await;
-        let count = attach_notes(&mut host, &policy, &reading, 2);
-        assert_eq!(count, 3);
-        let (kept, notes) = host.history().split_at(host.history().len() - count);
-        assert_eq!(serde_json::to_string(kept).unwrap(), prefix);
-        let text = notes[0].text();
-        assert!(text.contains("step 2/5 · context 120000/200000 (60%)"));
-        assert!(text.contains("session 120000 in + 500 out tokens · est. $0.1210"));
-        assert!(text.contains("turn elapsed"));
-        assert!(notes[1].text().starts_with(CONTEXT_PRESSURE_HEADING));
-        assert!(notes[2].text().starts_with(budget::TIME_BUDGET_HEADING));
-        detach_notes(&mut host, count);
-        assert_eq!(serde_json::to_string(host.history()).unwrap(), prefix);
-    }
-
-    #[test]
-    fn resource_meter_omits_unknown_rates_and_unlimited_cap() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let provider = Arc::new(ScriptedProvider::new(vec![]));
-        let agent = test_agent(dir.path(), provider, ToolRegistry::new());
-        let mut policy = Policy::turn(&agent);
-        policy.max_steps = u32::MAX;
-        policy.model = "unpriced-meter-test".into();
-        let mut meter = ResourceMeter::new(&agent);
-        meter.provider.kind = crate::config::ProviderKind::OPENAI;
-        meter.provider.usd_per_mtok_in = None;
-        meter.provider.usd_per_mtok_out = None;
-        let reading = context::measure(&agent.history, Some(42), None, 100_000);
-        let text = meter.signal_line(&policy, 7, &reading);
-        assert!(text.contains("step 7 · context 42 tokens (window unknown)"));
-        assert!(!text.contains('$'));
-    }
-
     /// The cached-prefix invariant, stated against two real requests.
     ///
     /// The live pressure note carries a token count that moves every step. It
@@ -3620,13 +3479,12 @@ mod tests {
 
         let (tx, _rx) = mpsc::channel(64);
         let sink = Sink::Turn(tx);
-        let mut policy = Policy::turn(&agent);
-        policy.resource_meter = None;
+        let policy = Policy::turn(&agent);
         let mut host = TurnHost { agent: &mut agent };
 
         // First request: comfortable headroom, so there is no note to add.
         let reading = measure(&host, &policy).await;
-        let injected = attach_notes(&mut host, &policy, &reading, 1);
+        let injected = attach_notes(&mut host, &policy, &reading);
         assert_eq!(injected, 0, "a fresh session with no deadline adds nothing");
         completion(&host, &policy, &sink)
             .await
@@ -3636,7 +3494,7 @@ mod tests {
         // prompt filling 60% of the window, which is the elevated band.
         host.agent.usage.record(Some(120_000), Some(1));
         let reading = measure(&host, &policy).await;
-        let injected = attach_notes(&mut host, &policy, &reading, 1);
+        let injected = attach_notes(&mut host, &policy, &reading);
         assert_eq!(injected, 1, "60% of the window must raise the signal");
         completion(&host, &policy, &sink)
             .await
@@ -4414,7 +4272,6 @@ mod tests {
             pressure_signal,
             last_step_notice,
             time_budget,
-            resource_meter,
             finish_ends_background,
         } = policy;
         assert!(auto_compact, "a sub-run keeps its own context in bounds");
@@ -4438,7 +4295,6 @@ mod tests {
         // run parked inside a model call, where a between-steps check would
         // not fire until the call returned.
         assert!(deadline.is_none(), "spawn owns the deadline");
-        assert!(resource_meter.is_none());
         assert!(
             time_budget.is_none(),
             "a clock the parent owns is not one a sub-run can act on"

@@ -140,27 +140,7 @@ Rules:
 
 pub(super) use crate::config::fast_harness as fast;
 
-// Fast shares the descriptive personality and skips the standalone todo guidance.
-pub(super) fn descriptive() -> bool {
-    descriptive_context().is_some()
-}
-
-pub(super) fn descriptive_context() -> Option<&'static str> {
-    select_descriptive_context(
-        fast(),
-        std::env::var("WIZARD_DESCRIPTIVE_PROMPT").ok().as_deref(),
-    )
-}
-
-fn select_descriptive_context(fast: bool, descriptive: Option<&str>) -> Option<&'static str> {
-    match (fast, descriptive) {
-        (true, _) => Some(FAST_CONTEXT),
-        (_, Some("1")) => Some(DESCRIPTIVE_CONTEXT),
-        _ => None,
-    }
-}
-
-fn descriptive_personality(mode: Mode, fast: bool) -> String {
+fn fast_personality(mode: Mode) -> String {
     let role = match mode {
         Mode::Genie => {
             "You are Wizard, a coding agent in the user's terminal. Ask if the user's intent is unclear."
@@ -170,26 +150,12 @@ fn descriptive_personality(mode: Mode, fast: bool) -> String {
         }
         Mode::Chat => return CHAT_SYSTEM_PROMPT.to_owned(),
     };
-    let mut prompt = format!(
+    format!(
         "{role} Respect tool permissions. Follow project instructions and preserve unrelated work."
-    );
-    // Fast keeps verification and reporting in the non-overridable context below.
-    if !fast {
-        prompt.push_str(
-            " Run the relevant tests and check the result against the request, including edge cases. \
-            Report what changed, what you verified and any remaining gaps.",
-        );
-    }
-    prompt
+    )
 }
 
-pub(super) const DESCRIPTIVE_CONTEXT: &str = "\
-You choose the workflow. You can batch independent calls, delegate work to subagents, \
-track tasks with todo, or write a temporary script to combine repeated operations \
-and return just the results you need. Wizard warns as context fills and automatically \
-summarizes older history near the limit. The compact tool can list and forget specific tool results, or summarize history earlier.";
-
-const FAST_CONTEXT: &str = "\
+pub(super) const FAST_CONTEXT: &str = "\
 No narration. Batch reads in one focused inspection. Use subagents when faster. \
 Choose the simplest correct fix. Check invariants, interacting edge cases and worst-case \
 time and space. Minimize churn. If safe, edit and verify in one call. Run relevant tests. \
@@ -808,8 +774,8 @@ pub(super) fn base_system_prompt(mode: Mode) -> String {
         Mode::Sovereign => SOVEREIGN_SYSTEM_PROMPT,
         Mode::Chat => CHAT_SYSTEM_PROMPT,
     };
-    let default = if descriptive() {
-        descriptive_personality(mode, fast())
+    let default = if fast() {
+        fast_personality(mode)
     } else if crate::agent::token_profile::current().min() {
         min_personality(mode)
     } else {
@@ -1667,21 +1633,6 @@ mod tests {
     }
 
     #[test]
-    fn fast_takes_precedence_over_descriptive() {
-        assert_eq!(select_descriptive_context(false, None), None);
-        assert_eq!(
-            select_descriptive_context(false, Some("1")),
-            Some(DESCRIPTIVE_CONTEXT)
-        );
-        for descriptive in [None, Some("0"), Some("1")] {
-            assert_eq!(
-                select_descriptive_context(true, descriptive),
-                Some(FAST_CONTEXT)
-            );
-        }
-    }
-
-    #[test]
     fn fast_context_keeps_verification_and_delegation() {
         for rule in [
             "No narration",
@@ -1696,13 +1647,12 @@ mod tests {
         ] {
             assert!(FAST_CONTEXT.contains(rule), "missing {rule}");
         }
-        assert!(FAST_CONTEXT.len() <= DESCRIPTIVE_CONTEXT.len());
     }
 
     #[test]
     fn fast_sections_keep_mode_and_project_rules_without_duplicate_tool_guidance() {
         for mode in [Mode::Genie, Mode::Sovereign] {
-            let base = descriptive_personality(mode, true);
+            let base = fast_personality(mode);
             let sections = min_sections(base, &[], Some("Project rule"), Some("Memory item"), true);
             let prompt = join_sections(&sections);
             assert_eq!(prompt.contains("Commit"), mode == Mode::Sovereign);
@@ -1710,21 +1660,6 @@ mod tests {
             assert!(prompt.contains("Memory item"));
             assert!(!prompt.contains(MIN_CHARTER));
         }
-    }
-
-    #[test]
-    fn descriptive_prompt_keeps_modes_and_verification() {
-        for mode in [Mode::Genie, Mode::Sovereign] {
-            let text = descriptive_personality(mode, false);
-            assert!(text.contains("Run the relevant tests"));
-            assert_eq!(text.contains("Commit"), mode == Mode::Sovereign);
-        }
-        assert_eq!(
-            descriptive_personality(Mode::Chat, false),
-            CHAT_SYSTEM_PROMPT
-        );
-        assert!(DESCRIPTIVE_CONTEXT.contains("temporary script"));
-        assert!(DESCRIPTIVE_CONTEXT.contains("subagents"));
     }
 
     /// The context-management block is a free-standing constant the agent loop

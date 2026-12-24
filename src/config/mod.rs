@@ -51,8 +51,7 @@ pub(crate) fn use_full_prompt() {
 #[serde(rename_all = "lowercase")]
 #[clap(rename_all = "lowercase")]
 pub enum Mode {
-    /// Interactive TUI. Bypass-permissions: auto-approves tool calls and acts
-    /// without per-action prompts.
+    /// Interactive TUI. Runs tools without asking first.
     #[default]
     Genie,
     /// Autonomous agent. Works continuously without human intervention;
@@ -925,7 +924,9 @@ pub struct ProviderConfig {
     /// anthropic `https://api.anthropic.com`; openrouter
     /// `https://openrouter.ai/api/v1`; xai / xaioauth
     /// `https://api.x.ai/v1`; cloudflare
-    /// `https://api.cloudflare.com/client/v4/accounts/<id>/ai/v1`.
+    /// `https://api.cloudflare.com/client/v4/accounts/<id>/ai/v1`. Left out
+    /// for the backends that are a program on this machine.
+    #[serde(default)]
     pub base_url: String,
     /// Model tag.
     pub model: String,

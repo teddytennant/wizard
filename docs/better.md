@@ -50,7 +50,7 @@ Codex hit the 15s grading limit on `shift_flex` once and failed an assertion on 
 
 To reproduce the table with the runner below, use `--models gpt --arms direct codex freehand --repeat 3 --timeout 240` and pass the task names from each batch in the JSONL to `--tasks`. R11 and R11b shuffled individual jobs. R12, R13 and R16 used `--paired` to shuffle the arms inside each task and trial. Only R13 used `--project-notes` in the table. All 252 saved outputs gave the same verdict on regrade with a common environment and the corrected replay workloads, which now fit their advertised call limits.
 
-Try `WIZARD_DESCRIPTIVE_PROMPT=1` first. It keeps the tool surface and lets the agent choose how to work, including writing temporary scripts. `WIZARD_MINIMAL_TOOLS=1` defers more tools. `WIZARD_RESOURCE_METER=1` shows live usage and elapsed time. Each switch defaults to off.
+The runs above also used three switches (`WIZARD_DESCRIPTIVE_PROMPT`, `WIZARD_MINIMAL_TOOLS`, `WIZARD_RESOURCE_METER`) that are gone since: a [harness file](lab.md#harnesses) changes the prompt, the tools and the meter without a build.
 
 `compact` accepts `{"action":"list"}` and `{"action":"forget","ids":["call_123"]}`. Use the actual IDs from the list. This frees working context, not disk space. Resuming can restore the original results. Keep cached results unless space is tight. In three pairs of short probes, forgetting a 9 KB result cut average cache reads from 101k to 30k tokens and raised estimated cost from $0.275 to $0.299. The probes failed the strict sequence check, so treat that as a warning, not a controlled estimate. The traces confirmed all three forget operations after a fix for providers that populate unused fields.
 
