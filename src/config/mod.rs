@@ -1157,6 +1157,10 @@ impl ProviderConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// `(as the file said, with the environment applied)`, for `save`.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub env_overrides: Option<Box<(Config, Config)>>,
     /// Model tag for the synthesized local provider (default `qwen3.6:27b`).
     pub model: String,
     /// Base URL of the Ollama server, only used by explicitly configured
@@ -1477,6 +1481,7 @@ impl Default for Config {
             review_model: None,
             self_check: false,
             token_profile: None,
+            env_overrides: None,
             compact_threshold_bytes: 48_000,
             auto_compact: true,
             time_wrap_up_at: default_wrap_up_at(),
@@ -1644,7 +1649,7 @@ impl Config {
             Self::default()
         };
         config.apply_wizard_settings_model();
-        config.apply_env();
+        config.apply_env_remembered(|name| std::env::var(name).ok());
         if let Some(program) = config.shell.program.as_deref().filter(|p| !p.is_empty()) {
             crate::platform::shell::set_program(program);
         }
@@ -1813,8 +1818,45 @@ impl Config {
 
     /// Apply environment-variable overrides on top of file/default config.
     /// Empty values are ignored.
-    fn apply_env(&mut self) {
-        self.apply_env_from(|name| std::env::var(name).ok());
+    /// [`apply_env_from`](Self::apply_env_from), keeping what it replaced so
+    /// that [`save`](Self::save) does not write the environment into the file.
+    fn apply_env_remembered(&mut self, lookup: impl Fn(&str) -> Option<String>) {
+        let file = self.clone();
+        self.apply_env_from(lookup);
+        self.env_overrides = Some(Box::new((file, self.clone())));
+    }
+
+    /// The config to write: a value the environment supplied goes back to what
+    /// the file said, unless it has been changed since.
+    fn without_env(&self) -> Self {
+        let mut out = self.clone();
+        let Some((file, env)) = out.env_overrides.take().map(|pair| *pair) else {
+            return out;
+        };
+        macro_rules! restore {
+            ($($field:ident),*) => {$(
+                if out.$field == env.$field {
+                    out.$field = file.$field.clone();
+                }
+            )*};
+        }
+        restore!(model, ollama_host, llamacpp_host, gguf_path, code_mode);
+        for provider in &mut out.providers {
+            let named = |list: &[ProviderConfig]| {
+                list.iter()
+                    .find(|p| p.name == provider.name)
+                    .map(|p| (p.model.clone(), p.gguf_path.clone()))
+            };
+            if let (Some(before), Some(after)) = (named(&file.providers), named(&env.providers)) {
+                if provider.model == after.0 {
+                    provider.model = before.0;
+                }
+                if provider.gguf_path == after.1 {
+                    provider.gguf_path = before.1;
+                }
+            }
+        }
+        out
     }
 
     /// Testable core of `apply_env`: `lookup` supplies the value of an
@@ -1886,7 +1928,7 @@ impl Config {
     /// reader sees the whole old file or the whole new one.
     pub fn save(&self) -> Result<()> {
         let path = Self::path()?;
-        let raw = toml::to_string_pretty(self).context("serializing config")?;
+        let raw = toml::to_string_pretty(&self.without_env()).context("serializing config")?;
         crate::platform::secrets::write_atomic(&path, raw.as_bytes())
             .with_context(|| format!("writing {}", path.display()))?;
         crate::ext::hooks::broadcast_detached(
