@@ -101,12 +101,12 @@ pub fn offer(tool: &str, args: &Value, cwd: &Path) -> Option<Offer> {
             scope: Scope::Session,
         }),
         ToolClass::Web if name == "WebFetch" => {
+            // Read the way the rule will be matched, or the saved rule never is.
             let host = args
                 .get("url")
                 .and_then(Value::as_str)
-                .and_then(|url| url.split("://").nth(1))
-                .and_then(|rest| rest.split(['/', '?', '#']).next())
-                .map(|host| host.rsplit('@').next().unwrap_or(host))
+                .filter(|url| url.contains("://"))
+                .and_then(super::rule::host_of)
                 .filter(|host| !host.is_empty())?;
             Some(Offer {
                 label: format!("Yes, and don't ask again for {host}"),
