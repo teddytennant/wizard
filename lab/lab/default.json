@@ -1,0 +1,94 @@
+{
+ "harness": {
+  "tools": {
+   "default": [
+    "bash"
+   ],
+   "about": "what the model can call: bash, edit"
+  },
+  "effort": {
+   "default": "",
+   "about": "reasoning effort, empty for the model's own default"
+  },
+  "timeout": {
+   "default": 120,
+   "about": "seconds a command gets when the model does not say"
+  },
+  "max_timeout": {
+   "default": 3600,
+   "about": "the most it can ask for"
+  },
+  "output": {
+   "default": 16000,
+   "about": "characters of one result the model sees"
+  },
+  "meter": {
+   "default": true,
+   "about": "say the context, cost and time used after each step"
+  },
+  "finish": {
+   "default": "",
+   "about": "said once when the model first stops, empty to take its word"
+  },
+  "shrink_at": {
+   "default": 0,
+   "about": "prompt tokens at which old results are dropped, 0 for never"
+  },
+  "shrink_keep": {
+   "default": 6,
+   "about": "newest steps whose results are never dropped"
+  },
+  "steps": {
+   "default": 0,
+   "about": "model calls per message, 0 for no limit"
+  }
+ },
+ "tools": {
+  "bash": {
+   "description": "Run a bash command. Returns stdout and stderr together, then the exit code if it is not 0.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "command": {
+      "type": "string"
+     },
+     "timeout": {
+      "type": "integer",
+      "description": "Seconds before it is killed. Default {timeout}, at most {max_timeout}."
+     }
+    },
+    "required": [
+     "command"
+    ]
+   }
+  },
+  "edit": {
+   "description": "Replace one exact piece of text in a file. `old` must appear exactly once. An empty `old` creates the file.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "old": {
+      "type": "string"
+     },
+     "new": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path",
+     "old",
+     "new"
+    ]
+   }
+  }
+ },
+ "small": 400,
+ "nudges": 2,
+ "cut": "Your reply was cut off at the output limit. Go on from where it stopped, in smaller pieces.",
+ "empty": "Your reply was empty. Go on with the task, or say that it is done.",
+ "refused": "Not run: your reply was cut off at the output limit, so this call may be incomplete.",
+ "dropped": "[dropped to save context: {size} characters of output from step {step}. The command did run.]"
+}

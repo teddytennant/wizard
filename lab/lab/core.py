@@ -1,6 +1,6 @@
 """The harness as a pure function: a log of events in, what to do next out.
 
-Nothing here reads a clock, a file or the network. That is what makes a run
+Nothing here reads a clock or the network, or a file after the import. That is what makes a run
 replayable, a fork exact, and a port to another language checkable: the same
 log must give the same bytes (`lab verify`).
 
@@ -10,62 +10,16 @@ there is no other way to write one, and it carries what it costs in cache.
 import fnmatch
 import hashlib
 import json
+from pathlib import Path
 
-SYSTEM = """\
-You are a coding agent working in {dir}. You have a shell and nothing else is decided for you: how to approach the task, \
-which programs to use, what to check. Do the whole task, as well and as cheaply as you can.
-
-Each command runs in a fresh shell that starts in {dir}. Set `timeout` to what the command needs; it is killed after that. \
-Start servers and long jobs with `&` and they keep running between commands. Long output is cut in the middle, with the path \
-of the full text. /tmp is private to you and goes away afterwards, except for paths there that you were told about. After each step you see how much context, money and time you \
-have used.
-
-`lab` is on your PATH. `lab try -n 3 --check CMD` runs three copies of you from this moment, each on its own copy of the \
-files, and keeps the result of one that passes CMD. It is worth it when you are unsure which way to go and can test the \
-outcome. `lab forget STEP...` drops old output you no longer need.
-
-When the task is done, reply without calling a tool. Say what you changed and how you checked it."""
-
-TOOLS = {
-    "bash": {
-        "description": "Run a bash command. Returns stdout and stderr together, then the exit code if it is not 0.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "command": {"type": "string"},
-                "timeout": {"type": "integer", "description": "Seconds before it is killed. Default {timeout}, at most {max_timeout}."},
-            },
-            "required": ["command"],
-        },
-    },
-    "edit": {
-        "description": "Replace one exact piece of text in a file. `old` must appear exactly once. An empty `old` creates the file.",
-        "parameters": {
-            "type": "object",
-            "properties": {"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}},
-            "required": ["path", "old", "new"],
-        },
-    },
-}
-
-# Every key a harness may set, with its default. The type of the default is the type of the key.
-DEFAULT = {
-    "system": SYSTEM,
-    "tools": ["bash"],
-    "effort": "",         # reasoning effort, "" for the model's own default
-    "timeout": 120,       # seconds a command gets when the model does not say
-    "max_timeout": 3600,
-    "output": 16000,      # characters of one result the model sees
-    "meter": True,        # context, cost and time after each step
-    "finish": "",         # said once when the model first stops, "" to take its word
-    "shrink_at": 0,       # prompt tokens at which old results are dropped, 0 for never
-    "shrink_keep": 6,     # newest steps whose results are never dropped
-    "steps": 0,           # model calls per message, 0 for no limit
-}
-SMALL = 400       # characters: a result shorter than this is not worth dropping
-NUDGES = 2        # times an empty or cut-off reply is asked for again
-CUT = "Your reply was cut off at the output limit. Go on from where it stopped, in smaller pieces."
-EMPTY = "Your reply was empty. Go on with the task, or say that it is done."
+HERE = Path(__file__).parent
+# What the model is told, and every key a harness may set. The type of a default is the type of its key. The release reads the
+# same two files, so changing a word here changes it there.
+DATA = json.loads((HERE / "default.json").read_text(encoding="utf-8"))
+TOOLS = DATA["tools"]
+DEFAULT = {"system": (HERE / "system.md").read_text(encoding="utf-8").rstrip("\n"), **{k: v["default"] for k, v in DATA["harness"].items()}}
+SMALL = DATA["small"]    # characters: a result shorter than this is not worth dropping
+NUDGES = DATA["nudges"]  # times an empty or cut-off reply is asked for again
 
 
 class BadHarness(ValueError):
@@ -182,7 +136,7 @@ class State:
         for id, (block, step) in self.where.items():
             old = step in steps if steps is not None else step <= self.step - self.harness["shrink_keep"]
             if old and len(block["content"]) > SMALL and not block["content"].startswith("[dropped"):
-                out[id] = f"[dropped to save context: {len(block['content'])} characters of output from step {step}. The command did run.]"
+                out[id] = DATA["dropped"].replace("{size}", str(len(block["content"]))).replace("{step}", str(step))
         return out
 
     def rewrite(self, results: dict, why: str) -> dict:
@@ -203,11 +157,11 @@ class State:
         h = self.harness
         if self.pending:
             if self.stop in ("length", "max_tokens"):
-                return {"do": "refuse", "calls": self.pending, "text": "Not run: your reply was cut off at the output limit, so this call may be incomplete."}
+                return {"do": "refuse", "calls": self.pending, "text": DATA["refused"]}
             return {"do": "exec", "calls": self.pending}
         last = self.messages[-1]
         if last["role"] == "assistant":
-            nudge = CUT if self.stop in ("length", "max_tokens") else EMPTY if not text(last).strip() else ""
+            nudge = DATA["cut"] if self.stop in ("length", "max_tokens") else DATA["empty"] if not text(last).strip() else ""
             if nudge and self.nudges < NUDGES:
                 return {"do": "note", "why": "nudge", "text": nudge}
             if h["finish"] and not self.finished:

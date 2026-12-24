@@ -131,7 +131,8 @@ def verdict(info: dict) -> str:
 
 
 def summary(info: dict) -> str:
-    return f"{info['id']}  {verdict(info)}  {info['steps']} steps  ${info['own_usd']:.2f}  {span(info['secs'])}"
+    size = f"{info['copies']} copies" if info.get("copies") else f"{info['steps']} steps"
+    return f"{info['id']}  {verdict(info)}  {size}  ${info['own_usd']:.2f}  {span(info['secs'])}"
 
 
 def code(info: dict) -> int:
@@ -257,6 +258,7 @@ def cmd_run(args) -> int:
     if background(args, run):
         return WORKED
     run.acquire()
+    started = time.monotonic()
     try:
         stop = watch(run, lambda: os.kill(os.getpid(), signal.SIGTERM))
         winner, infos, status = None, [], "stopped"
@@ -267,7 +269,7 @@ def cmd_run(args) -> int:
             infos = [r.info() for r in runs() if r.head.get("parent") == run.id]
         stop.set()
         run.append({"kind": "spent", "usd": round(sum(i["own_usd"] for i in infos), 6)})
-        run.append({"kind": "end", "status": status, "kept": winner and winner["id"]})
+        run.append({"kind": "end", "status": status, "kept": winner and winner["id"], "copies": args.n, "secs": round(time.monotonic() - started, 1)})
         if status != "stopped":
             run.append({"kind": "check", "command": args.check, "exit": 0 if winner else 1, "text": "", "secs": 0.0})
     finally:
@@ -478,7 +480,7 @@ def cmd_ls(args) -> int:
             print(json.dumps(info, ensure_ascii=False))
         else:
             came = f"  <{info['parent']}" if info["parent"] else ""
-            print(f"{info['id']:>5}  {verdict(info):<16}  {info['steps']:>3} steps  ${info['own_usd']:<6.2f}  {span(info['secs']):>7}  {first_line(info['task'], 60)}{came}")
+            print(f"{info['id']:>5}  {verdict(info):<16}  {info['copies'] or info['steps']:>3} {'copies' if info['copies'] else 'steps ':<6}  ${info['own_usd']:<6.2f}  {span(info['secs']):>7}  {first_line(info['task'], 60)}{came}")
     return WORKED
 
 
@@ -825,6 +827,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("id")
     p.add_argument("-n", type=number(int, 1), default=4, help="continuations from each step tried (4)")
     p = command("harness", cmd_harness, "Print a harness as compiled for a model, its hash on stderr.", which, alter)
+    p.formatter_class = argparse.RawDescriptionHelpFormatter
+    p.epilog = "A harness is a JSON object with any of these keys, and optionally `models`, {PATTERN: {KEY: VALUE}},\nfor what one model gets instead, and `space`, {KEY: [VALUE...]}, for `lab search` to try.\n\n  system        what the model is told first; {dir} is the directory\n" \
+        + "\n".join(f"  {k:<12}  {v['about']} ({json.dumps(v['default'])})" for k, v in core.DATA["harness"].items())
     p.add_argument("file", nargs="?")
     p = command("bench", cmd_bench, "Run harnesses over a folder of tasks and compare them.", drive, which, where, many)
     p.add_argument("--tasks", metavar="DIR", required=True, help="a folder of tasks, each with task.md, files/ and check.sh")
