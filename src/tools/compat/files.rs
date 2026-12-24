@@ -184,9 +184,11 @@ impl Tool for EditTool {
         let path = resolve_path(ctx, file_path);
 
         if old.is_empty() {
+            // Only a file that is missing or empty may be written over. One
+            // that cannot be read as text still exists.
             let blank = match tokio::fs::read_to_string(&path).await {
                 Ok(content) => content.is_empty(),
-                Err(_) => true,
+                Err(err) => err.kind() == std::io::ErrorKind::NotFound,
             };
             return match (&self.write, blank) {
                 (Some(write), true) => {
@@ -266,6 +268,24 @@ mod tests {
         assert_eq!(
             std::fs::read(dir.path().join("a.txt")).unwrap(),
             b"c\r\nd\r\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_old_string_does_not_overwrite_a_binary_file() {
+        let (dir, ctx, tools) = setup();
+        std::fs::write(dir.path().join("a.bin"), [0xff, 0x00, 0xfe]).unwrap();
+        let out = named(&tools, "Edit")
+            .execute(
+                json!({ "file_path": "a.bin", "old_string": "", "new_string": "gone" }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error, "{}", out.content);
+        assert_eq!(
+            std::fs::read(dir.path().join("a.bin")).unwrap(),
+            [0xff, 0x00, 0xfe]
         );
     }
 
