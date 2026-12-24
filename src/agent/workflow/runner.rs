@@ -232,7 +232,9 @@ impl AgentRunner for SubagentRunner {
             "\n\n(this agent changed files; its worktree is kept at {})",
             path.display()
         );
-        Ok(match outcome? {
+        let outcome = outcome.map_err(|why| why + &note)?;
+        Ok(match outcome {
+            AgentOutcome::Failed(why) => AgentOutcome::Failed(why + &note),
             AgentOutcome::Done(Value::String(text)) => {
                 AgentOutcome::Done(Value::String(text + &note))
             }
