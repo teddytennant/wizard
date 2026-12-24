@@ -1068,7 +1068,7 @@ impl Run {
             }
         } else if self.max_iterations > 1 && self.text_mode {
             self.spinner.println(&format!(
-                "\n=== self.iteration {iteration}/{} ===",
+                "\n=== cycle {iteration}/{} ===",
                 self.max_iterations
             ));
         }
