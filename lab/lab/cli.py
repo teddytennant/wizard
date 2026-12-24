@@ -91,7 +91,7 @@ def settings(words: list) -> dict:
 def task_text(word: str) -> str:
     if word == "-":
         text = sys.stdin.read()
-    elif len(word) < 1000 and "\n" not in word and Path(word).is_file():
+    elif len(word) < 1000 and "\n" not in word and os.path.isfile(word):
         text = Path(word).read_text()
     else:
         text = word

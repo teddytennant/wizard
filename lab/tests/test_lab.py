@@ -106,6 +106,12 @@ class Running(Lab):
         self.lab("run", "x", code=2, WIZARD_BIN="/nowhere/wizard")
         self.assertNotIn("Traceback", self.err)
 
+    def test_a_task_is_text_or_a_file(self):
+        self.lab("run", "a long line " * 30 + "= not a script")
+        (self.work / "task").write_text("$ echo from the file\n= x")
+        self.lab("run", "task")
+        self.assertIn("from the file", self.results("r2")[0])
+
     def test_long_output_is_cut_and_kept(self):
         self.lab("run", '$ seq 1 100000\n$ tail -1 /tmp/lab/1.1.txt\n= x' if not NO_FORKS else "$ seq 1 100000\n= x")
         first, *rest = self.results("r1")

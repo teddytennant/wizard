@@ -24,7 +24,7 @@ def text(message):
 
 def answer(ask):
     messages, id = ask["messages"], ask["id"]
-    at = max(i for i, m in enumerate(messages) if m["role"] == "user" and any(l[:2] in ("$ ", "= ", "! ", "~ ") for l in text(m).splitlines()))
+    at = max((i for i, m in enumerate(messages) if m["role"] == "user" and any(l[:2] in ("$ ", "= ", "! ", "~ ") for l in text(m).splitlines())), default=1)
     script = [l for l in text(messages[at]).splitlines() if l[:2] in ("$ ", "= ", "! ", "~ ")]
     n = sum(m["role"] == "assistant" for m in messages[at:])
     line = script[n] if n < len(script) else "= done"
