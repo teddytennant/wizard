@@ -91,7 +91,7 @@ def outside(task: Path, model: str, command: str) -> dict:
     except (ValueError, IndexError, AttributeError, TypeError):
         usd, steps = 0.0, 0
     check = subprocess.run(["bash", str((task / "check.sh").resolve())], cwd=work, env={**env, "TASK": str(task.resolve())}, capture_output=True)
-    return {"id": str(work), "status": status, "passed": check.returncode == 0, "usd": usd, "secs": round(secs, 1), "steps": steps, "trial": task.name}
+    return {"id": "", "dir": str(work), "status": status, "passed": check.returncode == 0, "usd": usd, "secs": round(secs, 1), "steps": steps, "trial": task.name}
 
 
 SERIAL = itertools.count(1)

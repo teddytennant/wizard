@@ -96,7 +96,7 @@ class Running(Lab):
         for args, says in {("show", "r9"): "no run r9", ("show", "x"): "not a run id", ("run", " "): "empty", ("run", "x", "--set", "nope=1"): "--set takes",
                            ("run", "x", "--set", "timeout=abc"): "not JSON", ("run", "x", "--set", 'timeout="1"'): "should be int",
                            ("run", "x", "--set", 'tools=["fly"]'): "unknown tool", ("run", "x", "--dir", "/nowhere"): "no directory",
-                           ("run", "x", "-n", "2"): "needs --check", ("try",): "which run", ("forget", "1"): "inside a run",
+                           ("run", "x", "-n", "2"): "needs --check", ("try",): "which run", ("forget", "1"): "inside a run", 
                            ("run", "x", "--harness", "/nowhere"): "can't read"}.items():
             self.assertEqual(self.lab(*args, code=2), "")
             self.assertIn(says, self.err)
@@ -280,6 +280,10 @@ class Forking(Lab):
         self.assertEqual(a[:3], b[:3])
         self.assertIn("files came out the same", self.lab("diff", "r1", "r2"))
 
+    def test_a_fork_with_nothing_to_do(self):
+        self.lab("fork", "r1", code=2)
+        self.assertIn("--say", self.err)
+
     def test_fork_of_a_fork(self):
         self.lab("fork", "r1", "--at", "3", "--say", "$ echo x > c.txt\n$ echo y > d.txt\n= x")
         self.lab("fork", "r2", "--at", "4", "--say", "$ ls; cat a.txt\n= x")
@@ -435,6 +439,13 @@ class Trying(Lab):
         self.assertEqual(said[2].split("\n")[:2], ["good", "before"])
         self.assertIn("You are copy 1 of 2", self.results("r2")[1])
         self.assertAlmostEqual(self.info("show", "r1")["usd"], 0.04 + 2 * 0.02)
+
+    def test_a_run_pays_for_the_runs_it_starts(self):
+        (self.work / "sub").write_text("$ true\n= helped")
+        self.lab("run", "$ lab run sub\n$ lab fork r2 --at 1 -n 2\n= x")
+        self.assertIn("helped", self.results("r1")[0])
+        self.assertAlmostEqual(self.info("show", "r1")["usd"], 0.03 + 0.02 + 2 * 0.02)
+        self.assertIn("$0.03", self.results("r1")[0])  # and is told so at once
 
     def test_try_needs_time(self):
         self.lab("run", "$ lab try -n 2\n= x")

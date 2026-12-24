@@ -159,11 +159,18 @@ def tell(args, info: dict, extra=()):
 
 
 def progress(args):
-    """Steps on stderr as they happen, for a person watching. An agent that merges stderr into stdout does not pay for them."""
-    if args.quiet or not (args.verbose or sys.stderr.isatty()):
-        return lambda run, event: None
+    """What to do with each event of a run: charge it to the run we were called from, and show it to a person watching.
+
+    Steps go to stderr only on a terminal. An agent gets both streams in one, and would pay to read them.
+    """
+    caller = Run(os.environ["LAB_RUN"]) if os.environ.get("LAB_RUN") else None
+    watched = not args.quiet and (args.verbose or sys.stderr.isatty())
 
     def show(run, event):
+        if caller and event["kind"] in ("reply", "spent") and event["usd"]:
+            caller.leave({"kind": "spent", "usd": event["usd"]})
+        if not watched:
+            return
         kind, line = event["kind"], ""
         if kind == "start":
             line = f"$ {first_line(str(event['arguments'].get('command') or event['name'] + ' ' + str(event['arguments'].get('path', ''))))}"
@@ -228,11 +235,11 @@ def one(args, run: Run, words="") -> int:
     return code(info)
 
 
-def several(args, parent: Run, n: int, changes=None, listen=None) -> tuple:
+def several(args, parent: Run, n: int, changes=None) -> tuple:
     """Copies of `parent`, the best one's files applied. Gives (winner or None, infos)."""
     model = source(args, parent.head["provider"])
     try:
-        return attempt(parent, n, args.check, model, args.hint or (), not args.all, listen or progress(args), changes, args.jobs, **limits(args))
+        return attempt(parent, n, args.check, model, args.hint or (), not args.all, progress(args), changes, args.jobs, **limits(args))
     finally:
         model.close()
 
@@ -290,7 +297,7 @@ def cmd_try(args) -> int:
         raise LabError("which run? `lab try ID`, or call it from a command inside a run")
     if depth_left() <= 0:
         raise LabError("a copy of a copy can't make more copies; do the work here")
-    parent, show = Run(args.id or inside), progress(args)
+    parent = Run(args.id or inside)
     mine = parent.id == inside
     if mine:
         # Our caller will be killed when its command's time is up, and the copies' work with it.
@@ -301,12 +308,7 @@ def cmd_try(args) -> int:
         head, info = parent.head, parent.info()
         if head["max_usd"]:
             args.max_usd = args.max_usd or max((head["max_usd"] - info["own_usd"]) / args.n, 0.01)
-
-    def listen(run, event):
-        show(run, event)
-        if mine and event["kind"] in ("reply", "spent") and event["usd"]:
-            parent.leave({"kind": "spent", "usd": event["usd"]})
-    winner, infos = several(args, parent, args.n, settings(args.set), listen)
+    winner, infos = several(args, parent, args.n, settings(args.set))
     if args.json:
         print(json.dumps({"kept": winner and winner["id"], "tries": infos}, ensure_ascii=False))
     else:
@@ -321,6 +323,8 @@ def cmd_try(args) -> int:
 def cmd_fork(args) -> int:
     parent = Run(args.id)
     changes = {**(spec_file(args.harness) if args.harness else {}), **settings(args.set)}
+    if not args.at and not args.say and parent.info()["status"] == "done":
+        raise LabError(f"{parent.id} is done, so a fork from its end has nothing to do: give it --say TEXT, or an earlier step with --at")
     children = [fork(parent, args.at, args.say or "", changes, args.model or "", **limits(args)) for _ in range(args.n)]
     if args.no_run:
         print("\n".join(json.dumps(c.info()) if args.json else f"{c.id}  {c.head['files']}" for c in children))
@@ -678,6 +682,7 @@ def arms_of(args) -> dict:
 
 def cmd_bench(args) -> int:
     from . import search
+    os.nice(10)  # hours of work that nobody waits for at the keyboard
     arms, model = arms_of(args), model_of(args)
     for spec in arms.values():
         if isinstance(spec, dict):
@@ -700,18 +705,19 @@ def cmd_bench(args) -> int:
         got = [r for r in rows if r["arm"] == arm]
         if not got:
             continue
-        solved = sum(bool(r["passed"]) for r in got)
-        line = f"{arm:<12} {solved}/{len(got)} passed  ${sum(r['usd'] for r in got) / len(got):.3f} and {span(sum(r['secs'] for r in got) / len(got))} a run"
+        solved, usd = sum(bool(r["passed"]) for r in got), sum(r["usd"] for r in got) / len(got)
+        line = f"{arm:<12} {solved}/{len(got)} passed  {f'${usd:.3f}' if usd else 'cost not reported'} and {span(sum(r['secs'] for r in got) / len(got))} a run"
         if arm != base:
             score, cost = search.compare(rows, base, arm, search.passed), search.compare(rows, base, arm, search.price)
             line += (f"\n{'':<12} against {base}: {score['diff']:+.1%} solved (95% {score['low']:+.1%} to {score['high']:+.1%}, p {score['p']:.2g}), "
-                     f"${cost['diff']:+.3f} (p {cost['p']:.2g}), {score['tasks']} tasks")
+                     + (f"${cost['diff']:+.3f} (p {cost['p']:.2g}), " if usd else "") + f"{score['tasks']} tasks")
         print(line)
     return WORKED
 
 
 def cmd_search(args) -> int:
     from . import search
+    os.nice(10)
     spec, model = spec_file(args.spec), model_of(args)
     provider = source(args, args.provider or "")
     say = (lambda line: None) if args.json else (lambda line: print(line, flush=True))
