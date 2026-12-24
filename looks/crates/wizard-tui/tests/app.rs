@@ -737,7 +737,7 @@ fn a_denied_call_is_not_a_failure() {
         output: Some("The user denied this tool call".into()),
         ..Default::default()
     }));
-    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    end_turn(&mut app);
     let sb = scrollback(&mut app);
     assert!(sb.contains("denied") && !sb.contains("✕ run"), "{sb}");
     assert_eq!(
@@ -1334,6 +1334,27 @@ fn routine_calls_fold_into_one_row_and_the_rest_stand_out() {
     assert_eq!(all.matches("Process, not slogans").count(), n, "{all}");
 }
 
+/// Ends a turn that took a few seconds: an instant one is not summed up.
+fn end_turn(app: &mut App) {
+    app.turn.as_mut().unwrap().started -= std::time::Duration::from_secs(3);
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+}
+
+#[test]
+fn an_instant_turn_is_summed_up_only_if_it_was_cut_short() {
+    for (stop, said) in [
+        (StopReason::EndTurn, false),
+        (StopReason::Cancelled, true),
+        (StopReason::Error, true),
+    ] {
+        let (mut app, _rx) = app();
+        typed(&mut app, "go");
+        key(&mut app, KeyCode::Enter);
+        app.on_event(Event::TurnEnd(stop));
+        assert_eq!(app.payout.is_some(), said, "{stop:?}");
+    }
+}
+
 /// The conversation as full screen shows it: what is committed, then what is still moving.
 fn shown(app: &mut App, past: &mut Vec<wizard_tui::piece::Piece>) -> Vec<String> {
     let (live, _, flow) = wizard_tui::live::build(app);
@@ -1476,7 +1497,7 @@ fn the_summary_lands_on_the_row_of_the_status() {
         app.on_event(Event::TextDelta(text.into()));
         let rows = shown(&mut app, &mut past);
         let at = row_of(&rows, "…");
-        app.on_event(Event::TurnEnd(StopReason::EndTurn));
+        end_turn(&mut app);
         let rows = shown(&mut app, &mut past);
         assert_eq!(row_of(&rows, " for "), at, "as it lands: {rows:#?}");
         app.land_payout();
@@ -1495,7 +1516,7 @@ fn the_summary_lands_on_the_row_of_the_status() {
         let (rows, _, flow) = wizard_tui::live::build(app);
         rows[flow..].iter().any(|l| l.text().contains(" for "))
     };
-    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    end_turn(&mut app);
     assert!(pinned(&mut app), "as it lands");
     app.land_payout();
     assert!(pinned(&mut app), "and for good");
@@ -1508,7 +1529,7 @@ fn the_summary_lands_on_the_row_of_the_status() {
         key(&mut app, KeyCode::Enter);
         app.below = 9;
         assert!(!pinned(&mut app), "a turn has a status of its own");
-        app.on_event(Event::TurnEnd(StopReason::EndTurn));
+        end_turn(&mut app);
         assert!(pinned(&mut app));
         app.land_payout();
     }
@@ -2432,7 +2453,7 @@ fn the_landing_says_the_result_first_and_nothing_twice() {
     let (mut app, _rx) = app();
     typed(&mut app, "go");
     key(&mut app, KeyCode::Enter);
-    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    end_turn(&mut app);
     let mut p = app.payout.take().unwrap();
     (p.went_green, p.edits, p.added, p.removed) = (1, 3, 40, 12);
     let wide = wizard_tui::live::payout_row(&p, u64::MAX, true, 80).text();

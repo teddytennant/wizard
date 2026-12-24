@@ -1586,9 +1586,12 @@ impl App {
             let still_red = turn.checks.red();
             turn.tokens.step(true);
             self.turn_usage_before = Some(turn.usage_before.clone());
-            // an instant answer, or a call refused at the door, has nothing to add up
-            let nothing =
-                turn.worked() < Duration::from_secs(1) && turn.edits == 0 && turn.runs == 0;
+            // an instant answer, or a call refused at the door, has nothing to add up;
+            // a stop or an error is always said
+            let nothing = finished
+                && turn.worked() < Duration::from_secs(1)
+                && turn.edits == 0
+                && turn.runs == 0;
             self.payout = (!nothing).then(|| Payout {
                 ended: Instant::now(),
                 seed: turn.seed,
