@@ -404,6 +404,20 @@ class Forking(Lab):
         self.lab("rm", "r1", "r2")
         self.assertEqual(self.lab("ls"), "")
 
+    def test_rm_frees_what_no_run_needs(self):
+        objects = self.root / "home/objects"
+        (self.work / "big").write_bytes(os.urandom(3_000_000))
+        self.lab("run", "= x")
+        (self.work / "big").unlink()
+        self.lab("run", "= x")
+        old = time.time() - 7200
+        for path in objects.rglob("*"):
+            os.utime(path, (old, old))
+        self.assertIn("removed 1 runs, 3 MB", self.lab("rm", "r2"))
+        for id in ("r1", "r3"):
+            self.lab("fork", id, "--at", "1", "--say", "= x")
+        self.assertEqual(self.lab("show", "r1", "--diff").count("+three"), 1)
+
     def test_many_forks_at_once(self):
         out = self.lab("fork", "r1", "--at", "2", "-n", "8", "--check", "grep three a.txt")
         self.assertIn("8 of 8 passed", out)

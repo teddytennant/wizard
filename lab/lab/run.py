@@ -328,7 +328,6 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
                      core.lower({**parent.harness, **(changes or {})}, model), log)
     work = run.path / "files"
     files.restore(snap, work, run.path / "tmp")
-    Files(run.path / "files.git", work, run.path / "tmp").borrow(files)
     # The projects' objects this fork reads, by the path each is mounted at: its parent's, and those its parent read.
     lent = {**parent.head.get("lent", {}), str(run.path / "objects"): str(git_dirs(files.work)[1] / "objects")} if "git" in snap else {}
     run.update(files=str(work), layers=layers(parent, files, run), lent=lent)

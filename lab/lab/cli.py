@@ -30,7 +30,7 @@ from pathlib import Path
 
 from . import core
 from .attempts import Attempts, apply, attempt, bisect, depth_left
-from .files import Files
+from .files import Files, prune
 from .model import Wizard
 from .run import Driver, count, create, fork, named, span, watch
 from .store import LabError, Run, home, runs, write
@@ -498,8 +498,7 @@ def cmd_diff(args) -> int:
     changed = {k: (a.harness[k], b.harness[k]) for k in a.harness if a.harness[k] != b.harness.get(k)}
     patch, ends = "", [r.head.get("final") for r in (a, b)]
     if all(ends):
-        left, right = (Files(r.path / "files.git", Path(r.head["files"]), r.path / "tmp") for r in (a, b))
-        patch = right.patch(ends[0]["tree"], ends[1]["tree"], *(["--stat"] if args.stat else []), also=left)
+        patch = Files(a.path / "files.git", Path(a.head["files"]), a.path / "tmp").patch(ends[0]["tree"], ends[1]["tree"], *(["--stat"] if args.stat else []))
     if args.json:
         print(json.dumps({"same_steps": step, "harness": changed, "a": a.info(one), "b": b.info(two), "patch": patch}, ensure_ascii=False))
         return WORKED
@@ -615,6 +614,8 @@ def cmd_rm(args) -> int:
             shutil.rmtree(run.path)
             if run.head.get("trial"):
                 shutil.rmtree(run.head["dir"], ignore_errors=True)  # a copy made for it
+    kept = [run for run in every if run.id not in chosen]
+    freed += prune([snap for run in kept for snap in (*(e.get("snap") for e in run.log()), *(run.head.get(k) for k in ("start", "final", "before")))])
     print(f"removed {len(chosen)} runs, {freed / 1e6:.0f} MB")
     return WORKED
 

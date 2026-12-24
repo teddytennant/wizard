@@ -1,6 +1,6 @@
-"""Snapshots of a run's directory, one per step, in a private git object store.
+"""Snapshots of a run's directory, one per step, in a git object store that all runs share.
 
-Git is only the storage: it dedupes, and its index makes the second `add` of a big tree cheap. The project's own `.git` is
+Git is only the storage: it dedupes, across runs too, and its index makes the second `add` of a big tree cheap. The project's own `.git` is
 saved beside the tree (everything but the objects, which a fork borrows), so `git log`, the branch and the staged changes are
 as they were at that step.
 
@@ -14,7 +14,7 @@ import subprocess
 import tarfile
 from pathlib import Path
 
-from .store import LabError
+from .store import LabError, home, write
 
 LIMIT = 200_000  # files; past this a snapshot per step costs more than it is worth
 SKIP = ("objects", "worktrees", "modules", "lfs", "hooks")
@@ -31,6 +31,33 @@ def git_dirs(work: Path):
     return (dot, dot) if dot.is_dir() else None
 
 
+def objects() -> Path:
+    path = home() / "objects"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def prune(keep: list) -> int:
+    """Delete the objects no snapshot in `keep` needs, but for the last hour's, which a run may not have written down yet.
+
+    Gives the bytes freed.
+    """
+    ids = sorted({id for snap in keep if snap for id in snap.values()})
+    store = home() / "prune.git"
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_DIR": str(store), "GIT_OBJECT_DIRECTORY": str(objects())}
+
+    def git(*args) -> str:
+        return subprocess.run(["git", *args], cwd="/", env=env, check=True, capture_output=True, text=True).stdout
+
+    def size() -> int:
+        return sum(int(line.split()[1]) for line in git("count-objects", "-v").splitlines() if line.startswith("size")) * 1024
+    git("init", "-q", "--bare", str(store))
+    write(store / "packed-refs", "".join(f"{id} refs/keep/{n:07}\n" for n, id in enumerate(ids)))
+    before = size()
+    git("prune", "--expire=1.hour.ago")
+    return before - size()
+
+
 class Files:
     def __init__(self, store: Path, work: Path, tmp: Path):
         self.store, self.work, self.tmp = store, work, tmp
@@ -39,12 +66,10 @@ class Files:
             if store.is_relative_to(work):  # a run in the home directory must not snapshot its own snapshots
                 (store / "info/exclude").write_text(f"/{store.parent.parent.parent.relative_to(work)}\n")
 
-    def git(self, *args, work="work", index="index", input=None, ok=(0,), also=None) -> bytes:
+    def git(self, *args, work="work", index="index", input=None, ok=(0,)) -> bytes:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_DIR=str(self.store),
-                   GIT_INDEX_FILE=str(self.store / index), LC_ALL="C")
-        if also:
-            env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(also.store / "objects")
+                   GIT_OBJECT_DIRECTORY=str(objects()), GIT_INDEX_FILE=str(self.store / index), LC_ALL="C")
         if work:
             env["GIT_WORK_TREE"] = str(self.work if work == "work" else work)
         run = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.quotePath=false", "-c", "gc.auto=0", *args],
@@ -161,21 +186,13 @@ class Files:
         out = self.git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
         return [p for p in out.decode(errors="surrogateescape").split("\0") if p and not p.startswith(".git/")]
 
-    def changes(self, old: str, new: str, also=None) -> list:
+    def changes(self, old: str, new: str) -> list:
         """(status, path) for every file that differs between two trees."""
-        out = self.git("diff-tree", "-r", "-z", "--no-renames", "--name-status", old, new, work=None, also=also).decode(errors="surrogateescape").split("\0")
+        out = self.git("diff-tree", "-r", "-z", "--no-renames", "--name-status", old, new, work=None).decode(errors="surrogateescape").split("\0")
         return list(zip(out[::2], out[1::2]))
 
-    def patch(self, old: str, new: str, *options, also=None) -> str:
-        return self.git("diff-tree", *(options or ("-p",)), "--no-renames", "--no-ext-diff", old, new, work=None, also=also).decode(errors="replace")
-
-    def borrow(self, other: "Files"):
-        """Make another store's objects readable here."""
-        path = self.store / "objects/info/alternates"
-        lent = path.read_text() if path.exists() else ""
-        line = f"{other.store / 'objects'}\n"
-        if line not in lent:
-            path.write_text(lent + line)
+    def patch(self, old: str, new: str, *options) -> str:
+        return self.git("diff-tree", *(options or ("-p",)), "--no-renames", "--no-ext-diff", old, new, work=None).decode(errors="replace")
 
     def adopt(self, old: str, new: str) -> list:
         """Make the live directory's files that differ between two trees match the second."""
