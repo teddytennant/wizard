@@ -106,12 +106,14 @@ class Merge:
             setattr(self, part, want)
             if not force:
                 self.clash += [f"{key} (staged)" if part == "index" else key if part == "refs" else f".git/{key}" for key in want & differ(then, here)]
-        tip = a.refs.get("HEAD")
-        if self.refs & {"HEAD", tip} and not force and "HEAD" not in self.clash and live.refs.get("HEAD") != tip:
+        tip = a.refs.get("HEAD")  # its branch is not moved while another is checked out, unless that is where all this was going
+        if self.refs & {"HEAD", tip} and not force and "HEAD" not in self.clash and live.refs.get("HEAD") not in (tip, b.refs.get("HEAD")):
             if leave:
                 self.refs -= {"HEAD", tip}
             else:
                 self.clash.append("HEAD")
+        if b.stash != live.stash and "refs/stash" in differ(a.refs, b.refs) and live.refs.get("refs/stash") == b.refs.get("refs/stash"):
+            self.refs.add("refs/stash")  # its log was still to come when an apply was killed
         if (self.repo[0] / "index.lock").exists() and self.index:
             raise LabError(f"git is at work in {files.work} ({self.repo[0] / 'index.lock'} exists)")
 
@@ -168,9 +170,13 @@ def bring(made: Path, into: Path):
         target = into / path.relative_to(made)
         if path.is_file() and path.parent.name != "info" and not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
-            temp = target.with_name(f"tmp_{os.getpid()}_{target.name}")
-            shutil.copy2(path, temp)
-            os.replace(temp, target)
+            temp = target.with_name(f"tmp_obj_{os.getpid()}_{target.name}")  # `git gc` clears these away, should we be killed
+            try:
+                shutil.copy2(path, temp)
+                os.replace(temp, target)
+            except OSError as error:
+                temp.unlink(missing_ok=True)
+                raise LabError(f"could not write to {into}: {error.strerror}") from None
 
 
 def put(repo: tuple, name: str, content):
@@ -214,7 +220,7 @@ def parts(run: Run) -> tuple:
     parent = Run(run.head["parent"])
     mine = Files(run).repo()
     made = mine[1] / "objects" if mine else run.path / "none"
-    return Files(parent), made, [made, *run.head.get("lent", {}).values()]
+    return parent, Files(parent), made, [made, *run.head.get("lent", {}).values()]
 
 
 def stop_at(clash: list, what: str, way_out: str):
@@ -227,54 +233,75 @@ def apply(run: Run, force=False) -> list:
     """Bring a fork's changes in, unless something it changed was changed there too. Gives (status, path) of what was written.
 
     `force` makes the directory's files exactly the run's. Either way what was there is kept, and `undo` puts it back.
+
+    A run that went on after it was applied is applied again on top, only what is new in it. `applied` then has the one before in `prior`.
     """
-    files, made, objects = parts(run)
-    start, final = run.head["start"], run.head["final"]
+    place = parent, files, made, objects = parts(run)
     with held(files):
         run.head.update(Run(run.id).head)  # another process may have applied it while this one waited
         if (run.head.get("applied") or {}).get("under_way"):  # cut short: what is there now is not what was there before
-            take_back(run, files, made, objects, leave=force)
+            take_back(run, *place, leave=force)
+        final, prior = run.head["final"], run.head.get("applied")
+        old = prior["final"] if prior and prior["final"] != final and not force else run.head["start"]
         now = files.save()
-        merge = Merge(files, start, final, now, force=force, objects=objects)
+        merge = Merge(files, old, final, now, force=force, objects=objects)
         lost = [path for path in merge.clash if "not in any snapshot" in path]
         stop_at(lost, f"{files.work} has files in the way", "move them first")
         stop_at(merge.clash, f"{files.work} has changed since {run.id} was forked",
                 f"`lab apply {run.id} --force` makes the files exactly {run.id}'s, and `--undo` can take that back")
         if not merge.empty():
-            applied = {"before": now, "force": force}
+            applied = {"before": now, "old": old, "final": final, "force": force, "prior": prior}
             merge.prepare(made)
             run.update(applied={**applied, "under_way": True})  # first: an apply cut short can be undone as well
             try:
                 merge.write(f"lab apply {run.id}")
             except (LabError, OSError) as error:
                 files.unstage()
-                take_back(run, files, made, objects)
+                take_back(run, *place)
                 raise LabError(f"{error}\n{files.work} is as it was before") from None
+            grown(parent, files)
             run.update(applied=applied)
         return merge.changes()
 
 
 def undo(run: Run) -> list:
-    """Put back what `apply` changed. Whatever else was done in the directory since stays."""
-    files, made, objects = parts(run)
-    with held(files):
+    """Put back what `apply` changed, every time it was applied. Whatever else was done in the directory since stays."""
+    place = parts(run)
+    with held(place[1]):
         run.head.update(Run(run.id).head)
         if not run.head.get("applied"):
             raise LabError(f"{run.id} is not applied")
-        return take_back(run, files, made, objects)
+        changes, last = {}, run.head["applied"]
+        while applied := run.head["applied"]:
+            try:
+                changes.update({path: status for status, path in take_back(run, *place)})
+            except LabError as error:
+                if applied is not last:
+                    raise LabError(f"the last `lab apply {run.id}` is taken back, the one before it is not: {error}") from None
+                raise
+        return [(status, path) for path, status in changes.items()]
 
 
-def take_back(run: Run, files: Files, made: Path, objects: list, leave=False) -> list:
-    applied, start, final = run.head["applied"], run.head["start"], run.head["final"]
-    merge = Merge(files, final, applied["before"], files.save(), within=(applied["before"] if applied["force"] else start, final), leave=leave, objects=objects)
+def take_back(run: Run, parent: Run, files: Files, made: Path, objects: list, leave=False) -> list:
+    """Put back what the last apply changed."""
+    applied = run.head["applied"]
+    final, before = applied["final"], applied["before"]
+    merge = Merge(files, final, before, files.save(), within=(before if applied["force"] else applied["old"], final), leave=leave, objects=objects)
     stop_at(merge.clash, f"{files.work} has changed since {run.id} was applied",
             f"put those back by hand (`lab show {run.id} --diff` has what {run.id} changed), or commit what you have and use git")
     merge.prepare(made)
     run.update(applied={**applied, "under_way": True})
     merge.write(f"lab apply --undo {run.id}")
     files.unstage()
-    run.update(applied=None)
+    grown(parent, files)
+    run.update(applied=applied["prior"])
     return merge.changes()
+
+
+def grown(parent: Run, files: Files):
+    """The result of a finished fork is now what was just applied to it as well. One that is running saves it when it ends."""
+    if "final" in parent.head and parent.head.get("parent") and not parent.running():
+        Run(parent.id).update(final=files.save())
 
 
 def left(run: Run) -> list:

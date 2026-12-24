@@ -383,10 +383,11 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
                       "inherited_usd": round(sum(e.get("usd") or 0 for e in log), 6), "start": snap},
                      core.lower({**parent.harness, **(changes or {})}, model), log)
     work = run.path / "files"
+    run.update(files=str(work))
     files.restore(snap, now, run)
     # The projects' objects this fork reads, by the path each is mounted at: its parent's, and those its parent read.
     lent = {**parent.head.get("lent", {}), str(run.path / "objects"): str(files.repo()[1] / "objects")} if "git" in snap else {}
-    run.update(files=str(work), layers=layers(parent, files, run), lent=lent)
+    run.update(layers=layers(parent, files, run), lent=lent)
     with open(run.path / "log.jsonl", "a") as out:
         def add(event):
             log.append(event)

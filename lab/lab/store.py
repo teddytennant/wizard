@@ -133,6 +133,15 @@ class Run:
         self.lock.write(json.dumps(event, ensure_ascii=False) + "\n")
         self.lock.flush()
 
+    def snaps(self):
+        """Every snapshot it needs."""
+        yield from (e.get("snap") for e in self.log())
+        yield from (self.head.get("start"), self.head.get("final"))
+        applied = self.head.get("applied")
+        while applied:
+            yield from (applied[key] for key in ("before", "old", "final"))
+            applied = applied["prior"]
+
     def running(self) -> bool:
         if self.lock:
             return True

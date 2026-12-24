@@ -48,8 +48,8 @@ class Lab(unittest.TestCase):
             path.chmod(0o700)
         shutil.rmtree(self.root)
 
-    def start(self, *args, **more):
-        return subprocess.Popen([sys.executable, "-m", "lab", *map(str, args)], cwd=self.work, env={**self.env, **more}, text=True,
+    def start(self, *args, cwd=None, **more):
+        return subprocess.Popen([sys.executable, "-m", "lab", *map(str, args)], cwd=cwd or self.work, env={**self.env, **more}, text=True,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def lab(self, *args, code=0, **more) -> str:
@@ -694,6 +694,110 @@ class Applying(Lab):
             real(source, target)
         with mock.patch.dict(os.environ, LAB_HOME=str(self.root / "home")), mock.patch("os.replace", replace):
             yield store.Run("r2")
+
+    def test_a_run_that_went_on_is_applied_again(self):
+        self.forked("$ echo one > a.txt; echo n > n; git add -A; git -c user.name=t -c user.email=t@t commit -qm one")
+        before = self.seen()
+        self.lab("apply", "r2")
+        (self.work / "c").write_text("mine\n")
+        self.lab("say", "r2", "$ echo two > a.txt; rm n; echo b2 > b; git add -A; git -c user.name=t -c user.email=t@t commit -qm two\n= x")
+        self.assertEqual(self.lab("apply", "r2"), "M a.txt\nM b\nD n\n")
+        self.assertEqual(self.git("log", "--format=%s"), "two\none\nfirst\n")
+        self.assertEqual(self.lab("apply", "r2"), "nothing to change\n")
+        self.lab("say", "r2", "$ echo three > c\n= x")
+        self.lab("apply", "r2", code=2)
+        self.assertIn("\n  c\n", self.err)
+        self.lab("apply", "r2", "--force")
+        self.assertEqual((self.work / "c").read_text(), "three\n")
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual((self.work / "c").read_text(), "mine\n")
+        (self.work / "c").write_text("c\n")
+        self.assertEqual(self.seen(), before)
+        self.lab("apply", "r2", "--undo", code=2)
+
+    def test_what_was_put_back_by_hand_can_be_applied_again(self):
+        self.forked("$ echo one > a.txt; echo one > b")
+        before = self.seen()
+        self.lab("apply", "r2")
+        (self.work / "a.txt").write_text("hello\n")
+        self.assertEqual(self.lab("apply", "r2"), "M a.txt\n")
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(self.seen(), before)
+
+    def test_what_is_applied_to_a_fork_is_part_of_it(self):
+        self.forked("$ echo r2 > a.txt")
+        self.lab("fork", "r2", "--say", "$ echo r3 > n\n= x")
+        self.lab("apply", "r3")
+        self.assertEqual(self.lab("apply", "r2"), "M a.txt\nA n\n")
+        self.lab("apply", "r2", "--undo")
+        self.lab("apply", "r3", "--undo")
+        self.assertEqual(self.lab("apply", "r2"), "M a.txt\n")
+
+    def test_it_does_not_matter_where_lab_is_started(self):
+        """A submodule keeps its history in the .git above it."""
+        lib = self.root / "lib"
+        lib.mkdir()
+        self.git("init", "-q", cwd=lib)
+        self.git("commit", "-qm", "of the module", "--allow-empty", cwd=lib)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "mod")
+        self.lab("run", "= x")
+        for at in (self.root, self.work / "mod"):
+            fork = self.start("fork", "r1", "--say", "$ git -C mod log --format=%s\n= x", cwd=at)
+            _, err = fork.communicate()
+            self.assertEqual(fork.returncode, 0, err)
+        self.assertEqual([self.results(id)[0].split("\n")[0] for id in ("r2", "r3")], ["of the module"] * 2)
+
+    def test_killed_at_every_write(self):
+        """Before each thing it writes in turn, the process is gone. `apply` and `--undo` both get out of all of it."""
+        self.git("branch", "old")
+        (self.work / "b").write_text("mine\n")
+        self.git("stash")
+        self.forked("$ git config user.name t; git config user.email t; git checkout -qb feature; echo n > n; rm c; git add -A; git commit -qm new\n"
+                    "$ echo s1 > n; git stash -q; echo s2 > n; git stash -q; git branch -D old; git tag t; echo staged > a.txt; git add a.txt; echo loose > a.txt")
+        seen = lambda: {**self.seen(), "stash": self.git("stash", "list", "--format=%gs %H")}
+        before, real_git, real_replace = seen(), apply.git, os.replace
+        writes = {"update-ref", "symbolic-ref", "update-index"}
+        with mock.patch.dict(os.environ, LAB_HOME=str(self.root / "home")):
+            apply.apply(store.Run("r2"))
+            after = seen()
+            self.assertEqual(len({str(x) for x in (before, after)}), 2)
+
+            def killed(work, at) -> bool:
+                left = [at]
+
+                def tick(real, wanted):
+                    def call(*args, **more):
+                        if wanted(*args):
+                            left[0] -= 1
+                            if left[0] < 0:
+                                raise SystemExit
+                        return real(*args, **more)
+                    return call
+                with mock.patch.object(apply, "git", tick(real_git, lambda own, name, *_: name in writes)), \
+                        mock.patch("os.replace", tick(real_replace, lambda _, to: str(to).startswith(str(self.work)))):
+                    try:
+                        work(store.Run("r2"))
+                    except SystemExit:
+                        return True
+                return False
+            points = 0
+            for start, work, other in ((after, apply.undo, apply.apply), (before, apply.apply, apply.undo)):
+                for on in (work, other):  # carry on, or turn back
+                    at = 0
+                    while True:
+                        self.assertEqual(seen(), start)
+                        if not killed(work, at):
+                            other(store.Run("r2"))
+                            break
+                        points, at = points + 1, at + 1
+                        with self.subTest(work=work.__name__, at=at, then=on.__name__):
+                            if on is apply.apply or store.Run("r2").head["applied"]:
+                                on(store.Run("r2"))
+                            self.assertEqual(seen(), after if on is apply.apply else before)
+                        if seen() != start:
+                            other(store.Run("r2"))
+                apply.undo(store.Run("r2")) if work is apply.undo else None
+            self.assertGreater(points, 30)
 
     def test_forcing_it_through_keeps_the_way_back(self):
         self.forked("$ echo theirs > a.txt; echo theirs > b; echo theirs > c")

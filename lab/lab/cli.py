@@ -655,7 +655,7 @@ def cmd_rm(args) -> int:
             if run.head.get("trial"):
                 shutil.rmtree(run.head["dir"], ignore_errors=True)  # a copy made for it
     kept = [run for run in every if run.id not in chosen]
-    freed += prune([snap for run in kept for snap in (*(e.get("snap") for e in run.log()), run.head.get("start"), run.head.get("final"), (run.head.get("applied") or {}).get("before"))])
+    freed += prune([snap for run in kept for snap in run.snaps()])
     print(f"removed {len(chosen)} run{'' if len(chosen) == 1 else 's'}, {freed / 1e6:.0f} MB")
     return WORKED
 
@@ -721,8 +721,8 @@ def arms_of(args) -> dict:
     return arms
 
 
-def dollars(change: float) -> str:
-    return f"{'-' if change < 0 else '+'}${abs(change):.3f}"
+def signed(usd: float) -> str:
+    return f"{'-' if usd < 0 else '+'}${abs(usd):.3f}"
 
 
 def trial_line(args, info):
@@ -763,7 +763,7 @@ def cmd_bench(args) -> int:
         if arm != base:
             score, cost = search.compare(rows, base, arm, search.passed), search.compare(rows, base, arm, search.price)
             line += (f"\n{'':<12} against {base}: {score['diff']:+.1%} solved (95% {score['low']:+.1%} to {score['high']:+.1%}, p {score['p']:.2g}), "
-                     + (f"{dollars(cost['diff'])} (p {cost['p']:.2g}), " if cost["tasks"] else "") + f"{score['tasks']} tasks")
+                     + (f"{signed(cost['diff'])} (p {cost['p']:.2g}), " if cost["tasks"] else "") + f"{score['tasks']} tasks")
         print(line)
     return WORKED
 
@@ -788,7 +788,7 @@ def cmd_search(args) -> int:
         print(json.dumps(found))
     else:
         score, cost = found["score"], found["cost"]
-        print(f"{score['diff']:+.1%} solved (95% {score['low']:+.1%} to {score['high']:+.1%}, p {score['p']:.2g}), {dollars(cost['diff'])} a run (p {cost['p']:.2g})")
+        print(f"{score['diff']:+.1%} solved (95% {score['low']:+.1%} to {score['high']:+.1%}, p {score['p']:.2g}), {signed(cost['diff'])} a run (p {cost['p']:.2g})")
         print(f"{found['why']}: {'written to ' + args.spec if found['accept'] else args.spec + ' is unchanged'}  ({found['trials']} runs, ${found['usd']:.2f})")
     return WORKED if found["accept"] else FAILED
 
