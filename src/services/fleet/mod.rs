@@ -791,7 +791,7 @@ impl FleetReporter {
 async fn stop_all(slots: &mut [Slot], dirs: &FleetDirs, reporter: &FleetReporter) {
     for slot in slots.iter_mut() {
         if let Some(mut worker) = slot.running.take() {
-            worker.child.kill().await.ok();
+            end_worker(&mut worker.child).await;
             reporter.println(format!("✗ killed task '{}' on shutdown", worker.task.id));
             if let Err(err) = write_result(
                 dirs,
@@ -812,6 +812,25 @@ async fn stop_all(slots: &mut [Slot], dirs: &FleetDirs, reporter: &FleetReporter
 fn watchdog_age(max_minutes: u64) -> Option<Duration> {
     (max_minutes > 0)
         .then(|| Duration::from_secs(max_minutes.saturating_mul(60)) + WATCHDOG_GRACE)
+}
+
+/// Ask a worker to stop, so it can take down the commands it started (they run
+/// in their own process groups), then kill it if it has not.
+async fn end_worker(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // SAFETY: the child has not been reaped, so the pid is still its own.
+        unsafe {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+        if tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+    }
+    child.kill().await.ok();
 }
 
 /// The real supervision loop around [`tick`]. Returns `true` when the queue
@@ -906,7 +925,7 @@ async fn supervise_loop(
                 TickAction::Kill(i) => {
                     let slot = &mut slots[i];
                     if let Some(mut worker) = slot.running.take() {
-                        worker.child.kill().await.ok();
+                        end_worker(&mut worker.child).await;
                         write_result(
                             dirs,
                             &worker.task,
