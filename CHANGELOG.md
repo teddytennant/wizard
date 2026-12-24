@@ -38,6 +38,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 - On a Claude subscription, a command that ran longer than five minutes could lose its result: Claude Code stopped waiting, and the model went on as if the command had failed while Wizard was still running it. Wizard turns that limit off, and starts the child again if it ever answers a call by itself.
 - `--max-budget-usd` stops a run on a subscription. It counted nothing there.
+- `total_cost_usd`, `--max-budget-usd` and the token totals include the calls that compact a long conversation.
 - The Wizard TUI adds no `Spellcast for 0.0s` line under an instant answer or a call that was refused at once.
 - Claude cache writes kept for an hour are priced at 2x input instead of 1.25x.
 - Cost estimates use the current Claude list prices. Fable, Mythos, Opus and Sonnet 5.x point releases were priced as the older model, and Sonnet 5 at $3/$15 instead of $2/$10.

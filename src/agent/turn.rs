@@ -2300,7 +2300,12 @@ impl Host for TurnHost<'_> {
     }
 
     async fn compact(&mut self, sink: &Sink, refused: Option<u64>) {
-        let outcome = self.agent.compact_with(&|_, _| {}, "auto", refused).await;
+        let (outcome, used) = self.agent.compact_with(&|_, _| {}, "auto", refused).await;
+        // Before `ContextSize`: a meter reads a `Usage` prompt as the size of
+        // the conversation, and this one was the summarizer's.
+        if let Some(used) = used {
+            sink.usage(used).await;
+        }
         match &outcome {
             super::CompactOutcome::Nothing => return,
             // Success is informational; only a truncation (the summary LLM
@@ -2761,7 +2766,10 @@ impl Agent {
             ));
         }
 
-        let outcome = self.compact_now().await;
+        let (outcome, used) = self.compact_with(&|_, _| {}, "auto", None).await;
+        if let Some(used) = used {
+            sink.usage(used).await;
+        }
         let pressure = self.context_pressure().await;
         let body = match &outcome {
             crate::agent::CompactOutcome::Nothing => {

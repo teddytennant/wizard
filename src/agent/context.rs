@@ -650,6 +650,18 @@ impl CompactUsage {
         }
     }
 
+    /// The counts in the shape a turn's are kept and reported in.
+    pub fn tokens(&self) -> crate::llm::usage::TurnTokens {
+        crate::llm::usage::TurnTokens {
+            prompt: self.prompt,
+            completion: self.completion,
+            cache_read: self.cache_read,
+            cache_write: self.cache_write,
+            cache_write_1h: self.cache_write_1h,
+            reasoning: self.reasoning,
+        }
+    }
+
     /// Whether any backend reported anything at all.
     pub fn reported(&self) -> bool {
         self.prompt > 0 || self.completion > 0

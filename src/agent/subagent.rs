@@ -949,15 +949,7 @@ impl Host for SubRun<'_> {
                     tracker.record_billed(ticks);
                 }
             }
-            sink.usage(crate::llm::usage::TurnTokens {
-                prompt: compacted.usage.prompt,
-                completion: compacted.usage.completion,
-                cache_read: compacted.usage.cache_read,
-                cache_write: compacted.usage.cache_write,
-                cache_write_1h: compacted.usage.cache_write_1h,
-                reasoning: compacted.usage.reasoning,
-            })
-            .await;
+            sink.usage(compacted.usage.tokens()).await;
         }
         if compacted.outcome == context::CompactOutcome::Nothing {
             return;

@@ -2536,14 +2536,7 @@ impl Agent {
             usage.reasoning,
         );
         self.append_usage_record(
-            crate::llm::usage::TurnTokens {
-                prompt: usage.prompt,
-                completion: usage.completion,
-                cache_read: usage.cache_read,
-                cache_write: usage.cache_write,
-                cache_write_1h: usage.cache_write_1h,
-                reasoning: usage.reasoning,
-            },
+            usage.tokens(),
             usage
                 .billed_ticks()
                 .map(|ticks| ticks as f64 * crate::llm::USD_PER_TICK),
@@ -2639,7 +2632,7 @@ impl Agent {
     /// ([`Session::load_history`]). Nothing is removed from the file: the full
     /// pre-compact transcript remains earlier in the JSONL.
     pub async fn compact_now(&mut self) -> CompactOutcome {
-        self.compact_with(&|_, _| {}, "auto", None).await
+        self.compact_with(&|_, _| {}, "auto", None).await.0
     }
 
     /// `compact_now` with a chunk counter. `report(done, total)` runs before
@@ -2649,22 +2642,23 @@ impl Agent {
         &mut self,
         report: &(dyn Fn(u32, u32) + Sync),
     ) -> CompactOutcome {
-        self.compact_with(report, "manual", None).await
+        self.compact_with(report, "manual", None).await.0
     }
 
     /// The shared core: `PreCompact` hooks may cancel the pass, and
     /// `PostCompact` hooks hear about one that cut something. `trigger` is
     /// Claude Code's `manual` or `auto`. `refused` is
-    /// [`context::Pass::refused`].
+    /// [`context::Pass::refused`]. Also returns what the summary calls used,
+    /// for a caller inside a run to report.
     async fn compact_with(
         &mut self,
         report: &(dyn Fn(u32, u32) + Sync),
         trigger: &str,
         refused: Option<u64>,
-    ) -> CompactOutcome {
+    ) -> (CompactOutcome, Option<crate::llm::usage::TurnTokens>) {
         if let Some(reason) = self.hooks.pre_compact(trigger, None, self.mode, None).await {
             tracing::info!("compaction cancelled by a PreCompact hook: {reason}");
-            return CompactOutcome::Nothing;
+            return (CompactOutcome::Nothing, None);
         }
         let budget = context::Budget {
             window: context::effective_window(
@@ -2715,7 +2709,8 @@ impl Agent {
                 .post_compact(trigger, &summary, self.mode, None)
                 .await;
         }
-        compacted.outcome
+        let used = compacted.usage.reported().then(|| compacted.usage.tokens());
+        (compacted.outcome, used)
     }
 
     /// Drain background tasks and subagents that finished since the last check
