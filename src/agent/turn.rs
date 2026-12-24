@@ -807,7 +807,7 @@ const STOP_HOOK_PREFIX: &str = "Stop hook feedback: ";
 const TOOL_RESULT_PREFIX: &str = "Tool result for `";
 
 /// Opens the user message a tool's images ride back on.
-const TOOL_IMAGES_PREFIX: &str = "Image(s) returned by `";
+pub(crate) const TOOL_IMAGES_PREFIX: &str = "Image(s) returned by `";
 
 /// Whether `text`, found on a user-role message, is something this loop wrote
 /// rather than something the user said: a nudge, or tool output riding the
