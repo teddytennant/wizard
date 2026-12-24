@@ -1955,7 +1955,7 @@ impl CommandSurface for CommandContext<'_> {
             // split to report and `/cost` says so by pricing as all-fresh.
             cache_tokens: agent.map(|agent| agent.usage().session_cache_totals()),
             reasoning_tokens: agent.map(|agent| agent.usage().session_reasoning_tokens()),
-            context_tokens: None,
+            context_tokens: agent.map(|agent| agent.context_tokens()),
             background_tasks: agent.map(|agent| agent.running_tasks()),
             todos: crate::tools::todo::progress(&self.app.todos),
             plan: self.plan(),
