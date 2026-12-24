@@ -58,9 +58,24 @@ impl Meter {
     }
 
     /// The cost to report: `None` when the price is the fallback's guess.
+    /// Under `--max-budget-usd` the guess is what the run is held to, so it is
+    /// reported: a run cannot stop on a number nobody may see.
     pub fn known_cost_usd(&self) -> Option<f64> {
         let priced = self.priced();
-        (priced.source != PriceSource::Fallback).then_some(priced.usd)
+        (priced.source != PriceSource::Fallback || self.limit.is_some()).then_some(priced.usd)
+    }
+
+    /// What a budget is counting when the model has no known price.
+    pub fn guess_warning(&self) -> Option<String> {
+        (self.limit.is_some() && self.priced().source == PriceSource::Fallback).then(|| {
+            let (input, output) = crate::llm::usage::FALLBACK_RATES;
+            format!(
+                "no known price for {}: --max-budget-usd counts it at ${input} in and \
+                 ${output} out per million tokens (set usd_per_mtok_in and usd_per_mtok_out \
+                 on the provider for its real price)",
+                self.model
+            )
+        })
     }
 
     /// Count one model call. Returns true the moment the limit is crossed.

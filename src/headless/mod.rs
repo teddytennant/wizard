@@ -1752,6 +1752,17 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             crate::claude::stream::info::StreamFlags::from_flags(&cli.claude),
         )
     };
+    if cli.claude.max_budget_usd.is_some() {
+        let info = run_info();
+        let meter = crate::claude::stream::meter::Meter::new(
+            &info.model,
+            info.price,
+            cli.claude.max_budget_usd,
+        );
+        if let Some(line) = meter.guess_warning() {
+            crate::headless::output::eprint_line(&format!("wizard: {line}"));
+        }
+    }
     let mut sink: Box<dyn crate::headless::output::EventSink> = match cli.output_format {
         crate::headless::output::OutputFormat::Text => {
             let text = Box::new(crate::headless::output::TextSink::new(

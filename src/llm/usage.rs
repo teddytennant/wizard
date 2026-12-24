@@ -903,7 +903,10 @@ const SELLER_PRICES: &[(&str, &str, ModelPrice)] = &[
 /// it at zero) renders as *free* and is the single most misleading thing this
 /// column could say. `price_table_covers_the_fallback` fails if a pricier
 /// model is ever added without raising this.
-const FALLBACK_PRICE: ModelPrice = ModelPrice::per_mtok(10.0, 50.0);
+const FALLBACK_PRICE: ModelPrice = ModelPrice::per_mtok(FALLBACK_RATES.0, FALLBACK_RATES.1);
+
+/// [`FALLBACK_PRICE`]'s input and output rates, USD per million tokens.
+pub const FALLBACK_RATES: (f64, f64) = (10.0, 50.0);
 
 /// Token counts of one turn, as they land on a [`UsageRecord`].
 ///

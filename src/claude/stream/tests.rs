@@ -474,3 +474,25 @@ fn hook_events_appear_only_when_asked_for() {
     assert_eq!(out[0]["subtype"], "hook_response");
     assert_eq!(out[0]["hook_name"], "./check.sh");
 }
+
+/// The budget stops an unpriced model at a guessed rate, so the result says
+/// the number it stopped on.
+#[test]
+fn a_budget_reports_the_cost_it_counted() {
+    let mut info = info(false);
+    info.model = "fake-model".into();
+    info.price = Price::default();
+    info.max_budget_usd = Some(0.001);
+    let mut run = ClaudeRun::new(info);
+    run.on_event(&AgentEvent::Usage {
+        prompt_tokens: 1_000,
+        completion_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
+    });
+    assert!(run.over_budget());
+    let result = run.result("stopped", Map::new());
+    assert_eq!(result["total_cost_usd"], 0.01);
+    assert_eq!(result["subtype"], "error_max_budget_usd");
+}
