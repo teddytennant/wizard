@@ -42,6 +42,10 @@ use crate::llm::{
 const KEPT: usize = 4;
 static KEEP: AtomicUsize = AtomicUsize::new(KEPT);
 const IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
+/// How long a child waits on tool results. A subagent or a build can run past [`IDLE_LIMIT`],
+/// but a turn stopped at a tool may never be gone on with, and the prompt cache a waiting
+/// child is kept for lasts an hour at most.
+const TOOLS_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
 
 // Each turn builds a fresh provider, so the pool of idle children cannot live on it.
 static IDLE: Mutex<Vec<Session>> = Mutex::new(Vec::new());
@@ -237,11 +241,9 @@ fn take(key: u64, messages: &[ChatMessage]) -> Option<(Session, Next)> {
     Some((idle.remove(index), next))
 }
 
-/// Kill the children that have sat past [`IDLE_LIMIT`]. A child waiting on
-/// tool results stays however long the tools take: a subagent or a build can
-/// run past the limit, and the child is still waiting on it with a warm cache.
+/// Kill the children that have sat past their limit.
 fn expire(idle: &mut Vec<Session>) {
-    idle.retain(|session| !session.pending.is_empty() || session.used.elapsed() < IDLE_LIMIT);
+    idle.retain(|session| session.used.elapsed() < session.limit());
 }
 
 /// Kill every idle child, for when the conversations they kept are over. A
@@ -267,6 +269,7 @@ pub fn keep_up_to(count: usize) {
 /// replayed the whole conversation into a new child uncached.
 fn keep(mut session: Session) {
     session.used = Instant::now();
+    let at = session.used + session.limit();
     let mut idle = IDLE.lock().expect("session lock");
     idle.push(session);
     while idle.len() > KEEP.load(Ordering::Relaxed) {
@@ -277,7 +280,6 @@ fn keep(mut session: Session) {
     // The next call may be days away, so the limit cannot wait for it. A call
     // and this timer take turns at the list: the call gets a child that is
     // still in it, or starts one.
-    let at = Instant::now() + IDLE_LIMIT;
     tokio::spawn(async move {
         tokio::time::sleep_until(at).await;
         expire(&mut IDLE.lock().expect("session lock"));
@@ -285,6 +287,14 @@ fn keep(mut session: Session) {
 }
 
 impl Session {
+    /// How long this one may sit unused.
+    fn limit(&self) -> Duration {
+        match self.pending.is_empty() {
+            true => IDLE_LIMIT,
+            false => TOOLS_LIMIT,
+        }
+    }
+
     async fn open(
         cli: &Cli,
         request: &ChatRequest,
@@ -1262,6 +1272,12 @@ mod tests {
         for session in IDLE.lock().expect("session lock").iter_mut() {
             session.used = long_ago;
         }
+        let limit = IDLE
+            .lock()
+            .expect("session lock")
+            .last()
+            .map(Session::limit);
+        assert_eq!(limit, Some(TOOLS_LIMIT));
         messages.push(ChatMessage::assistant_turn("Reading.", Vec::new(), calls));
         messages.push(ChatMessage::tool_result(
             "toolu_1",
