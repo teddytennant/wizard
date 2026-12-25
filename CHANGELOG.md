@@ -37,14 +37,10 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - In the grok and codex looks, after `wizard acp` dies a message stays in the composer and the screen says how to go on. The grok look showed `Waiting for response…` for ever, and nothing at all on its welcome screen; the codex look showed the message as sent.
 - When a model does not start and `--fallback-model` names another, the notice says why once, in words, where it printed the response body as JSON, or the URL and the error three times over.
 - A `claude` child left idle ends after 15 minutes. The limit was only looked at on the next call, so an idle window kept its child for days.
-- A tool the model calls by one of Claude's names (`Write`, `Edit`, `Bash` and the rest)
-  is drawn as Wizard's own tool in every look, so approving a `Write` shows what it
-  writes.
-- With `WIZARD_HOME` set, `/permissions`, `/hooks`, `/doctor`, setup errors and the other
-  messages that name a config file name it where it is, not under `~/.wizard`.
-- A command line that cannot be run as written exits 2, as an unknown flag does, where it
-  exited 1: `-p` with no prompt, `wizard login` and a mistyped subcommand, a bad
-  `--since`, cron expression, MCP header or `mcp add-json` argument.
+- A tool the model calls by one of Claude's names (`Write`, `Edit`, `Bash` and the rest) is drawn as Wizard's own tool in every look, so approving a `Write` shows what it writes.
+- Esc in the looks no longer kills a background task or a background subagent's command that the same turn started. Wizard stops the turn's own commands itself, with everything they started, where the looks guessed from the process tree.
+- With `WIZARD_HOME` set, `/permissions`, `/hooks`, `/doctor`, setup errors and the other messages that name a config file name it where it is, not under `~/.wizard`.
+- A command line that cannot be run as written exits 2, as an unknown flag does, where it exited 1: `-p` with no prompt, `wizard login` and a mistyped subcommand, a bad `--since`, cron expression, MCP header or `mcp add-json` argument.
 - The claude look counts the commands that failed in its folded summary, `Ran 2 shell commands (1 failed)`, where a command that exited 1 read like any other.
 - Setup wraps a hint that does not fit the screen, where 80 columns cut it off before the file or command it named.
 - `--input-format stream-json` without the matching output format exits 2, as other bad flags do, where it exited 1.
