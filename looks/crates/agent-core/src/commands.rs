@@ -217,6 +217,11 @@ pub fn unlisted(word: &str) -> Option<&'static str> {
     row.map(|(_, does)| *does)
 }
 
+/// Whether Enter waits for an argument: `<name>` is required, `[name]` is not.
+pub fn needs_argument(c: &SlashCommand) -> bool {
+    c.input_hint.contains('<')
+}
+
 /// The word of a composer that holds only `/word`.
 pub fn bare_word(text: &str) -> Option<&str> {
     let word = text.strip_prefix('/')?;

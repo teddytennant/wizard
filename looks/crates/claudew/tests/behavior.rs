@@ -1444,3 +1444,30 @@ fn a_reply_during_a_turn_is_buried_by_what_follows() {
     hn.press(KeyCode::Esc);
     assert!(hn.sent().contains(&Request::Cancel));
 }
+
+/// A command typed in full runs on the first Enter, with or without an optional argument.
+#[test]
+fn a_command_typed_in_full_runs_on_the_first_enter() {
+    for text in ["/cost", "/deploy", "/login", "/provider"] {
+        let mut h = harness();
+        h.event(Event::Commands(
+            [("cost", ""), ("provider", "[name]"), ("deploy", "[where]")]
+                .map(|(name, hint)| agent_core::SlashCommand {
+                    name: name.into(),
+                    input_hint: hint.into(),
+                    ..Default::default()
+                })
+                .to_vec(),
+        ));
+        h.type_str(text);
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.editor.text(), "", "{text}");
+        if matches!(text, "/cost" | "/deploy") {
+            let sent = h.sent();
+            assert!(
+                sent.contains(&Request::Prompt(text.into())),
+                "{text}: {sent:?}"
+            );
+        }
+    }
+}

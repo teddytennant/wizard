@@ -382,3 +382,30 @@ fn send_now_steers_the_turn_and_a_command_beside_it_is_not_queued() {
         [Request::Steer("also this".into()), Request::Background]
     );
 }
+
+/// A command typed in full runs on the first Enter, with or without an optional argument.
+#[test]
+fn a_command_typed_in_full_runs_on_the_first_enter() {
+    for text in ["/cost", "/deploy", "/login", "/provider"] {
+        let mut h = Harness::new(120, 36);
+        h.event(Event::Commands(
+            [("cost", ""), ("provider", "[name]"), ("deploy", "[where]")]
+                .map(|(name, hint)| agent_core::SlashCommand {
+                    name: name.into(),
+                    input_hint: hint.into(),
+                    ..Default::default()
+                })
+                .to_vec(),
+        ));
+        h.type_str(text);
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.ed.text(), "", "{text}");
+        if matches!(text, "/cost" | "/deploy") {
+            let sent = h.sent();
+            assert!(
+                sent.contains(&Request::Prompt(text.into())),
+                "{text}: {sent:?}"
+            );
+        }
+    }
+}

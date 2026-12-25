@@ -100,9 +100,8 @@ impl List {
                 label: format!("/{}", c.name),
                 detail: c.description.clone(),
                 value: c.name.clone(),
-                // `<name>` is required, so Enter completes and waits; `[name]` is optional,
-                // so Enter runs the bare command, which opens its picker if it has one
-                takes_arg: c.input_hint.contains('<'),
+                // Enter runs the bare command, which opens its picker if it has one
+                takes_arg: agent_core::commands::needs_argument(c),
             });
         }
         List::new(Kind::Slash, "commands", all)

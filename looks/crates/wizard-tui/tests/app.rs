@@ -3739,6 +3739,33 @@ fn a_command_typed_in_full_runs_as_typed_whatever_the_list_shows() {
     assert!(!sent(&mut rx).contains(&Request::Prompt("/reload-plugins".into())));
 }
 
+/// A command typed in full runs on the first Enter, with or without an optional argument.
+#[test]
+fn a_command_typed_in_full_runs_on_the_first_enter() {
+    for text in ["/cost", "/deploy", "/login", "/provider"] {
+        let (mut app, mut rx) = app();
+        app.on_event(Event::Commands(
+            [("cost", ""), ("provider", "[name]"), ("deploy", "[where]")]
+                .map(|(name, hint)| agent_core::SlashCommand {
+                    name: name.into(),
+                    input_hint: hint.into(),
+                    ..Default::default()
+                })
+                .to_vec(),
+        ));
+        typed(&mut app, text);
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.editor.text(), "", "{text}");
+        if matches!(text, "/cost" | "/deploy") {
+            let sent = sent(&mut rx);
+            assert!(
+                sent.contains(&Request::Prompt(text.into())),
+                "{text}: {sent:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_fuzzy_match_is_completed_and_not_run() {
     let (mut app, mut rx) = app();
