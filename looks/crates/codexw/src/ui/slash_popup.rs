@@ -428,7 +428,7 @@ mod tests {
             ("rewind", "go back to before an earlier message"),
             (
                 "ui",
-                "switch look: /ui wizard|codex|grok|opencode|pi|jcode|claude",
+                "switch look: /ui wizard|codex|grok|opencode|pi|claude",
             ),
         ]
         .into_iter()

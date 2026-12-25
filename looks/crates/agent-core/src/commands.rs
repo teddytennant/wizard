@@ -217,6 +217,9 @@ pub fn unlisted(word: &str) -> Option<&'static str> {
     row.map(|(_, does)| *does)
 }
 
+/// The looks `/ui` switches to, as wizard names them.
+pub const LOOKS: [&str; 6] = ["wizard", "codex", "grok", "opencode", "pi", "claude"];
+
 /// Whether Enter waits for an argument: `<name>` is required, `[name]` is not.
 pub fn needs_argument(c: &SlashCommand) -> bool {
     c.input_hint.contains('<')

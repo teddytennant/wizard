@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::term::Terminal;
+use agent_core::commands::LOOKS;
 use agent_core::{
     place_diff, Backend, Config, DecideScope, DuringTurn, Event, HistoryItem, NoticeLevel,
     PermissionRequest, Request, SessionInfo, SlashCommand, StopReason, Todo, ToolCall, ToolKind,
@@ -2129,9 +2130,6 @@ impl App {
 
     /// `/ui <part>` + Tab: the next look whose name starts with what is typed, round the list.
     fn complete_ui(&mut self) -> bool {
-        const LOOKS: [&str; 7] = [
-            "wizard", "codex", "grok", "opencode", "pi", "jcode", "claude",
-        ];
         let text = self.editor.text().to_string();
         let Some(part) = text.strip_prefix("/ui ") else {
             return false;
