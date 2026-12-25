@@ -491,7 +491,7 @@ pub(crate) async fn run_command_cancellable(
     Ok(result)
 }
 
-const INTERRUPTED: &str = "interrupted by the user before it finished; it may have run partly";
+pub(crate) const INTERRUPTED: &str = "interrupted by the user before it finished; it may have run partly";
 
 fn interrupted(tool: &str, printed: &str) -> ToolError {
     let printed = match printed {

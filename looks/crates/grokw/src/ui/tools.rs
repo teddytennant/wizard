@@ -760,6 +760,7 @@ pub fn group_label(members: &[&Part], th: &Theme) -> (Vec<Span<'static>>, bool, 
     let mut order: Vec<(Bucket, usize)> = Vec::new();
     let mut any_running = false;
     let mut failures = 0usize;
+    let mut stopped = 0usize;
     for p in members {
         if let Part::Tool(c) = p {
             if let Some(b) = bucket_of(c) {
@@ -769,7 +770,11 @@ pub fn group_label(members: &[&Part], th: &Theme) -> (Vec<Span<'static>>, bool, 
                 }
             }
             any_running |= running(c);
-            failures += failed(c) as usize;
+            if failed(c) && c.output.as_deref().is_some_and(agent_core::interrupted) {
+                stopped += 1;
+            } else {
+                failures += failed(c) as usize;
+            }
         }
     }
     // websites are the distinct URLs the searches returned, when the output says
@@ -795,6 +800,9 @@ pub fn group_label(members: &[&Part], th: &Theme) -> (Vec<Span<'static>>, bool, 
         text,
         Style::new().fg(th.gray_bright).add_modifier(Modifier::BOLD),
     )];
+    if stopped > 0 {
+        spans.push(Span::styled(format!(" · {stopped} stopped"), st(th.gray)));
+    }
     if failures > 0 {
         spans.push(Span::styled(
             format!(" · {failures} failed"),

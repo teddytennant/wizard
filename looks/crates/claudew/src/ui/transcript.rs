@@ -739,12 +739,11 @@ fn tool(app: &App, t: &ToolCall, w: usize, detail: bool) -> Vec<Row> {
     }
     if t.status == ToolStatus::Failed {
         let text = t.output.as_deref().unwrap_or("failed").trim();
-        let text = if [agent_core::INTERRUPTED_OUTPUT, agent_core::STOPPED_BY_USER].contains(&text)
-        {
-            "Interrupted"
-        } else {
-            text
-        };
+        // a command keeps what it printed; any other call was only stopped
+        let only_stopped = [agent_core::INTERRUPTED_OUTPUT, agent_core::STOPPED_BY_USER]
+            .contains(&text)
+            || (t.kind != ToolKind::Execute && agent_core::interrupted(text));
+        let text = if only_stopped { "Interrupted" } else { text };
         // a resumed result already carries the prefix wizard gave it
         let text = text.strip_prefix("Error: ").unwrap_or(text);
         if text.starts_with("The user doesn't want to proceed with this tool use.") {
@@ -778,7 +777,11 @@ fn tool(app: &App, t: &ToolCall, w: usize, detail: bool) -> Vec<Row> {
             out.push(Row::of(ELBOW, th.dim()).with(short, th.fg(th.error)));
             return out;
         }
-        out.extend(hanging(&th, &format!("Error: {text}"), th.fg(th.error), w));
+        let said = match text {
+            "Interrupted" => text.to_string(),
+            _ => format!("Error: {text}"),
+        };
+        out.extend(hanging(&th, &said, th.fg(th.error), w));
         return out;
     }
     if let Some(d) = t.diff.as_ref().filter(|d| d.old.is_none()) {

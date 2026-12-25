@@ -86,7 +86,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - `Agent(name)`, `Task(name)` and `Task` rules match subagents. They matched nothing, so a `deny` was no protection.
 - Stopping a command with Esc keeps what it had printed, on screen and in what the model is told. The lines vanished and the model heard only that it was interrupted.
 - The completion review of a `-p` run gives up on a provider that is failing as soon as the run itself would, and says each retry as it goes. It was silent for minutes and then printed the raw reply.
-- A subagent you stop reads as stopped, not as failed.
+- A subagent you stop reads as stopped, not as failed, in every look, live and after a resume. `wizard acp` marks a stopped call with `_meta.wizard.interrupted`.
 - Sending a queued message while a command runs no longer tells the model you pressed ctrl+b.
 - A denied command read as one that ran: `Ran 1 shell command` in the claude look, a plain `Run` in the grok look. Both say it was denied.
 - A reason typed with a denial (Tab) reached the model but was never in the transcript. It is under the denied call now, live and after a resume.

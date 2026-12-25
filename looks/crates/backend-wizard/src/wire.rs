@@ -406,6 +406,14 @@ pub fn apply_tool_update(call: &mut ToolCall, u: &Value) {
     if call.status == ToolStatus::Failed {
         call.diff = None;
     }
+    // wizard says the call was stopped; a look reads that from the output
+    if u.pointer("/_meta/wizard/interrupted") == Some(&Value::Bool(true)) {
+        let out = call.output.get_or_insert_default();
+        if !agent_core::interrupted(out) {
+            out.push('\n');
+            out.push_str(agent_core::STOPPED_BY_USER);
+        }
+    }
 }
 
 fn todo_status(s: &str) -> TodoStatus {
@@ -771,6 +779,20 @@ mod tests {
         let s = "é".repeat(OUTPUT_CAP);
         let out = cap_output(s);
         assert!(out.starts_with('é') && out.ends_with('é'));
+    }
+
+    #[test]
+    fn a_call_wizard_marks_stopped_reads_as_interrupted() {
+        let u = serde_json::json!({
+            "toolCallId": "t", "title": "spawn_subagent", "status": "failed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "gave up midway"}}],
+            "_meta": {"wizard": {"interrupted": true}},
+        });
+        let mut call = tool_from_update(&u);
+        apply_tool_update(&mut call, &u);
+        let out = call.output.unwrap();
+        assert!(agent_core::interrupted(&out), "{out}");
+        assert!(out.starts_with("gave up midway"), "{out}");
     }
 
     #[test]

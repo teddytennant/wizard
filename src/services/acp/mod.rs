@@ -1480,10 +1480,11 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
                     let fields = ToolCallUpdateFields::new().status(status).content(vec![
                         ToolCallContent::from(truncate(&shown, TOOL_OUTPUT_CAP)),
                     ]);
-                    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                        call_id(&result.tool_use_id),
-                        fields,
-                    ))
+                    let stopped = failed && agent::cut_off(&result.name, &result.content);
+                    SessionUpdate::ToolCallUpdate(
+                        ToolCallUpdate::new(call_id(&result.tool_use_id), fields)
+                            .meta(interrupted_meta(stopped)),
+                    )
                 }
                 _ => continue,
             };
@@ -1491,6 +1492,17 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
         }
     }
     updates
+}
+
+/// `_meta.wizard.interrupted` on the update of a call that was stopped, so a client need not
+/// know the words it was stopped with.
+fn interrupted_meta(stopped: bool) -> Option<Meta> {
+    stopped.then(|| {
+        Meta::from_iter([(
+            "wizard".to_string(),
+            serde_json::json!({ "interrupted": true }),
+        )])
+    })
 }
 
 /// A call made by a Claude Code name goes out as the call of the tool it stands for, so a
@@ -2577,10 +2589,11 @@ impl Translator {
                 let fields = ToolCallUpdateFields::new()
                     .status(status)
                     .content(vec![ToolCallContent::from(text)]);
-                self.send(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                    ToolCallId::new(id),
-                    fields,
-                )));
+                let stopped = output.is_error && agent::cut_off(&name, &output.content);
+                self.send(SessionUpdate::ToolCallUpdate(
+                    ToolCallUpdate::new(ToolCallId::new(id), fields)
+                        .meta(interrupted_meta(stopped)),
+                ));
                 // exit_plan only succeeds by leaving plan mode, approved or by omakase. Say so
                 // the way `/plan` does, or a client that tracks plan mode from those notices
                 // keeps showing it while the agent writes.
@@ -3369,6 +3382,36 @@ mod tests {
             panic!("expected the tool result: {:?}", updates[2]);
         };
         assert_eq!(update.fields.status, Some(ToolCallStatus::Failed));
+    }
+
+    /// A stopped subagent is said to be stopped, not only worded as it: a client need not
+    /// know the words.
+    #[test]
+    fn history_updates_say_which_calls_were_stopped() {
+        for (said, stopped) in [
+            (
+                "Error: tool 'spawn_subagent' failed: cancelled: the last thing it reported was:\nhm",
+                true,
+            ),
+            ("Error: tool 'spawn_subagent' failed: cancelled", true),
+            (crate::agent::session::INTERRUPTED_TOOL_RESULT, true),
+            (
+                "Error: tool 'spawn_subagent' failed: subagent 'worker' chat failed",
+                false,
+            ),
+        ] {
+            let mut call = llm::ToolCall::new("spawn_subagent", json!({}));
+            call.id = "toolu_5".to_string();
+            let history = vec![
+                ChatMessage::assistant_turn("", Vec::new(), vec![call]),
+                ChatMessage::tool_result("toolu_5", "spawn_subagent", said),
+            ];
+            let updates = history_updates(&history);
+            let SessionUpdate::ToolCallUpdate(update) = updates.last().expect("a result") else {
+                panic!("expected the tool result: {updates:?}");
+            };
+            assert_eq!(update.meta, interrupted_meta(stopped), "{said}");
+        }
     }
 
     /// A call that failed replays as failed, not as one that worked.

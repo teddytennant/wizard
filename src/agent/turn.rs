@@ -846,6 +846,26 @@ const ENDED_SKIP: [&str; 2] = [
 ];
 const CUT_IN_SHOWN: &str = "not run: your message went first";
 
+/// Whether a failed result says the user's interrupt, or the end of the run, cut the call off
+/// rather than that it went wrong. Built from the texts those are written with, so a live call
+/// and a replayed one say the same.
+pub fn cut_off(tool: &str, content: &str) -> bool {
+    let content = content.strip_prefix("Error: ").unwrap_or(content);
+    let stopped_run = || {
+        let stopped = super::subagent::SubagentStop::Cancelled { steps_used: 0 };
+        content
+            .strip_prefix(&format!("tool '{tool}' failed: {stopped}"))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+    };
+    INTERRUPTED_SKIP.contains(&content)
+        || content == super::session::INTERRUPTED_TOOL_RESULT
+        || content.starts_with(&format!(
+            "tool '{tool}' failed: {}",
+            crate::tools::shell::INTERRUPTED
+        ))
+        || (tool == "spawn_subagent" && stopped_run())
+}
+
 /// A stored call result as it read while the turn ran, for a surface replaying
 /// the conversation.
 pub fn shown_result(content: &str, failed: bool) -> &str {

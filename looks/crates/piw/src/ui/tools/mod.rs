@@ -114,6 +114,10 @@ fn effective(call: &ToolCall, tcx: &ToolCx) -> Eff {
     let failed = call.status == ToolStatus::Failed;
     let done = matches!(call.status, ToolStatus::Completed | ToolStatus::Failed);
     let text = match out {
+        // stopped before it could report: not the call's own failure
+        Some(o) if failed && call.kind != ToolKind::Execute && agent_core::interrupted(&o) => {
+            Some("Operation aborted".to_string())
+        }
         Some(o) if failed && agent_core::rejected_by_person(&o) => {
             Some(match agent_core::denial_reason(&o) {
                 Some(why) => format!("denied: {why}"),

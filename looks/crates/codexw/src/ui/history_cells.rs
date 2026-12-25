@@ -902,10 +902,11 @@ impl ChatLog {
                         && matches!(&self.active, Some(Active::Spawn(id, _)) if *id == call.id)
                     {
                         self.flush_active(out);
+                        let stopped = call.output.as_deref().is_some_and(agent_core::interrupted);
                         out.push(Box::new(RefusedCell {
-                            verb: "Failed",
+                            verb: if stopped { "Interrupted" } else { "Failed" },
                             what: label_of_spawn,
-                            reason: call.output.clone(),
+                            reason: call.output.clone().filter(|_| !stopped),
                         }));
                     }
                 }
