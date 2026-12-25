@@ -1060,6 +1060,28 @@ impl Host for SubRun<'_> {
     }
 }
 
+/// Put `scoped` where `parent`'s tool protocol stands in an inherited system
+/// message. Two lists would disagree about what can be called. A message that
+/// does not hold exactly that list gets `scoped` appended instead.
+fn rescope_tool_protocol(system: &mut ChatMessage, parent: &str, scoped: &str) {
+    for block in &mut system.content {
+        let crate::llm::ContentBlock::Text(block) = block else {
+            continue;
+        };
+        let found = block.text.find(parent).filter(|at| {
+            // More entries behind it mean this is not the whole list.
+            !block.text[at + parent.len()..].starts_with("\n- `")
+        });
+        if let Some(at) = found {
+            block.text.replace_range(at..at + parent.len(), scoped);
+            return;
+        }
+    }
+    system
+        .content
+        .push(crate::llm::ContentBlock::text(format!("\n\n{scoped}")));
+}
+
 /// The sub-loop proper: everything [`spawn`] does once it is running, minus
 /// the interrupt and the deadline that can end it early.
 ///
@@ -1108,17 +1130,18 @@ async fn run_loop(
         // notes) stay at the front; we only add the fork instruction + task.
         Some(parent_history) => {
             let mut history = parent_history.clone();
-            // When the parent is on the JSON tool protocol, refresh the tool
-            // list against *this* run's scoped registry so the fork doesn't
-            // advertise tools we stripped (spawn_subagent, exit_plan, …).
+            // When the parent is on the JSON tool protocol, its tool list
+            // becomes this run's, so the fork doesn't advertise tools we
+            // stripped (spawn_subagent, exit_plan, …).
             if !native_tools
                 && let Some(system) = history.first_mut()
                 && system.role == Role::System
             {
-                let protocol = prompts::render_tool_protocol(&scoped.specs());
-                system
-                    .content
-                    .push(crate::llm::ContentBlock::text(format!("\n\n{protocol}")));
+                rescope_tool_protocol(
+                    system,
+                    &prompts::render_tool_protocol(&registry.advertised_specs()),
+                    &prompts::render_tool_protocol(&scoped.specs()),
+                );
             }
             history.push(ChatMessage::user(format!("{FORK_BRIEF}\n\n{task}")));
             history
@@ -3327,6 +3350,48 @@ mod tests {
             assert!(text.contains("chat failed"), "{text}");
             assert!(text.contains("found the bug in parser.rs"), "{text}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_fork_replaces_the_parents_tool_list_with_its_own() {
+        let tmp = TempDir::new();
+        let provider = ScriptedProvider::without_native_tools(vec![vec![chunk("ok", false, true)]]);
+        let client: Arc<dyn LlmProvider> = provider.clone();
+        let mut registry = ToolRegistry::new();
+        for name in ["probe", "stripped"] {
+            registry.register(Arc::new(FakeTool {
+                name,
+                access: ToolAccess::ReadOnly,
+            }));
+        }
+        let parent = format!(
+            "you are wizard\n\n{}\n\nstay terse",
+            prompts::render_tool_protocol(&registry.advertised_specs())
+        );
+        let mut config = worker();
+        config.tool_scope = Some(vec!["probe".to_string()]);
+
+        spawn(
+            next_run_id(),
+            &config,
+            "look around",
+            &SpawnOptions {
+                inherited_history: Some(vec![ChatMessage::system(parent.clone())]),
+                ..Default::default()
+            },
+            &client,
+            &registry,
+            &test_hooks(&tmp),
+            &ToolContext::new(&tmp.0),
+        )
+        .await
+        .expect("spawn ok");
+
+        let system = provider.requests.lock().unwrap()[0].messages[0].text();
+        assert_eq!(system.matches("## Available tools").count(), 1, "{system}");
+        assert!(!system.contains("`stripped`"), "{system}");
+        assert!(system.contains("`probe`"), "{system}");
+        assert!(system.ends_with("stay terse"), "the rest stays: {system}");
     }
 
     #[tokio::test]
