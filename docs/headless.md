@@ -13,18 +13,18 @@ wizard sovereign — model grok-4.7 @ https://api.x.ai/v1 — task: fix the buil
 Let me look at the failing test.
 → execute {"command":"cargo test"}
 ← execute [ok]
-[turn done: Completed]
-~ review: pass
-[run finished: Completed — 1200 prompt + 240 completion tokens]
+~ review: PASS — the review found the request satisfied
+All tests pass.
+[finished: 1200 prompt + 240 completion tokens]
 ```
 
-That is the banner, the model's text before each tool call, dimmed reasoning, `→ tool {args}` / `← tool [ok]` one-liners (`[error]` on a failure, `[denied]` when a permission rule or hook refused the call), notices such as the completion review's verdict, retries, a `[turn done: Completed]` line per turn, the trailer above, a busy spinner on terminals, and warnings such as project hooks or MCP servers that were skipped because the project is not trusted. ANSI codes appear only when stderr is a terminal and `NO_COLOR` is unset.
+That is the banner, the model's text before each tool call, dimmed reasoning, `→ tool {args}` / `← tool [ok]` one-liners (`[error]` on a failure, `[denied]` when a permission rule or hook refused the call), notices such as the completion review's verdict, retries, a `[finished]` line for each turn that another one follows, the trailer above, a busy spinner on terminals, and warnings such as project hooks or MCP servers that were skipped because the project is not trusted. ANSI codes appear only when stderr is a terminal and `NO_COLOR` is unset.
 
 When a run produces no answer (a failed call, a run stopped at a step limit after a tool call), stdout is empty and the exit code says why. A reply that a retry throws away is dropped, never printed. A reply cut short by a stop or a limit is still written, as far as it got. A run that ends in a hard error writes the reply it was holding to stderr instead. A closed stdout (`| head -1`) does not stop the run or change its exit code.
 
 With `--loop` or `--continuous` the same rule holds: each turn's closing text is held until something else happens. A later turn (a rework after a review, the next cycle) moves it to stderr as progress, so stdout carries only the final turn's answer, at the end of the run.
 
-The reason in the trailer is the Rust variant name (`Completed`, `MaxSteps`, `TimeLimit`, `Stopped`, `CircuitBreaker`), not the snake_case spelling the structured formats use, and the token clause is dropped when both counters are zero.
+The trailer says in words how the run ended: `finished`, `stopped at the step limit (--max-turns)`, `stopped at the time limit (--max-hours)`, `stopped` or `gave up after repeated failures`. The structured formats spell the same things `completed`, `max_steps`, `time_limit`, `stopped` and `circuit_breaker`. The token clause is dropped when both counts are zero, and a run without `--verbose`, a loop or a deadline prints no trailer when it finishes.
 
 A subagent's tool calls print inline on stderr under the subagent's name (`→ researcher ▸ web_fetch {…}` / `← researcher ▸ web_fetch [ok]`); the TUI puts them on its [subagent rail](usage.md#the-subagent-rail) instead. The structured formats below label them the same way in their `name` fields.
 
