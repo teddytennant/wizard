@@ -218,6 +218,14 @@ answered with the turn still going; `at_end` is answered with a line saying it r
 ends, and runs then, before that turn's `session/prompt` is answered; `wait` is refused with
 "a turn is running", for the client to queue. What a command said during a turn comes as an
 `agent_message_chunk` with `_meta.wizard.command` true, so it is not taken for the turn's text.
+A command sent between turns answers with one chunk marked `_meta.wizard.answer`, so that the
+answers to several commands sent in a row can be kept apart.
+
+While `session/new` or `session/load` waits for a local model to be downloaded or started, the
+server sends `_wizard/loading` notifications, `{"text": "…", "start": true}`, before either is
+answered. `start` marks a new step, not a byte count, and an empty `text` ends the wait. A
+`_wizard/stop_loading` notification gives up: the session opens all the same, and what was
+downloaded is kept.
 
 Wizard's own lines in the message stream (`[wizard] text`) carry `_meta.wizard.level`: `info` for a
 notice, `error` for an error. A client that ignores it shows every one as a warning, as before.
