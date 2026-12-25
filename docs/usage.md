@@ -371,8 +371,8 @@ calls print inline as `<name> ▸ <tool>` ([headless.md](headless.md)).
 
 ## Resuming
 
-- `wizard --resume` (`-r`), or `wizard resume`, reopens the most recent session in this project.
-  `wizard -c` continues the most recent conversation in this directory.
+- `wizard --resume` (`-r`), or `wizard resume`, reopens the session in this project that was written to last.
+  `wizard -c` continues the same one.
 - `/resume` in a session opens a picker of past sessions; `/resume <id>` takes one directly.
 - Sessions live in `~/.wizard/sessions/<id>.jsonl`.
 

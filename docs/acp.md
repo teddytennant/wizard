@@ -266,7 +266,7 @@ Each one makes its provider the active one in `config.toml`, so the next
 `session/new` uses it. A second `authenticate` cancels an OAuth wait still in
 flight, which frees the callback port for it.
 
-`session/list` pages through `~/.wizard/sessions`, newest first, filtered to
+`session/list` pages through `~/.wizard/sessions`, last written first, filtered to
 the client's working directory when it names one; each entry's title is the
 session's first prompt. Sessions nothing was said in are left out.
 

@@ -94,17 +94,10 @@ pub fn find(dir: &Path, token: &str) -> Result<Session> {
     if let Some(session) = Session::open_by_id(dir, token)? {
         return Ok(session);
     }
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
-                .collect()
-        })
-        .unwrap_or_default();
-    files.sort();
-    files.reverse();
+    let files: Vec<PathBuf> = crate::agent::session::files_newest_first(dir)
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect();
     let stem = |path: &Path| {
         path.file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
