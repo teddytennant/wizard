@@ -82,9 +82,12 @@ pub fn offer(tool: &str, args: &Value, cwd: &Path) -> Option<Offer> {
             }
             // A yes to a destructive command is not written down: it lasts
             // the session.
-            let (scope, lasts) = match parts.commands.iter().any(|sub| shell::is_destructive(sub)) {
+            let (scope, lasts) = match parts.commands.iter().any(|sub| forgets(sub)) {
                 true => (Scope::Session, "during this session".to_string()),
-                false => (Scope::Project, format!("in {}", cwd.display())),
+                false => (
+                    Scope::Project,
+                    format!("in {} {}", cwd.display(), saved_in(cwd)),
+                ),
             };
             Some(Offer {
                 label: format!(
@@ -109,23 +112,40 @@ pub fn offer(tool: &str, args: &Value, cwd: &Path) -> Option<Offer> {
                 .and_then(super::rule::host_of)
                 .filter(|host| !host.is_empty())?;
             Some(Offer {
-                label: format!("Yes, and don't ask again for {host}"),
+                label: format!("Yes, and don't ask again for {host} {}", saved_in(cwd)),
                 rules: vec![format!("WebFetch(domain:{host})")],
                 scope: Scope::Project,
             })
         }
         // A script no one named has nothing a rule could say about it.
         ToolClass::Other if name == "Workflow" => saved_workflow(args).map(|workflow| Offer {
-            label: format!("Yes, and don't ask again for workflow {workflow}"),
+            label: format!(
+                "Yes, and don't ask again for workflow {workflow} {}",
+                saved_in(cwd)
+            ),
             rules: vec![format!("Workflow({workflow})")],
             scope: Scope::Project,
         }),
         _ => Some(Offer {
-            label: format!("Yes, and don't ask again for {name}"),
+            label: format!("Yes, and don't ask again for {name} {}", saved_in(cwd)),
             rules: vec![name],
             scope: Scope::Project,
         }),
     }
+}
+
+/// Where a rule for the project is written, for the end of the option.
+fn saved_in(cwd: &Path) -> String {
+    let file = super::settings_local_path(cwd);
+    format!(
+        "(saved in {})",
+        file.strip_prefix(cwd).unwrap_or(&file).display()
+    )
+}
+
+/// A yes to this command is for this session and no longer.
+fn forgets(sub: &str) -> bool {
+    shell::is_destructive(sub) || shell::removes(sub)
 }
 
 /// The saved workflow a `Workflow` call names, when it runs one by name. A
@@ -142,11 +162,13 @@ pub fn saved_workflow(args: &Value) -> Option<&str> {
 
 /// What a "don't ask again" rule for one command should cover: the program,
 /// plus its subcommand for the tools that have them (`git commit:*`,
-/// `npm run:*`, `cargo test:*`). A destructive command gets itself and
-/// nothing wider: a yes to `rm -rf build` must not be a yes to `rm -rf ~`.
+/// `npm run:*`, `cargo test:*`). A destructive command, any `rm`, and a
+/// command that runs another get themselves and nothing wider: a yes to
+/// `rm -rf build` must not be a yes to `rm -rf ~`, nor `bash -c ls` to
+/// `bash -c` anything. `None` when a rule would read the text as a pattern.
 fn command_pattern(sub: &str) -> Option<String> {
-    if shell::is_destructive(sub) {
-        return (!sub.contains(['(', ')'])).then(|| sub.to_string());
+    if forgets(sub) || shell::runs_another(sub) {
+        return (!sub.contains(['(', ')', '*'])).then(|| sub.to_string());
     }
     let stripped = shell::strip_prefixes(sub);
     let mut words = stripped.split_whitespace();

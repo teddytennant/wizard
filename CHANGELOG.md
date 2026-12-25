@@ -33,6 +33,20 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- `deny` and `ask` rules such as `Bash(rm:*)` now match `/bin/rm`, `bash -c 'rm x'` and `eval rm x`.
+- The count of hidden output lines under a command says when more was cut than it counts.
+- A `--session-id` that cannot name a session, such as `a/b`, exits 2 like other usage errors.
+- A resumed session and the `/resume` list show a `!` command as you typed it, with its output under it, not in `<bash-input>` tags.
+- A resumed session says `denied`, `stopped` and `not run` as the live one did, not the text written for the model.
+- An interrupted reply from Claude, through the subscription or the API, is written to `usage.jsonl` with the prompt it was billed for.
+- A Claude Code process that died between two messages is replaced at once, with no `Broken pipe` error and no 5 second wait.
+- On first run, Esc or Ctrl-C while a browser sign-in is waiting goes back to the choice of provider, and nothing is saved until the sign-in works. Ctrl-C left a config that opened signed out from then on. In the TUI the hint for a signed-out provider names `/login`.
+- "Don't ask again" for `rm q`, `sudo rm zz` or `bash -c ls` offers that exact command, where it saved `rm:*`, `sudo:*` or `bash:*`. The option says where the rule is saved, or that it lasts the session.
+- A review that answered `PASS/FAIL: FAIL` was read as a pass.
+- A run that exits 5 or 6, with a gate or the review still failing, says so in its `json` and `stream-json` result (`is_error`, `errors`), which read `success`.
+- A one-shot run no longer pauses a minute before reworking what a gate or a review sent back, and `[nothing changed]` is not said when a file that was already modified or untracked was edited again.
+- `-c`, `--resume` with no id, `wizard resume` and the `/resume` list go by when a session was last written to, not by its id. After resuming an older session, or with `--session-id`, `-c` opened another conversation and added to it.
+- `--gate`, `gates` in config.toml and a trusted project's `.wizard/gates.toml` hold every headless run. A plain `wizard -p` dropped them without a word and exited 0; a failing gate now gets its rework turns and exits 5, as in sovereign mode.
 - On a Claude subscription, two messages sent one after the other ran together: `fix a.rs` and `go on` read `fix a.rsgo on`.
 - Ctrl-C or Esc stops a compaction at once, in the Wizard TUI, `-p` and editors, and `/compact` can be stopped the same way. The summary call ran to the end first. The conversation is left as it was.
 - Stopping a workflow ends its agents properly. Their panes stayed at "running" and their worktrees were left behind; unchanged worktrees are now removed, and the report says where changed ones are.

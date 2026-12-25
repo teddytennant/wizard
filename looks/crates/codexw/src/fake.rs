@@ -385,6 +385,7 @@ fn permission(id: &str, c: &ToolCall, rule: &str) -> PermissionRequest {
         input: c.input.clone(),
         diff: c.diff.clone(),
         rule: rule.into(),
+        kept: String::new(),
     }
 }
 

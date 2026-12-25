@@ -206,7 +206,11 @@ pub fn parse_verdict(output: &str) -> Option<GoalVerdict> {
             )));
         }
     }
-    if starts_with_token(&upper, "ACHIEVED") {
+    // a line with both, such as the choice read back, has decided nothing
+    let both = ["NOT ACHIEVED", "NOT_ACHIEVED", "NOT-ACHIEVED"]
+        .iter()
+        .any(|token| upper.contains(token));
+    if starts_with_token(&upper, "ACHIEVED") && !both {
         return Some(GoalVerdict::Achieved);
     }
     None
@@ -851,6 +855,32 @@ impl ReviewVerdict {
     }
 }
 
+/// Where a line goes on after offering both verdicts (`PASS/FAIL:`,
+/// `PASS or FAIL?`), or 0 when it does not open that way. Taking the first word
+/// of the offer read `PASS/FAIL: FAIL` as a pass.
+fn past_the_choices(upper: &str) -> usize {
+    let word = |text: &str| {
+        text.trim_start_matches(|c: char| !c.is_ascii_alphabetic())
+            .len()
+    };
+    for (first, second) in [("PASS", "FAIL"), ("FAIL", "PASS")] {
+        let Some(after) = upper.strip_prefix(first) else {
+            continue;
+        };
+        let mut rest = &after[after.len() - word(after)..];
+        let slashed = after[..after.len() - rest.len()].contains(['/', '|']);
+        if starts_with_token(rest, "OR") {
+            rest = &rest[rest.len() - word(&rest["OR".len()..])..];
+        } else if !slashed {
+            continue;
+        }
+        if starts_with_token(rest, second) {
+            return upper.len() - word(&rest[second.len()..]);
+        }
+    }
+    0
+}
+
 /// Parse a reviewer's reply. `None` when it named no verdict. The caller
 /// decides what an unclear reviewer means, and no caller reads it as a pass.
 pub fn parse_review(output: &str) -> Option<ReviewVerdict> {
@@ -867,10 +897,12 @@ pub fn parse_review(output: &str) -> Option<ReviewVerdict> {
             }
             None => (upper, stripped),
         };
-        if starts_with_token(&upper, "PASS") {
+        let at = past_the_choices(&upper);
+        let (upper, stripped) = (&upper[at..], &stripped[at..]);
+        if starts_with_token(upper, "PASS") {
             return Some(ReviewVerdict::Pass);
         }
-        if starts_with_token(&upper, "FAIL") {
+        if starts_with_token(upper, "FAIL") {
             return Some(ReviewVerdict::Fail(gap_after(
                 &lines,
                 idx,
@@ -1250,6 +1282,7 @@ mod tests {
             Some(GoalVerdict::Achieved)
         );
         assert_eq!(parse_verdict("Achievedness is unclear"), None);
+        assert_eq!(parse_verdict("ACHIEVED/NOT ACHIEVED: NOT ACHIEVED"), None);
     }
 
     #[test]
@@ -1702,6 +1735,23 @@ mod tests {
 
     #[test]
     fn a_review_that_names_no_verdict_is_unclear() {
+        for both in [
+            "PASS/FAIL: FAIL",
+            "**PASS / FAIL:** FAIL - empty",
+            "Verdict (PASS or FAIL): FAIL",
+            "PASS/FAIL\nFAIL",
+        ] {
+            assert!(
+                matches!(parse_review(both), Some(ReviewVerdict::Fail(_))),
+                "{both}"
+            );
+        }
+        assert_eq!(parse_review("FAIL|PASS: PASS"), Some(ReviewVerdict::Pass));
+        assert_eq!(parse_review("PASS/FAIL: undecided"), None);
+        assert_eq!(
+            parse_review("PASS: nothing left that could fail"),
+            Some(ReviewVerdict::Pass)
+        );
         assert_eq!(parse_review("Looks good to me, mostly."), None);
         assert_eq!(parse_review("FAILURE-mode analysis follows"), None);
     }

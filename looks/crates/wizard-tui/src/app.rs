@@ -586,6 +586,32 @@ const QUEUED: &str = "queued · the agent reads it at its next step";
 /// How many commands in a row keep a row of their own before the rest fold into one.
 const COMMAND_ROWS_KEPT: usize = 3;
 
+/// What a replayed call that never ran or never finished is said as. Live, the
+/// turn it ran in tells; a saved one only has what the call answered.
+fn replayed_verdict(call: &ToolCall) -> Option<&'static str> {
+    let out = call.output.as_deref()?;
+    if call.status != ToolStatus::Failed {
+        return None;
+    }
+    let refused = [
+        "The user doesn't want to proceed with this tool use.",
+        "Claude requested permissions to ",
+        "Auto mode refused ",
+    ];
+    let by_rule = out.starts_with("Permission to use ") && out.contains(" has been denied");
+    if out.starts_with("not run:") {
+        Some("not run")
+    } else if out == agent_core::INTERRUPTED_OUTPUT
+        || out.contains("interrupted by the user before it finished")
+    {
+        Some("stopped")
+    } else if by_rule || refused.iter().any(|start| out.starts_with(start)) {
+        Some("denied")
+    } else {
+        None
+    }
+}
+
 impl App {
     pub fn new(caps: Caps, cwd: PathBuf, tx: UnboundedSender<Request>) -> App {
         let branch = tuikit::git::head(&cwd).map_or_else(String::new, |h| h.short());
@@ -1817,11 +1843,15 @@ impl App {
                         self.calls.insert(c.id.clone(), c);
                         continue;
                     }
+                    let quiet = replayed_verdict(&c);
+                    if let Some(v) = quiet {
+                        self.quiet_calls.insert(c.id.clone(), v);
+                    }
                     self.commit_call(crate::piece::CallPiece {
                         call: c.clone(),
                         elapsed: None,
                         children: 0,
-                        quiet: None,
+                        quiet,
                     });
                     self.log.push(LogEntry::Call(Box::new(c)));
                 }

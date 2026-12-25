@@ -1710,6 +1710,29 @@ fn acp_an_extensions_command_works_as_the_first_prompt() {
 /// `/login` over ACP: Wizard's own terminal is asked to run the wait, and another editor is
 /// told the shell command. The wait ends when the client says so.
 #[test]
+fn acp_names_slash_login_to_a_client_that_can_sign_in() {
+    let meta = serde_json::json!({"wizard": {"signIn": true}});
+    let mut acp = AcpSession::start_in("signed-out", meta, |home, cmd| {
+        std::fs::write(
+            home.join(".wizard/config.toml"),
+            "[[providers]]\n\
+             name = \"xai-oauth\"\n\
+             kind = \"xaioauth\"\n\
+             base_url = \"https://api.x.ai/v1\"\n\
+             model = \"grok-4.6\"\n",
+        )
+        .expect("write config.toml");
+        cmd.env("BROWSER", "true");
+    });
+    for line in ["hello", "/provider list"] {
+        let (_, updates) = acp.prompt(line);
+        let said = said(&updates);
+        assert!(said.contains("/login xai"), "{line}: {said}");
+        assert!(!said.contains("wizard --login"), "{line}: {said}");
+    }
+}
+
+#[test]
 fn acp_login_asks_wizards_terminal_to_sign_in() {
     let mut editor = AcpSession::start("login-editor");
     let (_, updates) = editor.prompt("/login chatgpt");

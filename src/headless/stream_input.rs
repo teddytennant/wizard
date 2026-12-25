@@ -16,6 +16,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 
 use super::support;
+use crate::agent::gates::GateDecision;
 use crate::agent::{Agent, AgentEvent, DoneReason};
 use crate::cli::Cli;
 use crate::config::Config;
@@ -165,6 +166,15 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
 
     let cancel = agent.cancel_handle();
     let trip = support::Trip::new(cancel.clone());
+    if let Some(line) = crate::agent::gates::skipped_project_gates(&config, &project_root) {
+        crate::platform::stdio::eprint_line(&format!("wizard: {line}"));
+    }
+    let mut gates = crate::agent::gates::Gates::for_run(
+        &config,
+        &cli.gate,
+        &project_root,
+        agent.tool_context(),
+    );
     let mut queue: VecDeque<Value> = VecDeque::new();
     let mut exit = 0;
     let mut ran = false;
@@ -215,7 +225,7 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         });
         let (outcome, checked) = {
             let turn = async {
-                let outcome = support::run_with_fallback(
+                let mut outcome = support::run_with_fallback(
                     &mut agent,
                     &prepared.text,
                     prepared.images,
@@ -224,6 +234,28 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                     &trip,
                 )
                 .await;
+                if let Some(gates) = gates.as_mut() {
+                    gates.new_request();
+                    while matches!(outcome, Ok(DoneReason::Completed)) {
+                        let stop = agent.cancel_handle();
+                        let decision = tokio::select! {
+                            decision = gates.check(None, &tx) => decision,
+                            () = stop.cancelled() => GateDecision::GiveUp,
+                        };
+                        let GateDecision::Retry(prompt) = decision else {
+                            break;
+                        };
+                        outcome = support::run_with_fallback(
+                            &mut agent,
+                            &prompt,
+                            Vec::new(),
+                            &tx,
+                            &mut fallbacks,
+                            &trip,
+                        )
+                        .await;
+                    }
+                }
                 // `--json-schema` holds for every turn's answer.
                 let checked = match (&outcome, cli.claude.json_schema.as_deref()) {
                     (Ok(DoneReason::Completed), Some(schema)) => {
@@ -281,6 +313,16 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             returned.annotate("is_error", json!(true));
             exit = 1;
         }
+        if crate::agent::gates::exit_code(DoneReason::Completed, gates.as_ref()) != 0
+            && let Some(line) = gates.as_ref().and_then(|gates| gates.summary(reason))
+        {
+            returned.event(AgentEvent::Error(line));
+            if reason == DoneReason::Completed && !returned.budget_exceeded() {
+                returned.annotate("subtype", json!("error_during_execution"));
+                returned.annotate("is_error", json!(true));
+                returned.annotate("stop_reason", Value::Null);
+            }
+        }
         returned.finish_turn(reason);
         let over_budget = returned.budget_exceeded();
         sink = Some(returned);
@@ -288,6 +330,10 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             exit = 1;
             break;
         }
+    }
+    // The last request's gates are what the files on disk answer to.
+    if crate::agent::gates::exit_code(DoneReason::Completed, gates.as_ref()) != 0 {
+        exit = crate::agent::gates::EXIT_GATES_FAILED;
     }
     agent.fire_session_end(None).await;
     support::discard_session(&agent);

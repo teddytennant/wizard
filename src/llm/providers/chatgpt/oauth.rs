@@ -196,9 +196,10 @@ pub async fn wait_and_complete_with_paste(
         ..
     } = pending;
     let expected = state.clone();
-    let spec = matches!(paste, PasteChannel::Stdin).then(|| oauth_callback::PasteSpec {
+    let spec = paste.accepts_paste().then(|| oauth_callback::PasteSpec {
         callback_path: CALLBACK_PATH,
         state: expected.clone(),
+        channel: paste,
     });
     let code = oauth_callback::serve_redirect_or_paste(
         listener,

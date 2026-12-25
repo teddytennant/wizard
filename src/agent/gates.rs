@@ -1,4 +1,4 @@
-//! Quality gates: the commands a sovereign run must pass before it is allowed
+//! Quality gates: the commands a headless run must pass before it is allowed
 //! to call itself finished.
 //!
 //! Sovereign mode already has brakes. The circuit breakers stop a run that is
@@ -45,6 +45,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
 use crate::agent::{AgentEvent, DoneReason};
+use crate::claude::trust;
 use crate::config::{Config, Mode};
 use crate::tools::ToolContext;
 
@@ -202,6 +203,11 @@ impl Gates {
             last_failure: HashMap::new(),
             verdict: GateVerdict::Unverified,
         })
+    }
+
+    /// A new request from the user gets its own attempts.
+    pub fn new_request(&mut self) {
+        self.attempts = 0;
     }
 
     /// Gate command lines, in run order.
@@ -394,16 +400,14 @@ pub fn exit_code(reason: DoneReason, gates: Option<&Gates>) -> i32 {
 /// The gate command lines for this run: config, then the project's own, then
 /// `--gate` flags, in that order, with duplicates and blanks dropped.
 ///
-/// Genie mode gets none of them, whatever is configured. A gate is a
-/// substitute for a human looking at the result, and in genie mode there is a
-/// human looking at the result: they can see the tests run, they can see the
-/// claim, and they will say so. Running the suite behind their back at the end
-/// of every turn would be a slow surprise, not a safeguard.
+/// Every headless run gets them, whatever its mode: `wizard --gate ... -p ...
+/// && deploy` is a script asking whether the work is verified. The terminal UI
+/// never builds a gate set.
 pub fn gate_commands(config: &Config, cli_gates: &[String], project_root: &Path) -> Vec<String> {
-    if config.mode != Mode::Sovereign {
-        return Vec::new();
-    }
-    let project = project_gates(project_root);
+    let project = match skipped_project_gates(config, project_root) {
+        Some(_) => Vec::new(),
+        None => project_gates(project_root),
+    };
     let mut commands: Vec<String> = Vec::new();
     for command in config.gates.iter().chain(&project).chain(cli_gates) {
         let command = command.trim();
@@ -413,6 +417,31 @@ pub fn gate_commands(config: &Config, cli_gates: &[String], project_root: &Path)
         commands.push(command.to_string());
     }
     commands
+}
+
+/// Why the project's gate file is being left alone, or `None` when it may run.
+///
+/// Its lines are shell commands that arrived with the checkout. A sovereign or
+/// continuous run has always run them. Any other run does so only in a project
+/// the user trusts, so that `git clone` plus `wizard -p` runs nothing the
+/// repository chose.
+pub fn skipped_project_gates(config: &Config, project_root: &Path) -> Option<String> {
+    if config.mode == Mode::Sovereign || config.continuous || project_gates(project_root).is_empty()
+    {
+        return None;
+    }
+    let trusted = match trust::status(project_root) {
+        trust::Status::Trusted => true,
+        trust::Status::Denied => false,
+        trust::Status::Unknown => trust::env_trust(),
+    };
+    (!trusted).then(|| {
+        format!(
+            "{} not run: this project is not trusted. Set {}=1, or pass its commands with --gate",
+            project_root.join(".wizard").join("gates.toml").display(),
+            trust::TRUST_ENV,
+        )
+    })
 }
 
 /// Gates declared by the project in `<project>/.wizard/gates.toml`. A missing
@@ -909,7 +938,7 @@ mod tests {
     }
 
     #[test]
-    fn genie_mode_ignores_gates_entirely() {
+    fn every_headless_mode_gets_the_same_gates() {
         let project = repo();
         std::fs::create_dir_all(project.path().join(".wizard")).expect("mkdir");
         std::fs::write(
@@ -923,15 +952,11 @@ mod tests {
             ..Config::default()
         };
         let flags = cli(&["--gate", "cargo clippy"]);
-        assert!(
-            gate_commands(&genie, &flags.gate, project.path()).is_empty(),
-            "a human is watching; the suite must not run behind their back"
-        );
-        assert!(
-            Gates::for_run(&genie, &flags.gate, project.path(), &ToolContext::new(".")).is_none()
-        );
+        let commands = gate_commands(&genie, &flags.gate, project.path());
+        assert_eq!(commands.first().unwrap(), "cargo fmt --check");
+        assert_eq!(commands.last().unwrap(), "cargo clippy");
 
-        // The same three sources, in sovereign mode, all arrive.
+        // A sovereign run also takes the project's own, trusted or not.
         let sovereign = Config {
             mode: Mode::Sovereign,
             ..genie

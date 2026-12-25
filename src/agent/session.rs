@@ -7,6 +7,7 @@
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -176,7 +177,7 @@ pub struct SessionSummary {
 /// Longest summary a row keeps, in characters.
 const SUMMARY_CHARS: usize = 200;
 
-/// List past sessions in `dir`, newest id first, skipping empty ones (no
+/// List past sessions in `dir`, last written first, skipping empty ones (no
 /// message records). Best-effort: unreadable or corrupt files are dropped.
 pub fn summaries(dir: &Path) -> Vec<SessionSummary> {
     files_newest_first(dir)
@@ -185,7 +186,7 @@ pub fn summaries(dir: &Path) -> Vec<SessionSummary> {
         .collect()
 }
 
-/// The `limit` newest non-empty sessions other than `skip`, newest first.
+/// The `limit` non-empty sessions other than `skip` written to last.
 /// Unlike [`summaries`] it stops reading once it has them, so the cost does
 /// not grow with the number of sessions on disk; the welcome card calls this
 /// before the first paint.
@@ -198,14 +199,27 @@ pub fn recent_summaries(dir: &Path, limit: usize, skip: &str) -> Vec<SessionSumm
         .collect()
 }
 
-/// `(id, path)` of every `.jsonl` file in `dir`, newest id first (ids are
-/// timestamps); empty if it cannot be read. Nothing is opened, so a caller
-/// can summarize them one at a time and stop when it has enough.
+/// `(id, path)` of every `.jsonl` file in `dir`, the one written to last
+/// first; empty if it cannot be read. Nothing is opened, so a caller can
+/// summarize them one at a time and stop when it has enough.
 pub fn files_newest_first(dir: &Path) -> Vec<(String, PathBuf)> {
+    sessions_by_last_write(dir)
+        .into_iter()
+        .map(|(_, id, path)| (id, path))
+        .collect()
+}
+
+/// [`files_newest_first`] with the time each was last written to.
+///
+/// Not the order of the ids: a resumed session, or one named with
+/// `--session-id`, is as new as its last message. Two writes within one tick
+/// of the filesystem clock fall back to the id, where a second session in the
+/// same second sorts after the first.
+pub fn sessions_by_last_write(dir: &Path) -> Vec<(SystemTime, String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut files: Vec<(String, PathBuf)> = entries
+    let mut files: Vec<(SystemTime, String, PathBuf)> = entries
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
@@ -213,10 +227,13 @@ pub fn files_newest_first(dir: &Path) -> Vec<(String, PathBuf)> {
                 return None;
             }
             let id = path.file_stem()?.to_string_lossy().into_owned();
-            Some((id, path))
+            let written = std::fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((written, id, path))
         })
         .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
     files
 }
 
@@ -269,7 +286,12 @@ pub fn summarize(id: &str, path: &Path) -> Option<SessionSummary> {
             said = true;
             if message.role == Role::User {
                 if let Ok(SessionLine::Message(record)) = serde_json::from_str(&line) {
-                    first_user = record.message.text().lines().next().map(str::to_string);
+                    let text = record.message.text();
+                    let typed = match crate::agent::parse_bash_record(&text) {
+                        Some((command, _)) => format!("!{command}"),
+                        None => text,
+                    };
+                    first_user = typed.lines().next().map(str::to_string);
                 }
                 break;
             }
@@ -332,15 +354,18 @@ impl Session {
     /// [`Session::create`] under a chosen id (`--session-id`). Fails when a
     /// session with that id is already on disk.
     pub fn create_with_id(dir: &Path, id: &str) -> Result<Self> {
-        anyhow::ensure!(
-            !id.is_empty()
-                // `..` would name a directory above the per-session ones.
-                && !id.starts_with('.')
-                && id
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')),
-            "a session id is letters, digits, '-', '_' and '.', got '{id}'"
-        );
+        let plain = !id.is_empty()
+            // `..` would name a directory above the per-session ones.
+            && !id.starts_with('.')
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        if !plain {
+            anyhow::bail!(crate::cli::Refused(format!(
+                "a session id is letters, digits, '-', '_' and '.', and does not start with \
+                 '.', got '{id}'"
+            )));
+        }
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let cwd = std::env::current_dir()
             .ok()
@@ -418,7 +443,7 @@ impl Session {
         )
     }
 
-    /// Open the most recent session in `dir` (for `--resume`). Sessions
+    /// Open the session in `dir` written to last (for `--resume`). Sessions
     /// recorded under the current working directory win; files without a
     /// recorded cwd (old format) are the fallback. Another project's
     /// sessions are never resumed. `None` when nothing qualifies.
@@ -426,34 +451,24 @@ impl Session {
         if !dir.is_dir() {
             return Ok(None);
         }
+        std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
         let here = std::env::current_dir()
             .ok()
             .map(|path| path.display().to_string());
-        let mut matching: Option<PathBuf> = None;
         let mut legacy: Option<PathBuf> = None;
-        for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
-            let path = entry?.path();
-            if path.extension().is_none_or(|ext| ext != "jsonl") {
-                continue;
-            }
+        for (_, path) in files_newest_first(dir) {
             match (read_header_cwd(&path), &here) {
-                (Some(cwd), Some(here)) if &cwd == here => {
-                    if matching.as_ref().is_none_or(|cur| &path > cur) {
-                        matching = Some(path);
-                    }
-                }
+                (Some(cwd), Some(here)) if &cwd == here => return Ok(Some(Self::from_path(path))),
                 // Another project's session: never a resume candidate.
                 (Some(_), Some(_)) => {}
                 // No recorded cwd (old file), or our own cwd is unknowable:
                 // fall back on recency alone.
                 _ => {
-                    if legacy.as_ref().is_none_or(|cur| &path > cur) {
-                        legacy = Some(path);
-                    }
+                    legacy.get_or_insert(path);
                 }
             }
         }
-        Ok(matching.or(legacy).map(Self::from_path))
+        Ok(legacy.map(Self::from_path))
     }
 
     /// Open a specific session by id (its filename stem), for `/resume`.
@@ -1091,6 +1106,95 @@ mod tests {
             .unwrap()
             .expect("a session exists");
         assert_eq!(latest.id, "2026-06-09T09-30-00");
+    }
+
+    fn written_at(session: &Session, secs: u64) {
+        std::fs::File::options()
+            .write(true)
+            .open(session.path())
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    fn talked(dir: &Path, id: &str, secs: u64) -> Session {
+        let session = Session::create_with_id(dir, id).unwrap();
+        session.append(&ChatMessage::user(id)).unwrap();
+        written_at(&session, secs);
+        session
+    }
+
+    fn order(dir: &Path) -> Vec<String> {
+        summaries(dir).into_iter().map(|row| row.id).collect()
+    }
+
+    fn latest(dir: &Path) -> String {
+        Session::open_latest(dir).unwrap().expect("a session").id
+    }
+
+    #[test]
+    fn the_latest_session_is_the_one_written_to_last() {
+        let tmp = TempDir::new();
+        let old = talked(&tmp.0, "2026-01-01T00-00-00", 1_000);
+        talked(&tmp.0, "2026-02-02T00-00-00", 2_000);
+        // An id from `--session-id` says nothing about when.
+        talked(&tmp.0, "0b9c-uuid", 3_000);
+        assert_eq!(latest(&tmp.0), "0b9c-uuid");
+
+        // Resuming writes to the older one, which makes it the latest.
+        old.append(&ChatMessage::user("again")).unwrap();
+        assert_eq!(latest(&tmp.0), old.id);
+        assert_eq!(
+            order(&tmp.0),
+            ["2026-01-01T00-00-00", "0b9c-uuid", "2026-02-02T00-00-00"]
+        );
+        assert_eq!(recent_summaries(&tmp.0, 1, &old.id)[0].id, "0b9c-uuid");
+    }
+
+    #[test]
+    fn a_fork_is_new_and_a_rename_is_not_a_write() {
+        let tmp = TempDir::new();
+        let old = talked(&tmp.0, "old", 1_000);
+        let new = talked(&tmp.0, "new", 2_000);
+        crate::claude::session_flags::set_name(old.path(), "a name").unwrap();
+        assert_eq!(latest(&tmp.0), new.id);
+
+        let fork = old.fork(&tmp.0, Some("copy")).unwrap();
+        assert_eq!(latest(&tmp.0), fork.id);
+    }
+
+    #[test]
+    fn sessions_written_at_the_same_instant_go_by_id() {
+        let tmp = TempDir::new();
+        talked(&tmp.0, "2026-01-01T00-00-00-002", 1_000);
+        talked(&tmp.0, "2026-01-01T00-00-00", 1_000);
+        assert_eq!(latest(&tmp.0), "2026-01-01T00-00-00-002");
+    }
+
+    /// Looking through sessions must leave their ages alone, or cleanup never
+    /// comes due, and cleanup goes by the last write, not the id.
+    #[test]
+    fn cleanup_keeps_an_old_id_still_in_use() {
+        let tmp = TempDir::new();
+        let used = talked(&tmp.0, "2020-01-01T00-00-00", 1_000);
+        let idle = talked(&tmp.0, "2026-01-01T00-00-00", 1_000);
+        used.append(&ChatMessage::user("today")).unwrap();
+
+        latest(&tmp.0);
+        order(&tmp.0);
+        let written = |session: &Session| {
+            std::fs::metadata(session.path())
+                .unwrap()
+                .modified()
+                .unwrap()
+        };
+        assert_eq!(
+            written(&idle),
+            SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000)
+        );
+        assert_eq!(crate::claude::session_flags::prune(&tmp.0, 30, None), 1);
+        assert!(used.path().exists());
+        assert!(!idle.path().exists());
     }
 
     #[test]
@@ -1886,5 +1990,17 @@ mod tests {
             texts(&session.load_history().unwrap()),
             ["the task", "working", "next"]
         );
+    }
+
+    #[test]
+    fn a_session_that_opens_with_a_shell_command_is_listed_by_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Session::create(dir.path()).unwrap();
+        log.append(&ChatMessage::user(
+            "<bash-input>echo hiya</bash-input>\n<bash-output>hiya</bash-output>",
+        ))
+        .unwrap();
+        let summary = summarize("s", log.path()).unwrap();
+        assert_eq!(summary.summary, "!echo hiya");
     }
 }

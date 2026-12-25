@@ -499,6 +499,12 @@ pub fn listing(config: &Config, current: &str, env: &dyn Fn(&str) -> Option<Stri
     out
 }
 
+/// `text`, a listing or a refusal from here, for a surface where `/login`
+/// signs in without leaving it.
+pub fn in_place(text: String) -> String {
+    text.replace("wizard --login ", "/login ")
+}
+
 /// Why a turn on the provider named `current` cannot work, with the
 /// listing, or `None` when it can be tried. Lets a surface answer at once
 /// instead of sending a request that is known to fail.

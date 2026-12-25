@@ -93,13 +93,12 @@ pub struct Cli {
     #[arg(long = "loop", value_name = "N")]
     pub loop_limit: Option<u32>,
 
-    /// Quality gate: a command that must exit zero before a sovereign or
-    /// continuous run is allowed to finish. Repeatable; every gate must pass.
-    /// A failing gate is fed back to the model as another turn instead of
-    /// being accepted, and a run that ends with one still failing exits 5
-    /// however it ended. Merged with the `gates` config key and the project's
-    /// own `.wizard/gates.toml`. Ignored in genie mode, where a human is
-    /// watching. See `docs/modes.md`.
+    /// Quality gate: a command that must exit zero before a headless run (`-p`,
+    /// sovereign, continuous) may finish. Repeatable; every gate must pass. A
+    /// failing gate is fed back to the model as another turn, and a run that
+    /// ends with one still failing exits 5 however it ended. Merged with the
+    /// `gates` config key and the project's own `.wizard/gates.toml`. Ignored
+    /// by the terminal UI. See `docs/modes.md`.
     #[arg(long = "gate", value_name = "COMMAND")]
     pub gate: Vec<String>,
 
@@ -127,9 +126,9 @@ pub struct Cli {
     #[arg(long, hide = true)]
     pub bg: bool,
 
-    /// Output format for headless (sovereign `-p`) runs: `text` streams
-    /// human-readable output (default), `json` emits one final JSON summary
-    /// object, `stream-json` emits one JSON object per line as events
+    /// Output format for headless (sovereign `-p`) runs: `text` writes the
+    /// final answer when the run ends (default), `json` emits one final JSON
+    /// summary object, `stream-json` emits one JSON object per line as events
     /// arrive. Ignored by the TUI and the gateway.
     #[arg(long, value_enum, default_value_t)]
     pub output_format: OutputFormat,

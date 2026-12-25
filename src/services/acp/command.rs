@@ -207,11 +207,14 @@ impl AcpSurface<'_> {
     }
 
     fn provider_list(&mut self) {
-        let listing = providers::listing(
+        let mut listing = providers::listing(
             self.base_change.as_ref().unwrap_or(self.base),
             &self.selection.provider,
             &providers::process_env,
         );
+        if self.signs_in {
+            listing = providers::in_place(listing);
+        }
         self.say(listing);
     }
 

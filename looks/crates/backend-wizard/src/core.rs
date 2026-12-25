@@ -810,18 +810,11 @@ impl Core {
             });
             // What "always" would allow: the rule out of wizard's sentence, `git commit:*` from
             // "Yes, and don't ask again for git commit:* commands in /proj".
-            let rule = options
+            let (rule, kept) = options
                 .iter()
                 .find(|o| str_of(o, "kind") == "allow_always")
-                .map(|o| str_of(o, "name"))
-                .map(
-                    |name| match name.strip_prefix("Yes, and don't ask again for ") {
-                        Some(rule) => rule.split(" commands ").next().unwrap_or(rule),
-                        None => name.strip_prefix("Yes, ").unwrap_or(name),
-                    },
-                )
-                .unwrap_or_default()
-                .to_string();
+                .map(|o| always_rule(str_of(o, "name")))
+                .unwrap_or_default();
             self.asks.insert(key.clone(), (id, options));
             // every look shows what an edit or a write would do to its file
             let diff = agent_core::permit::proposed(&tool, &input, Path::new(&self.cwd)).0;
@@ -833,6 +826,7 @@ impl Core {
                 input,
                 diff,
                 rule,
+                kept,
             }));
             return;
         }
@@ -1507,4 +1501,26 @@ impl Core {
         self.fatal(detail.to_string());
         self.take()
     }
+}
+
+/// The rule in wizard's "don't ask again" option and how long it lasts:
+/// `git commit:*` and `saved in ...` out of "Yes, and don't ask again for git
+/// commit:* commands in /proj (saved in ...)".
+fn always_rule(name: &str) -> (String, String) {
+    let (name, saved) = match name.split_once(" (saved in ") {
+        Some((name, file)) => (name, format!("saved in {}", file.trim_end_matches(')'))),
+        None => (name, String::new()),
+    };
+    let Some(rule) = name.strip_prefix("Yes, and don't ask again for ") else {
+        return (
+            name.strip_prefix("Yes, ").unwrap_or(name).to_string(),
+            saved,
+        );
+    };
+    let kept = match saved.is_empty() && rule.ends_with(" during this session") {
+        true => "this session".to_string(),
+        false => saved,
+    };
+    let rule = rule.split(" commands ").next().unwrap_or(rule);
+    (rule.to_string(), kept)
 }

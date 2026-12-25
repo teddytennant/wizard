@@ -1279,6 +1279,21 @@ where
                         if let Some(usage) = message.usage {
                             state.prompt_tokens.absorb(&usage);
                         }
+                        if let Some(prompt) = state.prompt_tokens.total() {
+                            let chunk = ChatChunk {
+                                opening: Some((prompt, state.prompt_tokens.split())),
+                                model: state.model.clone().map(|model| {
+                                    match state.prompt_tokens.fast {
+                                        true => {
+                                            format!("{model}{}", crate::llm::usage::FAST_SUFFIX)
+                                        }
+                                        false => model,
+                                    }
+                                }),
+                                ..ChatChunk::default()
+                            };
+                            return Ok(Some((chunk, state)));
+                        }
                     }
                     Event::ContentBlockStart {
                         index,
@@ -2370,6 +2385,8 @@ mod tests {
             Ok(b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_vec()),
         ];
         let mut chunks = decode_sse(stream::iter(parts));
+        let opening = chunks.next().await.expect("opening").expect("ok");
+        assert!(opening.opening.is_some());
 
         let first = chunks.next().await.expect("text").expect("ok");
         assert!(!first.done);
@@ -2472,6 +2489,8 @@ mod tests {
             Ok(b"data: {\"type\":\"message_stop\"}\n\n".to_vec()),
         ];
         let mut chunks = decode_sse(stream::iter(parts));
+        let opening = chunks.next().await.expect("opening").expect("ok");
+        assert_eq!(opening.opening.map(|(prompt, _)| prompt), Some(46_100));
 
         let last = chunks.next().await.expect("final").expect("ok");
         assert!(last.done);
@@ -2543,6 +2562,8 @@ mod tests {
             Ok(b"data: {\"type\":\"message_stop\"}\n\n".to_vec()),
         ];
         let mut chunks = decode_sse(stream::iter(parts));
+        let opening = chunks.next().await.expect("opening").expect("ok");
+        assert_eq!(opening.opening.map(|(prompt, _)| prompt), Some(9));
         let last = chunks.next().await.expect("final").expect("ok");
         assert_eq!(last.prompt_eval_count, Some(9));
         assert_eq!(

@@ -3439,7 +3439,13 @@ pub fn permission_options(req: &PermissionRequest, auto: bool) -> Vec<(String, C
     if !req.rule.is_empty() {
         let what = match req.kind {
             ToolKind::Edit => "Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)".to_string(),
-            _ => format!("Yes, and don\u{2019}t ask again for: {}", req.rule),
+            _ if req.kept.is_empty() => {
+                format!("Yes, and don\u{2019}t ask again for: {}", req.rule)
+            }
+            _ => format!(
+                "Yes, and don\u{2019}t ask again for: {} ({})",
+                req.rule, req.kept
+            ),
         };
         v.push((what, Choice::Always));
     }

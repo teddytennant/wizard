@@ -735,6 +735,7 @@ fn an_edit_approval_draws_the_edited_cell_above_the_prompt_and_only_once() {
         input: serde_json::json!({}),
         diff: Some(diff.clone()),
         rule: "src/**".into(),
+        kept: String::new(),
     }));
     h.draw();
     let t = h.screen.text();

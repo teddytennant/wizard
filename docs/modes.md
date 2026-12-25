@@ -137,14 +137,18 @@ see it coming.
 
 When the model reports the task complete, every gate runs in order, in the project
 root, through the same shell as `execute`. All pass, and the run finishes. One fails,
-and its output is fed back as another turn: fix the cause, not the gate. Gates apply
-to sovereign and continuous runs. **Genie mode ignores them entirely**: a human is
-there to judge the result, and running the suite behind their back at the end of every
-turn would be a surprise, not a safeguard.
+and its output is fed back as another turn: fix the cause, not the gate.
 
 Gates come from three places, merged in this order with blanks and duplicates dropped:
 the `gates` config key, the project's own `.wizard/gates.toml` (`gates = ["cargo test"]`),
 then `--gate` flags.
+
+Every headless run has them: `-p` in any mode, sovereign, continuous, and
+`--input-format stream-json`, where each message is checked and the exit code follows the
+last one. The terminal UI runs none. A sovereign or continuous run takes the project's
+`gates.toml` as it finds it. Any other run takes it only from a project you
+[trust](hooks.md#project-trust) (or with `WIZARD_TRUST_PROJECT=1`), since a clone can
+carry one, and says on stderr when it leaves the file alone.
 
 **A failed gate is not re-run while the workspace is unchanged.** This is the detail
 that decides whether the feature helps or just burns the budget: a model that cannot
@@ -169,8 +173,10 @@ Reaching a limit is not success. The exit code says whether the work is verified
 | `6` | No gate was failing, but the [completion review](#completion-review) said `FAIL` and no later review passed |
 | `2` / `3` / `4` | The usual step-budget / breaker / time-limit codes, for runs that never reached a gate check |
 
-The failing gate is named on the last line of output (on stderr under
-`--output-format json`, whose stdout stays one summary object), so
+A run stopped by `.wizard/loop-control` before any check has nothing failing and exits 0.
+
+The failing gate is named on stderr as the run ends (`stream-json` carries it as a `notice`
+line too), so
 `wizard --gate "cargo test" -p "…" && deploy` refuses to deploy on a red suite. The
 `reason` field still reports why the *loop* stopped (`completed`, `time_limit`); whether
 the work is verified is the exit code's job.
@@ -180,7 +186,7 @@ they have their own bound, and they obey `--max-hours` like everything else.
 
 | Key (`~/.wizard/config.toml`) | Default | Effect |
 |-----|---------|--------|
-| `gates` | `[]` | Gate commands applied to every sovereign/continuous run |
+| `gates` | `[]` | Gate commands applied to every headless run |
 | `gate_max_attempts` | `3` | Consecutive failing gate checks before the run gives up and reports failure; `0` is unlimited |
 | `gate_timeout_secs` | `1800` | Wall clock for one gate, additionally clamped to what is left of `--max-hours` |
 

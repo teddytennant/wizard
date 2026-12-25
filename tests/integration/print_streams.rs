@@ -179,15 +179,15 @@ impl Mock {
     }
 
     /// How many model requests have come in.
-    fn calls(&self) -> usize {
+    pub(crate) fn calls(&self) -> usize {
         self.requests.lock().unwrap().len()
     }
 }
 
-struct Home(PathBuf);
+pub(crate) struct Home(pub(crate) PathBuf);
 
 impl Home {
-    fn new(mock: &Mock) -> Self {
+    pub(crate) fn new(mock: &Mock) -> Self {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("wizard-print-{}-{seq}", std::process::id()));
@@ -207,7 +207,7 @@ impl Home {
         Self(dir)
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    pub(crate) fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_wizard"));
         command
             .args(args)
@@ -221,7 +221,7 @@ impl Home {
         command
     }
 
-    fn run(&self, args: &[&str]) -> Output {
+    pub(crate) fn run(&self, args: &[&str]) -> Output {
         self.command(args).output().expect("binary runs")
     }
 }
@@ -1204,4 +1204,31 @@ fn a_stderr_that_cannot_be_written_does_not_end_the_run() {
         .status()
         .expect("run");
     assert_eq!(status.code(), Some(1));
+}
+
+/// A session id that cannot name a file is a mistake in the command line.
+#[test]
+fn a_bad_session_id_is_a_usage_error() {
+    let mock = Mock::start(Vec::new());
+    let home = Home::new(&mock);
+    for id in ["a/b", "..", ""] {
+        let out = home.run(&["-p", "hi", "--session-id", id]);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(2), "{id:?}: {err}");
+        assert!(err.contains("a session id is"), "{err}");
+    }
+}
+
+#[test]
+fn help_says_what_text_output_does() {
+    let mock = Mock::start(Vec::new());
+    let out = Home::new(&mock).run(&["help", "all"]);
+    let help = text(&out.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        help.contains("`text` writes the final answer when the run ends"),
+        "{help}"
+    );
 }

@@ -1200,27 +1200,24 @@ async fn load_session(
     Ok(LoadSessionResponse::new().config_options(options))
 }
 
-/// One page of saved sessions, newest first, for `session/list`. Files past
+/// One page of saved sessions, last written first, for `session/list`. Files past
 /// the cursor are not opened, and the page stops reading once it is full, so a
 /// page costs the same with ten thousand sessions on disk as with ten.
 fn list_sessions(args: &ListSessionsRequest) -> Result<ListSessionsResponse, acp::Error> {
     let dir = Config::sessions_dir().map_err(internal)?;
     let cursor = args.cursor.as_deref();
-    let files = session::files_newest_first(&dir)
+    let files = session::sessions_by_last_write(&dir)
         .into_iter()
-        .filter(|(id, _)| cursor.is_none_or(|cursor| id.as_str() < cursor));
-    let listed = files.filter_map(|(id, path)| {
+        .map(|(written, id, path)| (list_key(written, &id), written, id, path))
+        .filter(|(key, ..)| cursor.is_none_or(|cursor| key.as_str() < cursor));
+    let listed = files.filter_map(|(key, written, id, path)| {
         let summary = session::summarize(&id, &path)?;
-        let cwd = summary.cwd?;
-        let updated_at = std::fs::metadata(dir.join(format!("{}.jsonl", summary.id)))
-            .and_then(|meta| meta.modified())
-            .ok()
-            .map(|modified| chrono::DateTime::<chrono::Utc>::from(modified).to_rfc3339());
         Some(ListedSession {
+            key,
             id: summary.id,
-            cwd,
+            cwd: summary.cwd?,
             title: summary.summary,
-            updated_at,
+            updated_at: Some(chrono::DateTime::<chrono::Utc>::from(written).to_rfc3339()),
         })
     });
     let (sessions, next_cursor) =
@@ -1228,17 +1225,27 @@ fn list_sessions(args: &ListSessionsRequest) -> Result<ListSessionsResponse, acp
     Ok(ListSessionsResponse::new(sessions).next_cursor(next_cursor))
 }
 
+/// A session's place in `session/list`, as text that sorts the way the
+/// sessions do. The cursor is one of these.
+fn list_key(written: std::time::SystemTime, id: &str) -> String {
+    let nanos = written
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    format!("{nanos:020}/{id}")
+}
+
 /// A saved session as `session/list` reports it.
 struct ListedSession {
+    key: String,
     id: String,
     cwd: String,
     title: String,
     updated_at: Option<String>,
 }
 
-/// Select one page from sessions sorted newest id first (ids are timestamps).
-/// The cursor is the last id of the previous page, so a session written
-/// between two requests shifts nothing already paged past. Sessions from
+/// Select one page from sessions sorted by [`list_key`], greatest first. The
+/// cursor is the last key of the previous page, so a session written between
+/// two requests moves to the front and shifts nothing still to come. Sessions from
 /// other working directories are left out when the client names one.
 fn session_list_page(
     sessions: impl IntoIterator<Item = ListedSession>,
@@ -1248,10 +1255,10 @@ fn session_list_page(
     let mut matching = sessions
         .into_iter()
         .filter(|session| cwd.is_none_or(|cwd| Path::new(&session.cwd) == cwd))
-        .filter(|session| cursor.is_none_or(|cursor| session.id.as_str() < cursor));
+        .filter(|session| cursor.is_none_or(|cursor| session.key.as_str() < cursor));
     let page: Vec<ListedSession> = matching.by_ref().take(SESSION_LIST_PAGE).collect();
     let next_cursor = match (matching.next(), page.last()) {
-        (Some(_), Some(last)) => Some(last.id.clone()),
+        (Some(_), Some(last)) => Some(last.key.clone()),
         _ => None,
     };
     let infos = page
@@ -1302,6 +1309,15 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
             Some(_) => &message.content[..1],
             None => &message.content[..],
         };
+        // A `!` command and its output are one message here. Replay them as
+        // the command and the call that ran it.
+        if message.role == Role::User
+            && let text = message.text()
+            && let Some((command, output)) = crate::agent::parse_bash_record(&text)
+        {
+            updates.extend(shell_updates(command, output, updates.len()));
+            continue;
+        }
         for block in shown {
             let update = match (message.role, block) {
                 (Role::User, llm::ContentBlock::Text(text)) => SessionUpdate::UserMessageChunk(
@@ -1342,8 +1358,9 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
                     } else {
                         ToolCallStatus::Completed
                     };
+                    let shown = crate::agent::shown_result(&result.content, failed);
                     let fields = ToolCallUpdateFields::new().status(status).content(vec![
-                        ToolCallContent::from(truncate(&result.content, TOOL_OUTPUT_CAP)),
+                        ToolCallContent::from(truncate(shown, TOOL_OUTPUT_CAP)),
                     ]);
                     SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
                         call_id(&result.tool_use_id),
@@ -1356,6 +1373,37 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
         }
     }
     updates
+}
+
+/// A saved `!` command as it showed while it ran. `n` keeps its call id apart.
+fn shell_updates(command: &str, output: &str, n: usize) -> [SessionUpdate; 3] {
+    let id = ToolCallId::new(format!("history-shell-{n}"));
+    let args = serde_json::json!({ "command": command });
+    let failed = output.starts_with("Error: ");
+    let status = if failed {
+        ToolCallStatus::Failed
+    } else {
+        ToolCallStatus::Completed
+    };
+    let shown = output.strip_prefix("Error: ").unwrap_or(output);
+    let fields = ToolCallUpdateFields::new()
+        .status(status)
+        .content(vec![ToolCallContent::from(truncate(
+            shown,
+            TOOL_OUTPUT_CAP,
+        ))]);
+    [
+        SessionUpdate::UserMessageChunk(ContentChunk::new(ContentBlock::from(format!(
+            "!{command}"
+        )))),
+        SessionUpdate::ToolCall(
+            ToolCall::new(id.clone(), tool_title("execute", &args))
+                .kind(tool_kind("execute"))
+                .status(ToolCallStatus::Completed)
+                .raw_input(args),
+        ),
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(id, fields)),
+    ]
 }
 
 /// pi extensions start with the first prompt rather than with `session/new`, before anything
@@ -1428,7 +1476,10 @@ async fn run_prompt(
         &provider,
         &crate::config::providers::process_env,
     );
-    if let Some(why) = blocked {
+    if let Some(mut why) = blocked {
+        if state.signs_in.load(Ordering::Relaxed) {
+            why = crate::config::providers::in_place(why);
+        }
         connection.send_notification(SessionNotification::new(
             session_id.clone(),
             SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(why))),
@@ -3044,6 +3095,29 @@ mod tests {
         assert_eq!(text(chunk), "It is empty.");
     }
 
+    #[test]
+    fn history_updates_replay_a_shell_command_as_it_showed() {
+        let history = vec![ChatMessage::user(
+            "<bash-input>echo hiya</bash-input>\n<bash-output>hiya</bash-output>",
+        )];
+        let updates = history_updates(&history);
+        let [
+            SessionUpdate::UserMessageChunk(said),
+            SessionUpdate::ToolCall(call),
+            SessionUpdate::ToolCallUpdate(result),
+        ] = &updates[..]
+        else {
+            panic!("expected the command, its call and its output: {updates:?}");
+        };
+        assert_eq!(said.content, ContentBlock::from("!echo hiya".to_string()));
+        assert_eq!(call.raw_input, Some(json!({ "command": "echo hiya" })));
+        assert_eq!(result.tool_call_id, call.tool_call_id);
+        assert_eq!(
+            result.fields.content,
+            Some(vec![ToolCallContent::from("hiya".to_string())])
+        );
+    }
+
     /// A call that worked and printed `Error: ` replays as completed: the
     /// stored flag decides, not the text.
     #[test]
@@ -3102,6 +3176,7 @@ mod tests {
 
     fn listed(id: &str, cwd: &str, title: &str) -> ListedSession {
         ListedSession {
+            key: id.to_string(),
             id: id.to_string(),
             cwd: cwd.to_string(),
             title: title.to_string(),
@@ -3158,6 +3233,14 @@ mod tests {
             Some("2026-09-22T10-00-00"),
         );
         assert_eq!(ids(&all), ["2026-09-22T09-00-00"]);
+    }
+
+    #[test]
+    fn session_list_keys_sort_by_last_write_then_id() {
+        let at = |secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        assert!(list_key(at(2), "2026-01-01") > list_key(at(1), "2026-02-02"));
+        assert!(list_key(at(10), "a") > list_key(at(9), "b"));
+        assert!(list_key(at(1), "x-002") > list_key(at(1), "x"));
     }
 
     #[test]

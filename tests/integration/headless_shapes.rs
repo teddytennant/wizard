@@ -393,6 +393,28 @@ fn a_budget_holds_when_a_subscription_pays() {
     assert!(run("5")["total_cost_usd"].as_f64().expect("a price") > 0.0);
 }
 
+/// `-c` used to open whichever id sorted last, and appended to the wrong
+/// conversation.
+#[test]
+fn continue_opens_the_session_written_to_last() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    for args in [
+        &["-p", "say one", "--session-id", "aaa"][..],
+        &["-p", "say two", "--session-id", "zzz"],
+        &["-p", "say three", "--resume", "aaa"],
+        &["-p", "say four", "-c"],
+    ] {
+        let out = home.run(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+    }
+    let read = |id: &str| {
+        std::fs::read_to_string(home.sessions().join(format!("{id}.jsonl"))).expect("session")
+    };
+    assert!(read("aaa").contains("say four"));
+    assert!(!read("zzz").contains("say four"));
+}
+
 #[test]
 fn session_flags_name_fork_and_discard_sessions() {
     let mock = Mock::start();

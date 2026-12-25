@@ -750,7 +750,11 @@ impl TranscriptModel {
                         &result.name,
                         ToolItemOutput {
                             is_error: looks_like_failure(&result.content),
-                            content: result.content.clone(),
+                            content: crate::agent::shown_result(
+                                &result.content,
+                                looks_like_failure(&result.content),
+                            )
+                            .to_string(),
                         },
                     );
                 }
@@ -1511,6 +1515,39 @@ mod tests {
                 ),
                 other => panic!("expected a tool row, got {other:?}"),
             }
+        }
+    }
+
+    /// The model is told at length why a call did not happen. A replayed row
+    /// reads as the live one did.
+    #[test]
+    fn replay_shows_what_the_live_row_showed() {
+        let replayed = |content: &str| {
+            let message = ChatMessage::tool_result("toolu_a", "execute", content);
+            match TranscriptModel::seed(&[record(message)])
+                .into_items()
+                .remove(0)
+            {
+                TranscriptItem::Tool(tool) => tool.output.expect("answered"),
+                other => panic!("expected a tool row, got {other:?}"),
+            }
+        };
+        let denied = replayed(
+            "Error: The user doesn't want to proceed with this tool use. The tool use was rejected.",
+        );
+        assert_eq!(denied.denial().as_deref(), Some("denied"));
+        for (told, shown) in [
+            (
+                "(not executed — interrupted by user)",
+                "not run: interrupted",
+            ),
+            (
+                "(not executed — turn ended early)",
+                "not run: the turn ended",
+            ),
+        ] {
+            let skipped = replayed(told);
+            assert_eq!((skipped.content.as_str(), skipped.is_error), (shown, true));
         }
     }
 

@@ -1557,6 +1557,7 @@ mod tests {
             input: json!({"command": "echo hello world"}),
             diff: None,
             rule: rule.into(),
+            kept: String::new(),
         }
     }
 
@@ -1663,6 +1664,7 @@ mod tests {
             input: json!({}),
             diff: None,
             rule: "src/**".into(),
+            kept: String::new(),
         };
         let got = render(build_view(&req).as_ref(), 120);
         assert_eq!(
@@ -1693,6 +1695,7 @@ mod tests {
             input: json!({}),
             diff: None,
             rule: "/etc/**".into(),
+            kept: String::new(),
         };
         let got = render(build_view(&req).as_ref(), 120);
         assert_eq!(
@@ -1806,6 +1809,7 @@ mod tests {
                 new: "b\n".into(),
             }),
             rule: String::new(),
+            kept: String::new(),
         };
         let mut v = build_view(&req);
         let ViewResult::Action(AppAction::ShowStatic { title, lines }) =
@@ -1830,6 +1834,7 @@ mod tests {
             input: json!({"message": "hello from the model", "times": 2}),
             diff: None,
             rule: "mcp__fake".into(),
+            kept: String::new(),
         };
         let got = render(build_view(&req).as_ref(), 120);
         assert_eq!(
@@ -1862,6 +1867,7 @@ mod tests {
             input: json!({}),
             diff: None,
             rule: "mcp__fake".into(),
+            kept: String::new(),
         };
         let got = render(build_view(&req).as_ref(), 80);
         assert!(

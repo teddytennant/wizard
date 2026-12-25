@@ -219,3 +219,40 @@ fn the_verbose_banner_has_no_bare_at_sign() {
     assert!(out.status.success(), "{said}");
     assert!(said.contains("model sonnet — task: say hi"), "{said}");
 }
+
+/// The prompt of an interrupted reply was read and billed all the same.
+#[test]
+fn an_interrupted_reply_is_still_counted() {
+    // The reply starts and never finishes.
+    let started = r#"{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-sonnet-5-6","usage":{"input_tokens":2,"cache_read_input_tokens":4000,"cache_creation_input_tokens":300,"output_tokens":1}}}}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Pli"}}}
+"#;
+    let home = Home::new("cut", "", "{}");
+    std::fs::write(home.0.join("fake/events"), started).unwrap();
+    let mut wizard = home
+        .command()
+        .arg("say hi")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // The fake writes what it reads before it answers. Headless output holds
+    // the reply until it ends, so give the two events time to arrive.
+    wait_for(&home.0.join("fake/stdin"), Duration::from_secs(20));
+    std::thread::sleep(Duration::from_secs(1));
+    let _ = Command::new("kill")
+        .args(["-INT", &wizard.id().to_string()])
+        .status();
+    wizard.wait().unwrap();
+
+    let log = std::fs::read_to_string(home.0.join(".wizard/usage.jsonl")).unwrap_or_default();
+    let lines: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "{log}");
+    assert_eq!(lines[0]["prompt_tokens"], 4302, "{log}");
+    assert_eq!(lines[0]["cache_read_tokens"], 4000, "{log}");
+    assert_eq!(lines[0]["completion_tokens"], 0, "{log}");
+}
