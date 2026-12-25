@@ -54,6 +54,9 @@ Per turn, Wizard streams back as it works:
   `web_search`, `x_search`), execute (`execute`), fetch (`web_fetch`).
   Everything else (`memory`, `todo`, `generate_image`, every MCP tool) is
   reported as `other`, which is in practice the most common kind.
+  While an `execute` call runs, a `tool_call_update` with no status carries the
+  last few KiB it has printed, a few times a second. Each replaces the one before,
+  and the final update carries the result.
 - A **stop reason** when the turn ends: exactly `end_turn`, `cancelled`, or
   `max_turn_requests`. A run that hit `--max-hours` or a circuit breaker also
   reports `end_turn`, since ACP has no reason for either.
