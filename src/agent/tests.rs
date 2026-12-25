@@ -2640,9 +2640,16 @@ async fn fast_defers_even_stock_and_fixed_tools() {
     assert!(!prompt.contains("## More tools"));
     let tools = agent.dispatcher.registry();
     let specs = tools.advertised_specs();
-    assert_eq!(specs.len(), 2);
-    assert_eq!(specs[0].function.name, "execute");
-    assert_eq!(specs[1].function.name, "tool_search");
+    // `execute` can hand a command over to the background, so what reads and
+    // stops it is there from the start: loading it later changes the tools.
+    let names: Vec<&str> = specs
+        .iter()
+        .map(|spec| spec.function.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["execute", "task_output", "task_kill", "tool_search"]
+    );
     // Fast may add discovery, but no callable tools beyond stock's registry.
     let assert_stock_tools = |tools: &ToolRegistry| {
         assert!(tools.get("Bash").is_none());
