@@ -48,7 +48,7 @@ A harness is one JSON file. `wizard lab harness` prints the default and `wizard 
 }
 ```
 
-`models` is what a model gets instead: every pattern that matches, the longest last, and then the model's own name. What a run used is stored with it, already compiled for its model, and is named by a hash.
+`models` is what a model gets instead: every pattern that matches, the longest last, and then the model's own name. The default has such an entry too, for a model it was [searched](../bench/README.md#what-was-measured) on; whatever your file sets wins over it. What a run used is stored with it, already compiled for its model, and is named by a hash.
 
 The logic behind it is a pure function, [`core.py`](../lab/lab/core.py): the log so far goes in, the next action comes out. It reads no clock and no file, which is what makes a replay exact. Earlier messages are never edited on the way. The one exception is a `rewrite` event, which drops old output, and it records how many tokens it saved and how many have to be cached again.
 

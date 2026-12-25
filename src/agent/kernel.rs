@@ -685,32 +685,36 @@ pub fn sha(value: &Json) -> String {
         .collect()
 }
 
-/// Compile a spec for one model: its defaults, then every `models` pattern
-/// that matches, longest last.
+/// What each pattern of `models` that matches says, the longest last and then
+/// the model's own name.
+fn matching<'a>(models: &'a Map, model: &'a str) -> impl Iterator<Item = &'a (String, Json)> {
+    let mut patterns: Vec<_> = models.0.iter().collect();
+    patterns.sort_by_key(|(p, _)| (p == model, len(p), p));
+    patterns
+        .into_iter()
+        .filter(move |(p, _)| p == model || fnmatchcase(model, p))
+        .filter_map(|(_, layer)| layer.as_map())
+        .flat_map(|layer| layer.0.iter().filter(|(k, _)| k != "evidence"))
+}
+
+/// Compile a spec for one model: the defaults, what `lab search` found for the
+/// model, the spec, and the spec's own `models`.
 pub fn lower(spec: &Json, model: &str) -> Result<Map> {
     let spec = spec.as_map().context("a harness should be a JSON object")?;
-    let mut layers: Vec<Vec<&(String, Json)>> = vec![
-        spec.0
-            .iter()
-            .filter(|(k, _)| k != "models" && k != "space")
-            .collect(),
-    ];
-    if let Some(models) = spec.get("models") {
-        // All of them are looked at: a mistake shouldn't wait for the model it is about.
-        let shape = "`models` should be an object of objects, {PATTERN: {KEY: VALUE}}";
-        let models = models.as_map().context(shape)?;
-        if models.0.iter().any(|(_, layer)| layer.as_map().is_none()) {
-            bail!(shape);
-        }
-        let mut patterns: Vec<&(String, Json)> = models.0.iter().collect();
-        patterns.sort_by_key(|(p, _)| (p == model, len(p), p));
-        for (pattern, layer) in patterns {
-            if pattern == model || fnmatchcase(model, pattern) {
-                let layer = layer.as_map().context(shape)?;
-                layers.push(layer.0.iter().filter(|(k, _)| k != "evidence").collect());
-            }
-        }
+    let shape = "`models` should be an object of objects, {PATTERN: {KEY: VALUE}}";
+    let none = Map::default();
+    let models = match spec.get("models") {
+        Some(models) => models.as_map().context(shape)?,
+        None => &none,
+    };
+    // All of them are looked at: a mistake shouldn't wait for the model it is about.
+    if models.0.iter().any(|(_, layer)| layer.as_map().is_none()) {
+        bail!(shape);
     }
+    let own = spec.0.iter().filter(|(k, _)| k != "models" && k != "space");
+    let given = matching(map_of("models"), model)
+        .chain(own)
+        .chain(matching(models, model));
     let mut flat = DEFAULT.clone();
     let keys = || {
         DEFAULT
@@ -719,7 +723,7 @@ pub fn lower(spec: &Json, model: &str) -> Result<Map> {
             .map(|(k, _)| k.as_str())
             .collect::<Vec<_>>()
     };
-    for (key, value) in layers.into_iter().flatten() {
+    for (key, value) in given {
         let Some(default) = DEFAULT.get(key) else {
             bail!("unknown harness key '{key}' (have: {})", keys().join(", "));
         };

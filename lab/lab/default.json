@@ -49,6 +49,39 @@
    "about": "model calls per message, 0 for no limit"
   }
  },
+ "models": {
+  "claude-sonnet-5-6": {
+   "effort": "low",
+   "meter": false,
+   "tools": [
+    "bash",
+    "edit"
+   ],
+   "evidence": {
+    "why": "costs less",
+    "score": {
+     "diff": 0.0,
+     "low": -0.031,
+     "high": 0.031,
+     "p": 1.0,
+     "tasks": 37
+    },
+    "cost": {
+     "diff": -0.0393,
+     "low": -0.0462,
+     "high": -0.0332,
+     "p": 5e-05,
+     "tasks": 37
+    },
+    "base": {
+     "passed": 0.993,
+     "usd": 0.111
+    },
+    "trials": 798,
+    "held_out": 37
+   }
+  }
+ },
  "tools": {
   "bash": {
    "description": "Run a bash command. Returns stdout and stderr together, then the exit code if it is not 0.",

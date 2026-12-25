@@ -1320,6 +1320,13 @@ class Core(unittest.TestCase):
                 state.add(event)
             self.assertEqual(core.canonical(state.next()), core.canonical(core.State(harness, head, json.loads(json.dumps(log))).next()))
 
+    def test_what_was_found_for_a_model_comes_before_the_spec(self):
+        found = core.DATA["models"]["claude-sonnet-5-6"]
+        plain, tuned = core.lower({}, "other"), core.lower({}, "claude-sonnet-5-6")
+        self.assertEqual({k: tuned[k] for k in tuned if tuned[k] != plain[k]}, {k: v for k, v in found.items() if k != "evidence"})
+        self.assertEqual(core.lower({"meter": True, "models": {"claude-*": {"effort": "high"}}}, "claude-sonnet-5-6"),
+                         {**tuned, "meter": True, "effort": "high"})
+
     def test_lowering(self):
         spec = {"timeout": 5, "space": {"timeout": [1]}, "models": {"claude-*": {"timeout": 6}, "claude-sonnet-*": {"timeout": 7, "evidence": {}}}}
         self.assertEqual([core.lower(spec, m)["timeout"] for m in ("gpt", "claude-opus", "claude-sonnet-5-6")], [5, 6, 7])

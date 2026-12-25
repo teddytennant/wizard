@@ -35,16 +35,19 @@ def sha(value) -> str:
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
+def matching(models: dict, model: str) -> list:
+    """What each pattern that matches says, the longest last and then the model's own name, which names itself whatever is in it:
+    some have brackets."""
+    return [{k: v for k, v in models[pattern].items() if k != "evidence"} for pattern in sorted(models, key=lambda p: (p == model, len(p), p))
+            if pattern == model or fnmatch.fnmatchcase(model, pattern)]
+
+
 def lower(spec: dict, model: str) -> dict:
-    """Compile a spec for one model: its defaults, then every `models` pattern that matches, longest last, then its own name."""
-    layers = [{k: v for k, v in spec.items() if k not in ("models", "space")}]
+    """Compile a spec for one model: the defaults, what `lab search` found for the model, the spec, and the spec's own `models`."""
     models = spec.get("models", {})
     if not isinstance(models, dict) or not all(isinstance(v, dict) for v in models.values()):
         raise BadHarness("`models` should be an object of objects, {PATTERN: {KEY: VALUE}}")
-    # The model's own name comes after any pattern, and names itself whatever is in it: some have brackets.
-    for pattern in sorted(models, key=lambda p: (p == model, len(p), p)):
-        if pattern == model or fnmatch.fnmatchcase(model, pattern):
-            layers.append({k: v for k, v in models[pattern].items() if k != "evidence"})
+    layers = [*matching(DATA["models"], model), {k: v for k, v in spec.items() if k not in ("models", "space")}, *matching(models, model)]
     flat = dict(DEFAULT)
     for layer in layers:
         for key, value in layer.items():

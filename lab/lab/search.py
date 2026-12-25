@@ -177,7 +177,7 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
     the file `log` are not run again, and reported as `logged`, but what they cost counts towards `budget`: a bench cut short ends up spending the same.
     """
     kept, digests = Kept(log, model, getattr(source, "provider", ""), limits, seed), {path: digest(path) for path in paths}
-    words = {key: value for key, value in core.DATA.items() if key != "harness"}  # what the model is told that no harness can change
+    words = {key: value for key, value in core.DATA.items() if key not in ("harness", "models")}  # what the model is told that no harness can change
     compiled = {arm: spec if isinstance(spec, str) else [core.lower(spec, model), words] for arm, spec in arms.items()}
     twin = {arm: sum(compiled[other] == compiled[arm] for other in list(arms)[:n]) for n, arm in enumerate(arms)}  # how many before it are the same
     order, rng = [], random.Random(seed)

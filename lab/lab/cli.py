@@ -924,7 +924,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("-n", type=number(int, 1), default=4, help="continuations from each step tried (4)")
     p = command("harness", cmd_harness, "Print a harness as compiled for a model, its hash on stderr.", which, alter)
     p.formatter_class = argparse.RawDescriptionHelpFormatter
-    p.epilog = "A harness is a JSON object with any of these keys, and optionally `models`, {PATTERN: {KEY: VALUE}},\nfor what one model gets instead, and `space`, {KEY: [VALUE...]}, for `lab search` to try.\n\n  system        what the model is told first; {dir} is the directory\n" \
+    p.epilog = "A harness is a JSON object with any of these keys, and optionally `models`, {PATTERN: {KEY: VALUE}},\nfor what one model gets instead, and `space`, {KEY: [VALUE...]}, for `lab search` to try. The default has an\nentry for claude-sonnet-5-6 already; what a file sets wins over it.\n\n  system        what the model is told first; {dir} is the directory\n" \
         + "\n".join(f"  {k:<12}  {v['about']} ({json.dumps(v['default'])})" for k, v in core.DATA["harness"].items())
     p.add_argument("file", nargs="?")
     p = command("bench", cmd_bench, "Run harnesses over a folder of tasks and compare them.", drive, which, where, many)
