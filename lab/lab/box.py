@@ -305,7 +305,10 @@ def leave(*_):
 def serve():
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGTERM, leave)
-    setup = json.loads(sys.stdin.readline())
+    line = sys.stdin.readline()
+    if not line:  # the driver was killed before it could say
+        return
+    setup = json.loads(line)
     try:
         if setup["private"]:
             hidden = arrange(setup)
@@ -314,13 +317,15 @@ def serve():
         reply = {"ok": True}
     except OSError as error:
         reply = {"error": f"could not set up {setup['dir']} for this run: {error}"}
-    print(json.dumps(reply), flush=True)
     try:
+        print(json.dumps(reply), flush=True)
         for line in iter(sys.stdin.readline, ""):
             ask = json.loads(line)
             print(json.dumps(edit(ask) if "edit" in ask else reveal(ask, hidden) if "reveal" in ask else execute(ask, setup["dir"])), flush=True)
-    except (EOFError, BrokenPipeError):
+    except EOFError:
         pass
+    except BrokenPipeError:  # the driver is gone
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)  # or Python tries once more on the way out, and complains
     if LINUX:
         reap()
 

@@ -107,7 +107,9 @@ def outside(task: Path, model: str, command: str, max_secs=0.0, **_) -> dict:
     info = {"id": work.name, "dir": str(work), "usd": usd, "secs": round(secs, 1), "steps": steps, "trial": task.name}
     if code and (reply.get("api_error_status") or reply.get("subtype") == "error_during_execution"):  # no answer from the provider
         return {**info, "status": "model error", "passed": None, "error": str(reply.get("result") or reply.get("errors") or "")[:300]}
-    checked, _ = finish(f"bash {shlex.quote(str((task / 'check.sh').resolve()))}", [], work, {**env, "TASK": str(task.resolve())}, "", CHECK_TIMEOUT)
+    with tempfile.TemporaryDirectory(prefix="check-", dir=home() / "tasks") as place:  # a check may write beside itself
+        answers = shutil.copytree(task, Path(place, "task"), symlinks=True)
+        checked, _ = finish(f"bash {shlex.quote(str(answers / 'check.sh'))}", [], work, {**env, "TASK": str(answers)}, "", CHECK_TIMEOUT)
     return {**info, "status": "out of time" if code is None else f"exit {code}" if code else "done", "passed": checked == 0}
 
 

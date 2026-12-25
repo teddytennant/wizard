@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .store import LabError, home, unlock, write
 
-LIMIT = 200_000  # files; past this a snapshot per step costs more than it is worth
+LIMIT, HEAVY = 200_000, 4 << 30  # files and bytes; past this a snapshot per step costs more than it is worth
 SKIP = ("objects", "worktrees", "modules", "lfs", "hooks")
 SHARED = ("refs/", "logs/refs/", "packed-refs", "reftable/", "config", "info/", "description")  # in a worktree, the main repository's
 RAW = "* -text -filter -ident -working-tree-encoding\n"  # the bytes on disk, whatever the project's .gitattributes make of them
@@ -67,17 +67,20 @@ def objects() -> Path:
     return path
 
 
-def prune(keep: list) -> int:
-    """Delete the objects no snapshot in `keep` needs, but for the last hour's, which a run may not have written down yet.
+def prune(kept: list) -> int:
+    """Delete the objects the runs in `kept` don't need, but for the last hour's, which a run may not have written down yet.
 
     Gives the bytes freed.
     """
-    ids = sorted({id for snap in keep if snap for id in snap.values()})
+    ids = sorted({id for run in kept for snap in (*run.snaps(), run.head["snapshots"] and Files(run).indexed()) if snap for id in snap.values()})
     store = home() / "prune.git"
     env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_DIR": str(store), "GIT_OBJECT_DIRECTORY": str(objects())}
 
     def git(*args) -> str:
-        return subprocess.run(["git", *args], cwd="/", env=env, check=True, capture_output=True, text=True).stdout
+        ran = subprocess.run(["git", *args], cwd="/", env=env, capture_output=True, text=True)
+        if ran.returncode:
+            raise LabError(f"could not clear {objects()}: git {args[0]} failed: {ran.stderr.strip()[-1000:]}")
+        return ran.stdout
 
     def size() -> int:
         return sum(int(line.split()[1]) for line in git("count-objects", "-v").splitlines() if line.startswith("size")) * 1024
@@ -86,6 +89,20 @@ def prune(keep: list) -> int:
     before = size()
     git("prune", "--expire=1.hour.ago")
     return before - size()
+
+
+def mode_of(path: Path):
+    """The mode of a regular file, None for anything else."""
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return None
+    return stat.S_IMODE(mode) if stat.S_ISREG(mode) else None
+
+
+def like(mode: int, executable: bool) -> int:
+    """The mode of a file, but whether it can be executed, which is all git knows of one."""
+    return mode & 0o666 | ((mode & 0o444) >> 2 if executable else 0)
 
 
 class Files:
@@ -119,30 +136,46 @@ class Files:
         return run.stdout
 
     def too_big(self) -> bool:
-        """Whether the tree is too large to snapshot, counted without reading any file and stopping at the limit."""
+        """Whether the tree is too large to snapshot, found without reading any file and stopping at the limit."""
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update(GIT_DIR=str(self.store), GIT_WORK_TREE=str(self.work))
         listing = subprocess.Popen(["git", "ls-files", "-z", "--others", "--exclude-standard"], cwd=self.work, env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        count = 0
-        while count <= LIMIT and (chunk := listing.stdout.read(1 << 16)):
-            count += chunk.count(0)
+        count, size, rest = 0, 0, b""
+        while count <= LIMIT and size <= HEAVY and (chunk := listing.stdout.read(1 << 16)):
+            *paths, rest = (rest + chunk).split(b"\0")
+            count += len(paths)
+            for path in paths:
+                try:
+                    size += os.lstat(os.path.join(os.fsencode(self.work), path)).st_size
+                except OSError:
+                    pass  # it was removed just now
         listing.stdout.close()
         listing.kill()
         listing.wait()
-        return count > LIMIT
+        return count > LIMIT or size > HEAVY
 
     def tree(self, work: Path, index: str) -> str:
         # Exit 1 is a file git cannot read or a nested repository with no commit: the rest is still added.
         self.git("add", "-A", "--ignore-errors", ".", f":(exclude,top){STAGE}", work=work, index=index, ok=(0, 1, 128))
         return self.git("write-tree", work=work, index=index).decode().strip()
 
-    def save(self) -> dict:
+    @contextmanager
+    def saving(self):
         with open(self.store / "saving", "w") as lock:  # a run and the copies being made of it may save at once
             with hold(lock.fileno()):
                 for name in ("index.lock", "index-tmp.lock"):  # of a git that was killed: whoever made it had the lock we have now
                     (self.store / name).unlink(missing_ok=True)
-                return self.snapshot()
+                yield
+
+    def save(self) -> dict:
+        with self.saving():
+            return self.snapshot()
+
+    def indexed(self) -> dict:
+        """What its indexes take to be stored already, which the next `add` won't store again. No log has it if the save was only to compare."""
+        with self.saving():
+            return {name: self.git("write-tree", work=None, index=name).decode().strip() for name in ("index", "index-tmp") if (self.store / name).exists()}
 
     def snapshot(self) -> dict:
         snap = {"tree": self.tree(self.work, "index"), "tmp": self.tree(self.tmp, "index-tmp")}
@@ -223,14 +256,14 @@ class Files:
             while folder and folder not in folders:
                 folders.add(folder)
                 folder = os.path.dirname(folder)
-            if path not in changed:
-                try:
-                    was = os.lstat(live / path)
+            try:
+                was, made = os.lstat(live / path), os.lstat(into / path)
+                if stat.S_ISREG(was.st_mode) and stat.S_ISREG(made.st_mode):  # what was private stays private
+                    os.chmod(into / path, like(was.st_mode, made.st_mode & 0o100) if path in changed else stat.S_IMODE(was.st_mode))
+                if path not in changed:
                     os.utime(into / path, ns=(was.st_atime_ns, was.st_mtime_ns), follow_symlinks=False)
-                    if stat.S_ISREG(was.st_mode):
-                        os.chmod(into / path, stat.S_IMODE(was.st_mode))
-                except OSError:
-                    pass  # it was removed just now
+            except OSError:
+                pass  # it is gone by now
         for folder in sorted(folders - stirred, reverse=True):
             try:
                 was = os.stat(live / folder)
@@ -297,8 +330,11 @@ class Files:
                     out += [p for p in (os.path.relpath(os.path.join(folder, f), root) for f in files) if p not in gone]
         return sorted(set(out))
 
-    def stage(self, root: Path, todo: dict, tree: str):
-        """Write the new files of `todo`, as `diff` gives it, into a folder beside the old ones. A disk that fills up does it here."""
+    def stage(self, root: Path, todo: dict, tree: str, mode=lambda path: None):
+        """Write the new files of `todo`, as `diff` gives it, into a folder beside the old ones. A disk that fills up does it here.
+
+        A file there keeps its mode, and one that is new gets what `mode` says, if anything.
+        """
         kept = [path for path, what in todo.items() if what[0] != "D"]
         if not kept:
             return
@@ -307,10 +343,11 @@ class Files:
         self.git("checkout-index", "-f", "-z", "--stdin", f"--prefix={STAGE}/", work=root, index=index, input="\0".join(kept).encode(errors="surrogateescape"))
         (self.store / index).unlink()
         for path in kept:
-            target, executable = root / path, todo[path][1] == "100755"
-            if todo[path][1] in ("100644", "100755") and target.is_file() and not target.is_symlink():
-                mode = stat.S_IMODE(target.stat().st_mode)  # git only knows whether a file can be executed
-                os.chmod(root / STAGE / path, mode & ~0o111 | ((mode & 0o444) >> 2 if executable else 0))
+            if todo[path][1] in ("100644", "100755"):
+                was = mode_of(root / path)
+                was = mode(path) if was is None else was
+                if was is not None:
+                    os.chmod(root / STAGE / path, like(was, todo[path][1] == "100755"))
 
     def adopt(self, root: Path, todo: dict):
         """Put what `stage` prepared in place and delete what goes. Every file is the old one or the new one, whole, at any moment."""

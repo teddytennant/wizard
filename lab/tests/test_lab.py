@@ -107,6 +107,7 @@ class Running(Lab):
 
     def test_mistakes_are_one_line_and_exit_2(self):
         for args, says in {("show", "r9"): "no run r9", ("show", "x"): "not a run id", ("run", " "): "empty", ("run", "x", "--set", "nope=1"): "--set takes",
+                           ("run", "x", "--max-usd", "nan"): "at least 0", ("run", "x", "--max-usd", "inf"): "at least 0",
                            ("run", "x", "--set", "timeout=abc"): "not JSON", ("run", "x", "--set", 'timeout="1"'): "should be int",
                            ("run", "x", "--set", 'tools=["fly"]'): "unknown tool", ("run", "x", "--dir", "/nowhere"): "no directory",
                            ("run", "x", "-n", "2"): "needs --check", ("try",): "which run", ("forget", "1"): "inside a run", 
@@ -226,7 +227,7 @@ class Running(Lab):
         self.assertEqual((head["model"], head["provider"]), ("m", "p"))
 
     def test_long_output_is_cut_and_kept(self):
-        self.lab("run", '$ seq 1 100000\n$ tail -1 /tmp/lab/1.1.txt\n= x' if not NO_FORKS else "$ seq 1 100000\n= x")
+        self.lab("run", '$ seq 1 100000\n$ tail -1 $T/lab/1.1.txt\n= x' if not NO_FORKS else "$ seq 1 100000\n= x")
         first, *rest = self.results("r1")
         self.assertLess(len(first), 17000)
         self.assertIn("[cut here: this is 589k bytes long", first)
@@ -254,6 +255,13 @@ class Running(Lab):
                 self.lab("fork", "r1", "--say", f"$ cat {shared}/spec $T/made-by-lab; echo changed > {shared}/spec; cat {shared}/spec\n= x")
                 self.assertEqual(self.results("r2")[-1].split("\n")[:3], ["from outside", "mine", "changed"])
                 self.assertEqual((Path(shared) / "spec").read_text(), "from outside\n")
+
+    @unittest.skipIf(NO_FORKS, NO_FORKS)
+    def test_a_task_about_a_folder_named_as_ours(self):
+        there = os.path.exists("/tmp/lab")
+        self.lab("run", "$ seq 1 100000\n$ ls -A $T\n= see /tmp/lab/out")
+        self.assertIn("/tmp/.lab-output/1.1.txt", self.results("r1")[0])
+        self.assertEqual(os.path.exists("/tmp/lab"), there)
 
     def test_timeout_kills_the_whole_command(self):
         started = time.monotonic()
@@ -336,7 +344,7 @@ class Stopping(Lab):
         proc = self.start("run", "$ echo one >> a.txt\n$ touch go; sleep 64.5\n= x")
         self.until((self.work / "go").exists, "the second command")
         proc.kill()
-        proc.communicate()
+        self.assertEqual(proc.communicate()[1].count("Traceback"), 0)
         self.until(lambda: not alive("sleep\x0064.5"), "the command to die with its run")
         self.assertEqual(self.info("show", "r1")["status"], "died")
         with open(self.root / "home/runs/r1/log.jsonl", "a") as f:
@@ -558,6 +566,26 @@ class Forking(Lab):
             self.lab("fork", id, "--at", "1", "--say", "= x")
         self.assertEqual(self.lab("show", "r1", "--diff").count("+three"), 1)
 
+    def aged(self):
+        """Everything stored so far was stored hours ago."""
+        old = time.time() - 7200
+        for path in (self.root / "home/objects").rglob("*"):
+            os.utime(path, (old, old))
+
+    def test_rm_keeps_what_only_an_index_has(self):
+        """A fork saves its parent's files to compare, and no log says so."""
+        (self.work / "d").mkdir()
+        (self.work / "d/a.txt").write_text("edited\n")
+        for _ in range(2):
+            self.lab("fork", "r1", "--at", "2", "--say", "$ echo two > two\n= x")
+        self.aged()
+        self.lab("rm", "r2")
+        self.assertEqual(self.lab("apply", "r3"), "A two\n")
+        self.lab("say", "r1", "= more")
+        self.aged()
+        self.lab("rm", "r3")
+        self.lab("fork", "r1", "--say", "= x")
+
     def test_many_forks_at_once(self):
         out = self.lab("fork", "r1", "--at", "2", "-n", "8", "--check", "grep three a.txt")
         self.assertIn("8 of 8 passed", out)
@@ -627,6 +655,56 @@ class Applying(Lab):
         self.assertEqual(self.lab("apply", "r2"), "nothing to change\n")
         self.lab("apply", "r2", "--undo")
         self.assertEqual((self.work / "a.txt").read_text(), "hello\n")
+
+    def test_it_says_what_it_did_to_the_repository(self):
+        self.forked("$ echo n >> a.txt; git add a.txt; git -c user.name=t -c user.email=t@t commit -qm one; git branch extra; git tag v1; git config x.y z")
+        (self.work / "a.txt").write_text("hello\nn\n")  # so that no file is left to write
+        old = self.git("rev-parse", "HEAD")[:7]
+        out = self.lab("apply", "r2")
+        new = self.git("rev-parse", "HEAD")[:7]
+        self.assertEqual(out, f"A branch extra ({new})\nM branch main ({old} to {new})\nA tag v1 ({new})\nM .git/config\n")
+        self.assertEqual(self.lab("apply", "r2"), "nothing to change\n")
+        self.assertIn(f"D branch extra ({new})\nM branch main ({new} to {old})\n", self.lab("apply", "r2", "--undo"))
+        self.lab("fork", "r1", "--say", "$ git checkout -qb other; echo s > b; git add b\n= x")
+        self.lab("apply", "r3")
+        self.assertEqual(self.git("branch", "--show-current"), "other\n")
+
+    def test_private_files_stay_private(self):
+        (self.work / "old").write_text("secret\n")
+        (self.work / "old").chmod(0o600)
+        self.forked("$ rm old; umask 077; echo key > new; mkdir d; echo key > d/new; umask 022; echo key > open")
+        mode = lambda path: (self.work / path).stat().st_mode & 0o777
+        self.lab("apply", "r2")
+        self.assertEqual([mode(p) for p in ("new", "d/new", "open")], [0o600, 0o600, 0o644])
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(mode("old"), 0o600)
+
+    def test_an_apply_cut_short_is_in_the_way_of_others(self):
+        self.forked("$ echo one > a.txt; echo one > b")
+        self.lab("fork", "r1", "--say", "$ echo two > c\n= x")
+        before = self.seen()
+        with self.cut_short(SystemExit(), 1) as run, self.assertRaises(SystemExit):
+            apply.apply(run)
+        self.assertIn("cut short", self.lab("show", "r2"))
+        for more in ((), ("--undo",)):
+            self.lab("apply", "r3", *more, code=2)
+            self.assertIn("an apply of r2", self.err)
+        self.lab("apply", "r3", "--instead")
+        self.assertIn(f"applied to {self.work}", self.lab("show", "r3"))
+        self.lab("apply", "r3", "--undo")
+        self.assertEqual(self.seen(), before)
+
+    def test_interrupted_it_takes_itself_back(self):
+        self.forked("$ echo one > a.txt; echo one > b")
+        before = self.seen()
+        with self.cut_short(KeyboardInterrupt(), 1) as run, self.assertRaisesRegex(store.LabError, "interrupted\n.* is as it was before"):
+            apply.apply(run)
+        self.assertEqual(self.seen(), before)
+        self.lab("apply", "r2")
+        with self.cut_short(KeyboardInterrupt(), 1) as run, self.assertRaisesRegex(store.LabError, "apply r2 --undo` goes on"):
+            apply.undo(run)
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(self.seen(), before)
 
     def test_undo_refuses_what_was_built_on(self):
         self.forked("$ echo fork > a.txt; git -c user.name=t -c user.email=t@t commit -qam fork")
@@ -709,9 +787,10 @@ class Applying(Lab):
         self.forked("$ echo one > a.txt; echo n > n; git add -A; git -c user.name=t -c user.email=t@t commit -qm one")
         before = self.seen()
         self.lab("apply", "r2")
+        one = self.git("rev-parse", "HEAD")[:7]
         (self.work / "c").write_text("mine\n")
         self.lab("say", "r2", "$ echo two > a.txt; rm n; echo b2 > b; git add -A; git -c user.name=t -c user.email=t@t commit -qm two\n= x")
-        self.assertEqual(self.lab("apply", "r2"), "M a.txt\nM b\nD n\n")
+        self.assertEqual(self.lab("apply", "r2"), f"M a.txt\nM b\nD n\nM branch main ({one} to {self.git('rev-parse', 'HEAD')[:7]})\n")
         self.assertEqual(self.git("log", "--format=%s"), "two\none\nfirst\n")
         self.assertEqual(self.lab("apply", "r2"), "nothing to change\n")
         self.lab("say", "r2", "$ echo three > c\n= x")
@@ -1212,6 +1291,16 @@ class Measuring(Lab):
         down = search.outside(tasks / "t0", "m", """echo '{"subtype":"error_during_execution","is_error":true,"errors":["503"]}'; exit 1""")
         self.assertEqual((down["status"], down["passed"], down["error"]), ("model error", None, "['503']"))
 
+    def test_a_check_may_write_beside_itself(self):
+        tasks = self.make(2, "$ echo good >> x\n= x")
+        for n in range(2):
+            (tasks / f"t{n}/check.sh").write_text("test ! -e $TASK/seen && touch $TASK/seen && grep -q x x\n")
+        log = self.root / "log.jsonl"
+        for _ in range(2):
+            self.assertIn("other", self.lab("bench", "--tasks", tasks, "--harness", "default", "--harness", "other=cmd:cat > /dev/null", "-n", "2", "--log", log))
+            rows = [json.loads(line) for line in log.read_text().splitlines()]
+            self.assertEqual([row["passed"] for row in rows], [True] * 8)
+
     def test_nothing_outlives_a_bench(self):
         tasks = self.make(1, "x")
         for sign in (signal.SIGTERM, signal.SIGKILL):
@@ -1384,6 +1473,17 @@ class Protocol(Lab):
     def prompt(self, text, wait=True, **more):
         id = self.send("session/prompt", sessionId=self.session, prompt=[{"type": "text", "text": text}], **more)
         return self.reply(id) if wait else id
+
+    def test_a_method_it_does_not_have(self):
+        self.assertEqual(self.ask("session/fly")[0]["error"]["code"], -32601)
+
+    def test_the_interface_is_told_which_run(self):
+        """`wizard-tui` takes a word after `--resume` for the prompt, unless it is as long as its own ids."""
+        for name, body in (("wizard", ""), ("wizard-tui", 'echo "$@"')):
+            (self.root / name).write_text(f"#!/bin/sh\n{body}\n")
+            (self.root / name).chmod(0o755)
+        for args, says in (((), "\n"), (("r12",), "--resume=r12\n")):
+            self.assertEqual(self.lab("tui", *args, WIZARD_BIN=str(self.root / "wizard")), says)
 
     def open(self):
         self.ask("initialize", protocolVersion=1)

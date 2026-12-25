@@ -12,8 +12,8 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from .files import HOLDS, SHARED, Files, hold
-from .store import LabError, Run
+from .files import HOLDS, SHARED, Files, hold, mode_of
+from .store import LabError, Run, runs
 
 PASSING = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "packed-refs", "gc.log", "gc.pid")  # handled below, or of no use to anyone else
 
@@ -118,18 +118,36 @@ class Merge:
             raise LabError(f"git is at work in {files.work} ({self.repo[0] / 'index.lock'} exists)")
 
     def changes(self) -> list:
-        """(status, path) of every file it will write."""
-        return [(what[0], path) for path, what in self.trees["tree"][1].items()]
+        """(status, what) of everything it will write: files by their path, the rest in words."""
+        files = self.trees["tree"][1]
+        out = [(what[0], path) for path, what in files.items()]
+        if self.trees["tmp"][1] and not out:
+            out.append(("M", "files in the /tmp of the run it was forked from"))
+        if not self.repo or not (self.refs or self.index or self.rest):
+            return out
+        short = lambda id: id[:7] if id and not id.startswith("refs/") else name_of(id)
+        for name in sorted(self.refs):
+            old, new = self.live.refs.get(name), self.want.refs.get(name)
+            out.append(("M" if old and new else "A" if new else "D", f"{name_of(name)} ({' to '.join(short(id) for id in (old, new) if id)})"))
+        staged = self.index - files.keys()
+        if staged and not self.refs:  # moving a branch does it as well
+            out.append(("M", f"what is staged of {', '.join(sorted(staged)[:3])}" + (f" and {len(staged) - 3} more" if len(staged) > 3 else "")))
+        return out + [("M" if name in self.live.rest and name in self.want.rest else "A" if name in self.want.rest else "D", f".git/{name}") for name in sorted(self.rest)]
 
     def empty(self) -> bool:
         return not (any(want for _, want in self.trees.values()) or self.refs or self.index or self.rest)
 
-    def prepare(self, made: Path):
-        """Everything that needs room on the disk. It changes nothing anyone can see."""
+    def private(self) -> dict:
+        """The modes of the files it deletes that not everyone may read, which is more than a snapshot knows."""
+        modes = {part: {path: mode_of(root / path) for path, what in want.items() if what[0] == "D"} for part, (root, want) in self.trees.items()}
+        return {part: {path: mode for path, mode in found.items() if mode is not None and mode & 0o044 != 0o044} for part, found in modes.items()}
+
+    def prepare(self, made: Path, mode):
+        """Everything that needs room on the disk. It changes nothing anyone can see. `mode` gives that of a new file, from its part and path."""
         if self.refs or self.index:
             bring(made, self.repo[1] / "objects")
         for part, (root, want) in self.trees.items():
-            self.files.stage(root, want, self.new[part])
+            self.files.stage(root, want, self.new[part], lambda path, part=part: mode(part, path))
 
     def write(self, why: str):
         for root, want in self.trees.values():
@@ -162,6 +180,15 @@ class Merge:
             git(own, "update-ref", "-m", why, "--stdin", input=taken_out, objects=self.objects)
         if "refs/stash" in self.refs and "refs/stash" in goal:  # the stashes below the first are only in its log
             put(self.repo, "logs/refs/stash", self.want.stash)
+
+
+def name_of(ref: str) -> str:
+    if ref == "refs/stash":
+        return "the stash"
+    for kind, word in (("refs/heads/", "branch"), ("refs/tags/", "tag")):
+        if ref.startswith(kind):
+            return f"{word} {ref.removeprefix(kind)}"
+    return ref
 
 
 def bring(made: Path, into: Path):
@@ -229,8 +256,15 @@ def stop_at(clash: list, what: str, way_out: str):
         raise LabError(f"{what}, so nothing was written:{shown}\n{way_out}")
 
 
+def steady(run: Run, files: Files):
+    """Another fork's apply that was cut short left this directory in between, and what is there now is nobody's work."""
+    for other in runs():
+        if other.id != run.id and (other.head.get("applied") or {}).get("under_way") and Run(other.head["parent"]).head["files"] == str(files.work):
+            raise LabError(f"an apply of {other.id} to {files.work} was cut short: `lab apply {other.id}` finishes it, `lab apply {other.id} --undo` takes it back")
+
+
 def apply(run: Run, force=False) -> list:
-    """Bring a fork's changes in, unless something it changed was changed there too. Gives (status, path) of what was written.
+    """Bring a fork's changes in, unless something it changed was changed there too. Gives (status, what) of what was written.
 
     `force` makes the directory's files exactly the run's. Either way what was there is kept, and `undo` puts it back.
 
@@ -238,6 +272,7 @@ def apply(run: Run, force=False) -> list:
     """
     place = parent, files, made, objects = parts(run)
     with held(files):
+        steady(run, files)
         run.head.update(Run(run.id).head)  # another process may have applied it while this one waited
         if (run.head.get("applied") or {}).get("under_way"):  # cut short: what is there now is not what was there before
             take_back(run, *place, leave=force)
@@ -250,15 +285,15 @@ def apply(run: Run, force=False) -> list:
         stop_at(merge.clash, f"{files.work} has changed since {run.id} was forked",
                 f"`lab apply {run.id} --force` makes the files exactly {run.id}'s, and `--undo` can take that back")
         if not merge.empty():
-            applied = {"before": now, "old": old, "final": final, "force": force, "prior": prior}
-            merge.prepare(made)
+            applied = {"before": now, "old": old, "final": final, "force": force, "prior": prior, "private": merge.private()}
+            merge.prepare(made, lambda part, path: mode_of((Path(run.head["files"]) if part == "tree" else run.path / "tmp") / path))
             run.update(applied={**applied, "under_way": True})  # first: an apply cut short can be undone as well
             try:
                 merge.write(f"lab apply {run.id}")
-            except (LabError, OSError) as error:
+            except (LabError, OSError, KeyboardInterrupt) as error:
                 files.unstage()
                 take_back(run, *place)
-                raise LabError(f"{error}\n{files.work} is as it was before") from None
+                raise LabError(f"{str(error) or 'interrupted'}\n{files.work} is as it was before") from None
             grown(parent, files)
             run.update(applied=applied)
         return merge.changes()
@@ -268,6 +303,7 @@ def undo(run: Run) -> list:
     """Put back what `apply` changed, every time it was applied. Whatever else was done in the directory since stays."""
     place = parts(run)
     with held(place[1]):
+        steady(run, place[1])
         run.head.update(Run(run.id).head)
         if not run.head.get("applied"):
             raise LabError(f"{run.id} is not applied")
@@ -279,6 +315,10 @@ def undo(run: Run) -> list:
                 if applied is not last:
                     raise LabError(f"the last `lab apply {run.id}` is taken back, the one before it is not: {error}") from None
                 raise
+            except KeyboardInterrupt:
+                if run.head["applied"].get("under_way"):
+                    raise LabError(f"interrupted halfway: `lab apply {run.id} --undo` goes on with it") from None
+                raise
         return [(status, path) for path, status in changes.items()]
 
 
@@ -289,7 +329,8 @@ def take_back(run: Run, parent: Run, files: Files, made: Path, objects: list, le
     merge = Merge(files, final, before, files.save(), within=(before if applied["force"] else applied["old"], final), leave=leave, objects=objects)
     stop_at(merge.clash, f"{files.work} has changed since {run.id} was applied",
             f"put those back by hand (`lab show {run.id} --diff` has what {run.id} changed), or commit what you have and use git")
-    merge.prepare(made)
+    modes = applied.get("private", {})
+    merge.prepare(made, lambda part, path: modes.get(part, {}).get(path))
     run.update(applied={**applied, "under_way": True})
     merge.write(f"lab apply --undo {run.id}")
     files.unstage()
@@ -317,7 +358,6 @@ def left(run: Run) -> list:
 
 def instead(run: Run) -> list:
     """Take back the other fork of the same run that is applied, then apply this one."""
-    from .store import runs
     for other in reversed(runs()):
         if other.id != run.id and other.head.get("parent") == run.head.get("parent") and other.head.get("applied"):
             undo(other)

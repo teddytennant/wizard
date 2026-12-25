@@ -62,8 +62,9 @@ class Driver:
             self.started = time.monotonic()
             shim()
             head = self.run.head
-            self.scratch = "/tmp/lab" if head["private"] else str(self.run.path / "tmp/lab")
-            (self.run.path / "tmp/lab").mkdir(exist_ok=True)
+            scratch = ".lab-output" if any(Path(path).is_relative_to("/tmp/lab") for path in head["named"]) else "lab"  # the task's own, not ours
+            self.scratch = f"/tmp/{scratch}" if head["private"] else str(self.run.path / "tmp" / scratch)
+            (self.run.path / "tmp" / scratch).mkdir(exist_ok=True)
             above = {"GIT_CEILING_DIRECTORIES": os.path.dirname(head["dir"])} if head.get("ceiling") else {}  # not the repository the lab's home is in
             repo = {head["git_at"]: head["git"]} if head.get("git") else {}
             self.box = Box(head["dir"], head["files"], self.run.path / "tmp", head.get("layers", ()), head["private"], {**head.get("lent", {}), **self.shared(), **repo}, head.get("hide", ()), {
@@ -366,7 +367,7 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
     if not parent.head["private"]:
         raise LabError(f"{parent.id} can't be forked: {parent.head['why_plain'] or 'it ran without private mounts'}")
     if not parent.head["snapshots"]:
-        raise LabError(f"{parent.id} has no file snapshots ({parent.head['dir']} has too many files), so it can't be forked")
+        raise LabError(f"{parent.id} has no file snapshots ({parent.head['dir']} is too large for them), so it can't be forked")
     files = Files(parent)
     now = files.save()
     if at is None:

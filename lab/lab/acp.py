@@ -219,9 +219,10 @@ class Server:
     def answer(self, message: dict):
         id, call = message.get("id"), self.CALLS.get(message.get("method"))
         try:
-            if not call:
-                raise RpcError(f"no method {message.get('method')}")
-            reply = {"result": call(self, message.get("params") or {})}
+            if call:
+                reply = {"result": call(self, message.get("params") or {})}
+            else:
+                reply = {"error": {"code": -32601, "message": f"no method {message.get('method')}"}}
         except (LabError, RpcError, core.BadHarness) as error:
             reply = {"error": {"code": -32000, "message": str(error)}}
         except Exception as error:  # a client must get an answer to every request
@@ -277,4 +278,4 @@ def tui(args) -> int:
     os.environ.update(LAB_WIZARD=wizard, WIZARD_BIN=str(home() / "bin" / "lab"))
     from .cli import model_of
     os.environ["LAB_MODEL"] = model_of(args)
-    os.execv(interface, [interface, *(["--resume", args.id] if args.id else [])])
+    os.execv(interface, [interface, *([f"--resume={args.id}"] if args.id else [])])

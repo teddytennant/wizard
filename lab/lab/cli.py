@@ -46,7 +46,7 @@ WORKED, FAILED, BROKE = 0, 1, 2
 def number(kind, least):
     def parse(word):
         value = kind(word)
-        if value < least:
+        if not least <= value < float("inf"):  # nor is `nan`
             raise argparse.ArgumentTypeError(f"should be at least {least}")
         return value
     parse.__name__ = "number"
@@ -467,6 +467,9 @@ def cmd_show(args) -> int:
     head = run.head
     came = f", forked from {head['parent']} at step {head['at']}" if head.get("parent") else ""
     print(f"{summary(info)}  {info['model']}{by(log)}  harness {head['harness']}{came}\n{head['dir']}" + (f" (files in {head['files']})" if head["files"] != head["dir"] else ""))
+    if head.get("applied"):
+        where = Run(head["parent"]).head["files"]
+        print(f"an apply to {where} was cut short: `lab apply {run.id}` finishes it, with --undo takes it back" if head["applied"].get("under_way") else f"applied to {where}")
     print()
     print_steps(log)
     if info["error"]:
@@ -669,8 +672,10 @@ def cmd_rm(args) -> int:
             if run.head.get("trial"):
                 shutil.rmtree(run.head["dir"], ignore_errors=True)  # a copy made for it
     kept = [run for run in every if run.id not in chosen]
-    freed += prune([snap for run in kept for snap in run.snaps()])
-    print(f"removed {len(chosen)} run{'' if len(chosen) == 1 else 's'}, {freed / 1e6:.0f} MB")
+    try:
+        freed += prune(kept)
+    finally:
+        print(f"removed {len(chosen)} run{'' if len(chosen) == 1 else 's'}, {freed / 1e6:.0f} MB")
     return WORKED
 
 
