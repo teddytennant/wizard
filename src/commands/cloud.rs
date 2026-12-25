@@ -178,12 +178,14 @@ async fn teleport<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S
                  \x20 /teleport user@host            the newest session on that machine (over ssh)\n\
                  \x20 /teleport user@host:<id>       a named one\n\
                  \x20 /teleport <file or https url>  an envelope made by `/teleport pack`\n\
-                 Send this one away: /teleport pack [id] writes ~/.wizard/teleport/<id>.gz.\n\
+                 Send this one away: /teleport pack [id] writes {}/<id>.gz.\n\
                  \n\
                  To set up: Wizard 3.12 or later on both machines with `wizard` on the PATH of a non-interactive \
                  ssh login, and key-based ssh from this machine to the other (ssh-copy-id). `wizard sync` moves \
                  config only, so it carries no session. The envelope is \
-                 not signed: pull only from machines you trust. {count} sessions are stored here."
+                 not signed: pull only from machines you trust. {count} sessions are stored here.",
+                // where the packed sessions go
+                crate::platform::paths::shown("teleport")
             ));
         }
         Some("pack") => {
@@ -473,6 +475,7 @@ const HOW_TO_USE: &str = "It applies to the Claude Code provider: `wizard --prov
      credential store. No keys are written to disk.";
 
 fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
+    let settings = crate::platform::paths::shown("settings.json");
     if args == "off" {
         let path =
             crate::config::usersettings::merge_env_at(file.to_path_buf(), &[], BEDROCK_NAMES)?;
@@ -501,7 +504,7 @@ fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
              \x20 now: {}\n\
              \n\
              Run /setup-bedrock <region> [profile=<name>] [model=<inference profile or model id>] to save the route to \
-             ~/.wizard/settings.json, and /setup-bedrock off to remove it. Enable the Claude models in the Bedrock console \
+             {settings}, and /setup-bedrock off to remove it. Enable the Claude models in the Bedrock console \
              first, and sign in the usual way (`aws sso login`, a profile, or AWS_BEARER_TOKEN_BEDROCK in your shell). \
              {HOW_TO_USE}",
             if aws { "found" } else { "not found (optional)" },
@@ -541,6 +544,7 @@ fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
 }
 
 fn setup_vertex(file: &Path, args: &str) -> Result<String, String> {
+    let settings = crate::platform::paths::shown("settings.json");
     if args == "off" {
         let path =
             crate::config::usersettings::merge_env_at(file.to_path_buf(), &[], VERTEX_NAMES)?;
@@ -572,7 +576,7 @@ fn setup_vertex(file: &Path, args: &str) -> Result<String, String> {
              \x20 now: {}\n\
              \n\
              Run /setup-vertex <project-id> [region=<region>] [model=<model id>] to save the route to \
-             ~/.wizard/settings.json (region defaults to global), and /setup-vertex off to remove it. Enable the Claude \
+             {settings} (region defaults to global), and /setup-vertex off to remove it. Enable the Claude \
              models in Vertex Model Garden first, and sign in with `gcloud auth application-default login`. {HOW_TO_USE}",
             if gcloud {
                 "found"

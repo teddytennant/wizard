@@ -66,7 +66,10 @@ pub fn run_import(source: Option<&str>, dry_run: bool, yes: bool) -> Result<i32>
         if !std::io::stdin().is_terminal() {
             bail!("not a terminal: pass --yes to import without asking");
         }
-        print!("Import them into ~/.wizard? [y/N] ");
+        print!(
+            "Import them into {}? [y/N] ",
+            crate::platform::paths::shown("")
+        );
         std::io::stdout().flush()?;
         let mut answer = String::new();
         std::io::stdin().lock().read_line(&mut answer)?;
@@ -293,15 +296,15 @@ pub enum Stub {
 }
 
 /// What a stubbed subcommand says on stderr.
-pub fn stub_message(stub: Stub) -> &'static str {
-    match stub {
+pub fn stub_message(stub: Stub) -> String {
+    let said = match stub {
         Stub::Attach => {
             "Wizard cannot attach a terminal to a detached session. `wizard agents` lists them and \
              shows what each is doing; `wizard --resume <id>` reopens the conversation."
         }
         Stub::Logs => {
             "Wizard keeps no terminal log for background sessions. `wizard agents` shows their \
-             activity, and the transcript is in ~/.wizard/sessions."
+             activity, and the transcript is in {sessions}."
         }
         Stub::Respawn => {
             "Wizard background sessions are plain processes and pick up a new binary when started \
@@ -315,7 +318,8 @@ pub fn stub_message(stub: Stub) -> &'static str {
             "ultrareview is a cloud service. `/review` runs a local multi-pass review of the \
              current diff."
         }
-    }
+    };
+    said.replace("{sessions}", &crate::platform::paths::shown("sessions"))
 }
 
 #[cfg(test)]

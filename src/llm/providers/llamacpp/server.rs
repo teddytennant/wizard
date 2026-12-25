@@ -115,7 +115,8 @@ pub async fn ensure_running(provider: &ProviderConfig, progress: &dyn Progress) 
         bail!(
             "cannot reach llama-server at {base_url} — the host is not this machine, so Wizard \
              cannot start it for you; start it there with {START_HINT}, or fix the provider's \
-             `base_url` in ~/.wizard/config.toml"
+             `base_url` in {}",
+            crate::platform::paths::shown("config.toml")
         );
     };
     // Probe said Down, but if something is already bound to the port it is not a
@@ -127,14 +128,16 @@ pub async fn ensure_running(provider: &ProviderConfig, progress: &dyn Progress) 
             "port {port} on this machine is already in use, but the process holding it is not a \
              ready llama-server (it did not answer {base_url}/health). Free the port \
              (e.g. `fuser -k {port}/tcp`), or point the provider's `base_url` at a different \
-             port in ~/.wizard/config.toml"
+             port in {}",
+            crate::platform::paths::shown("config.toml")
         );
     }
     let Some(gguf) = configured_gguf else {
         bail!(
             "cannot reach llama-server at {base_url} and the provider has no `gguf_path`, so \
              Wizard cannot start it for you — start it with {START_HINT}, or set `gguf_path` \
-             in ~/.wizard/config.toml"
+             in {}",
+            crate::platform::paths::shown("config.toml")
         );
     };
     // A model that cannot fit in this machine's RAM is refused up front,
@@ -163,7 +166,8 @@ pub async fn ensure_running(provider: &ProviderConfig, progress: &dyn Progress) 
                 .context("downloading the local model")?,
             None => bail!(
                 "cannot start llama-server: the model file {gguf} does not exist — fix \
-                 `gguf_path` in ~/.wizard/config.toml"
+                 `gguf_path` in {}",
+                crate::platform::paths::shown("config.toml")
             ),
         }
     }
@@ -284,8 +288,10 @@ fn fit_failure_message(gguf: &str, model_gb: u64, ram_gb: u64) -> String {
     match crate::platform::hardware::largest_tier_fitting(ram_gb, FIT_HEADROOM_GB) {
         Some(tier) => format!(
             "{head}; run `wizard --onboard` and pick {} (~{} GB, the largest tier that fits), \
-             or point `gguf_path` in ~/.wizard/config.toml at a model that does",
-            tier.name, tier.approx_gb
+             or point `gguf_path` in {} at a model that does",
+            tier.name,
+            tier.approx_gb,
+            crate::platform::paths::shown("config.toml")
         ),
         None => {
             let smallest = crate::platform::hardware::smallest_gguf_tier();

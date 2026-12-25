@@ -16,19 +16,23 @@ impl Gateway for NoneGateway {
     }
 
     async fn poll(&mut self) -> Result<Vec<Inbound>> {
+        let config = crate::platform::paths::shown("config.toml");
+        let keys = crate::platform::paths::shown("credentials.toml");
         bail!(
             "no messaging gateway configured — set [gateway] kind = \"telegram\" in \
-             ~/.wizard/config.toml (or re-run `wizard --onboard` and pick Telegram), \
-             store the bot token under [keys] telegram in ~/.wizard/credentials.toml, \
+             {config} (or re-run `wizard --onboard` and pick Telegram), \
+             store the bot token under [keys] telegram in {keys}, \
              then run `wizard --gateway` in your project"
         )
     }
 
     async fn send(&self, _chat_id: i64, _text: &str) -> Result<()> {
+        let config = crate::platform::paths::shown("config.toml");
+        let keys = crate::platform::paths::shown("credentials.toml");
         bail!(
             "no messaging gateway configured — set [gateway] kind = \"telegram\" in \
-             ~/.wizard/config.toml (or re-run `wizard --onboard` and pick Telegram), \
-             store the bot token under [keys] telegram in ~/.wizard/credentials.toml, \
+             {config} (or re-run `wizard --onboard` and pick Telegram), \
+             store the bot token under [keys] telegram in {keys}, \
              then run `wizard --gateway` in your project"
         )
     }

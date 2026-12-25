@@ -70,7 +70,11 @@ pub fn shown(name: &str) -> String {
     let Ok(dir) = state_dir() else {
         return format!("~/.wizard/{name}");
     };
-    shown_under(&dir.join(name), dirs::home_dir().as_deref())
+    let path = match name {
+        "" => dir,
+        name => dir.join(name),
+    };
+    shown_under(&path, dirs::home_dir().as_deref())
 }
 
 fn shown_under(path: &Path, home: Option<&Path>) -> String {

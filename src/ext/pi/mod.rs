@@ -240,11 +240,13 @@ fn check_conflict(item: &mut Item, home: &Path, store: &Store, plugin: &str) {
         .is_some_and(|p| p.items.iter().any(|i| i.path.as_deref() == Some(&path)));
     let reason = if let Some(other) = store.owner(&path, Some(plugin)) {
         Some(format!(
-            "the Pi plugin {other} already installed ~/.wizard/{path}"
+            "the Pi plugin {other} already installed {}",
+            crate::platform::paths::shown(&path)
         ))
     } else if !owned_here && home.join(&path).exists() {
         Some(format!(
-            "~/.wizard/{path} already exists and didn't come from this plugin"
+            "{} already exists and didn't come from this plugin",
+            crate::platform::paths::shown(&path)
         ))
     } else {
         None
@@ -833,8 +835,10 @@ pub fn describe_items(plugin: &Plugin) -> String {
             _ => item.name.clone(),
         };
         let state = match (item.status, item.path.as_deref()) {
-            (ItemStatus::Installed, Some(path)) => format!("~/.wizard/{path}"),
-            (ItemStatus::Ready, Some(path)) => format!("-> ~/.wizard/{path}"),
+            (ItemStatus::Installed, Some(path)) => crate::platform::paths::shown(path),
+            (ItemStatus::Ready, Some(path)) => {
+                format!("-> {}", crate::platform::paths::shown(path))
+            }
             _ => item.reason.clone().unwrap_or_default(),
         };
         out.push_str(&format!(

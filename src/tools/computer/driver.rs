@@ -131,7 +131,10 @@ fn button_name(button: MouseButton) -> &'static str {
 
 impl Backend for ScriptedBackend {
     fn label(&self) -> String {
-        "host: generated driver ~/.wizard/tools/computer_driver.lua".into()
+        format!(
+            "host: generated driver {}",
+            crate::platform::paths::shown("tools/computer_driver.lua")
+        )
     }
 
     fn screenshot(&self) -> Result<Screenshot> {

@@ -1943,7 +1943,7 @@ impl App {
                 NoticeLevel::Info,
                 format!(
                     "{} Themes, timestamps and thinking are in the {} palette.",
-                    agent_core::commands::NO_SETTINGS,
+                    agent_core::commands::no_settings(),
                     self.keymap.first(&Action::Palette)
                 ),
             ),

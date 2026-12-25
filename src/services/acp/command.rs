@@ -495,10 +495,11 @@ impl CommandSurface for AcpSurface<'_> {
             },
             false => {
                 let Some(fusion) = self.config.effective_fusion() else {
-                    return self.say(
+                    return self.say(format!(
                         "fusion needs at least one configured provider; set [fusion] in \
-                         ~/.wizard/config.toml, then /fusion",
-                    );
+                         {}, then /fusion",
+                        crate::platform::paths::shown("config.toml")
+                    ));
                 };
                 match self.config.build_fusion_from(&fusion) {
                     Ok(provider) => {

@@ -114,11 +114,12 @@ pub fn permissions(
     {
         out.push_str(&format!("warning: {dormant}\n"));
     }
-    out.push_str(
-        "\n/permissions allow|ask|deny <rule> adds a rule to ~/.wizard/settings.json for the \
+    out.push_str(&format!(
+        "\n/permissions allow|ask|deny <rule> adds a rule to {} for the \
          next session; /permissions remove <rule> takes it out. Rules read like Claude Code's: \
          Bash(git status:*), Read(./secrets/**), mcp__server__tool.\n",
-    );
+        crate::platform::paths::shown("settings.json")
+    ));
     Ok(out)
 }
 
@@ -245,11 +246,12 @@ pub fn hooks(root: &Path) -> String {
     if settings.disable_all_hooks {
         out.push_str("\ndisableAllHooks is set: Claude-format hooks are off\n");
     }
-    out.push_str(
-        "\nSources: ~/.wizard/hooks.toml, the project's .wizard/hooks.toml, the hooks key of \
+    out.push_str(&format!(
+        "\nSources: {}, the project's .wizard/hooks.toml, the hooks key of \
          Claude-format settings files, and enabled plugins' hooks/hooks.json. Project hooks \
          wait for the project to be trusted.\n",
-    );
+        crate::platform::paths::shown("hooks.toml")
+    ));
     out
 }
 
@@ -278,6 +280,43 @@ mod tests {
         let groups = rules_by_source(&policy);
         assert_eq!(groups["user settings"].len(), 2);
         assert_eq!(groups["--allowedTools"][0].0, "allow");
+    }
+
+    #[test]
+    fn messages_name_the_state_files_where_they_are() {
+        // the suite's own state directory, which is not ~/.wizard
+        let shown = crate::platform::paths::shown;
+        let tmp = tempfile::tempdir().unwrap();
+        let hooks = hooks(tmp.path());
+        assert!(hooks.contains(&shown("hooks.toml")), "{hooks}");
+        let session = SessionSnapshot {
+            model: "m".to_string(),
+            provider_name: "p".to_string(),
+            provider_kind: crate::config::ProviderKind::OLLAMA,
+            provider_base_url: "u".to_string(),
+            mode: crate::config::Mode::Genie,
+            effort: None,
+            max_steps: None,
+            session: None,
+            prompt_tokens: 0,
+            cache_tokens: None,
+            apart: Vec::new(),
+            resumed: false,
+            reasoning_tokens: None,
+            completion_tokens: 0,
+            context_tokens: None,
+            background_tasks: None,
+            todos: (0, 0),
+            plan: Default::default(),
+            ultra: None,
+            usd_per_mtok_in: None,
+            usd_per_mtok_out: None,
+        };
+        let permissions = permissions(&session, None, tmp.path(), "").unwrap();
+        assert!(
+            permissions.contains(&shown("settings.json")),
+            "{permissions}"
+        );
     }
 
     #[test]

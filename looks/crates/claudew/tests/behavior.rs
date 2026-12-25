@@ -1401,7 +1401,7 @@ fn export_writes_the_conversation_and_settings_answers_here() {
     assert!(hn.sent().is_empty());
     assert!(matches!(
         hn.app.blocks.last(),
-        Some(Block::Output { text, .. }) if text == agent_core::commands::NO_SETTINGS
+        Some(Block::Output { text, .. }) if *text == agent_core::commands::no_settings()
     ));
 }
 

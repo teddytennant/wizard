@@ -125,8 +125,9 @@ impl LlamaCppProvider {
         let message = format!(
             "cannot reach llama-server at {} — is the server running? Start it with \
              `llama-server -m <model.gguf> --port 11435` (or check the provider's `base_url` \
-             in ~/.wizard/config.toml). Cause: {source}",
-            self.base_url
+             in {}). Cause: {source}",
+            self.base_url,
+            crate::platform::paths::shown("config.toml")
         );
         anyhow::Error::new(source).context(ProviderError::transport(message))
     }

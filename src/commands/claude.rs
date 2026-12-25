@@ -370,11 +370,7 @@ pub async fn run<S: CommandSurface + Send + ?Sized>(name: &str, args: &str, surf
         "privacy-settings" => surface.notice(super::misc::privacy()),
         other if super::cloud::handles(other) => super::cloud::run(other, args, surface).await,
         other if super::misc::not_available(other).is_some() => {
-            surface.notice(
-                super::misc::not_available(other)
-                    .unwrap_or_default()
-                    .to_string(),
-            );
+            surface.notice(super::misc::not_available(other).unwrap_or_default());
         }
         "context" => {
             let text = context_report(&surface.snapshot(), &root);

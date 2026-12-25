@@ -8,6 +8,7 @@ pub mod ask;
 pub mod commands;
 pub mod export;
 pub mod flags;
+pub mod home;
 pub mod mock;
 pub mod parent;
 pub mod permit;

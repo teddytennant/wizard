@@ -109,7 +109,7 @@ impl<W: Write> App<W> {
                 }
             }
             Command::Shared(Shared::Settings) => self.push_cell(Box::new(InfoCell {
-                text: agent_core::commands::NO_SETTINGS.into(),
+                text: agent_core::commands::no_settings(),
                 hint: Some("/theme, /statusline, /title and /keymap change this look".into()),
             })),
             Command::Extra(name) => self.run_extra(name, rest),

@@ -410,11 +410,12 @@ impl CommandSurface for GatewaySurface<'_, '_> {
             },
             false => {
                 let Some(fusion) = self.ctx.config.effective_fusion() else {
-                    return self.say(
+                    let config = crate::platform::paths::shown("config.toml");
+                    return self.say(format!(
                         "fusion needs at least one configured provider — set [fusion] in \
-                         ~/.wizard/config.toml on the machine running the gateway, then /fusion \
-                         to turn it on",
-                    );
+                         {config} on the machine running the gateway, then /fusion \
+                         to turn it on"
+                    ));
                 };
                 match self.ctx.config.build_fusion_from(&fusion) {
                     Ok(provider) => {

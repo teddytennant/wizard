@@ -1612,7 +1612,7 @@ impl App {
             }
             "settings" | "config" => {
                 self.blocks.push(Block::User { text, bash: false });
-                self.output(agent_core::commands::NO_SETTINGS, String::new());
+                self.output(agent_core::commands::no_settings(), String::new());
                 return;
             }
             "help" => {

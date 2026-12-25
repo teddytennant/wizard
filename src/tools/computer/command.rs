@@ -389,7 +389,10 @@ fn host_setup(
         }
         HostPath::Generate { why, plan } => {
             println!("Wizard has no built-in driver for this desktop: {why}.");
-            println!("The agent can write one as a scripted tool in ~/.wizard/tools/. Plan:");
+            println!(
+                "The agent can write one as a scripted tool in {}/. Plan:",
+                crate::platform::paths::shown("tools")
+            );
             for step in plan {
                 println!("  - {step}");
             }

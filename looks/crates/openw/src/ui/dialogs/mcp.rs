@@ -54,7 +54,10 @@ impl McpDialog {
             ListEvent::Cancel => Outcome::close(),
             ListEvent::Action("toggle", _) => Outcome::stay().with(Effect::Toast(
                 Variant::Info,
-                "wizard reads ~/.wizard/mcp.toml at start; edit it and run /reload".into(),
+                format!(
+                    "wizard reads {} at start; edit it and run /reload",
+                    agent_core::home::shown("mcp.toml")
+                ),
             )),
             _ => Outcome::stay(),
         }

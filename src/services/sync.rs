@@ -688,7 +688,8 @@ fn verify_manifest(manifest_bytes: &[u8], signature: &str) -> Result<Manifest> {
     key.verify_strict(manifest_bytes, &signature).map_err(|_| {
         anyhow!(
             "bundle signature verification FAILED — the manifest does not match its \
-             signature; refusing to touch ~/.wizard"
+             signature; refusing to touch {}",
+            crate::platform::paths::shown("")
         )
     })?;
 

@@ -254,8 +254,9 @@ fn leave_keys_out(api_key_env: Option<&str>, exported: Option<&str>) -> Result<b
         (None, None) => Ok(false),
         (None, Some(var)) => bail!(
             "{var} is set, so Claude Code would bill that key instead of your subscription. \
-             Unset it, or set api_key_env on the claude-code provider in ~/.wizard/config.toml: \
-             \"\" to use the subscription, \"{var}\" to use the key"
+             Unset it, or set api_key_env on the claude-code provider in {config}: \
+             \"\" to use the subscription, \"{var}\" to use the key",
+            config = crate::platform::paths::shown("config.toml")
         ),
     }
 }

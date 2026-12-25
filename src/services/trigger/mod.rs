@@ -733,7 +733,8 @@ pub fn summary(trigger: &Trigger, scheduler_running: bool) -> String {
         ));
     }
     lines.push(format!(
-        "→ Local: stored in ~/.wizard/triggers/triggers.json and runs on this machine.{}",
+        "→ Local: stored in {} and runs on this machine.{}",
+        crate::platform::paths::shown("triggers/triggers.json"),
         if (trigger.cron_expression.is_some() || trigger.run_once_at.is_some()) && !scheduler_running {
             " The scheduler is not running, so nothing fires until `wizard schedule daemon` is started (`wizard schedule service install` keeps it running)."
         } else {

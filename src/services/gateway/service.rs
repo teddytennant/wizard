@@ -111,8 +111,9 @@ impl TokenPlan {
                  Give Wizard the token first, either way round:\n\
                  \x20 wizard --onboard            # pick Telegram and paste it\n\
                  \x20 export {var}=<token> && {CLI} install   # copied into \
-                 ~/.wizard/credentials.toml (0600) for the service to read\n\
-                 Create a bot with @BotFather to get one."
+                 {keys} (0600) for the service to read\n\
+                 Create a bot with @BotFather to get one.",
+                keys = crate::platform::paths::shown("credentials.toml")
             ),
         }
     }
@@ -128,9 +129,10 @@ impl TokenPlan {
 fn preflight() -> Result<Vec<String>> {
     let config = Config::load().context("loading config to check the gateway is configured")?;
     if config.gateway.kind == GatewayKind::None {
+        let path = crate::platform::paths::shown("config.toml");
         bail!(
             "no gateway is configured, so there is nothing to supervise.\n\
-             Add to ~/.wizard/config.toml:\n\
+             Add to {path}:\n\
              \x20 [gateway]\n\
              \x20 kind = \"telegram\"\n\
              \x20 allowed_chat_ids = [<your chat id>]\n\

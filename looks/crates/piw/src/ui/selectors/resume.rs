@@ -358,7 +358,8 @@ impl ResumeSelector {
             right = format!("{} {right}", self.short(&s.cwd));
         }
         if self.show_path {
-            right = format!("~/.wizard/sessions/{} {right}", s.id);
+            let file = agent_core::home::shown(&format!("sessions/{}", s.id));
+            right = format!("{file} {right}");
         }
         let text: String = s
             .title

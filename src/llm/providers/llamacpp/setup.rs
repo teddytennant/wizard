@@ -216,11 +216,12 @@ impl Drop for InterruptScope {
 /// binary that cannot start.
 pub async fn install_llama_server(progress: &dyn Progress) -> Result<PathBuf> {
     if crate::platform::is_termux() {
+        let bin = crate::platform::paths::shown("bin");
         bail!(
             "Termux cannot use the prebuilt llama-server releases (they target \
              Ubuntu glibc, not Android/Bionic). Install a Termux-native build \
              yourself, e.g. build llama.cpp from source inside Termux and put \
-             `llama-server` on PATH or in ~/.wizard/bin — then re-run. \
+             `llama-server` on PATH or in {bin} — then re-run. \
              Cloud providers work without a local runtime."
         );
     }

@@ -212,10 +212,11 @@ impl Tool for CronCreateTool {
         }
         let human = human_schedule(cron);
         let next = next.format("%Y-%m-%d %H:%M %Z");
+        let file = crate::platform::paths::shown("schedule.toml");
         let text = if recurring {
             format!(
                 "Scheduled recurring job {id} ({human}), next at {next}. Persisted to \
-                 ~/.wizard/schedule.toml and run as a headless Wizard session in {}. \
+                 {file} and run as a headless Wizard session in {}. \
                  Auto-expires after {MAX_AGE_DAYS} days. Use CronDelete to cancel sooner.{}",
                 ctx.cwd.display(),
                 scheduler_note()
@@ -223,7 +224,7 @@ impl Tool for CronCreateTool {
         } else {
             format!(
                 "Scheduled one-shot task {id} ({human}), at {next}. Persisted to \
-                 ~/.wizard/schedule.toml and run as a headless Wizard session in {}. \
+                 {file} and run as a headless Wizard session in {}. \
                  It will fire once then auto-delete.{}",
                 ctx.cwd.display(),
                 scheduler_note()

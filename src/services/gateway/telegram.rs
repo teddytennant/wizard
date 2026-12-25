@@ -136,8 +136,9 @@ impl Telegram {
         let token = token.with_context(|| {
             format!(
                 "Telegram bot token not set. Paste it during `wizard --onboard` (Telegram), \
-                 store it under [keys] telegram = \"...\" in ~/.wizard/credentials.toml \
-                 (mode 0600), or export {env_name}=<token> (create a bot via @BotFather)"
+                 store it under [keys] telegram = \"...\" in {} \
+                 (mode 0600), or export {env_name}=<token> (create a bot via @BotFather)",
+                crate::platform::paths::shown("credentials.toml")
             )
         })?;
         let token = token.trim().to_string();

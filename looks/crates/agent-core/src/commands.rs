@@ -43,8 +43,12 @@ pub fn for_history(text: &str) -> &str {
 }
 
 /// What `/settings` says in a look that has no settings view.
-pub const NO_SETTINGS: &str =
-    "This look has no settings view. Wizard's own settings are in ~/.wizard/config.toml.";
+pub fn no_settings() -> String {
+    format!(
+        "This look has no settings view. Wizard's own settings are in {}.",
+        crate::home::shown("config.toml")
+    )
+}
 
 /// A command in [`SHARED`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +65,7 @@ pub enum Shared {
     Model,
     /// No argument: the session picker. With one: open that session.
     Resume,
-    /// The look's settings view, or [`NO_SETTINGS`].
+    /// The look's settings view, or [`no_settings`].
     Settings,
 }
 

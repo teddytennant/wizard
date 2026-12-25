@@ -634,7 +634,8 @@ pub fn check_gateway(config: &Config) -> Vec<Check> {
                     "gateway token",
                     format!(
                         "missing — paste during `wizard --onboard`, store under [keys] \
-                         telegram in ~/.wizard/credentials.toml, or export {env_name}"
+                         telegram in {}, or export {env_name}",
+                        crate::platform::paths::shown("credentials.toml")
                     ),
                 ));
             }
@@ -659,9 +660,12 @@ pub fn check_gateway_allow_list(config: &Config) -> Check {
     if ids.is_empty() {
         return Check::fail(
             label,
-            "gateway.allowed_chat_ids is empty, so every inbound message is refused \
-             and the bot replies to nobody; run `wizard gateway setup` to discover \
-             your chat id and add it under [gateway] in ~/.wizard/config.toml",
+            format!(
+                "gateway.allowed_chat_ids is empty, so every inbound message is refused \
+                 and the bot replies to nobody; run `wizard gateway setup` to discover \
+                 your chat id and add it under [gateway] in {}",
+                crate::platform::paths::shown("config.toml")
+            ),
         );
     }
     // The group-chat note, in the words `crate::config::group_chat_warning`
@@ -1012,7 +1016,7 @@ pub async fn run_checks(project_root: &Path) -> Vec<Check> {
 
     checks.extend(check_hooks(project_root));
     if let Ok(dir) = Config::wizard_dir() {
-        checks.push(check_writable("~/.wizard", &dir));
+        checks.push(check_writable(&crate::platform::paths::shown(""), &dir));
     }
     checks.push(check_writable(
         "project .wizard",

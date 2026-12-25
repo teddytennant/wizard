@@ -207,10 +207,11 @@ impl ServiceSpec {
         }
         for (name, value) in &self.environment {
             if looks_secret(name) {
+                let keys = crate::platform::paths::shown("credentials.toml");
                 bail!(
                     "refusing to write {name} into a service definition: unit files are \
                      world-readable, and a name like this holds a secret. Store it in \
-                     ~/.wizard/credentials.toml (mode 0600) instead — the service runs as \
+                     {keys} (mode 0600) instead — the service runs as \
                      you and reads the same file"
                 );
             }

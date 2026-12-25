@@ -122,9 +122,10 @@ impl Evolver {
         ));
 
         let outcome = self.apply_proposal(proposal)?;
-        self.status(
-            "Change written under ~/.wizard — run /reload (or restart Wizard) to activate it.",
-        );
+        self.status(&format!(
+            "Change written under {} — run /reload (or restart Wizard) to activate it.",
+            crate::platform::paths::shown("")
+        ));
         Ok(outcome)
     }
 

@@ -40,6 +40,8 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - A tool the model calls by one of Claude's names (`Write`, `Edit`, `Bash` and the rest)
   is drawn as Wizard's own tool in every look, so approving a `Write` shows what it
   writes.
+- With `WIZARD_HOME` set, `/permissions`, `/hooks`, `/doctor`, setup errors and the other
+  messages that name a config file name it where it is, not under `~/.wizard`.
 - The claude look counts the commands that failed in its folded summary, `Ran 2 shell commands (1 failed)`, where a command that exited 1 read like any other.
 - Setup wraps a hint that does not fit the screen, where 80 columns cut it off before the file or command it named.
 - `--input-format stream-json` without the matching output format exits 2, as other bad flags do, where it exited 1.

@@ -361,13 +361,14 @@ async fn authorize_inbound(gateway: &dyn Gateway, message: &Inbound, allowed: &[
     // thing the operator needs in order to allow the chat.
     let refusal = format!(
         "refused chat {} (not in gateway.allowed_chat_ids{}); \
-         add it to ~/.wizard/config.toml to allow this chat",
+         add it to {} to allow this chat",
         message.chat_id,
         if allowed.is_empty() {
             ", which is empty, so every chat is refused"
         } else {
             ""
-        }
+        },
+        crate::platform::paths::shown("config.toml")
     );
     eprintln!("{refusal}");
     tracing::warn!("{refusal}");
@@ -574,7 +575,8 @@ async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Pat
         println!(
             "warning: gateway.allowed_chat_ids is empty, so every message will be refused. \
              Run `wizard gateway setup` to discover your chat id and add it, or copy the id \
-             from a refusal below into allowed_chat_ids in ~/.wizard/config.toml."
+             from a refusal below into allowed_chat_ids in {}.",
+            crate::platform::paths::shown("config.toml")
         );
     } else {
         println!("allowed chat ids: {allowed:?}");

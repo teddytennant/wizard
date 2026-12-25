@@ -31,7 +31,7 @@ pub fn open(ctx: &Ctx) -> Box<dyn Dialog> {
         .map(|n| {
             SelectItem::new(n.clone(), n)
                 .group("Wizard")
-                .description("Plugin in ~/.wizard/plugins")
+                .description(format!("Plugin in {}", agent_core::home::shown("plugins")))
                 .hint("active")
         })
         .collect();
@@ -57,7 +57,10 @@ impl PluginsDialog {
             ListEvent::Cancel => Outcome::close(),
             ListEvent::Action("toggle", _) => Outcome::stay().with(Effect::Toast(
                 Variant::Info,
-                "wizard loads every directory under ~/.wizard/plugins".into(),
+                format!(
+                    "wizard loads every directory under {}",
+                    agent_core::home::shown("plugins")
+                ),
             )),
             ListEvent::Action("install", _) => Outcome {
                 nav: Nav::Replace(install()),
