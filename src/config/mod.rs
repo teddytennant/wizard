@@ -986,6 +986,15 @@ impl Default for ProviderConfig {
 }
 
 impl ProviderConfig {
+    /// `base_url` as the tail of a line that names a model: ` @ <url>`, or
+    /// nothing for a subscription, which has no address of its own.
+    pub(crate) fn at_url(base_url: &str) -> String {
+        match base_url {
+            "" => String::new(),
+            url => format!(" @ {url}"),
+        }
+    }
+
     /// The configured rates, without the zeros that tell `/cost` a
     /// subscription pays: a budget and a reported cost go by list price.
     pub fn list_rates(&self) -> (Option<f64>, Option<f64>) {

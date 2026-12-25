@@ -980,11 +980,11 @@ fn status_report(session: &SessionSnapshot) -> String {
         .map(|effort| effort.to_string())
         .unwrap_or_else(|| "default".to_string());
     let mut text = format!(
-        "model: {}\nprovider: {} ({} @ {})\nmode: {}\neffort: {effort}",
+        "model: {}\nprovider: {} ({}{})\nmode: {}\neffort: {effort}",
         session.model,
         session.provider_name,
         session.provider_kind,
-        session.provider_base_url,
+        crate::config::ProviderConfig::at_url(&session.provider_base_url),
         session.mode,
     );
     if let Some(steps) = session.max_steps {
@@ -1803,6 +1803,15 @@ mod tests {
         assert!(status.contains("plan mode: off"));
         assert!(!status.contains("steps:"), "not invented: {status}");
         assert!(!status.contains("ultra:"), "not invented: {status}");
+
+        let subscription = status_report(&SessionSnapshot {
+            provider_base_url: String::new(),
+            ..Recorder::default().snapshot()
+        });
+        assert!(
+            subscription.contains("provider: p (ollama)\n"),
+            "{subscription}"
+        );
 
         let cost = cost_report(&snapshot);
         assert!(cost.contains("0 prompt + 0 completion tokens"));

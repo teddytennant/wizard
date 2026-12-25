@@ -1839,8 +1839,9 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
 
     if text_mode && progress {
         crate::headless::output::eprint_line(&format!(
-            "wizard {} — model {model} @ {endpoint} — task: {goal}",
-            config.mode
+            "wizard {} — model {model}{} — task: {goal}",
+            config.mode,
+            crate::config::ProviderConfig::at_url(&endpoint)
         ));
         if let Some(gates) = gates.as_ref() {
             crate::headless::output::eprint_line(&format!(

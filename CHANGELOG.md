@@ -120,6 +120,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - `/usage` and the ChatGPT sign-in errors name `/login`, which works in place, where they sent you to a shell.
 - Calls left unstarted because you sent a message, pressed Esc or the turn ended are shown as not run. They never appeared on screen.
 - A bad `--json-schema`, `--cwd`, `--agent`, `--worktree` name or `--login` exits 2 like other bad flag values. They exited 1.
+- A subscription provider, which has no address, no longer leaves a bare `@` in the `-p --verbose` banner or `/status`.
 
 ## [2026.12.12] - 2026-12-12
 

@@ -204,3 +204,18 @@ fn an_open_silent_stdin_does_not_hold_the_run_up() {
     drop(held);
     assert!(status.success(), "{status}");
 }
+
+/// A subscription has no address of its own, and the banner named none after
+/// its `@`.
+#[test]
+fn the_verbose_banner_has_no_bare_at_sign() {
+    let home = Home::new("banner", "", "{}");
+    let out = home
+        .command()
+        .args(["say hi", "--verbose"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("model sonnet — task: say hi"), "{said}");
+}
