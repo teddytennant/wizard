@@ -492,6 +492,33 @@ fn an_answer_that_cannot_be_written_is_said() {
     }
 }
 
+/// The reason goes into the mission file and the next cycle's prompt.
+#[test]
+fn a_critic_that_cannot_run_is_said_in_words() {
+    let mock = Mock::start(vec![Reply::Text("did some work"), Reply::Status(401)]);
+    let home = Home::new(&mock);
+    let mut run = home
+        .command(&["--continuous", "--no-completion-review", "-p", "tidy up"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn");
+    let path = home.0.join(".wizard").join("mission.toml");
+    let began = std::time::Instant::now();
+    let mut mission = String::new();
+    // the run then backs off for longer than a test should wait, so it is stopped
+    while !mission.contains("critic could not run") && began.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        mission = std::fs::read_to_string(&path).unwrap_or_default();
+    }
+    run.kill().expect("kill");
+    run.wait().expect("exit");
+    assert!(
+        mission.contains("the goal critic could not run"),
+        "{mission}"
+    );
+}
+
 #[test]
 fn a_retried_stream_does_not_repeat_or_keep_the_partial_text() {
     let mock = Mock::start(vec![

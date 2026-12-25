@@ -1381,7 +1381,7 @@ impl Run {
                     &self.project_root,
                     &self.goal,
                     self.failure_streak,
-                    "the self.goal critic could not run",
+                    "the goal critic could not run",
                     &format!("{err:#}"),
                     0,
                     false,
