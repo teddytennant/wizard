@@ -562,6 +562,10 @@ fn as_said(out: &str, failed: bool) -> String {
             None if status(out) => out = "",
             _ => {}
         }
+        // the row says `stopped`
+        out = out
+            .strip_suffix(agent_core::STOPPED_BY_USER)
+            .map_or(out, str::trim_end);
     }
     out.to_string()
 }

@@ -43,6 +43,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - Ctrl+C while changing a queued message in the default TUI gives the queue back in the order it was typed. The one being changed came first.
 - In `stream-json`, a command's stderr is in `tool_use_result.stderr`, which was always empty, and no longer inside `stdout`.
 - The default TUI prints `ctrl+c twice to quit` once after wizard has stopped. Each Enter added it again.
+- `Agent(name)`, `Task(name)` and `Task` rules match subagents. They matched nothing, so a `deny` was no protection.
 - Stopping a command with Esc keeps what it had printed, on screen and in what the model is told. The lines vanished and the model heard only that it was interrupted.
 - The completion review of a `-p` run gives up on a provider that is failing as soon as the run itself would, and says each retry as it goes. It was silent for minutes and then printed the raw reply.
 - A subagent you stop reads as stopped, not as failed.

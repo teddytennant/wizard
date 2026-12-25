@@ -77,6 +77,8 @@ impl Rule {
         }
         match (self.tool.as_str(), toolmap::class(tool)) {
             ("Edit", ToolClass::Edit) | ("Read", ToolClass::Read) => return true,
+            // what Claude Code called it before
+            ("Task", _) => return claude == "Agent",
             _ => {}
         }
         if let Some(rest) = self.tool.strip_prefix("mcp__")
@@ -132,7 +134,7 @@ impl Rule {
                 None => false,
             },
             ToolClass::Mcp | ToolClass::Other => match toolmap::claude_name(tool).as_str() {
-                "Agent" => ["agent_type", "agent", "name", "type"]
+                "Agent" => ["subagent", "agent_type", "agent", "name", "type"]
                     .iter()
                     .filter_map(|key| args.get(*key).and_then(Value::as_str))
                     .any(|name| name == spec),

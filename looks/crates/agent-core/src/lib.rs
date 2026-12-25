@@ -85,6 +85,14 @@ pub enum ToolKind {
 /// success or a refusal.
 pub const INTERRUPTED_OUTPUT: &str = "interrupted before it finished";
 
+/// The last line of a stopped command's output, under what it had printed. See [`command_said`].
+pub const STOPPED_BY_USER: &str = "interrupted by the user before it finished";
+
+/// Whether a failed call was cut off rather than having gone wrong.
+pub fn interrupted(output: &str) -> bool {
+    output == INTERRUPTED_OUTPUT || output.contains(STOPPED_BY_USER)
+}
+
 /// Whether a failed call was turned down (by the user, a rule, a hook or plan mode) rather
 /// than having gone wrong: it never ran. Read from what it answered, so a replayed session says
 /// the same as the live one did. Wizard keeps the same list in `permissions::denial`.
@@ -691,6 +699,14 @@ pub fn command_said(out: &str) -> String {
     ) {
         return String::new();
     }
+    if let Some((_, rest)) = out.split_once(STOPPED_BY_USER) {
+        if let Some(after) = rest.strip_prefix("; it may have run partly") {
+            return match after.strip_prefix(". It had printed:\n") {
+                Some(printed) => format!("{}\n{STOPPED_BY_USER}", printed.trim_end()),
+                None => STOPPED_BY_USER.to_string(),
+            };
+        }
+    }
     let number = |text: &str| -> String { text.chars().take_while(char::is_ascii_digit).collect() };
     if let Some(rest) = out.strip_prefix("Background task #") {
         let id = number(rest);
@@ -749,6 +765,13 @@ mod command_said_tests {
             "one\nstill running after 1s, so it moved to the background as task 2"
         );
         assert_eq!(command_said("[1, 2]"), "[1, 2]");
+        let stopped = "tool 'execute' failed: interrupted by the user before it finished; it may \
+                       have run partly";
+        assert_eq!(command_said(stopped), super::STOPPED_BY_USER);
+        assert_eq!(
+            command_said(&format!("Error: {stopped}. It had printed:\none\ntwo\n")),
+            "one\ntwo\ninterrupted by the user before it finished"
+        );
     }
 }
 

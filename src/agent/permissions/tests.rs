@@ -104,6 +104,18 @@ fn deny_beats_allow() {
 }
 
 #[test]
+fn a_rule_names_the_subagent_it_is_about() {
+    for rule in ["Agent(worker)", "Task(worker)"] {
+        let policy = policy(PermissionMode::Default, &[], &[], &[rule]);
+        for (name, denied) in [("worker", true), ("scout", false)] {
+            let args = json!({"subagent": name, "task": "dig"});
+            let decision = policy.check("spawn_subagent", ToolAccess::Execute, &args);
+            assert_eq!(is_deny(&decision), denied, "{rule} {name}: {decision:?}");
+        }
+    }
+}
+
+#[test]
 fn deny_beats_ask_and_ask_beats_allow() {
     // oracle: p_deny_beats_ask, p_ask_beats_allow
     let p = policy(PermissionMode::Default, &["Bash"], &["Bash(touch:*)"], &[]);

@@ -2519,8 +2519,6 @@ mod tests {
         assert!(gone(child).await, "the forked sleep outlived the drop");
     }
 
-    /// What the command had printed when the user stopped it stays in the
-    /// result, on both capture paths.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_two_streams_are_kept_apart_beside_the_merged_text() {
@@ -2542,6 +2540,9 @@ mod tests {
         }
     }
 
+    /// What the command had printed when the user stopped it stays in the
+    /// result, on both capture paths.
+    #[cfg(unix)]
     #[tokio::test]
     async fn an_interrupt_keeps_what_the_command_printed() {
         for console in [ConsoleAccess::None, ConsoleAccess::Interactive] {

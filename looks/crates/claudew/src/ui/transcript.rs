@@ -434,9 +434,10 @@ fn quiet_stretch(
 fn folds(t: &ToolCall) -> bool {
     let done = matches!(t.status, ToolStatus::Completed | ToolStatus::Failed);
     let local = t.input.get("local").is_some();
-    // a call that was turned down did not run, and is not counted as one that did
-    let turned_down =
-        t.status == ToolStatus::Failed && t.output.as_deref().is_some_and(agent_core::denied);
+    // a call that was turned down did not run, and one that was stopped did not finish:
+    // neither is counted as one that ran
+    let cut = |out: &str| agent_core::denied(out) || agent_core::interrupted(out);
+    let turned_down = t.status == ToolStatus::Failed && t.output.as_deref().is_some_and(cut);
     done && !local
         && !turned_down
         && t.kind != ToolKind::Edit
@@ -728,7 +729,8 @@ fn tool(app: &App, t: &ToolCall, w: usize, detail: bool) -> Vec<Row> {
     }
     if t.status == ToolStatus::Failed {
         let text = t.output.as_deref().unwrap_or("failed").trim();
-        let text = if text == agent_core::INTERRUPTED_OUTPUT {
+        let text = if [agent_core::INTERRUPTED_OUTPUT, agent_core::STOPPED_BY_USER].contains(&text)
+        {
             "Interrupted"
         } else {
             text

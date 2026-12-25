@@ -1761,9 +1761,6 @@ impl Agent {
         self.unattended = unattended;
     }
 
-    /// Mark this as a `-p` run, whose process exits when the run does. A
-    /// reply that finishes over background work still running then waits for
-    /// it instead of ending the run, the way `claude -p` does.
     /// Backoff one model call may spend before giving up, when somebody is
     /// waiting on a `-p` answer. See [`retry::Ladder::patience`].
     fn retry_patience(&self) -> Option<Duration> {
@@ -1771,6 +1768,9 @@ impl Agent {
             .then_some(turn::PRINT_RETRY_PATIENCE)
     }
 
+    /// Mark this as a `-p` run, whose process exits when the run does. A
+    /// reply that finishes over background work still running then waits for
+    /// it instead of ending the run, the way `claude -p` does.
     pub fn set_print(&mut self, print: bool) {
         self.print = print;
     }

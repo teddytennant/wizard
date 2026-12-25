@@ -597,9 +597,7 @@ fn replayed_verdict(call: &ToolCall) -> Option<&'static str> {
     }
     if out.starts_with("not run:") {
         Some("not run")
-    } else if out == agent_core::INTERRUPTED_OUTPUT
-        || out.contains("interrupted by the user before it finished")
-    {
+    } else if agent_core::interrupted(out) {
         Some("stopped")
     } else if agent_core::denied(out) {
         Some("denied")

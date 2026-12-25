@@ -92,7 +92,8 @@ impl Piece {
                 let only_says_so = out.is_empty()
                     || out == "terminated by signal"
                     || out.ends_with("failed: cancelled")
-                    || out == agent_core::INTERRUPTED_OUTPUT;
+                    || out == agent_core::INTERRUPTED_OUTPUT
+                    || out == agent_core::STOPPED_BY_USER;
                 if c.quiet.is_none() || (c.quiet == Some("stopped") && !only_says_so) {
                     rows.extend(transcript::tool_body(&c.call, cols, false));
                 }
