@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- A review that answered `PASS/FAIL: FAIL` was read as a pass.
 - A run that exits 5 or 6, with a gate or the review still failing, says so in its `json` and `stream-json` result (`is_error`, `errors`), which read `success`.
 - A one-shot run no longer pauses a minute before reworking what a gate or a review sent back, and `[nothing changed]` is not said when a file that was already modified or untracked was edited again.
 - `-c`, `--resume` with no id, `wizard resume` and the `/resume` list go by when a session was last written to, not by its id. After resuming an older session, or with `--session-id`, `-c` opened another conversation and added to it.
