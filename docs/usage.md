@@ -419,7 +419,8 @@ as a success.
   When the session reasoned it names that too: `2100 completion tokens (2000 of them reasoning)`.
 - **Headless:** the last line on stderr has the run's prompt and completion tokens
   ([headless.md](headless.md)).
-- **Log:** every turn appends a line to `~/.wizard/usage.jsonl`:
+- **Log:** every turn appends a line to `~/.wizard/usage.jsonl`. The completion review, and a
+  subagent on another model or provider, get lines of their own under the model that was used:
 
   ```json
   {"ts":1760000000,"project":"/home/u/proj","model":"claude-fable-5","provider":"claude","prompt_tokens":100000,"completion_tokens":1000,"cache_read_tokens":90000,"cache_write_tokens":0,"cache_write_1h_tokens":0,"reasoning_tokens":700,"cost_usd":0.1263,"price_source":"table","mode":"genie"}

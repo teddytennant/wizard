@@ -1960,6 +1960,9 @@ impl CommandSurface for CommandContext<'_> {
             // two flat totals and nothing else, so mid-turn there is no cache
             // split to report and `/cost` says so by pricing as all-fresh.
             cache_tokens: agent.map(|agent| agent.usage().session_cache_totals()),
+            apart: agent
+                .map(|agent| agent.usage().session_apart())
+                .unwrap_or_default(),
             reasoning_tokens: agent.map(|agent| agent.usage().session_reasoning_tokens()),
             context_tokens: agent.map(|agent| agent.context_tokens()),
             background_tasks: agent.map(|agent| agent.running_tasks()),

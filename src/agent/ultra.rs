@@ -761,6 +761,14 @@ impl Council {
             cancel: bench.cancel.cloned(),
             deadline: Some(self.timeout),
             breaker: bench.breaker.cloned().unwrap_or_default(),
+            provider: candidate.seat.provider.as_deref().and_then(|name| {
+                let config = crate::config::Config::load().ok()?;
+                config
+                    .providers
+                    .into_iter()
+                    .find(|provider| provider.name == name)
+                    .map(Arc::new)
+            }),
             ..Default::default()
         };
 

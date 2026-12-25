@@ -375,6 +375,7 @@ impl LlmProvider for ClaudeCodeProvider {
             _system_file: system_file,
             done: false,
             served_by: None,
+            model: None,
         };
         Ok(Box::pin(stream::try_unfold(turn, |mut turn| async move {
             Ok(turn.next().await?.map(|chunk| (chunk, turn)))
@@ -580,6 +581,7 @@ struct Turn {
     _system_file: tempfile::NamedTempFile,
     done: bool,
     served_by: Option<String>,
+    model: Option<String>,
 }
 
 impl Turn {
@@ -591,8 +593,14 @@ impl Turn {
             let Ok(event) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            if let Some(chunk) = decode(&event, &mut self.served_by)? {
+            if event["event"]["type"] == "message_start" {
+                self.model = message_model(&event["event"]);
+            }
+            if let Some(mut chunk) = decode(&event, &mut self.served_by)? {
                 self.done = chunk.done;
+                if chunk.done {
+                    chunk.model = self.model.take();
+                }
                 return Ok(Some(chunk));
             }
         }
@@ -704,6 +712,11 @@ fn push_text(content: &mut Vec<Value>, text: String) {
     if !text.is_empty() {
         content.push(json!({"type": "text", "text": text}));
     }
+}
+
+/// The model a `message_start` event names.
+fn message_model(event: &Value) -> Option<String> {
+    event["message"]["model"].as_str().map(str::to_string)
 }
 
 /// One `stream-json` event as a chunk. Text and thinking deltas stream live;
@@ -896,7 +909,7 @@ mod tests {
     /// --include-partial-messages` 2.1.296, trimmed to the fields read here
     /// plus one of each event that is skipped.
     const EVENTS: &str = r#"{"type":"system","subtype":"init","tools":[],"model":"claude-haiku-5-5"}
-{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":2}}}}
+{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-haiku-5-5","usage":{"input_tokens":2}}}}
 {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Recall it."}}}
 {"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Pli"}}}
 {"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"nth."}}}
@@ -974,6 +987,11 @@ mod tests {
             }
         );
         assert_eq!(last.eval_count, Some(7));
+        assert_eq!(
+            last.model.as_deref(),
+            Some("claude-haiku-5-5"),
+            "the reply names it"
+        );
         assert_eq!(last.reasoning_eval_count, Some(3));
     }
 

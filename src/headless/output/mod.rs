@@ -112,8 +112,8 @@ impl EventSink for BudgetSink {
     }
 
     fn event(&mut self, event: AgentEvent) {
-        if let Some(tokens) = crate::claude::stream::meter::tokens(&event) {
-            self.meter.add(tokens);
+        if let Some((tokens, billed_by)) = crate::claude::stream::meter::usage(&event) {
+            self.meter.add(tokens, billed_by);
         }
         self.inner.event(event);
     }
@@ -627,6 +627,7 @@ pub(crate) mod tests {
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
                 cache_write_1h_tokens: 0,
+                billed_by: None,
             },
             AgentEvent::TodoUpdated(vec![TodoItem {
                 content: "ship it".to_string(),
@@ -845,6 +846,7 @@ pub(crate) mod tests {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             cache_write_1h_tokens: 0,
+            billed_by: None,
         });
         sink.event(AgentEvent::Usage {
             prompt_tokens: 5,
@@ -852,6 +854,7 @@ pub(crate) mod tests {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             cache_write_1h_tokens: 0,
+            billed_by: None,
         });
         assert_eq!(sink.prompt_tokens, 12);
         assert_eq!(sink.completion_tokens, 4);

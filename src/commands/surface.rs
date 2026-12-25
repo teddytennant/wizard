@@ -269,6 +269,8 @@ pub struct SessionSnapshot {
     /// the flat totals survives. `/cost` prices `None` as all-fresh input,
     /// which overstates it; it is the fallback answer when this is `None`.
     pub cache_tokens: Option<crate::llm::CacheTokens>,
+    /// The part of those counts billed as something other than `model`.
+    pub apart: Vec<(crate::llm::usage::Billing, crate::llm::usage::TurnTokens)>,
     /// Completion tokens the model spent reasoning, a subset of
     /// `completion_tokens`. `None` on the surfaces that cannot see it, for the
     /// same reason `cache_tokens` is; 0 on a backend that reports no split.
@@ -1020,7 +1022,7 @@ fn cost_report(session: &SessionSnapshot) -> String {
         let _ = write!(text, " ({reasoning} of them reasoning)");
     }
     let cache = session.cache_tokens.unwrap_or_default();
-    let tokens = crate::llm::usage::TurnTokens {
+    let mut tokens = crate::llm::usage::TurnTokens {
         prompt: session.prompt_tokens,
         completion: session.completion_tokens,
         cache_read: cache.read,
@@ -1028,6 +1030,32 @@ fn cost_report(session: &SessionSnapshot) -> String {
         cache_write_1h: cache.write_1h,
         reasoning: 0,
     };
+    // Calls billed as something else are priced as that, below.
+    let mut others = Some(0.0);
+    for (billing, used) in &session.apart {
+        tokens.prompt = tokens.prompt.saturating_sub(used.prompt);
+        tokens.completion = tokens.completion.saturating_sub(used.completion);
+        tokens.cache_read = tokens.cache_read.saturating_sub(used.cache_read);
+        tokens.cache_write = tokens.cache_write.saturating_sub(used.cache_write);
+        tokens.cache_write_1h = tokens.cache_write_1h.saturating_sub(used.cache_write_1h);
+        let (input, output) = billing.list_rates();
+        let priced = crate::llm::usage::estimate_cost(
+            *used,
+            &crate::llm::usage::PriceInputs {
+                usd_per_mtok_in: input,
+                usd_per_mtok_out: output,
+                ..billing.inputs()
+            },
+        );
+        // A subscription's configured zeros mean no money moves, as for the
+        // session's own model below.
+        let usd = if billing.usd_per_mtok_in == Some(0.0) && billing.usd_per_mtok_out == Some(0.0) {
+            Some(0.0)
+        } else {
+            (priced.source != crate::llm::usage::PriceSource::Fallback).then_some(priced.usd)
+        };
+        others = others.zip(usd).map(|(sum, usd)| sum + usd);
+    }
     let set =
         crate::llm::usage::cost_usd(tokens, session.usd_per_mtok_in, session.usd_per_mtok_out);
     // With no rates set, a model on the price list is priced from it, as
@@ -1045,7 +1073,11 @@ fn cost_report(session: &SessionSnapshot) -> String {
         );
         (priced.source == crate::llm::usage::PriceSource::Table).then_some(priced.usd)
     };
-    match set.or_else(listed) {
+    match set
+        .or_else(listed)
+        .zip(others)
+        .map(|(own, others)| own + others)
+    {
         Some(cost) => text.push_str(&format!(" · est. ${cost:.4}")),
         None => text.push_str(&format!(
             "\nset usd_per_mtok_in / usd_per_mtok_out on provider '{}' in \
@@ -1279,6 +1311,7 @@ mod tests {
                 session: None,
                 prompt_tokens: 0,
                 cache_tokens: None,
+                apart: Vec::new(),
                 reasoning_tokens: None,
                 completion_tokens: 0,
                 context_tokens: None,
@@ -1779,6 +1812,25 @@ mod tests {
             !cost.contains("reasoning"),
             "a backend that reports no reasoning gets no reasoning line: {cost}"
         );
+    }
+
+    #[test]
+    fn cost_prices_another_models_calls_as_its_own() {
+        use crate::llm::usage::{Billing, TurnTokens};
+        let used = TurnTokens {
+            prompt: 1_000_000,
+            ..TurnTokens::default()
+        };
+        let review = Billing::default().with_model("claude-haiku-4-5");
+        let report = cost_report(&SessionSnapshot {
+            model: "claude-sonnet-5-5".into(),
+            provider_kind: ProviderKind::CLAUDE_CODE,
+            prompt_tokens: 2_000_000,
+            apart: vec![(review, used)],
+            ..Recorder::default().snapshot()
+        });
+        // $2 of Sonnet and $1 of Haiku.
+        assert!(report.contains("est. $3.0000"), "{report}");
     }
 
     /// `/cost` names the reasoning share when there is one. It is inside the

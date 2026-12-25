@@ -203,6 +203,11 @@ pub enum AgentEvent {
         /// The part of `cache_write_tokens` kept for an hour.
         #[serde(default)]
         cache_write_1h_tokens: u64,
+        /// The model and rates the call is billed at. `None` reads as the
+        /// run's own, which is what events written before it was recorded
+        /// meant.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        billed_by: Option<Box<crate::llm::usage::Billing>>,
     },
     /// Another model is answering in place of the chosen one, because
     /// safeguards flagged a request, or (`None`) the chosen one is back. Sent

@@ -981,6 +981,9 @@ pub struct ChatChunk {
     /// safeguard fallback (final chunk only).
     #[serde(default)]
     pub served_by: Option<String>,
+    /// The model the backend says wrote the reply (final chunk only).
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 impl ChatChunk {

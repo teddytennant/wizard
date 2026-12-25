@@ -286,7 +286,7 @@ impl Sampler {
                 sink,
                 None,
                 true,
-                |_| async {},
+                |_, _| async {},
             )
             .await
             .map_err(|err| Failure::of(&err))?;

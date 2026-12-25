@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
@@ -59,6 +60,10 @@ pub struct UsageTracker {
     turn_calls: AtomicU64,
     turn_billed_calls: AtomicU64,
     turn_billed_ticks: AtomicU64,
+    /// Waiting for a line of their own, see [`record_apart`](Self::record_apart).
+    apart: Mutex<Vec<Apart>>,
+    /// The same calls over the whole session, for `/cost`.
+    session_apart: Mutex<Vec<(Billing, TurnTokens)>>,
 }
 
 impl UsageTracker {
@@ -168,6 +173,52 @@ impl UsageTracker {
             .fetch_add(completion_tokens, Ordering::Relaxed);
         self.turn_completion
             .fetch_add(completion_tokens, Ordering::Relaxed);
+    }
+
+    /// Record a call that is not billed as the turn is: another model, or a
+    /// review that runs after the turn's line was written. It counts on the
+    /// session totals and waits for [`take_apart`](Self::take_apart).
+    pub fn record_apart(&self, billing: Billing, tokens: TurnTokens, billed_ticks: Option<u64>) {
+        let cache = CacheTokens {
+            read: tokens.cache_read,
+            write: tokens.cache_write,
+            write_1h: tokens.cache_write_1h,
+        };
+        self.record_side_call(tokens.prompt, tokens.completion, cache, tokens.reasoning);
+        {
+            let mut session = lock(&self.session_apart);
+            match session.iter_mut().find(|(other, _)| *other == billing) {
+                Some((_, total)) => total.add(tokens),
+                None => session.push((billing.clone(), tokens)),
+            }
+        }
+        let mut waiting = lock(&self.apart);
+        let at = match waiting.iter().position(|line| line.billing == billing) {
+            Some(at) => at,
+            None => {
+                waiting.push(Apart {
+                    billing,
+                    tokens: TurnTokens::default(),
+                    calls: 0,
+                    billed_calls: 0,
+                    billed_ticks: 0,
+                });
+                waiting.len() - 1
+            }
+        };
+        let line = &mut waiting[at];
+        line.tokens.add(tokens);
+        line.calls += 1;
+        line.billed_calls += u64::from(billed_ticks.is_some());
+        line.billed_ticks += billed_ticks.unwrap_or(0);
+    }
+
+    pub fn take_apart(&self) -> Vec<Apart> {
+        std::mem::take(&mut lock(&self.apart))
+    }
+
+    pub fn session_apart(&self) -> Vec<(Billing, TurnTokens)> {
+        lock(&self.session_apart).clone()
     }
 
     /// Record a model call that is billed on its own line of
@@ -293,6 +344,7 @@ impl UsageTracker {
     /// Add `from`'s session totals to this one's: an agent rebuilt for a model
     /// switch continues the session it took over.
     pub fn carry_session(&self, from: &UsageTracker) {
+        lock(&self.session_apart).clone_from(&lock(&from.session_apart));
         for (to, from) in [
             (&self.session_prompt, &from.session_prompt),
             (&self.session_completion, &from.session_completion),
@@ -309,6 +361,8 @@ impl UsageTracker {
     /// the TUI context meter and `/cost` do not keep totals from the wiped
     /// conversation.
     pub fn clear_session(&self) {
+        lock(&self.session_apart).clear();
+        lock(&self.apart).clear();
         self.session_prompt.store(0, Ordering::Relaxed);
         self.session_completion.store(0, Ordering::Relaxed);
         self.turn_prompt.store(0, Ordering::Relaxed);
@@ -941,6 +995,23 @@ pub struct TurnTokens {
     pub reasoning: u64,
 }
 
+impl TurnTokens {
+    pub fn add(&mut self, other: Self) {
+        self.prompt += other.prompt;
+        self.completion += other.completion;
+        self.cache_read += other.cache_read;
+        self.cache_write += other.cache_write;
+        self.cache_write_1h += other.cache_write_1h;
+        self.reasoning += other.reasoning;
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Everything [`estimate_cost`] needs besides the token counts: which model
 /// produced them and how the provider is billed.
 #[derive(Debug, Clone, Copy)]
@@ -964,6 +1035,136 @@ pub struct PriceInputs<'a> {
     /// True when the backend runs on the user's own hardware; see
     /// [`self_hosted`].
     pub self_hosted: bool,
+}
+
+/// Which model a call is billed as, and at whose rates.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Billing {
+    pub model: String,
+    /// The provider's name in `config.toml`.
+    pub provider: String,
+    /// See [`PriceInputs::endpoint`].
+    pub endpoint: String,
+    pub usd_per_mtok_in: Option<f64>,
+    pub usd_per_mtok_out: Option<f64>,
+    pub self_hosted: bool,
+}
+
+impl Billing {
+    pub fn new(provider: &crate::config::ProviderConfig, model: &str) -> Self {
+        Self {
+            model: model.to_string(),
+            provider: provider.name.clone(),
+            endpoint: provider.base_url.clone(),
+            usd_per_mtok_in: provider.usd_per_mtok_in,
+            usd_per_mtok_out: provider.usd_per_mtok_out,
+            self_hosted: self_hosted(&provider.kind),
+        }
+        .with_model(model)
+    }
+
+    /// The same provider's bill for `model`, an alias spelled out.
+    pub fn with_model(&self, model: &str) -> Self {
+        Self {
+            model: crate::llm::claude_names::full_id(model)
+                .unwrap_or(model)
+                .to_string(),
+            ..self.clone()
+        }
+    }
+
+    /// The model the reply names, when there is a price for that name.
+    /// Otherwise the one asked for stands: a server may answer with a file
+    /// path or a build number that says less.
+    pub fn answered(self, reply: Option<&str>) -> Self {
+        match reply.filter(|name| lookup_price(name, &self.endpoint).is_some()) {
+            Some(name) => self.with_model(name),
+            None => self,
+        }
+    }
+
+    /// The rates a budget and a reported cost go by. See
+    /// [`crate::config::ProviderConfig::list_rates`].
+    pub fn list_rates(&self) -> (Option<f64>, Option<f64>) {
+        let rates = (self.usd_per_mtok_in, self.usd_per_mtok_out);
+        if rates == (Some(0.0), Some(0.0)) && !self.self_hosted {
+            return (None, None);
+        }
+        rates
+    }
+
+    /// The configured rates: what `usage.jsonl` records.
+    pub fn inputs(&self) -> PriceInputs<'_> {
+        PriceInputs {
+            model: &self.model,
+            endpoint: &self.endpoint,
+            usd_per_mtok_in: self.usd_per_mtok_in,
+            usd_per_mtok_out: self.usd_per_mtok_out,
+            self_hosted: self.self_hosted,
+        }
+    }
+}
+
+/// Calls of one model that get a line of `usage.jsonl` of their own, apart
+/// from the turn's.
+#[derive(Debug, Clone)]
+pub struct Apart {
+    pub billing: Billing,
+    pub tokens: TurnTokens,
+    calls: u64,
+    billed_calls: u64,
+    billed_ticks: u64,
+}
+
+impl Apart {
+    /// The provider's own bill, when every call came with one.
+    pub fn billed_usd(&self) -> Option<f64> {
+        (self.calls == self.billed_calls)
+            .then_some(self.billed_ticks as f64 * crate::llm::USD_PER_TICK)
+    }
+}
+
+/// Append the line for `billing`'s tokens to the log at `path`, priced now:
+/// whoever reads it later has the counts and neither the rates nor the config.
+#[allow(clippy::too_many_arguments)]
+pub fn log(
+    path: &Path,
+    project: &Path,
+    mode: crate::config::Mode,
+    billing: &Billing,
+    tokens: TurnTokens,
+    billed_usd: Option<f64>,
+    routing: Option<String>,
+) {
+    if tokens.prompt == 0 && tokens.completion == 0 {
+        return;
+    }
+    let priced = match billed_usd {
+        Some(usd) => PricedTurn {
+            usd,
+            source: PriceSource::Billed,
+        },
+        None => estimate_cost(tokens, &billing.inputs()),
+    };
+    let record = UsageRecord {
+        ts: unix_now(),
+        project: project.display().to_string(),
+        model: billing.model.clone(),
+        provider: billing.provider.clone(),
+        prompt_tokens: tokens.prompt,
+        completion_tokens: tokens.completion,
+        cache_read_tokens: tokens.cache_read,
+        cache_write_tokens: tokens.cache_write,
+        cache_write_1h_tokens: tokens.cache_write_1h,
+        reasoning_tokens: tokens.reasoning,
+        cost_usd: Some(priced.usd),
+        price_source: priced.source,
+        mode: mode.to_string(),
+        routing,
+    };
+    if let Err(err) = append(path, &record) {
+        tracing::warn!("could not append usage record: {err:#}");
+    }
 }
 
 /// The cost of one turn plus the provenance of the rate that produced it.
@@ -1029,7 +1230,10 @@ fn api_host(base_url: &str) -> Option<String> {
 /// open key is still the more specific id, with seller-qualified winning
 /// only a tie, where it is the strictly better-informed row.
 fn lookup_price(model: &str, endpoint: &str) -> Option<ModelPrice> {
-    let id = model.trim().to_ascii_lowercase();
+    let mut id = model.trim().to_ascii_lowercase();
+    if let Some(full) = crate::llm::claude_names::full_id(&id) {
+        id = full.to_string();
+    }
     // Short context, 30-minute writes. Only match the exact id until
     // llm-prices includes Astra. Do not guess the price of a variant.
     if id == "gpt-6.3-astra" {
@@ -1184,6 +1388,7 @@ pub fn estimate_cost(tokens: TurnTokens, inputs: &PriceInputs<'_>) -> PricedTurn
 /// sum crosses the line without any request doing so.
 pub fn long_prompt_surcharge(call: TurnTokens, inputs: &PriceInputs<'_>) -> f64 {
     let model = inputs.model.to_ascii_lowercase();
+    let model = crate::llm::claude_names::full_id(&model).map_or(model, str::to_string);
     if call.prompt <= 100_000 || !names(&model, "claude-haiku-5-5") {
         return 0.0;
     }

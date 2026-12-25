@@ -925,6 +925,8 @@ impl StreamError {
 #[derive(Debug, Deserialize)]
 struct MessageStartBody {
     #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
     usage: Option<Usage>,
 }
 
@@ -1119,6 +1121,8 @@ struct SseState<S> {
     thinking: BTreeMap<u64, ThinkingAccum>,
     prompt_tokens: PromptTokens,
     eval_count: Option<u64>,
+    /// The model `message_start` says is answering.
+    model: Option<String>,
     /// `stop_reason` from `message_delta` ("end_turn", "max_tokens", ...).
     done_reason: Option<String>,
     /// What to tell the user about a `refusal` stop.
@@ -1208,6 +1212,7 @@ fn build_final<S>(state: &SseState<S>) -> ChatChunk {
         message,
         done: true,
         done_reason: state.done_reason.clone(),
+        model: state.model.clone(),
         notice: state.notice.clone(),
         eval_count: state.eval_count,
         prompt_eval_count: state.prompt_tokens.total(),
@@ -1230,6 +1235,7 @@ where
         thinking: BTreeMap::new(),
         prompt_tokens: PromptTokens::default(),
         eval_count: None,
+        model: None,
         done_reason: None,
         notice: None,
         saw_stop: false,
@@ -1259,6 +1265,7 @@ where
                         // supersedes, and reading it here would leave a
                         // truncated stream reporting the placeholder as the
                         // reply's size.
+                        state.model = message.model;
                         if let Some(usage) = message.usage {
                             state.prompt_tokens.absorb(&usage);
                         }

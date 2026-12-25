@@ -34,7 +34,7 @@ Both structured formats follow Claude Code's headless shapes (captured from 2.1.
 
 ## `json`
 
-Silent until the run ends, then exactly one JSON object on stdout. It carries Claude Code's `result` keys (`type`, `subtype`, `is_error`, `num_turns`, `result`, `session_id`, `total_cost_usd`, `duration_ms`, `usage`, `modelUsage`, `permission_denials`, `terminal_reason`, `errors`) and these of Wizard's:
+Silent until the run ends, then exactly one JSON object on stdout. It carries Claude Code's `result` keys (`type`, `subtype`, `is_error`, `num_turns`, `result`, `session_id`, `total_cost_usd`, `duration_ms`, `usage`, `modelUsage`, `permission_denials`, `terminal_reason`, `errors`) and these of Wizard's. `modelUsage` has an entry for each model the run called, such as the small one the completion review runs on, and each is priced at its own rate:
 
 ```json
 {
