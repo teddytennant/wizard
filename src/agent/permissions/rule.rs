@@ -163,6 +163,7 @@ impl Rule {
             for sub in subs {
                 all.push(shell::strip_prefixes(&sub));
                 all.push(shell::unwrapped(&sub));
+                all.extend(shell::also_runs(&sub));
                 all.push(sub);
             }
             all
@@ -544,5 +545,26 @@ mod tests {
             "[2001:db8::1]"
         );
         assert_eq!(host_of("https://u:p@example.com./").unwrap(), "example.com");
+    }
+
+    #[test]
+    fn a_stopping_rule_sees_other_spellings_of_a_command() {
+        let rule = Rule::parse("Bash(rm:*)", Path::new("/p")).expect("a rule");
+        for line in [
+            "/bin/rm x",
+            "sudo /usr/bin/rm -rf x",
+            "/usr/bin/env rm x",
+            "bash -c 'rm x'",
+            "/bin/sh -ec \"cd /tmp; rm x\"",
+            "bash -c \"sh -c 'rm x'\"",
+            "eval rm x",
+            "eval 'true && /bin/rm x'",
+        ] {
+            assert!(rule.matches_command(line, true), "{line}");
+            assert!(!rule.matches_command(line, false), "an allow rule: {line}");
+        }
+        for line in ["bash script.sh", "echo /bin/rm x", "bash -c 'echo rm'"] {
+            assert!(!rule.matches_command(line, true), "{line}");
+        }
     }
 }

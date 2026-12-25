@@ -220,6 +220,49 @@ pub fn unwrapped(cmd: &str) -> String {
     program_words(cmd).join(" ")
 }
 
+/// What else `cmd` runs, for the rules that stop a command: the program without
+/// its directory, and what `eval` or a shell's `-c` is handed.
+pub fn also_runs(cmd: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    find_also_run(cmd, 0, &mut found);
+    found
+}
+
+fn find_also_run(cmd: &str, depth: u8, found: &mut Vec<String>) {
+    let mut words = program_words(cmd);
+    let Some(first) = words.first().cloned() else {
+        return;
+    };
+    let name = program_name(&first);
+    if name != first {
+        words[0] = name.to_string();
+        found.push(words.join(" "));
+    }
+    let rest = &words[1..];
+    let script = match name {
+        "eval" => Some(rest.join(" ")),
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => {
+            let takes_script =
+                |w: &String| w.starts_with('-') && !w.starts_with("--") && w.contains('c');
+            rest.iter()
+                .position(takes_script)
+                .and_then(|at| rest[at + 1..].iter().find(|w| !w.starts_with('-')))
+                .cloned()
+        }
+        _ => None,
+    };
+    // a few levels is more than anyone writes by hand
+    if let Some(script) = script
+        && depth < 4
+    {
+        for sub in split(&script).commands {
+            found.push(unwrapped(&sub));
+            find_also_run(&sub, depth + 1, found);
+            found.push(sub);
+        }
+    }
+}
+
 /// [`unwrapped`] as words.
 fn program_words(cmd: &str) -> Vec<String> {
     let cmd = cmd
@@ -230,7 +273,8 @@ fn program_words(cmd: &str) -> Vec<String> {
     while let Some((first, mut after)) = rest.split_first() {
         let first = first.trim_start_matches(['(', '{']);
         // the options of a wrapper whose value is the next word
-        let takes: &[&str] = match first {
+        let name = program_name(first);
+        let takes: &[&str] = match name {
             "" | "!" | "if" | "then" | "else" | "elif" | "while" | "until" | "do" | "builtin"
             | "coproc" | "nohup" | "time" | "command" | "setsid" => &[],
             "env" => &["-a", "-u", "-C", "--unset", "--chdir"],
@@ -261,8 +305,8 @@ fn program_words(cmd: &str) -> Vec<String> {
                 continue;
             }
             // a `case` pattern, or the `name()` of a function
-            word if word.ends_with(')') => &[],
-            word if is_assignment(word) => &[],
+            _ if first.ends_with(')') => &[],
+            _ if is_assignment(first) => &[],
             _ => break,
         };
         while let Some((flag, tail)) = after
@@ -274,7 +318,7 @@ fn program_words(cmd: &str) -> Vec<String> {
                 false => tail,
             };
         }
-        if first == "timeout" && after.first().is_some_and(|w| is_duration(w)) {
+        if name == "timeout" && after.first().is_some_and(|w| is_duration(w)) {
             after = &after[1..];
         }
         rest = after;
