@@ -254,5 +254,6 @@ fn an_interrupted_reply_is_still_counted() {
     assert_eq!(lines.len(), 1, "{log}");
     assert_eq!(lines[0]["prompt_tokens"], 4302, "{log}");
     assert_eq!(lines[0]["cache_read_tokens"], 4000, "{log}");
-    assert_eq!(lines[0]["completion_tokens"], 0, "{log}");
+    // no count ever came, so it is estimated from the "Pli" that did
+    assert_eq!(lines[0]["completion_tokens"], 1, "{log}");
 }

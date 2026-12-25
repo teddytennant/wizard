@@ -1861,21 +1861,29 @@ where
             // A cancelled completion is a user interrupt, not a provider
             // outcome, and the ladder keeps it off the breaker.
             let began = std::time::Instant::now();
-            let mut streamed =
-                match stream(client, request.clone(), sink, cancel, native_tools).await? {
-                    retry::Climbed::Done(streamed) => streamed,
-                    cut => {
-                        // The prompt of an interrupted reply was read all the same.
-                        // So was the time spent on it, whether or not the
-                        // backend had said what it cost yet.
-                        if let retry::Climbed::Cancelled(Some(partial)) = &cut {
-                            let mut usage = partial.usage;
-                            usage.waited_ms = since(began);
-                            billed(usage, partial.model.clone()).await;
+            let mut streamed = match stream(client, request.clone(), sink, cancel, native_tools)
+                .await?
+            {
+                retry::Climbed::Done(streamed) => streamed,
+                cut => {
+                    // The prompt of an interrupted reply was read all the same.
+                    // So was the time spent on it, whether or not the
+                    // backend had said what it cost yet.
+                    if let retry::Climbed::Cancelled(Some(partial)) = &cut {
+                        let mut usage = partial.usage;
+                        // A backend that had said what the prompt cost
+                        // says what the reply did only at its end, which
+                        // never came.
+                        if usage.prompt.is_some() && usage.completion.is_none() {
+                            let chars = partial.content.chars().count() + partial.thought;
+                            usage.completion = Some(crate::llm::estimate_tokens_from_chars(chars));
                         }
-                        return Ok(cut);
+                        usage.waited_ms = since(began);
+                        billed(usage, partial.model.clone()).await;
                     }
-                };
+                    return Ok(cut);
+                }
+            };
             streamed.usage.waited_ms = since(began);
             // Bill the attempt before judging it: those tokens were spent
             // whatever the finish reason turns out to be.
@@ -1914,6 +1922,8 @@ pub(super) struct Streamed {
     /// multi-step run from the reasoning it already did instead of deriving it
     /// again on the next request, and being billed for it again.
     pub reasoning: Vec<ThinkingBlock>,
+    /// Characters of thinking shown, for the estimate of an interrupted reply.
+    pub thought: usize,
     /// The provider's finish reason, verbatim. Load-bearing: see
     /// [`truncated_tool_call`].
     pub done_reason: Option<String>,
@@ -2034,6 +2044,7 @@ async fn stream(
                 if chunk.thinking {
                     // Reasoning is surfaced to the UI but never becomes part
                     // of the assistant message.
+                    streamed.thought += delta.chars().count();
                     sink.thinking_delta(delta).await;
                 } else {
                     streamed.content.push_str(&delta);

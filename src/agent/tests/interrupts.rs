@@ -203,3 +203,59 @@ async fn an_interrupted_reply_counts_the_time_it_was_waited_for() {
     turn.await.unwrap().unwrap();
     assert!(waited.is_some_and(|ms| ms >= 20), "{waited:?}");
 }
+
+/// Says what the prompt cost, thinks, starts to answer and then nothing more,
+/// as a Claude reply does before its end.
+struct Priced;
+
+#[async_trait::async_trait]
+impl LlmProvider for Priced {
+    async fn health(&self) -> Result<()> {
+        Ok(())
+    }
+    async fn supports_native_tools(&self, _model: &str) -> Result<bool> {
+        Ok(true)
+    }
+    async fn list_models(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    async fn chat_stream(&self, _request: ChatRequest) -> Result<ChatStream> {
+        let opening = ChatChunk {
+            opening: Some((500, CacheTokens::default())),
+            ..Default::default()
+        };
+        let chunks = [
+            Ok(opening),
+            Ok(ChatChunk::text("t".repeat(200), true)),
+            Ok(ChatChunk::text("a".repeat(200), false)),
+        ];
+        Ok(futures_util::StreamExt::boxed(
+            futures_util::StreamExt::chain(stream::iter(chunks), stream::pending()),
+        ))
+    }
+    async fn context_window(&self, _model: &str) -> Option<u32> {
+        None
+    }
+    fn label(&self) -> String {
+        "priced:test".to_string()
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_reply_is_billed_for_what_it_had_said() {
+    let tmp = TempDir::new();
+    let mut agent = agent_with(&tmp, Arc::new(Priced), Config::default());
+    let cancel = agent.cancel_handle();
+    let (tx, mut rx) = mpsc::channel(64);
+    let turn = tokio::spawn(async move {
+        agent.run_turn("hello", tx).await.expect("turn");
+        agent
+    });
+    while let Some(event) = rx.recv().await {
+        if matches!(event, AgentEvent::TextDelta(_)) {
+            cancel.cancel();
+        }
+    }
+    let agent = turn.await.unwrap();
+    assert_eq!(agent.usage().session_totals(), (500, 100));
+}
