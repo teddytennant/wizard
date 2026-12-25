@@ -106,6 +106,25 @@ fn the_config_gates_hold_a_plain_run_too() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "done\n");
 }
 
+/// A sovereign run paused a minute before the rework: the tree had not moved
+/// since the gate failed, which is the reason there is a rework.
+#[test]
+fn a_one_shot_run_goes_straight_to_the_rework() {
+    let mock = Mock::start(fix());
+    let home = Home::new(&mock);
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&home.0)
+        .status()
+        .expect("git");
+    assert!(git.success());
+    let began = std::time::Instant::now();
+    let out = home.run(&["-p", "write a file", "--gate", "test -f fixed"]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(!said(&out).contains("waiting"), "{}", said(&out));
+    assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
+}
+
 /// A clone can carry a gate file, and a plain `-p` must not run it unasked.
 #[test]
 fn a_projects_gate_file_needs_trust_outside_sovereign() {

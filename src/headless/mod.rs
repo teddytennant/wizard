@@ -278,7 +278,9 @@ pub(crate) fn plan_recovery(
     ))
 }
 
-/// Git HEAD plus `status --porcelain`. `None` if this is not a git repo (or
+/// Git HEAD, `status --porcelain` and what each file it names looks like on
+/// disk, since a second edit to a modified file leaves git's answer as it was.
+/// `None` if this is not a git repo (or
 /// git is missing), so non-git projects do not get idle-backed-off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TreeStamp {
@@ -286,7 +288,7 @@ struct TreeStamp {
     porcelain: String,
 }
 
-fn git_output(root: &Path, args: &[&str]) -> Option<String> {
+fn git_output(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let output = std::process::Command::new("git")
         .args(args)
         .current_dir(root)
@@ -298,15 +300,60 @@ fn git_output(root: &Path, args: &[&str]) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    Some(output.stdout)
+}
+
+/// The NUL-separated output of `status --porcelain -z`, with each path's size,
+/// modification time and inode after it. Wizard's own untracked files are left
+/// out: a continuous run rewrites its mission every cycle.
+fn stamp_status(top: &Path, status: &[u8]) -> String {
+    use std::fmt::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+
+    let mut stamp = String::new();
+    let mut fields = status.split(|byte| *byte == 0);
+    while let Some(entry) = fields.next() {
+        let Some((code, path)) = entry.split_at_checked(3) else {
+            continue;
+        };
+        let path = Path::new(std::ffi::OsStr::from_bytes(path));
+        if code.starts_with(b"??") && path.components().any(|part| part.as_os_str() == ".wizard") {
+            continue;
+        }
+        let _ = write!(stamp, "{}", String::from_utf8_lossy(entry));
+        if let Ok(meta) = std::fs::symlink_metadata(top.join(path)) {
+            let _ = write!(
+                stamp,
+                " {} {}.{} {}",
+                meta.len(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+                meta.ino()
+            );
+        }
+        stamp.push('\n');
+        // A rename or copy is followed by the path it came from.
+        if code.contains(&b'R') || code.contains(&b'C') {
+            fields.next();
+        }
+    }
+    stamp
 }
 
 fn tree_stamp(root: &Path) -> Option<TreeStamp> {
     // `status` failing is "not a git repo". `rev-parse HEAD` can fail in a
     // repo with no commits; treat that as empty HEAD so a brand-new repo
     // still participates in idle detection.
-    let porcelain = git_output(root, &["status", "--porcelain"])?;
-    let head = git_output(root, &["rev-parse", "HEAD"]).unwrap_or_default();
+    let status = git_output(
+        root,
+        &["status", "--porcelain", "-z", "--untracked-files=all"],
+    )?;
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+    // The paths are relative to the top of the repository, not to `root`.
+    let top = text(git_output(root, &["rev-parse", "--show-toplevel"])?);
+    let head = git_output(root, &["rev-parse", "HEAD"]).map_or_else(String::new, text);
+    let porcelain = stamp_status(Path::new(top.trim_end_matches('\n')), &status);
     Some(TreeStamp { head, porcelain })
 }
 
@@ -866,6 +913,8 @@ struct Run {
     idle_streak: u32,
     fallbacks: std::collections::VecDeque<String>,
     trip: support::Trip,
+    /// The next turn is the rework a gate or a review asked for.
+    rework: bool,
 }
 
 impl Run {
@@ -875,6 +924,7 @@ impl Run {
             return Flow::Stop;
         }
         let iteration = self.iteration;
+        self.rework = false;
 
         // First checkpoint turn of this cycle, for rollback_failed_cycles
         // (run_turn assigns the next id via begin_turn).
@@ -1163,6 +1213,7 @@ impl Run {
                     format!("cycle {iteration}: a quality gate failed"),
                 );
                 self.input = prompt;
+                self.rework = true;
             }
             crate::agent::gates::GateDecision::GiveUp => {
                 // The gates are still failing and there is no
@@ -1201,6 +1252,7 @@ impl Run {
                         format!("cycle {iteration}: the review sent it back"),
                     );
                     self.input = prompt;
+                    self.rework = true;
                 } else if self.config.continuous {
                     return self.critique(claim, recovery).await;
                 } else {
@@ -1498,6 +1550,11 @@ impl Run {
                     .saturating_add(self.review_iterations)
         {
             return Flow::Stop;
+        }
+
+        // One answer is being waited for, and its rework is part of it.
+        if self.rework && !self.config.continuous {
+            return Flow::Next;
         }
 
         let after_stamp = tree_stamp(&self.project_root);
@@ -1971,6 +2028,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         idle_streak,
         fallbacks,
         trip,
+        rework: false,
     };
     while run.cycle().await == Flow::Next {}
     let Run {
@@ -2552,6 +2610,31 @@ mod tests {
         std::fs::write(dir.path().join("f"), "a").unwrap();
         let dirty = tree_stamp(dir.path()).expect("still a git repo");
         assert_ne!(first, dirty, "an untracked file must change the stamp");
+
+        // git says `??` for both of these, before and after the edit.
+        std::fs::create_dir(dir.path().join("d")).unwrap();
+        std::fs::write(dir.path().join("d/g"), "a").unwrap();
+        let before = tree_stamp(dir.path()).unwrap();
+        std::fs::write(dir.path().join("d/g"), "ab").unwrap();
+        let nested = tree_stamp(dir.path()).unwrap();
+        assert_ne!(before, nested, "an edit under an untracked directory");
+        std::fs::write(dir.path().join("f"), "ab").unwrap();
+        let again = tree_stamp(dir.path()).unwrap();
+        assert_ne!(nested, again, "a second edit to the same file");
+        // From a subdirectory too.
+        let from_below = tree_stamp(&dir.path().join("d")).unwrap();
+        std::fs::write(dir.path().join("f"), "abc").unwrap();
+        assert_ne!(from_below, tree_stamp(&dir.path().join("d")).unwrap());
+
+        std::fs::create_dir(dir.path().join(".wizard")).unwrap();
+        std::fs::write(dir.path().join(".wizard/mission.toml"), "1").unwrap();
+        let before = tree_stamp(dir.path()).unwrap();
+        std::fs::write(dir.path().join(".wizard/mission.toml"), "12").unwrap();
+        assert_eq!(
+            before,
+            tree_stamp(dir.path()).unwrap(),
+            "the mission is not work"
+        );
     }
 
     #[test]
