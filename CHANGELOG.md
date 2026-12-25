@@ -37,6 +37,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - When a provider refuses you, the advice fits its kind. A Claude, ChatGPT, xAI or Cursor subscription was told to replace a key it doesn't have. `/provider add <name> <key>` now also gives a configured provider a new key, your own endpoint included, where it said `no provider called`.
 - A call that a rule, a hook, plan mode or you turned down no longer reads as one that ran, live or after a resume. The codex look said `Ran rm -f zz` under its own `You canceled` line, the pi look said `(failed) Took`, and the grok look counted a refused read as a file read. A denial from a `PermissionRequest` hook or a permission prompt tool now says who denied it.
 - Stopping a command with Esc keeps what it had printed, on screen and in what the model is told. The lines vanished and the model heard only that it was interrupted.
+- The completion review of a `-p` run gives up on a provider that is failing as soon as the run itself would, and says each retry as it goes. It was silent for minutes and then printed the raw reply.
 - A subagent you stop reads as stopped, not as failed.
 - Sending a queued message while a command runs no longer tells the model you pressed ctrl+b.
 - A denied command read as one that ran: `Ran 1 shell command` in the claude look, a plain `Run` in the grok look. Both say it was denied.

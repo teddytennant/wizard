@@ -186,6 +186,8 @@ pub struct CritiqueContext {
     cancel: Option<CancelHandle>,
     /// [`critic::run_record`] of the run, for the completion review.
     record: String,
+    /// The print run's patience with a provider that is failing.
+    patience: Option<Duration>,
     /// Where to log what judging cost.
     usage_log: Option<(PathBuf, Mode)>,
 }
@@ -317,6 +319,8 @@ impl CritiqueContext {
             breaker: self.breaker.clone(),
             deadline: Some(budget.map_or(default, |left| left.min(default))),
             apart: true,
+            patience: self.patience,
+            heard: true,
             ..Default::default()
         };
         let result = subagent::spawn(
@@ -1760,6 +1764,13 @@ impl Agent {
     /// Mark this as a `-p` run, whose process exits when the run does. A
     /// reply that finishes over background work still running then waits for
     /// it instead of ending the run, the way `claude -p` does.
+    /// Backoff one model call may spend before giving up, when somebody is
+    /// waiting on a `-p` answer. See [`retry::Ladder::patience`].
+    fn retry_patience(&self) -> Option<Duration> {
+        (self.print && !self.config.continuous && !self.unattended)
+            .then_some(turn::PRINT_RETRY_PATIENCE)
+    }
+
     pub fn set_print(&mut self, print: bool) {
         self.print = print;
     }
@@ -2163,6 +2174,7 @@ impl Agent {
             ctx,
             breaker: self.llm_breaker.clone(),
             cancel: Some(self.cancel.clone()),
+            patience: self.retry_patience(),
             usage_log: self.usage_log.clone().map(|path| (path, self.mode)),
         }
     }

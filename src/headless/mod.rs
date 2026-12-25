@@ -735,11 +735,12 @@ async fn run_completion_review(
     let review = async move { ctx.review(claim, budget).await };
     let meter = async {
         while let Some(event) = rx.recv().await {
-            if matches!(
-                event,
-                AgentEvent::Usage { .. } | AgentEvent::Reasoning { .. }
-            ) {
-                let _ = events.send(event).await;
+            match event {
+                AgentEvent::Usage { .. } | AgentEvent::Reasoning { .. } => {
+                    let _ = events.send(event).await;
+                }
+                AgentEvent::Notice(said) => notice(format!("review: {said}")).await,
+                _ => {}
             }
         }
     };
@@ -749,7 +750,8 @@ async fn run_completion_review(
         Err(err) => {
             tracing::warn!("completion review could not run: {err:#}");
             notice(format!(
-                "review could not run ({err:#}); the claim of done was not checked"
+                "review could not run ({}); the claim of done was not checked",
+                crate::llm::plain_error(&err)
             ))
             .await;
             return Reviewed::NotRun;
@@ -2361,6 +2363,79 @@ mod tests {
         assert_eq!(result["usage"]["input_tokens"], 70);
         assert_eq!(result["usage"]["cache_read_input_tokens"], 20);
         assert_eq!(result["usage"]["output_tokens"], 4);
+    }
+
+    /// A review provider that always answers 500.
+    struct Down;
+
+    #[async_trait::async_trait]
+    impl crate::llm::provider::LlmProvider for Down {
+        async fn health(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn supports_native_tools(&self, _model: &str) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+        async fn chat_stream(
+            &self,
+            _request: crate::llm::ChatRequest,
+        ) -> anyhow::Result<crate::llm::ChatStream> {
+            Err(crate::llm::ProviderError::http(
+                500,
+                r#"down returned HTTP 500: {"error":{"message":"the backend is down"}}"#,
+            )
+            .into())
+        }
+        async fn context_window(&self, _model: &str) -> Option<u32> {
+            None
+        }
+        fn label(&self) -> String {
+            "down:test".to_string()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_review_that_cannot_reach_the_model_says_so_as_it_goes() {
+        use crate::agent::session::Session;
+        use crate::ext::hooks::HookEngine;
+        use crate::tools::registry::ToolRegistry;
+
+        let tmp = TempProject::new();
+        let session = Session::create(&tmp.0).unwrap();
+        let hooks = HookEngine::new(vec![], tmp.0.clone(), session.id.clone());
+        let mut agent = Agent::new(
+            Arc::new(Down),
+            ToolRegistry::new(),
+            Config::default(),
+            vec![],
+            tmp.0.clone(),
+            session,
+            true,
+            Arc::new(hooks),
+        )
+        .unwrap();
+        agent.set_print(true);
+        let (tx, mut rx) = mpsc::channel(32);
+        let claim = critic::Claim::Finished("check the file");
+        let reviewed = run_completion_review(&agent, claim, &[], 1, None, &tx).await;
+        assert!(matches!(reviewed, Reviewed::NotRun));
+        let mut said = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let AgentEvent::Notice(line) = event {
+                said.push(line);
+            }
+        }
+        let (last, retries) = said.split_last().expect("the review said something");
+        assert!(!retries.is_empty() && retries.len() < 4, "{said:?}");
+        assert!(
+            retries[0].starts_with("review: LLM unavailable (HTTP 500)"),
+            "{said:?}"
+        );
+        assert!(last.contains("the backend is down"), "{said:?}");
+        assert!(!last.contains('{'), "{said:?}");
     }
 
     fn continuous_config() -> Config {

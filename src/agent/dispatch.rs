@@ -1381,6 +1381,7 @@ mod tests {
             name: "test".to_string(),
             run: 0,
             events: None,
+            heard: false,
         };
         let mut call = call("typed");
         call.function.arguments =
@@ -2147,6 +2148,7 @@ mod tests {
                         run: 1,
                         name: "worker".to_string(),
                         events: Some(tx),
+                        heard: false,
                     },
                 )
             } else {

@@ -78,6 +78,9 @@ pub(crate) enum Sink {
         run: u64,
         name: String,
         events: Option<mpsc::Sender<AgentEvent>>,
+        /// Whether its errors and retries are told on `events`, as notices.
+        /// Nobody else would say why a run being waited on has gone quiet.
+        heard: bool,
     },
     /// One `wizard sample` request: only the reply's deltas and the waits
     /// between attempts have anywhere to go.
@@ -294,7 +297,17 @@ impl Sink {
             Sink::Turn(events) => {
                 emit(events, AgentEvent::Error(text)).await;
             }
-            Sink::Run { name, .. } => tracing::warn!("subagent '{name}': {text}"),
+            Sink::Run {
+                name,
+                events,
+                heard,
+                ..
+            } => {
+                tracing::warn!("subagent '{name}': {text}");
+                if let (true, Some(events)) = (heard, events) {
+                    emit(events, AgentEvent::Notice(text)).await;
+                }
+            }
             Sink::Sample(_) => tracing::warn!("sample: {text}"),
         }
     }
@@ -450,8 +463,7 @@ impl Policy {
             // minutes, silently. 30s is two or three tries at the shipped 5s
             // base, and `Retry-After` waits are not counted, so a 429 that
             // names its deadline is still waited out.
-            retry_patience: (agent.print && !agent.config.continuous && !agent.unattended)
-                .then_some(PRINT_RETRY_PATIENCE),
+            retry_patience: agent.retry_patience(),
             // A standing mission outlives any one outage: the breaker's job
             // there is to space the retries out, not to end the run. So does
             // a one-shot run started by a timer or a script, which would
@@ -568,7 +580,7 @@ impl Policy {
 pub(super) const RETRY_ATTEMPTS: u32 = 6;
 
 /// Backoff a print-mode run spends on one model call before giving up.
-const PRINT_RETRY_PATIENCE: Duration = Duration::from_secs(30);
+pub(super) const PRINT_RETRY_PATIENCE: Duration = Duration::from_secs(30);
 
 /// How long a completion stream may produce *nothing at all* before the loop gives up on
 /// it and lets the retry ladder open a fresh one.
