@@ -333,6 +333,10 @@ fn unreachable_message(message: &str, cause: Option<&str>) -> String {
         })
         .map(|(url, _)| url);
     match (url, cause) {
+        // what reqwest says of an address with no scheme, or with the host as one
+        (Some(url), Some("relative URL without a base" | "URL scheme is not allowed")) => {
+            format!("cannot reach {url}: a base_url starts with http:// or https://")
+        }
         (Some(url), Some(cause)) => format!("cannot reach {url}: {cause}"),
         _ => message.to_string(),
     }
@@ -453,6 +457,16 @@ impl Unreadable {
 /// errors classify themselves; unknown errors (mid-stream drops surface as
 /// plain `anyhow` context chains) stay transient for robustness.
 pub fn error_is_transient(err: &anyhow::Error) -> bool {
+    // A request that could not be built (a base URL with no scheme) is the
+    // same request the next time.
+    let unbuildable = |cause: &(dyn std::error::Error + 'static)| {
+        cause
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(reqwest::Error::is_builder)
+    };
+    if err.chain().any(unbuildable) {
+        return false;
+    }
     // One downcast, not one per backend. Every provider puts a
     // `ProviderError` at the head of its `anyhow` chain — Ollama's `typed()`
     // wraps its own error type under one deliberately, and the two
@@ -463,4 +477,25 @@ pub fn error_is_transient(err: &anyhow::Error) -> bool {
         return provider.is_transient();
     }
     true
+}
+
+#[cfg(test)]
+mod unbuildable_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_address_with_no_scheme_is_not_tried_again() {
+        for url in ["127.0.0.1:1/v1", "localhost:1/v1"] {
+            let source = reqwest::Client::new()
+                .get(url)
+                .send()
+                .await
+                .expect_err("cannot be sent");
+            let message = format!("HTTP request to {url} failed: {source}");
+            let err = anyhow::Error::new(source).context(ProviderError::transport(message));
+            assert!(!error_is_transient(&err), "{url}: {err:#}");
+            let said = plain_error(&err);
+            assert!(said.contains("starts with http://"), "{said}");
+        }
+    }
 }

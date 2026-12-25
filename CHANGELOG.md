@@ -64,6 +64,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - When `wizard acp` dies under the Wizard TUI, it says how to go on and Ctrl-C quits. The next message waited for the model forever.
 - The Wizard TUI says when a background command ends and how, and its footer stops counting it.
 - `wizard --print` at a terminal no longer leaves the spinner line above the answer.
+- A server address typed without `http://` or `https://` gets one, and an address that cannot be used is not retried.
 
 ## [2026.12.12] - 2026-12-12
 

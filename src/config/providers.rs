@@ -510,6 +510,46 @@ pub fn blocked(
     ))
 }
 
+/// Whether `what` is a server's address rather than a provider's name.
+fn looks_like_url(what: &str) -> bool {
+    let port = |(_, rest): (&str, &str)| rest.starts_with(|c: char| c.is_ascii_digit());
+    what.contains("://")
+        || what == "localhost"
+        || what.contains(['.', '/'])
+        || what.rsplit_once(':').is_some_and(port)
+}
+
+/// A server address as typed, made a base URL: `http://` for one on this
+/// machine or a private network, `https://` for any other that names no scheme.
+pub fn with_scheme(typed: &str) -> Result<String, String> {
+    let typed = typed.trim();
+    let wrong =
+        || format!("{typed} is not a server address. Write it like http://127.0.0.1:8080/v1");
+    let url = if typed.contains("://") {
+        typed.to_string()
+    } else {
+        let host = reqwest::Url::parse(&format!("http://{typed}")).map_err(|_| wrong())?;
+        let host = host.host_str().ok_or_else(wrong)?;
+        let private = match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V4(ip)) => {
+                ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+            }
+            Ok(std::net::IpAddr::V6(ip)) => {
+                ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+            }
+            // a name with no dot is a machine on this network
+            Err(_) => !host.contains('.') || host.ends_with(".local"),
+        };
+        format!("{}://{typed}", if private { "http" } else { "https" })
+    };
+    match reqwest::Url::parse(&url) {
+        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") && parsed.has_host() => {
+            Ok(url.trim_end_matches('/').to_string())
+        }
+        _ => Err(wrong()),
+    }
+}
+
 /// The exported value of `name`, when it has one that is not blank.
 fn exported(env: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
     env(name).filter(|value| !value.trim().is_empty())
@@ -601,7 +641,8 @@ pub fn plan_add(
             .filter(|value| !value.is_empty() && **value != "-")
             .map(|value| value.to_string())
     };
-    if what.starts_with("http://") || what.starts_with("https://") {
+    if looks_like_url(what) {
+        let what = &with_scheme(what)?;
         if registry::installed(&ProviderKind::OPENAI).is_none() {
             return Err(registry::unknown(&ProviderKind::OPENAI).to_string());
         }
@@ -957,6 +998,26 @@ mod tests {
             unknown.contains("openai") && unknown.contains("ollama"),
             "{unknown}"
         );
+    }
+
+    #[test]
+    fn an_address_without_a_scheme_gets_one() {
+        for (typed, url) in [
+            ("127.0.0.1:18765", "http://127.0.0.1:18765"),
+            ("localhost:8080/v1/", "http://localhost:8080/v1"),
+            ("192.168.1.9:8000/v1", "http://192.168.1.9:8000/v1"),
+            ("[::1]:8080", "http://[::1]:8080"),
+            ("gpubox:8000", "http://gpubox:8000"),
+            ("api.example.com/v1", "https://api.example.com/v1"),
+            ("http://api.example.com/v1", "http://api.example.com/v1"),
+        ] {
+            assert_eq!(with_scheme(typed).as_deref(), Ok(url), "{typed}");
+        }
+        for typed in ["", "ftp://host/v1", "http://", "two words"] {
+            assert!(with_scheme(typed).is_err(), "{typed}");
+        }
+        let add = plan_add("127.0.0.1:18765", &[], &Config::default(), &|_| None).expect("adds");
+        assert_eq!(add.provider.base_url, "http://127.0.0.1:18765");
     }
 
     #[test]
