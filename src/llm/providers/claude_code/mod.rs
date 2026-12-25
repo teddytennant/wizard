@@ -731,7 +731,9 @@ fn message_model(event: &Value) -> Option<String> {
 fn decode(event: &Value, served_by: &mut Option<String>) -> Result<Option<ChatChunk>> {
     match event["type"].as_str() {
         Some("system") => Ok(refusal_notice(event, served_by)),
-        Some("stream_event") => Ok(delta_chunk(&event["event"])),
+        Some("stream_event") => {
+            Ok(delta_chunk(&event["event"]).or_else(|| opening_chunk(&event["event"])))
+        }
         Some("result") => {
             if event["is_error"].as_bool().unwrap_or(false) {
                 return Err(turn_error(event));
@@ -806,6 +808,22 @@ fn delta_chunk(event: &Value) -> Option<ChatChunk> {
         _ => return None,
     };
     Some(ChatChunk::text(text, thinking))
+}
+
+/// What `message_start` says the prompt cost, as a chunk of its own.
+fn opening_chunk(event: &Value) -> Option<ChatChunk> {
+    let usage = &event["message"]["usage"];
+    if event["type"] != "message_start" || !usage["input_tokens"].is_u64() {
+        return None;
+    }
+    let totals = final_chunk(usage, None, None);
+    Some(ChatChunk {
+        opening: totals
+            .prompt_eval_count
+            .map(|prompt| (prompt, totals.cache)),
+        model: message_model(event),
+        ..ChatChunk::default()
+    })
 }
 
 /// The chunk that closes a reply, carrying the `usage` Claude Code counted.

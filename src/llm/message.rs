@@ -956,6 +956,11 @@ pub struct ChatChunk {
     /// Prompt token count (final chunk only).
     #[serde(default)]
     pub prompt_eval_count: Option<u64>,
+    /// What the event opening a reply says its prompt cost. It counts only if
+    /// the reply is cut off before the closing chunk's totals, so it is apart
+    /// from them: whatever adds chunks up does not see it.
+    #[serde(skip)]
+    pub opening: Option<(u64, CacheTokens)>,
     /// How `prompt_eval_count` splits between the provider's prompt cache and
     /// fresh input (final chunk only). See [`CacheTokens`].
     #[serde(default)]

@@ -1825,7 +1825,15 @@ where
             let streamed = match stream(client, request.clone(), sink, cancel, native_tools).await?
             {
                 retry::Climbed::Done(streamed) => streamed,
-                cut => return Ok(cut),
+                cut => {
+                    // The prompt of an interrupted reply was read all the same.
+                    if let retry::Climbed::Cancelled(Some(partial)) = &cut
+                        && partial.usage.reported()
+                    {
+                        billed(partial.usage, partial.model.clone()).await;
+                    }
+                    return Ok(cut);
+                }
             };
             // Bill the attempt before judging it: those tokens were spent
             // whatever the finish reason turns out to be.
@@ -2008,6 +2016,10 @@ async fn stream(
                     | ContentBlock::ToolResult(_) => {}
                 }
             }
+        }
+        if let Some((prompt, cache)) = chunk.opening {
+            streamed.usage.prompt = Some(prompt);
+            streamed.usage.cache = cache;
         }
         if chunk.prompt_eval_count.is_some() {
             streamed.usage.prompt = chunk.prompt_eval_count;

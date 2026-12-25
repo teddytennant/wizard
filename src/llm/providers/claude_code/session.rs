@@ -492,6 +492,9 @@ impl Session {
                             );
                         }
                         self.cache_creation = inner["message"]["usage"]["cache_creation"].clone();
+                        if let Some(chunk) = super::opening_chunk(inner) {
+                            return Ok(chunk);
+                        }
                     }
                     if inner["type"] == "message_delta" {
                         self.usage = inner["usage"].clone();
