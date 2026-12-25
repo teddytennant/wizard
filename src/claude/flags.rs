@@ -297,10 +297,13 @@ impl ClaudeFlags {
         if let Some(path) = &self.append_system_prompt_file {
             match std::fs::read_to_string(path) {
                 Ok(text) => parts.push(text.trim().to_string()),
-                Err(err) => crate::platform::stdio::eprint_line(&format!(
-                    "wizard: cannot read {}: {err}",
-                    path.display()
-                )),
+                Err(err) => {
+                    crate::platform::stdio::eprint_line(&format!(
+                        "wizard: --append-system-prompt-file {}: {err}",
+                        path.display()
+                    ));
+                    std::process::exit(2);
+                }
             }
         }
         if let Some(text) = &self.append_system_prompt {

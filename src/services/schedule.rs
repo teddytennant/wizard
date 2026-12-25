@@ -246,6 +246,9 @@ fn validate_entry(entry: &ScheduleEntry) -> Result<()> {
     validate_name(&entry.name)?;
     validate_mode(&entry.mode)?;
     parse_cron(&entry.cron)?;
+    if entry.prompt.trim().is_empty() {
+        bail!("the prompt is empty: say what the run should do");
+    }
     if !entry.cwd.is_dir() {
         bail!(
             "cwd {} does not exist or is not a directory",
