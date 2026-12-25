@@ -111,7 +111,13 @@ pub fn denied(output: &str) -> bool {
         || (output.starts_with("Cannot write to ") && output.contains(" while in plan mode: "))
         || output.ends_with("Add an allow rule, or answer with a PermissionRequest hook.")
         || (output.starts_with("Workflow ") && output.ends_with(" blocked by permission rules"))
-        || output.contains(" is not available in this turn; use only the tools you were given")
+        || unoffered(output)
+}
+
+/// Whether a call that did not run was for a tool the turn never offered. [`denied`] counts it
+/// too, as it never ran, but nobody turned it down.
+pub fn unoffered(output: &str) -> bool {
+    output.contains(" is not available in this turn; use only the tools you were given")
 }
 
 /// Whether `output` is what a person's "no" tells the model. It is instructions to the model, so

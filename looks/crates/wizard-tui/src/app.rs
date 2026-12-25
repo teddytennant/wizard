@@ -599,6 +599,8 @@ fn replayed_verdict(call: &ToolCall) -> Option<&'static str> {
     }
     if out.starts_with("not run:") {
         Some("not run")
+    } else if agent_core::unoffered(out) {
+        Some("not offered")
     } else if agent_core::interrupted(out) {
         Some("stopped")
     } else if agent_core::denied(out) {
@@ -1361,6 +1363,8 @@ impl App {
                     .is_some_and(|o| o.starts_with("not run:"))
                 {
                     Some("not run")
+                } else if call.output.as_deref().is_some_and(agent_core::unoffered) {
+                    Some("not offered")
                 } else if turn.stopping
                     || call.output.as_deref() == Some(agent_core::INTERRUPTED_OUTPUT)
                 {

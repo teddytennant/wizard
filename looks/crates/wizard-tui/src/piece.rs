@@ -47,7 +47,7 @@ pub struct CallPiece {
     pub call: ToolCall,
     pub elapsed: Option<Duration>,
     pub children: usize,
-    /// `stopped`, `denied` or `not run`: the user ended it, it did not fail.
+    /// `stopped`, `denied`, `not run` or `not offered`: it did not get to fail.
     pub quiet: Option<&'static str>,
 }
 

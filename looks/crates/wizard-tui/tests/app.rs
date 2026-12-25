@@ -4002,6 +4002,23 @@ fn a_model_download_is_shown_and_esc_or_ctrl_c_stops_it() {
 }
 
 #[test]
+fn a_call_to_a_tool_that_was_not_offered_is_not_said_to_be_denied() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    scrollback(&mut app);
+    app.on_event(run_call(
+        "1",
+        "ls",
+        agent_core::ToolStatus::Failed,
+        Some("Error: execute_command is not available in this turn; use only the tools you were given"),
+    ));
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    let said = scrollback(&mut app);
+    assert!(said.contains("not offered") && !said.contains("denied"), "{said}");
+}
+
+#[test]
 fn a_queued_message_leaves_no_notes_about_itself() {
     let (mut app, _rx) = app();
     typed(&mut app, "first");
