@@ -740,7 +740,7 @@ fn an_edit_approval_draws_the_edited_cell_above_the_prompt_and_only_once() {
     h.draw();
     let t = h.screen.text();
     let edited = t
-        .find("• Edited src/lib.rs (+1 -1)")
+        .find("• Proposed change to src/lib.rs (+1 -1)")
         .unwrap_or_else(|| panic!("{t}"));
     let ask = t
         .find("Would you like to make the following edits?")
@@ -762,7 +762,7 @@ fn an_edit_approval_draws_the_edited_cell_above_the_prompt_and_only_once() {
     }));
     h.draw();
     assert_eq!(
-        h.screen.full_text().matches("• Edited src/lib.rs").count(),
+        h.screen.full_text().matches("(+1 -1)").count(),
         1,
         "{}",
         h.screen.full_text()

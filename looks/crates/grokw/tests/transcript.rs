@@ -726,3 +726,25 @@ fn page_keys_select_the_entry_at_the_edge_of_the_view() {
     assert!(h.app.view.following());
     assert_ne!(h.app.view.selected, Some((0, 0)));
 }
+
+/// A read that was refused is not counted among the files read.
+#[test]
+fn a_refused_read_is_not_a_file_read() {
+    use agent_core::{Event, ToolCall, ToolKind, ToolStatus};
+    let mut h = Harness::new(120, 36);
+    h.app.send_prompt("read it".into());
+    h.event(Event::TurnStart);
+    h.event(Event::Tool(ToolCall {
+        id: "r".into(),
+        name: "read_file".into(),
+        kind: ToolKind::Read,
+        input: serde_json::json!({ "path": "secret" }),
+        status: ToolStatus::Failed,
+        output: Some("Permission to use Read on secret has been denied.".into()),
+        ..Default::default()
+    }));
+    h.event(Event::TurnEnd(agent_core::StopReason::EndTurn));
+    let t = h.text();
+    assert!(t.contains("denied"), "{t}");
+    assert!(!t.contains("Read 1 file"), "{t}");
+}

@@ -53,6 +53,22 @@ fn stopping_a_turn_keeps_what_was_queued_and_sends_it_next() {
 }
 
 #[test]
+fn ctrl_c_while_changing_a_queued_message_keeps_the_queue_in_order() {
+    let (mut app, _rx) = app();
+    for prompt in ["first", "second", "third"] {
+        typed(&mut app, prompt);
+        key(&mut app, KeyCode::Enter);
+    }
+    key(&mut app, KeyCode::Up);
+    assert_eq!(app.editor.text(), "third");
+    keys::on_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(app.editor.text(), "second\n\nthird");
+}
+
+#[test]
 fn ctrl_c_stops_and_sends_nothing_after() {
     let (mut app, mut rx) = app();
     typed(&mut app, "first");
@@ -4117,4 +4133,38 @@ fn a_reason_typed_with_a_denial_is_under_the_call() {
         sb.contains("denied") && sb.contains("keep the build"),
         "{sb}"
     );
+}
+
+#[test]
+fn why_a_tool_failed_is_not_cut_off_its_line() {
+    let (mut app, _rx) = app();
+    app.cols = 90;
+    let why = format!(
+        "subagent 'worker' chat failed: {}: the model is gone",
+        "so ".repeat(40)
+    );
+    app.on_event(Event::History {
+        session_id: "s1".into(),
+        items: vec![agent_core::HistoryItem::Tool(agent_core::ToolCall {
+            id: "a".into(),
+            name: "spawn_subagent".into(),
+            kind: agent_core::ToolKind::Other,
+            status: agent_core::ToolStatus::Failed,
+            output: Some(format!("tool 'spawn_subagent' failed: {why}")),
+            ..Default::default()
+        })],
+    });
+    let sb = scrollback(&mut app);
+    assert!(sb.contains("model is gone"), "{sb}");
+}
+
+#[test]
+fn how_to_leave_a_stopped_wizard_is_said_once() {
+    let (mut app, _rx) = app();
+    app.on_event(Event::Fatal("No space left on device".into()));
+    typed(&mut app, "hello");
+    key(&mut app, KeyCode::Enter);
+    let sb = scrollback(&mut app);
+    assert_eq!(sb.matches("ctrl+c twice to quit").count(), 1, "{sb}");
+    assert_eq!(app.editor.text(), "hello");
 }

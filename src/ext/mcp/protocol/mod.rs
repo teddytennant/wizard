@@ -1341,6 +1341,7 @@ impl Tool for McpTool {
                 content: cap_result(content.text),
                 is_error,
                 images: content.images,
+                streams: None,
             }),
             Ok(Err(err)) => Err(ToolError::Execution {
                 tool: self.registered_name.clone(),

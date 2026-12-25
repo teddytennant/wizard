@@ -189,30 +189,36 @@ pub fn tool_entry(
     th: &Theme,
     cwd: &Path,
 ) -> Entry {
+    let out = call.output.as_deref().unwrap_or("");
+    // a person's "no" is worded for the model: the body is drawn without it, `denied` under it
+    let quiet = (failed(call) && agent_core::rejected_by_person(out)).then(|| ToolCall {
+        output: None,
+        ..call.clone()
+    });
+    let body = quiet.as_ref().unwrap_or(call);
     let mut entry = match class {
         // a `!cmd` block opens when it starts; an agent's command stays one line
-        Class::Execute => exec_entry(key, call, expanded.unwrap_or(is_user(call)), geo, th),
-        Class::Edit => edit_entry(key, call, expanded.unwrap_or(true), geo, th, cwd),
-        Class::PlanExit => generic_row(key, call, "Plan", "Exit", geo, th),
+        Class::Execute => exec_entry(key, body, expanded.unwrap_or(is_user(call)), geo, th),
+        Class::Edit => edit_entry(key, body, expanded.unwrap_or(true), geo, th, cwd),
+        Class::PlanExit => generic_row(key, body, "Plan", "Exit", geo, th),
         Class::Task => {
             let what = input_str(call, &["description"])
                 .map(str::to_string)
                 .unwrap_or_else(|| first_line(&command_of(call)).to_string());
-            generic_row(key, call, "Task", &format!("started: {what}"), geo, th)
+            generic_row(key, body, "Task", &format!("started: {what}"), geo, th)
         }
         // an open read, list, search, web search or fetch shows what it found
         Class::Read | Class::List | Class::Search | Class::WebSearch | Class::Fetch
             if expanded == Some(true) =>
         {
-            tools_body::open_entry(key, call, class, geo, th, cwd)
+            tools_body::open_entry(key, body, class, geo, th, cwd)
         }
         _ => {
             let name = titlecase(&call.name);
             let detail = call.title.clone();
-            generic_row(key, call, &name, &detail, geo, th)
+            generic_row(key, body, &name, &detail, geo, th)
         }
     };
-    let out = call.output.as_deref().unwrap_or("");
     if failed(call) && agent_core::denied(out) {
         let said = match agent_core::denial_reason(out) {
             Some(reason) => format!("denied: {reason}"),
@@ -729,7 +735,16 @@ fn wrap_path(p: &str, first: usize, rest: usize) -> Vec<String> {
 // ---- verb groups ----------------------------------------------------------------------------
 
 fn bucket_of(c: &ToolCall) -> Option<Bucket> {
+    // a call that was turned down read and fetched nothing: it stands on its own, as denied
+    if failed(c) && agent_core::denied(c.output.as_deref().unwrap_or("")) {
+        return None;
+    }
     classify(c).and_then(Class::group_bucket)
+}
+
+/// Whether this call folds into a verb group.
+pub(super) fn groups(c: &ToolCall) -> bool {
+    bucket_of(c).is_some()
 }
 
 pub fn group_label(members: &[&Part], th: &Theme) -> (Vec<Span<'static>>, bool, bool) {
@@ -824,9 +839,7 @@ pub fn group_entry(
             });
             match (opened(*k), p) {
                 // a member opened with `→` shows its body in place
-                (true, Part::Tool(c))
-                    if classify(c).is_some_and(|cl| cl.group_bucket().is_some()) =>
-                {
+                (true, Part::Tool(c)) if groups(c) => {
                     let class = classify(c).unwrap_or(Class::Generic);
                     rows.extend(tools_body::open_entry(*k, c, class, geo, th, cwd).rows);
                 }

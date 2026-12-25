@@ -376,6 +376,8 @@ pub struct App {
     pub pending: Option<Pending>,
     /// Prompts typed while a turn runs, sent in order when it ends.
     pub queue: Vec<String>,
+    /// The composer holds a message taken back out of the queue, so it is newer than the rest.
+    pub taken_back: bool,
     pub turn_keys: agent_core::turn_keys::TurnKeys,
     pub editor: Editor,
     pub vim: crate::vim::VimState,
@@ -626,6 +628,7 @@ impl App {
             usage: Usage::default(),
             pending: None,
             queue: Vec::new(),
+            taken_back: false,
             turn_keys: Default::default(),
             editor: Editor::new(),
             vim: Default::default(),
@@ -1061,7 +1064,9 @@ impl App {
                 self.fatal = Some(e);
                 self.turn = None;
                 self.hold = None;
-                self.say_how_to_go_on();
+                self.gap(Block::Notice);
+                self.commits
+                    .push(Piece::Notice(NoticeLevel::Warn, self.how_to_go_on()));
                 // nothing will send what was queued: it goes back to be copied or kept
                 self.queue.splice(0..0, self.steering.drain(..));
                 if !self.queue.is_empty() {
@@ -1868,6 +1873,7 @@ impl App {
     /// A prompt from the composer: sent now, or queued behind the running turn.
     pub fn submit(&mut self, text: String) {
         let text = text.trim_end().to_string();
+        self.taken_back = false;
         if text.trim().is_empty() {
             // an empty Enter while something is queued sends it now, cutting in
             self.cut_in();
@@ -1882,7 +1888,8 @@ impl App {
         if self.fatal.is_some() && !local {
             let draft = self.pastes.collapse(&text);
             self.editor.set_text(&draft);
-            self.say_how_to_go_on();
+            // the line is in the scrollback already
+            self.flash(self.how_to_go_on());
             return;
         }
         if is_command(&text) && self.hold.is_some() {
@@ -1906,16 +1913,12 @@ impl App {
     }
 
     /// Wizard is not running any more, and this TUI does not start another.
-    fn say_how_to_go_on(&mut self) {
+    fn how_to_go_on(&self) -> String {
         let resume = match self.session_id.as_str() {
             "" => "start `wizard` again".to_string(),
             id => format!("`wizard --resume {id}` goes on from here"),
         };
-        self.gap(Block::Notice);
-        self.commits.push(Piece::Notice(
-            NoticeLevel::Warn,
-            format!("ctrl+c twice to quit, then {resume}"),
-        ));
+        format!("ctrl+c twice to quit, then {resume}")
     }
 
     /// A message that is not a command: sent now, or queued behind the running turn.
@@ -2561,7 +2564,11 @@ impl App {
         if !self.queue.is_empty() {
             let mut text = std::mem::take(&mut self.queue).join("\n\n");
             if !self.editor.is_empty() {
-                text = format!("{}\n\n{text}", self.editor.text());
+                // a message being changed was the last one queued, and goes back last
+                text = match std::mem::take(&mut self.taken_back) {
+                    true => format!("{text}\n\n{}", self.editor.text()),
+                    false => format!("{}\n\n{text}", self.editor.text()),
+                };
             }
             let text = self.pastes.collapse(&text);
             self.editor.set_text(&text);

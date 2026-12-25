@@ -55,24 +55,36 @@ pub enum Change {
 #[derive(Clone, Debug)]
 pub struct PatchCell {
     files: Vec<(String, Change)>,
+    /// Drawn while the edit still waits for an answer, so it must not read as made.
+    proposed: bool,
 }
 
 impl PatchCell {
     /// `files` carry display paths (relative to the working directory where possible).
     pub fn new(mut files: Vec<(String, Change)>) -> Self {
         files.sort_by(|a, b| Path::new(&a.0).cmp(Path::new(&b.0)));
-        PatchCell { files }
+        PatchCell {
+            files,
+            proposed: false,
+        }
+    }
+
+    pub fn proposed(files: Vec<(String, Change)>) -> Self {
+        PatchCell {
+            proposed: true,
+            ..Self::new(files)
+        }
     }
 }
 
 impl HistoryCell for PatchCell {
     fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
-        render_changes_block(&self.files, width as usize)
+        render_changes_block(&self.files, width as usize, self.proposed)
     }
 
     fn raw_lines(&self) -> Vec<Line<'static>> {
         // Codex renders the summary at width 10 000 so nothing wraps.
-        crate::ui::plain_lines(render_changes_block(&self.files, 10_000))
+        crate::ui::plain_lines(render_changes_block(&self.files, 10_000, self.proposed))
     }
 }
 
@@ -346,7 +358,11 @@ fn render_path(path: &str, change: &Change) -> Vec<Span<'static>> {
     spans
 }
 
-fn render_changes_block(files: &[(String, Change)], width: usize) -> Vec<Line<'static>> {
+fn render_changes_block(
+    files: &[(String, Change)],
+    width: usize,
+    proposed: bool,
+) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
     if files.is_empty() {
         return out;
@@ -363,7 +379,7 @@ fn render_changes_block(files: &[(String, Change)], width: usize) -> Vec<Line<'s
             Change::Delete { .. } => "Deleted",
             Change::Update { .. } => "Edited",
         };
-        header.push(verb.bold());
+        header.push(if proposed { "Proposed change to" } else { verb }.bold());
         header.push(" ".into());
         header.extend(render_path(path, change));
         header.push(" ".into());

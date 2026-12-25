@@ -346,9 +346,11 @@ pub fn tool_from_update(u: &Value) -> ToolCall {
     let (output, diff) = u.get("content").map(tool_content).unwrap_or((None, None));
     let status = tool_status(str_of(u, "status")).unwrap_or(ToolStatus::Pending);
     let diff = diff.or_else(|| synth_diff(&name, &input));
+    let kind = tool_kind(str_of(u, "kind"));
+    let output = output.map(|text| for_a_person(kind, text));
     ToolCall {
         id: str_of(u, "toolCallId").to_string(),
-        kind: tool_kind(str_of(u, "kind")),
+        kind,
         title: tool_title(&name, wire_title, &input),
         name,
         input,
@@ -356,6 +358,14 @@ pub fn tool_from_update(u: &Value) -> ToolCall {
         output,
         diff,
         parent_id: None,
+    }
+}
+
+/// A command's result without the lines wizard wrote in it for the model.
+fn for_a_person(kind: ToolKind, output: String) -> String {
+    match kind {
+        ToolKind::Execute => agent_core::command_said(&output),
+        _ => output,
     }
 }
 
@@ -382,8 +392,8 @@ pub fn apply_tool_update(call: &mut ToolCall, u: &Value) {
     }
     if let Some(c) = u.get("content") {
         let (text, diff) = tool_content(c);
-        if text.is_some() {
-            call.output = text;
+        if let Some(text) = text {
+            call.output = Some(for_a_person(call.kind, text));
         }
         if diff.is_some() {
             call.diff = diff;
@@ -925,5 +935,23 @@ mod rewind_tests {
         // a turn nobody typed (wizard's own) shifts the rows, but this text is there once
         let list = "  3 — b\n  2 — wizard's own\n  1 — a";
         assert_eq!(turn(0, &["a", "b"], list), Some(1));
+    }
+
+    #[test]
+    fn a_moved_command_is_told_to_a_person_not_the_model() {
+        let note = "one\n[still running after 2s; moved to background task #1. \
+                    task_output(1, wait=true) blocks until it lands; task_kill(1) stops it.]";
+        let update = serde_json::json!({
+            "toolCallId": "a",
+            "title": "execute: sleep 40",
+            "kind": "execute",
+            "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": note}}],
+        });
+        let said = tool_from_update(&update).output.unwrap();
+        assert_eq!(
+            said,
+            "one\nstill running after 2s, so it moved to the background as task 1"
+        );
     }
 }

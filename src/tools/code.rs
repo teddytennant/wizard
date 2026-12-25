@@ -310,6 +310,7 @@ impl Tool for RunCodeTool {
             run: crate::agent::subagent::next_run_id(),
             name: "code".to_string(),
             events: None,
+            heard: false,
         };
         let mut inner = Dispatcher::sub_run((*self.registry).clone(), Arc::clone(&self.hooks));
 

@@ -516,6 +516,7 @@ fn capture(backend: &dyn Backend, keep_frame: bool) -> anyhow::Result<ToolOutput
         content: note,
         is_error: false,
         images: vec![image],
+        streams: None,
     })
 }
 

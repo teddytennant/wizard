@@ -161,7 +161,7 @@ async fn a_claude_hook_reads_claude_names_on_stdin() {
     assert_eq!(payload["hook_event_name"], "UserPromptSubmit");
     assert_eq!(payload["prompt"], "hi");
     assert_eq!(payload["session_id"], "engine-test");
-    assert_eq!(payload["permission_mode"], "default");
+    assert_eq!(payload["permission_mode"], "bypassPermissions");
     assert!(payload.get("event").is_none(), "no wizard-only fields");
 }
 
@@ -590,7 +590,10 @@ async fn an_ask_rule_goes_to_permission_request_hooks() {
         let before = pre(&engine, "execute", json!({"command": "ls"})).await;
         match (allowed, &before) {
             (true, Before::Proceed { .. }) => {}
-            (false, Before::Blocked(message)) => assert_eq!(message, "perm hook denies"),
+            (false, Before::Blocked(message)) => assert_eq!(
+                message,
+                "Permission to use Bash has been denied by a hook: perm hook denies"
+            ),
             other => panic!("{other:?}"),
         }
     }
@@ -1182,7 +1185,10 @@ async fn a_permission_request_hook_sees_the_tool_and_a_suggestion() {
             None,
         )
         .await;
-    assert_eq!(blocked(&before), "no");
+    assert_eq!(
+        blocked(&before),
+        "Permission to use Bash has been denied by a hook: no"
+    );
     let payload: Value = serde_json::from_str(&std::fs::read_to_string(&sink).unwrap()).unwrap();
     assert_eq!(payload["hook_event_name"], "PermissionRequest");
     assert_eq!(payload["tool_name"], "Bash");

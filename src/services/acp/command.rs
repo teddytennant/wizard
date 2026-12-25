@@ -282,7 +282,10 @@ impl AcpSurface<'_> {
         };
         let unchecked = match providers::check(&mut add).await {
             Check::Ok => None,
-            Check::Rejected(reason) => return self.say(format!("{reason}. Nothing was added.")),
+            Check::Rejected(reason) => {
+                let kept = if add.rekeys { "changed" } else { "added" };
+                return self.say(format!("{reason}. Nothing was {kept}."));
+            }
             Check::Unreachable(reason) => Some(reason),
         };
         let name = add.provider.name.clone();
@@ -291,10 +294,11 @@ impl AcpSurface<'_> {
         {
             return self.say(format!("error: could not store the key: {err:#}"));
         }
+        let did = if add.rekeys { "new key for" } else { "added" };
         if self.add_provider(add.provider) {
             self.say(match unchecked {
-                Some(reason) => format!("added {name}, unchecked: {reason}"),
-                None => format!("added {name}"),
+                Some(reason) => format!("{did} {name}, unchecked: {reason}"),
+                None => format!("{did} {name}"),
             });
         }
     }

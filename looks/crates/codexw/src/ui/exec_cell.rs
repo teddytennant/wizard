@@ -104,6 +104,13 @@ impl ExecCell {
         }
     }
 
+    /// The newest output of a call that is still running.
+    pub fn live_output(&mut self, id: &str, text: String) {
+        if let Some(call) = self.calls.iter_mut().rev().find(|c| c.id == id) {
+            call.output = Some(ExecOutput { text, exit_code: 0 });
+        }
+    }
+
     /// Marks the latest call with this id finished. False means no such call.
     pub fn complete_call(&mut self, id: &str, output: ExecOutput, duration: Duration) -> bool {
         let Some(call) = self.calls.iter_mut().rev().find(|c| c.id == id) else {

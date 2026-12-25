@@ -96,11 +96,11 @@ impl Policy {
     }
 
     /// The mode to name to anyone reading: it says what happens to a call no
-    /// rule matches. Wizard's own `default`, where rules are set and no mode
-    /// was named, asks about nothing, which is what `bypassPermissions` says;
-    /// `default` there would promise a prompt that never comes.
+    /// rule matches. Wizard's own `default`, where no mode was named, asks
+    /// about nothing, which is what `bypassPermissions` says; `default` there
+    /// would promise a prompt that never comes.
     pub fn reported_mode(&self) -> PermissionMode {
-        if self.mode == PermissionMode::Default && !self.claude_defaults && !self.is_inert() {
+        if self.mode == PermissionMode::Default && !self.claude_defaults {
             PermissionMode::BypassPermissions
         } else {
             self.mode

@@ -1144,7 +1144,7 @@ enum Planned {
 /// thoughts touching them, fold into one verb group; everything else is its own entry.
 fn plan_parts(parts: &[Part], collapsed_thought: &dyn Fn(usize) -> bool) -> Vec<Planned> {
     let groupable = |p: &Part| match p {
-        Part::Tool(c) => tools::classify(c).is_some_and(|k| k.group_bucket().is_some()),
+        Part::Tool(c) => tools::groups(c),
         _ => false,
     };
     let finished_thought = |p: &Part| matches!(p, Part::Thought { took: Some(_), .. });

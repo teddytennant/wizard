@@ -221,7 +221,8 @@ pub fn unwrapped(cmd: &str) -> String {
 }
 
 /// What else `cmd` runs, for the rules that stop a command: the program without
-/// its directory, and what `eval` or a shell's `-c` is handed.
+/// its directory, what `eval`, a shell's `-c` or a here-string is handed, and
+/// what `find` is told to run.
 pub fn also_runs(cmd: &str) -> Vec<String> {
     let mut found = Vec::new();
     find_also_run(cmd, 0, &mut found);
@@ -229,7 +230,11 @@ pub fn also_runs(cmd: &str) -> Vec<String> {
 }
 
 fn find_also_run(cmd: &str, depth: u8, found: &mut Vec<String>) {
-    let mut words = program_words(cmd);
+    run_by(program_words(cmd), cmd, depth, found);
+}
+
+/// `words` is a command, unwrapped, and `text` is it as typed.
+fn run_by(mut words: Vec<String>, text: &str, depth: u8, found: &mut Vec<String>) {
     let Some(first) = words.first().cloned() else {
         return;
     };
@@ -239,22 +244,39 @@ fn find_also_run(cmd: &str, depth: u8, found: &mut Vec<String>) {
         found.push(words.join(" "));
     }
     let rest = &words[1..];
+    // a few levels is more than anyone writes by hand
+    if depth >= 4 {
+        return;
+    }
+    if name == "find" {
+        let mut args = rest.iter();
+        while args.any(|w| matches!(w.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")) {
+            let run: Vec<String> = args
+                .by_ref()
+                .take_while(|w| !matches!(w.as_str(), ";" | "+"))
+                .cloned()
+                .collect();
+            found.push(run.join(" "));
+            let inner = without_wrappers(run);
+            found.push(inner.join(" "));
+            run_by(inner, "", depth + 1, found);
+        }
+    }
     let script = match name {
         "eval" => Some(rest.join(" ")),
         "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => {
             let takes_script =
                 |w: &String| w.starts_with('-') && !w.starts_with("--") && w.contains('c');
-            rest.iter()
-                .position(takes_script)
-                .and_then(|at| rest[at + 1..].iter().find(|w| !w.starts_with('-')))
-                .cloned()
+            match rest.iter().position(takes_script) {
+                Some(at) => rest[at + 1..].iter().find(|w| !w.starts_with('-')).cloned(),
+                // with no script file named, what it is fed is the script
+                None if rest.iter().all(|w| w.starts_with('-')) => here_string(text),
+                None => None,
+            }
         }
         _ => None,
     };
-    // a few levels is more than anyone writes by hand
-    if let Some(script) = script
-        && depth < 4
-    {
+    if let Some(script) = script {
         for sub in split(&script).commands {
             found.push(unwrapped(&sub));
             find_also_run(&sub, depth + 1, found);
@@ -263,12 +285,53 @@ fn find_also_run(cmd: &str, depth: u8, found: &mut Vec<String>) {
     }
 }
 
+/// The word after an unquoted `<<<`.
+fn here_string(cmd: &str) -> Option<String> {
+    let mut quote = None;
+    let mut escaped = false;
+    for (at, c) in cmd.char_indices() {
+        match (quote, c) {
+            _ if escaped => escaped = false,
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => escaped = true,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '<') if cmd[at..].starts_with("<<<") => {
+                return bare_words(&cmd[at + 3..]).into_iter().next();
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// What follows the `name()` that defines a function, else all of `cmd`.
+fn function_body(cmd: &str) -> &str {
+    let Some((name, after)) = cmd.split_once('(') else {
+        return cmd;
+    };
+    let is_name = !name.trim().is_empty()
+        && name
+            .trim()
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_-:.".contains(c));
+    match after.trim_start().strip_prefix(')') {
+        Some(body) if is_name => body,
+        _ => cmd,
+    }
+}
+
 /// [`unwrapped`] as words.
 fn program_words(cmd: &str) -> Vec<String> {
-    let cmd = cmd
-        .trim_start_matches(['(', '{', ' ', '\t'])
+    let cmd = function_body(cmd)
+        .trim_start_matches(['(', '{', ' ', '\t', '\n'])
         .trim_end_matches([')', '}', ' ', '\t']);
-    let words = bare_words(cmd);
+    without_wrappers(bare_words(cmd))
+}
+
+/// `words` with what only runs the program taken off the front.
+fn without_wrappers(words: Vec<String>) -> Vec<String> {
     let mut rest = words.as_slice();
     while let Some((first, mut after)) = rest.split_first() {
         let first = first.trim_start_matches(['(', '{']);
@@ -298,6 +361,11 @@ fn program_words(cmd: &str) -> Vec<String> {
                 "--max-procs",
             ],
             "sudo" | "doas" => &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"],
+            // `function name`, then the body
+            "function" => {
+                rest = after.get(1..).unwrap_or_default();
+                continue;
+            }
             // `case word in pattern)`, then the branch's first command
             "case" => {
                 let pattern = after.iter().position(|w| w == "in").map_or(0, |at| at + 1);

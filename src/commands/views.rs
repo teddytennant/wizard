@@ -22,10 +22,7 @@ fn trust_line(root: &Path) -> &'static str {
 /// How a mode reads in the report.
 fn mode_note(policy: &Policy) -> &'static str {
     match policy.reported_mode() {
-        PermissionMode::Default if policy.asks_first() => {
-            "asks before file edits, commands, the web and MCP tools"
-        }
-        PermissionMode::Default => "no rule objects, every call runs",
+        PermissionMode::Default => "asks before file edits, commands, the web and MCP tools",
         PermissionMode::Auto => "a model call judges each edit, command and web call",
         PermissionMode::AcceptEdits => "file edits run, other side effects need an allow rule",
         PermissionMode::Plan => "read-only until a plan is approved",

@@ -35,14 +35,24 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 - Editing a file on a full disk no longer cuts it short: `edit_file`, `write_file` and `apply_patch` leave it as it was and say why. When there was no room for a second copy, they used to write over the only one.
 - A running command shows its last three lines under it in the default TUI.
+- When a provider refuses you, the advice fits its kind. A Claude, ChatGPT, xAI or Cursor subscription was told to replace a key it doesn't have. `/provider add <name> <key>` now also gives a configured provider a new key, your own endpoint included, where it said `no provider called`.
+- A call that a rule, a hook, plan mode or you turned down no longer reads as one that ran, live or after a resume. The codex look said `Ran rm -f zz` under its own `You canceled` line, the pi look said `(failed) Took`, and the grok look counted a refused read as a file read. A denial from a `PermissionRequest` hook or a permission prompt tool now says who denied it.
+- The codex look shows a command's output while it runs, where it said wizard does not stream it, and its approval lines say you approved wizard, not codex.
+- A command that moves to the background says so in plain words in every look. The codex, pi and opencode looks printed the instructions meant for the model, `task_output(1, wait=true)` and all.
+- A failed subagent or other tool shows why in the default TUI, where the line was cut off before the reason.
+- Ctrl+C while changing a queued message in the default TUI gives the queue back in the order it was typed. The one being changed came first.
+- In `stream-json`, a command's stderr is in `tool_use_result.stderr`, which was always empty, and no longer inside `stdout`.
+- The default TUI prints `ctrl+c twice to quit` once after wizard has stopped. Each Enter added it again.
+- Stopping a command with Esc keeps what it had printed, on screen and in what the model is told. The lines vanished and the model heard only that it was interrupted.
+- The completion review of a `-p` run gives up on a provider that is failing as soon as the run itself would, and says each retry as it goes. It was silent for minutes and then printed the raw reply.
 - A subagent you stop reads as stopped, not as failed.
 - Sending a queued message while a command runs no longer tells the model you pressed ctrl+b.
 - A denied command read as one that ran: `Ran 1 shell command` in the claude look, a plain `Run` in the grok look. Both say it was denied.
 - A reason typed with a denial (Tab) reached the model but was never in the transcript. It is under the denied call now, live and after a resume.
-- `duration_api_ms` in a `-p` result counts only the time spent waiting for model replies. It added up the time since each step began, so tools, gates and reviews were counted and it could be longer than the run.
+- `duration_api_ms` in a `-p` result counts only the time spent waiting for model replies. It added up the time since each step began, so tools, gates and reviews were counted and it could be longer than the run. A reply you interrupt counts too, where it read 0.
 - `deny` and `ask` rules in a Claude Code settings file do nothing until permissions are on, and nothing said so. Wizard now names the file and how to turn them on, once, and in `wizard doctor` and `/permissions`.
-- With rules set and no permission mode named, calls no rule matches run without asking, but the footer said `ask` (`manual mode on` in the claude look) and `/permissions` disagreed. The looks, `/permissions`, hooks and the `-p` init event now say `bypassPermissions`, and Shift+Tab from there asks first.
-- `deny` and `ask` rules such as `Bash(rm:*)` now match `/bin/rm`, `bash -c 'rm x'` and `eval rm x`.
+- With rules set and no permission mode named, calls no rule matches run without asking, but the footer said `ask` (`manual mode on` in the claude look) and `/permissions` disagreed. The looks, `/permissions`, hooks and the `-p` init event now say `bypassPermissions`, and Shift+Tab from there asks first. The init event, hooks and `/permissions` say it with no rules set too.
+- `deny` and `ask` rules such as `Bash(rm:*)` now match `/bin/rm`, `bash -c 'rm x'`, `eval rm x`, `find -exec rm`, `bash <<< 'rm x'` and `rm` inside a function.
 - The count of hidden output lines under a command says when more was cut than it counts.
 - A `--session-id` that cannot name a session, such as `a/b`, exits 2 like other usage errors.
 - A resumed session and the `/resume` list show a `!` command as you typed it, with its output under it, not in `<bash-input>` tags.

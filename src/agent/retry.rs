@@ -450,6 +450,7 @@ mod tests {
             run: 1,
             name: "test".to_string(),
             events: None,
+            heard: false,
         }
     }
 

@@ -449,6 +449,11 @@ pub struct SpawnOptions {
     /// `None` removes the cap, which only a caller enforcing its own should
     /// do.
     pub deadline: Option<Duration>,
+    /// Backoff one model call of the run may spend before giving up. `None`
+    /// is the whole retry ladder.
+    pub patience: Option<Duration>,
+    /// Say the run's errors and retries on the event channel.
+    pub heard: bool,
     /// Circuit breaker over the endpoint this run will dial.
     ///
     /// Not `Option`, unlike everything above it: a run without a breaker is
@@ -487,6 +492,8 @@ impl Default for SpawnOptions {
             inbox: None,
             check_in: None,
             provider: None,
+            patience: None,
+            heard: false,
             apart: false,
         }
     }
@@ -1227,8 +1234,9 @@ async fn run_loop(
         run,
         name: config.name.clone(),
         events: progress.clone(),
+        heard: options.heard,
     };
-    let policy = Policy::sub_run(
+    let mut policy = Policy::sub_run(
         config.max_steps.last_step(),
         model.clone(),
         native_tools,
@@ -1244,6 +1252,7 @@ async fn run_loop(
         loaded.max_context_tokens,
         loaded.prune_after_tokens,
     );
+    policy.retry_patience = options.patience;
     let run_id = format!("agent-{run}");
     if let Some(extra) = hooks
         .subagent_start(&config.name, &run_id, crate::config::Mode::default(), None)

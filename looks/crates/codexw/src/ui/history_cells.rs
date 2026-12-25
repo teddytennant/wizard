@@ -29,8 +29,8 @@ pub use messages::{
     stream_tail_lines, wrap_with_gutter,
 };
 pub use notices::{
-    EXEC_OUTPUT_NOTE, ErrorCell, FinalMessageSeparator, INTERRUPTED, InfoCell, NoteCell,
-    PATCH_SNIPPET_NOTE, WarningCell,
+    ErrorCell, FinalMessageSeparator, INTERRUPTED, InfoCell, NoteCell, PATCH_SNIPPET_NOTE,
+    WarningCell,
 };
 pub use tools::{
     McpCell, PlanUpdateCell, ProposedPlanCell, WebSearchCell, format_and_truncate_tool_result,
@@ -49,6 +49,9 @@ enum Active {
     Exec(ExecCell),
     Search(WebSearchCell),
     Mcp(McpCell),
+    /// Held until something follows it: a refusal arrives right after the call, and a
+    /// `Spawned` line already in the history could not be taken back.
+    Spawn(String, SpawnCell),
 }
 
 impl Active {
@@ -56,6 +59,7 @@ impl Active {
         match self {
             Active::Exec(c) => c.display_lines(width),
             Active::Search(c) => c.display_lines(width),
+            Active::Spawn(_, c) => c.display_lines(width),
             Active::Mcp(c) => c.display_lines(width),
         }
     }
@@ -64,6 +68,7 @@ impl Active {
             Active::Exec(c) => Box::new(c),
             Active::Search(c) => Box::new(c),
             Active::Mcp(c) => Box::new(c),
+            Active::Spawn(_, c) => Box::new(c),
         }
     }
 }
@@ -242,9 +247,12 @@ fn classify_tool(call: &ToolCall, cwd: Option<&std::path::Path>) -> ToolClass {
             };
         }
         "spawn" | "spawn_subagent" | "subagent" | "task" | "agent" => {
-            let label = str_in(input, &["description", "name", "agent", "subagent_type"])
-                .unwrap_or("subagent")
-                .to_string();
+            let label = str_in(
+                input,
+                &["description", "name", "agent", "subagent_type", "subagent"],
+            )
+            .unwrap_or("subagent")
+            .to_string();
             let prompt = str_in(input, &["prompt", "task", "instructions"])
                 .unwrap_or("")
                 .to_string();
@@ -346,7 +354,6 @@ pub struct ChatLog {
     /// Say once per session what wizard cannot do (no streamed output, snippet diffs). On unless
     /// `CODEXW_NOTES=0`, which the capture comparisons use.
     pub notes: bool,
-    exec_note_shown: bool,
     patch_note_shown: bool,
     /// Edits already drawn above an approval prompt: the finished call must not draw them again.
     previewed_edits: Vec<FileDiff>,
@@ -387,7 +394,6 @@ impl ChatLog {
             head: String::new(),
             plan: None,
             notes: std::env::var("CODEXW_NOTES").map_or(true, |v| v != "0"),
-            exec_note_shown: false,
             patch_note_shown: false,
             previewed_edits: Vec::new(),
             reflow: false,
@@ -418,7 +424,7 @@ impl ChatLog {
         self.flush_all(&mut out);
         let (change, _) = file_change(diff, self.cwd.as_deref());
         let shown = display_path(&diff.path, self.cwd.as_deref());
-        out.push(Box::new(PatchCell::new(vec![(shown, change)])));
+        out.push(Box::new(PatchCell::proposed(vec![(shown, change)])));
         self.previewed_edits.push(diff.clone());
         out
     }
@@ -582,6 +588,7 @@ impl ChatLog {
                         Some(Active::Exec(c)) => c.mark_failed(),
                         Some(Active::Mcp(c)) => c.mark_failed(),
                         Some(Active::Search(c)) => c.completed = true,
+                        Some(Active::Spawn(..)) => {}
                         None => {}
                     }
                 }
@@ -719,6 +726,13 @@ impl ChatLog {
         let failed = call.status == ToolStatus::Failed;
         let first_sight = !self.started.contains_key(&call.id);
         let class = classify_tool(call, self.cwd.as_deref());
+        if failed
+            && let Some(said) = call.output.as_deref()
+            && (agent_core::denied(said) || said.starts_with("not run:"))
+        {
+            self.on_refused(call, class, said, out);
+            return;
+        }
         match class {
             ToolClass::Skip => {
                 if finished {
@@ -743,6 +757,13 @@ impl ChatLog {
                         self.active = Some(Active::Exec(cell));
                     }
                 }
+                // what it has printed so far
+                if !finished
+                    && let Some(said) = &call.output
+                    && let Some(Active::Exec(cell)) = self.active.as_mut()
+                {
+                    cell.live_output(&call.id, said.clone());
+                }
                 if finished {
                     self.done.insert(call.id.clone());
                     let duration = self
@@ -765,12 +786,6 @@ impl ChatLog {
                     }
                     if flush {
                         self.flush_active(out);
-                        if self.notes && !self.replay && !self.exec_note_shown {
-                            self.exec_note_shown = true;
-                            out.push(Box::new(NoteCell {
-                                text: EXEC_OUTPUT_NOTE.into(),
-                            }));
-                        }
                     }
                 }
             }
@@ -872,17 +887,127 @@ impl ChatLog {
                 }
             }
             ToolClass::Spawn(label, prompt) => {
+                let label_of_spawn = label.clone();
                 if first_sight {
                     self.flush_all(out);
                     self.started.insert(call.id.clone(), Instant::now());
                     self.mark_work();
-                    out.push(Box::new(SpawnCell { label, prompt }));
+                    self.active = Some(Active::Spawn(call.id.clone(), SpawnCell { label, prompt }));
                 }
                 if finished {
                     self.done.insert(call.id.clone());
+                    // one that never started is not left reading as spawned and nothing else
+                    if failed
+                        && matches!(&self.active, Some(Active::Spawn(id, _)) if *id == call.id)
+                    {
+                        self.flush_active(out);
+                        out.push(Box::new(RefusedCell {
+                            verb: "Failed",
+                            what: label_of_spawn,
+                            reason: call.output.clone(),
+                        }));
+                    }
                 }
             }
         }
+    }
+
+    /// A call that never ran: whatever was drawn for it while it waited goes, and one line
+    /// says it was turned down and why.
+    fn on_refused(
+        &mut self,
+        call: &ToolCall,
+        class: ToolClass,
+        said: &str,
+        out: &mut Vec<BoxedCell>,
+    ) {
+        self.done.insert(call.id.clone());
+        self.mark_work();
+        match &mut self.active {
+            Some(Active::Exec(cell)) => {
+                cell.calls.retain(|c| c.id != call.id);
+                if cell.calls.is_empty() {
+                    self.active = None;
+                }
+            }
+            Some(Active::Mcp(cell)) if cell.id == call.id => self.active = None,
+            Some(Active::Spawn(id, _)) if *id == call.id => self.active = None,
+            Some(Active::Search(_)) if matches!(class, ToolClass::Search(_)) => self.active = None,
+            _ => {}
+        }
+        self.flush_all(out);
+        // A person's bare "no" to a command already has its `You canceled` line while the turn
+        // runs. A loaded session has none.
+        if !self.replay
+            && matches!(class, ToolClass::Exec(_))
+            && said.starts_with("The user doesn't want")
+            && agent_core::denial_reason(said).is_none()
+        {
+            return;
+        }
+        let what = match class {
+            ToolClass::Exec(exec) => exec.command,
+            ToolClass::Edit(_, path) => {
+                let cwd = self.cwd.as_deref();
+                let shown = display_path(&path, cwd);
+                self.previewed_edits
+                    .retain(|p| display_path(&p.path, cwd) != shown);
+                shown
+            }
+            ToolClass::Search(detail) => detail,
+            ToolClass::Mcp(server, tool) if server.is_empty() => tool,
+            ToolClass::Mcp(server, tool) => format!("{server}.{tool}"),
+            ToolClass::Spawn(label, _) => label,
+            ToolClass::Plan(_) | ToolClass::Skip => call.name.clone(),
+        };
+        let (verb, reason) = match said.strip_prefix("not run:") {
+            Some(why) => ("Not run", Some(why.trim())),
+            // the person's own bare "no" needs no quoting back
+            None if said.starts_with("The user doesn't want") => {
+                ("Denied", agent_core::denial_reason(said))
+            }
+            None => (
+                "Denied",
+                Some(agent_core::denial_reason(said).unwrap_or(said)),
+            ),
+        };
+        out.push(Box::new(RefusedCell {
+            verb,
+            what,
+            reason: reason.map(str::to_string),
+        }));
+    }
+}
+
+/// `✗ Denied <call>`, with the reason under it.
+#[derive(Clone, Debug)]
+struct RefusedCell {
+    verb: &'static str,
+    what: String,
+    reason: Option<String>,
+}
+
+impl HistoryCell for RefusedCell {
+    fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
+        use ratatui::style::Stylize;
+        let what = self.what.lines().next().unwrap_or_default();
+        let room = (width as usize).saturating_sub(self.verb.len() + 4);
+        let mut out = vec![Line::from(vec![
+            "✗ ".red(),
+            self.verb.bold(),
+            " ".into(),
+            truncate_text(what, room.max(8)).dim(),
+        ])];
+        if let Some(reason) = &self.reason {
+            let opts = crate::wrap::WrapOpts::new((width as usize).saturating_sub(4).max(1));
+            let wrapped = crate::wrap::adaptive_wrap_line(&Line::from(reason.clone().dim()), &opts);
+            out.extend(crate::line_utils::prefix_lines(
+                wrapped,
+                "  └ ".dim(),
+                "    ".into(),
+            ));
+        }
+        out
     }
 }
 

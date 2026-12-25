@@ -25,7 +25,7 @@ In fast mode, ChatGPT subscription requests now send the project section as the 
 
 R18 and R18b tested layout and transaction repairs on the R11 binary. R19 used the structured project split. R20 (codecs), R21 (incremental queries), R22 and R23 used `09ba14e2`. The new batches used matched blocks with randomized arm order. Serial regrading confirmed the outcomes, including after removing an undocumented list mutation and excluding measurement overhead in R21. The grader now checks that private assertions ran to completion, not just that Python exited successfully. No child agents ran in the new trials.
 
-[316 further attempts](../bench/better-context.jsonl) include the probes, failures and repeats. Recompute the table with:
+[316 further attempts](../bench/better-context.jsonl) include the probes, failures and repeats. Recompute the table at `236f1d10` with:
 
 ```sh
 python3 -B bench/paired_report.py bench/better-direct.jsonl bench/better-context.jsonl \
@@ -99,6 +99,8 @@ Direct had the lowest matched cost and median wall time in R7 + R8, but the high
 
 Use a trusted local machine and trusted tasks only. The prompt's “No network” is not an isolation boundary. Agents have network access and credentials. Use Linux, bubblewrap, Git, Python 3.11+, uv, matching Wizard builds and the Codex CLI on PATH. Sign into ChatGPT in Wizard and Codex. The runner calls Microsoft FreeHand's CLI via its Responses provider with the current Codex access token.
 
+The runner and its helpers are at `236f1d10`, so run these from a checkout of it.
+
 ```sh
 d=$(mktemp -d)
 git clone https://github.com/microsoft/FreeHand "$d/FreeHand" && git -C "$d/FreeHand" checkout 3a712af
@@ -132,7 +134,7 @@ Control cost 4% more than stock. The prompt saved 18% against control. Adding th
 
 ### What forgetting costs
 
-`bench/better_cache.py` produces six 9 KB results, then asks the agent to keep all six or forget the oldest. `bench/better_review.py` extracts the next five matching echo calls. The traces diverged later, so the comparison stops there. The probes did not pass the end-to-end task check.
+`bench/better_cache.py` (at `236f1d10`) produces six 9 KB results, then asks the agent to keep all six or forget the oldest. `bench/better_review.py` extracts the next five matching echo calls. The traces diverged later, so the comparison stops there. The probes did not pass the end-to-end task check.
 
 Three pairs had a long cached suffix in both arms. On the first request after forgetting, cache reads fell to 4,886 tokens versus about 36,200 when keeping the result. Reads recovered to about 31,100 on the second request. The five calls cost $0.307 versus $0.120 on average. Pair 1 had a much shorter prefix in the forget run. Including it gives $0.246 versus $0.120. Don't rewrite early results just to save money.
 
@@ -182,6 +184,8 @@ Stock timed out once on grok. All other cells passed 6/6. Tool deferral helped t
 ## Rerun
 
 Build both binaries with the same Cargo profile. Use Linux with bubblewrap, Python 3, provider logins and the CLIs on PATH. The runner mounts login files read-only and allows network access for inference. Use a trusted machine and keep output directories private. Runs consume provider quota.
+
+From a checkout of `236f1d10`:
 
 ```sh
 python3 bench/better.py /tmp/new-comparison --stock /path/to/stock --candidate /path/to/candidate \

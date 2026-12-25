@@ -582,7 +582,7 @@ impl HookEngine {
                     Some(PermissionRequestDecision { message: text, .. }) => {
                         let text = text.unwrap_or(message);
                         self.denied(tool, &args, &text, mode, events).await;
-                        Before::Blocked(text)
+                        Before::Blocked(denied_by("a hook", tool, &text))
                     }
                     None => {
                         if let Some(answer) = self.ask_prompt_tool(tool, &args, tool_use_id).await {
@@ -595,7 +595,11 @@ impl HookEngine {
                                 },
                                 Err(text) => {
                                     self.denied(tool, &args, &text, mode, events).await;
-                                    Before::Blocked(text)
+                                    Before::Blocked(denied_by(
+                                        "the permission prompt tool",
+                                        tool,
+                                        &text,
+                                    ))
                                 }
                             };
                         }
@@ -1546,6 +1550,15 @@ impl HookEngine {
             .map(|hook| hook.spec.handler.describe())
             .collect()
     }
+}
+
+/// What the model reads for a call something other than a rule refused. Opens
+/// like a rule's refusal, so a transcript knows the call never ran.
+fn denied_by(who: &str, tool: &str, said: &str) -> String {
+    format!(
+        "Permission to use {} has been denied by {who}: {said}",
+        toolmap::claude_name(tool)
+    )
 }
 
 /// Why the hooks refused a call, if they did.
