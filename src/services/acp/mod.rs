@@ -1710,6 +1710,7 @@ async fn run_prompt(
     };
 
     let (result, ()) = tokio::join!(turn, pump);
+    let provider = agent.active_provider();
     drop(agent);
     // Typed while the turn ran and changing what the agent is built from: run now.
     let waiting = match state.sessions.lock().await.get_mut(session_id.0.as_ref()) {
@@ -1719,7 +1720,7 @@ async fn run_prompt(
     for (line, save) in waiting {
         run_slash_command(state, &session_id, &line, save, connection).await?;
     }
-    let reason = result.map_err(prompt_failed)?;
+    let reason = result.map_err(|err| prompt_failed(err, &provider))?;
     Ok(PromptResponse::new(stop_reason(
         reason,
         cancel.is_cancelled(),
@@ -2609,13 +2610,13 @@ fn internal<E: std::fmt::Display>(err: E) -> acp::Error {
 /// words, for a client to see that it says nothing new. A provider that refused
 /// the key is answered as the authentication failure it is, not as an internal
 /// one.
-fn prompt_failed(err: anyhow::Error) -> acp::Error {
+fn prompt_failed(err: anyhow::Error, config: &crate::config::ProviderConfig) -> acp::Error {
     let Some(provider) = err.downcast_ref::<crate::llm::ProviderError>() else {
         return internal(err);
     };
     tracing::warn!("acp: {err:#}");
     let mut detail = crate::llm::plain_error(&err);
-    if let Some(advice) = crate::config::providers::advice(&err) {
+    if let Some(advice) = crate::config::providers::advice(&err, config) {
         detail = format!("{detail}\n{advice}");
     }
     match provider.status {
@@ -3353,7 +3354,12 @@ mod tests {
     #[test]
     fn a_refused_key_is_an_auth_error() {
         let refused: anyhow::Error = crate::llm::ProviderError::http(401, "bad key").into();
-        let err = prompt_failed(refused);
+        let provider = crate::config::ProviderConfig {
+            name: "fake".to_string(),
+            kind: crate::llm::registry::ProviderKind::OPENAI,
+            ..crate::config::ProviderConfig::default()
+        };
+        let err = prompt_failed(refused, &provider);
         assert_eq!(err.code, acp::ErrorCode::AuthRequired);
         let data = err.data.expect("detail rides in data").to_string();
         assert!(
@@ -3365,14 +3371,17 @@ mod tests {
         let body = r#"402 Payment Required: {"error": {"message": "out of credit"}}"#;
         let broke = anyhow::Error::from(crate::llm::ProviderError::http(402, body))
             .context("starting chat completion");
-        let said = prompt_failed(broke).data.expect("detail").to_string();
+        let said = prompt_failed(broke, &provider)
+            .data
+            .expect("detail")
+            .to_string();
         assert!(said.contains("out of credit"), "{said}");
         assert!(
             !said.contains("starting chat") && !said.contains("{"),
             "{said}"
         );
 
-        let other = prompt_failed(anyhow::anyhow!("disk full"));
+        let other = prompt_failed(anyhow::anyhow!("disk full"), &provider);
         assert_eq!(other.code, acp::ErrorCode::InternalError);
     }
 

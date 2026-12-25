@@ -621,6 +621,8 @@ pub fn ollama_models(base_url: &str) -> Vec<String> {
 pub struct Add {
     pub provider: ProviderConfig,
     pub key: Option<String>,
+    /// This is a configured provider getting a new key, not a new entry.
+    pub rekeys: bool,
 }
 
 /// What `/provider add` says when it cannot tell what to add.
@@ -658,6 +660,26 @@ pub fn plan_add(
             .filter(|value| !value.is_empty() && **value != "-")
             .map(|value| value.to_string())
     };
+    // A configured provider and a key: that entry gets the key and keeps its
+    // server and model. Cloudflare's second word is the account, which is
+    // part of the server, so naming one sets the entry up afresh.
+    if let Some(existing) = config.providers.iter().find(|p| p.name == what)
+        && matches!(existing.credentials(), Credentials::ApiKey { .. })
+        && let Some(key) = arg(0)
+        && !(existing.kind == ProviderKind::CLOUDFLARE && arg(1).is_some())
+    {
+        let mut provider = existing.clone();
+        // the typed key wins over an exported one
+        provider.api_key_env = Some(String::new());
+        if let Some(model) = arg(1) {
+            provider.model = model;
+        }
+        return Ok(Add {
+            provider,
+            key: Some(key),
+            rekeys: true,
+        });
+    }
     if looks_like_url(what) {
         let what = &with_scheme(what)?;
         if registry::installed(&ProviderKind::OPENAI).is_none() {
@@ -677,6 +699,7 @@ pub fn plan_add(
                 ..ProviderConfig::default()
             },
             key: arg(0),
+            rekeys: false,
         });
     }
     match what {
@@ -696,15 +719,18 @@ pub fn plan_add(
                     ..ProviderConfig::default()
                 },
                 key: None,
+                rekeys: false,
             })
         }
         "claude-code" => Ok(Add {
             provider: crate::llm::providers::claude_code::provider_config(),
             key: None,
+            rekeys: false,
         }),
         "cursor" => Ok(Add {
             provider: crate::llm::providers::cursor::provider_config(),
             key: None,
+            rekeys: false,
         }),
         "chatgpt" if registry::installed(&ProviderKind::CHATGPT_OAUTH).is_some() => {
             if !chatgpt_signed_in() {
@@ -721,6 +747,7 @@ pub fn plan_add(
             Ok(Add {
                 provider,
                 key: None,
+                rekeys: false,
             })
         }
         "cloudflare" if registry::installed(&ProviderKind::CLOUDFLARE).is_some() => {
@@ -737,6 +764,7 @@ pub fn plan_add(
                     ..ProviderConfig::default()
                 },
                 key: Some(token),
+                rekeys: false,
             })
         }
         name => plan_keyed(name, arg(0), arg(1), env),
@@ -769,7 +797,11 @@ fn plan_keyed(
             ));
         }
     }
-    Ok(Add { provider, key })
+    Ok(Add {
+        provider,
+        key,
+        rekeys: false,
+    })
 }
 
 /// A name for the server at `url`: `local` on this machine, otherwise the
@@ -929,53 +961,115 @@ pub fn remove(config: &mut Config, name: &str) -> Result<String, String> {
     Ok(said)
 }
 
-/// What to do about a turn that failed on the provider, as a line to print
-/// under the error. `None` for a failure that is not the provider's setup.
-pub fn advice(err: &anyhow::Error) -> Option<&'static str> {
-    let provider = err.downcast_ref::<crate::llm::ProviderError>()?;
-    match provider.status {
-        Some(401 | 403) => Some(
-            "The provider refused the key. Replace it with /provider add <name> <key>, \
-             or switch with /provider.",
-        ),
-        // the request got no answer at all, not one that broke off half way
+/// What can be done about a turn that failed on the provider. [`advice`] and
+/// [`advise_shell`] both word this, so they cannot disagree about the case.
+enum Remedy {
+    /// An API key provider refused its key.
+    NewKey,
+    /// A subscription refused the sign-in. Each is a command as typed: inside
+    /// wizard (`/…` is a slash command there), and from a shell.
+    SignIn { inside: String, shell: String },
+    /// A server with no key or account refused the request.
+    Refused,
+    /// The request got no answer at all, not one that broke off half way.
+    Silent,
+}
+
+/// `None` for a failure that is not the provider's setup.
+fn remedy(err: &anyhow::Error, provider: &ProviderConfig) -> Option<Remedy> {
+    let failed = err.downcast_ref::<crate::llm::ProviderError>()?;
+    Some(match failed.status {
+        Some(401 | 403) => match provider.credentials() {
+            Credentials::ApiKey { .. } => Remedy::NewKey,
+            Credentials::Local => Remedy::Refused,
+            Credentials::Account { login } => {
+                let (inside, shell) = match login.as_str() {
+                    // These two sign in with their own program. `wizard
+                    // --login` leaves a sign-in it believes in alone.
+                    "claude" => (
+                        crate::llm::providers::claude_code::LOGIN_COMMAND.to_string(),
+                        None,
+                    ),
+                    "cursor" => (
+                        crate::llm::providers::cursor::LOGIN_COMMAND.to_string(),
+                        None,
+                    ),
+                    // `--login xai` keeps the session that was just refused.
+                    "xai" => (
+                        "/login xai force".to_string(),
+                        Some("/login xai force` inside `wizard".to_string()),
+                    ),
+                    other => (
+                        format!("/login {other}"),
+                        Some(format!("wizard --login {other}")),
+                    ),
+                };
+                let shell = shell.unwrap_or_else(|| inside.clone());
+                Remedy::SignIn { inside, shell }
+            }
+        },
         None if err.chain().any(|cause| {
             cause
                 .downcast_ref::<reqwest::Error>()
                 .is_some_and(|source| source.is_connect() || source.is_request())
         }) =>
         {
-            Some("Nothing answered. /provider shows what is set up and switches.")
+            Remedy::Silent
         }
-        _ => None,
-    }
+        _ => return None,
+    })
+}
+
+/// What to do about a turn `provider` failed, as a line to print under the
+/// error inside wizard. `None` for a failure that is not the provider's setup.
+pub fn advice(err: &anyhow::Error, provider: &ProviderConfig) -> Option<String> {
+    Some(match remedy(err, provider)? {
+        Remedy::NewKey => {
+            let name = &provider.name;
+            // A name with a space in it cannot be typed as one word.
+            if name.contains(char::is_whitespace) {
+                format!(
+                    "The provider refused the key: check the key under '{name}' in \
+                     credentials.toml, or switch with `/provider`."
+                )
+            } else {
+                // Cloudflare's line takes an account id too, but only to add.
+                format!(
+                    "The provider refused the key. Replace it with \
+                     `/provider add {name} <key>`, or switch with `/provider`."
+                )
+            }
+        }
+        Remedy::SignIn { inside, .. } => {
+            format!("Sign in again with `{inside}`, or switch with `/provider`.")
+        }
+        Remedy::Refused => {
+            "The server refused the request. `/provider` shows what is set up and switches."
+                .to_string()
+        }
+        Remedy::Silent => {
+            "Nothing answered. `/provider` shows what is set up and switches.".to_string()
+        }
+    })
 }
 
 /// [`advice`] for a run started from a shell, where `/provider` cannot be
 /// typed, put on the error so every way of printing it says it.
 pub fn advise_shell(err: anyhow::Error, provider: &ProviderConfig) -> anyhow::Error {
-    let Some(failed) = err.downcast_ref::<crate::llm::ProviderError>() else {
-        return err;
-    };
     let other = "or pick another provider with --provider <name>.";
-    let advice = match failed.status {
-        Some(401 | 403) => match provider.credentials() {
-            Credentials::Account { login } => {
-                format!("Sign in again with `wizard --login {login}`, {other}")
-            }
-            Credentials::Local => return err,
-            Credentials::ApiKey { .. } => {
-                let place = match provider.key_env_name() {
-                    Some(var) => format!("in ${var}"),
-                    None => format!("under '{}' in credentials.toml", provider.name),
-                };
-                format!("The provider refused the key: check the key {place}, {other}")
-            }
-        },
-        None if advice(&err).is_some() => {
+    let advice = match remedy(&err, provider) {
+        Some(Remedy::SignIn { shell, .. }) => format!("Sign in again with `{shell}`, {other}"),
+        Some(Remedy::NewKey) => {
+            let place = match provider.key_env_name() {
+                Some(var) => format!("in ${var}"),
+                None => format!("under '{}' in credentials.toml", provider.name),
+            };
+            format!("The provider refused the key: check the key {place}, {other}")
+        }
+        Some(Remedy::Silent) => {
             format!("Nothing answered. Check that the server is running, {other}")
         }
-        _ => return err,
+        Some(Remedy::Refused) | None => return err,
     };
     err.context(crate::llm::Advice(advice))
 }
@@ -1419,6 +1513,8 @@ mod tests {
 
     #[tokio::test]
     async fn advice_is_for_a_refused_key_and_a_silent_server_only() {
+        let provider = keyed_provider("openai").expect("a preset");
+        let advice = |err: &anyhow::Error| advice(err, &provider);
         let refused = anyhow::Error::new(crate::llm::ProviderError::http(401, "no"));
         assert!(advice(&refused).is_some_and(|line| line.contains("/provider add")));
         let refusal = reqwest::Client::new()
@@ -1435,5 +1531,79 @@ mod tests {
         let limited = anyhow::Error::new(crate::llm::ProviderError::http(429, "slow down"));
         assert_eq!(advice(&limited), None);
         assert_eq!(advice(&anyhow::anyhow!("a tool failed")), None);
+    }
+
+    /// The commands a line of advice names, each between backticks.
+    fn commands(line: &str) -> Vec<String> {
+        line.split('`')
+            .skip(1)
+            .step_by(2)
+            .map(|command| command.replace("<key>", "sk-new"))
+            .collect()
+    }
+
+    #[test]
+    fn every_command_the_advice_names_works_for_every_kind() {
+        use crate::commands::{ProviderAction, SlashCommand};
+        use clap::Parser;
+
+        let mut providers: Vec<ProviderConfig> = registry::kinds()
+            .into_iter()
+            .map(|kind| ProviderConfig {
+                name: kind.as_str().to_string(),
+                kind,
+                base_url: "http://127.0.0.1:1/v1".to_string(),
+                model: "m".to_string(),
+                ..ProviderConfig::default()
+            })
+            .collect();
+        // an endpoint of your own, under the name setup writes and another
+        for name in ["custom", "fake"] {
+            let mut own = config_with(&[(name, "http://127.0.0.1:1/v1")]).providers;
+            providers.append(&mut own);
+        }
+        let refused = anyhow::Error::new(crate::llm::ProviderError::http(401, "no"));
+        for provider in providers {
+            let config = Config {
+                providers: vec![provider.clone()],
+                ..Config::default()
+            };
+            let inside = advice(&refused, &provider).expect("advice");
+            let by_key = matches!(provider.credentials(), Credentials::ApiKey { .. });
+            assert_eq!(
+                inside.contains("key"),
+                by_key,
+                "{}: {inside}",
+                provider.name
+            );
+            let shell = advise_shell(
+                anyhow::Error::new(crate::llm::ProviderError::http(401, "no")),
+                &provider,
+            );
+            let shell = format!("{shell:#}");
+            for command in commands(&inside).into_iter().chain(commands(&shell)) {
+                let words: Vec<&str> = command.split_whitespace().collect();
+                match words[0] {
+                    "claude" => assert_eq!(command, "claude auth login"),
+                    "cursor-agent" => assert_eq!(command, "cursor-agent login"),
+                    "wizard" => {
+                        crate::cli::Cli::try_parse_from(words).expect("parses");
+                    }
+                    _ => match SlashCommand::parse(&command).expect("a slash command") {
+                        Ok(SlashCommand::Provider(ProviderAction::Connect { what, args })) => {
+                            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                            let add = plan_add(&what, &args, &config, &no_env)
+                                .unwrap_or_else(|err| panic!("{command}: {err}"));
+                            assert!(add.rekeys, "{command}");
+                            assert_eq!(add.key.as_deref(), Some("sk-new"));
+                            assert_eq!(add.provider.base_url, provider.base_url);
+                            assert_eq!(add.provider.kind, provider.kind);
+                        }
+                        Ok(_) => {}
+                        Err(err) => panic!("{command}: {err}"),
+                    },
+                }
+            }
+        }
     }
 }

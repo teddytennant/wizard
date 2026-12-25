@@ -2644,7 +2644,7 @@ impl Agent {
                     err = crate::config::providers::advise_shell(err, &self.config.active());
                 }
                 let said = crate::llm::plain_error(&err);
-                let shown = match crate::config::providers::advice(&err) {
+                let shown = match crate::config::providers::advice(&err, &self.config.active()) {
                     Some(advice) if !self.print => format!("{said}\n{advice}"),
                     _ => said,
                 };

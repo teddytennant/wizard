@@ -1570,7 +1570,8 @@ impl CommandContext<'_> {
         let unchecked = match providers::check(&mut add).await {
             Check::Ok => None,
             Check::Rejected(reason) => {
-                return self.app.notice(format!("{reason}. Nothing was added."));
+                let kept = if add.rekeys { "changed" } else { "added" };
+                return self.app.notice(format!("{reason}. Nothing was {kept}."));
             }
             Check::Unreachable(reason) => Some(reason),
         };
@@ -1580,9 +1581,10 @@ impl CommandContext<'_> {
         {
             return self.app.notice(format!("could not store the key: {err:#}"));
         }
+        let did = if add.rekeys { "new key for" } else { "added" };
         let summary = match unchecked {
-            Some(reason) => format!("added {name}, unchecked: {reason}"),
-            None => format!("added {name} · {}", add.provider.model),
+            Some(reason) => format!("{did} {name}, unchecked: {reason}"),
+            None => format!("{did} {name} · {}", add.provider.model),
         };
         self.add_provider_config(add.provider, summary).await;
     }

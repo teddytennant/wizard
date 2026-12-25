@@ -2010,6 +2010,11 @@ impl Agent {
         &self.client
     }
 
+    /// The provider this agent is set to, to say what to do when it refuses.
+    pub fn active_provider(&self) -> crate::config::ProviderConfig {
+        self.config.active()
+    }
+
     /// Active model tag (what the next completion will call).
     pub fn model(&self) -> &str {
         &self.model
