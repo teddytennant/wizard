@@ -2671,6 +2671,9 @@ impl Agent {
                 }
             }
         }
+        // What a candidate is shown as history. The request, and the note
+        // routing may add behind it, both come after.
+        let before_request = self.history.len();
         if attachments.is_empty() {
             self.push(ChatMessage::user(input.clone()));
         } else {
@@ -2698,7 +2701,7 @@ impl Agent {
                 &input,
                 // The history as it stood *before* this request: it is already
                 // pushed, and a candidate must not read its own brief twice.
-                &self.history[..self.history.len() - 1],
+                &self.history[..before_request],
                 &self.client,
                 &self.model,
                 self.dispatcher.registry(),

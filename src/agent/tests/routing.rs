@@ -277,3 +277,41 @@ async fn genie_routes_skills_only_and_chat_is_never_routed() {
             .starts_with(prompts::GENIE_SYSTEM_PROMPT)
     );
 }
+
+/// The note routing adds goes behind the request, so "everything but the last
+/// message" handed a candidate the request twice.
+#[tokio::test]
+async fn an_ultra_candidate_reads_a_routed_request_once() {
+    crate::config::use_full_prompt();
+    let tmp = TempDir::new();
+    let (mut agent, _) = routed_agent(
+        &tmp,
+        Some(FakeDecisions::new(Some(vec![("skill_0", 0.9)]))),
+        1,
+    );
+    routed_turn(&mut agent, "make the pricing page nicer on phones").await;
+    // The second prompt gets its skill as a note after the user message.
+    agent.set_decisions(Some(FakeDecisions::new(Some(vec![("skill_0", 0.9)]))
+        as Arc<dyn crate::agent::decisions::DecisionProvider>));
+    let provider = ScriptedProvider::new(vec![
+        vec![final_chunk("draft: tag it")],
+        vec![final_chunk("tagged")],
+    ]);
+    agent.client = provider.clone();
+    agent.set_ultra(Some(super::ultra_engine()));
+
+    let notices = routed_turn(&mut agent, "now cut the release").await;
+    assert!(
+        notices.iter().any(|n| n.ends_with(": added release")),
+        "routing has to push a note for this to prove anything: {notices:?}"
+    );
+
+    let requests = provider.requests.lock().unwrap();
+    // The brief is one rendered text, so count in it, not messages.
+    let asks: usize = requests[0]
+        .messages
+        .iter()
+        .map(|m| m.text().matches("now cut the release").count())
+        .sum();
+    assert_eq!(asks, 1, "{:#?}", requests[0].messages);
+}

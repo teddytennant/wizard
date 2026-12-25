@@ -36,6 +36,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - Ctrl-C or Esc stops a compaction at once, in the Wizard TUI, `-p` and editors, and `/compact` can be stopped the same way. The summary call ran to the end first. The conversation is left as it was.
 - Stopping a workflow ends its agents properly. Their panes stayed at "running" and their worktrees were left behind; unchanged worktrees are now removed, and the report says where changed ones are.
 - A background subagent ended by a provider error reports how many steps it ran and what it last said, where it reported 0 steps and nothing.
+- With `/ultra` and a routing model, candidates read the request once, not twice.
 - `/provider add` says `no key needed` beside a provider that needs nothing typed, where it said `nothing`.
 - A command that a killed run never finished is marked as failed when the session is resumed, where it had the mark of one that worked.
 - `wizard -p` that cannot write its answer (a full disk) says so and exits 2, in every output format, where it exited 0. A closed pipe is still quiet.
