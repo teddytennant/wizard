@@ -431,8 +431,21 @@ impl Core {
                     self.answer_permission(rpc, None, "");
                 }
                 // those prompts are already in the transcript, so say they will not be answered
-                let dropped = std::mem::take(&mut self.queue).len();
-                if dropped > 0 {
+                let waiting = std::mem::take(&mut self.queue);
+                let dropped = waiting.len();
+                if dropped > 0 && self.turn.is_none() {
+                    // the frontend shows these as sent, not as queued: say which they are
+                    let which: Vec<String> = waiting
+                        .iter()
+                        .map(|(text, _)| {
+                            format!("\u{201c}{}\u{201d}", text.lines().next().unwrap_or(""))
+                        })
+                        .collect();
+                    self.notice(
+                        NoticeLevel::Info,
+                        format!("Interrupted before it was sent: {}", which.join(", ")),
+                    );
+                } else if dropped > 0 {
                     self.notice(
                         NoticeLevel::Info,
                         format!(

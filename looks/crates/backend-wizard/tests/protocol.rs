@@ -242,6 +242,21 @@ fn answers_of_commands_typed_in_a_row_are_apart() {
 }
 
 #[test]
+fn a_message_stopped_before_the_session_opened_is_named() {
+    let mut run = common::Run::new("/work/proj", None);
+    run.request(Request::Prompt("fix the test\nplease".into()));
+    run.request(Request::Cancel);
+    assert!(run.events.contains(&Event::Notice {
+        level: agent_core::NoticeLevel::Info,
+        text: "Interrupted before it was sent: \u{201c}fix the test\u{201d}".into(),
+    }));
+    assert_eq!(
+        run.events.last(),
+        Some(&Event::TurnEnd(agent_core::StopReason::Cancelled))
+    );
+}
+
+#[test]
 fn a_steer_with_no_model_turn_to_read_it_is_a_prompt() {
     let mut run = ready();
     run.request(Request::Steer("hello".into()));
