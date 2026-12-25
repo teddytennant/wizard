@@ -135,6 +135,9 @@ fn press(app: &mut App, mut key: KeyEvent) {
         KeyCode::Esc => {
             if app.stoppable() {
                 app.interrupt();
+            } else if app.signing_in {
+                app.signing_in = false;
+                app.send(agent_core::Request::Cancel);
             } else if app
                 .esc_at
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(600))

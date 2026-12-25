@@ -194,7 +194,8 @@ impl Flow {
         }
         match ev {
             Event::TurnStart => true,
-            Event::Notice { text, .. } => {
+            // once answered, what else wizard says is not the flow's to take
+            Event::Notice { text, .. } if self.wait.is_some() => {
                 self.answer(text);
                 true
             }

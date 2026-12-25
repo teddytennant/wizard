@@ -1273,6 +1273,7 @@ impl App {
                 }
             }
             // wizard is gone: nothing is running any more, and nothing typed can reach it
+            Event::SigningIn(_) => {}
             Event::Fatal(e) => {
                 self.busy = None;
                 self.queued.clear();

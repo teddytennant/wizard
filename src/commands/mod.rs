@@ -1448,7 +1448,9 @@ pub const COMMANDS: &[CommandSpec] = &[
         // OAuth opens a browser and waits for a callback on the machine. The
         // person in the chat is not sitting at it.
         gateway: Execution::Unavailable,
-        acp: Execution::Unavailable,
+        // Wizard's own terminal is the ACP client that runs the wait; other
+        // clients are told the shell command.
+        acp: Execution::Agent,
     },
     CommandSpec {
         name: "diff",

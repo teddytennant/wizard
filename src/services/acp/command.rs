@@ -45,6 +45,8 @@ const ANSWER_CAP: usize = super::TOOL_OUTPUT_CAP * 4;
 pub(super) fn available_commands(cwd: &std::path::Path) -> Vec<AvailableCommand> {
     let mut commands: Vec<AvailableCommand> = crate::commands::available(Surface::Acp)
         .into_iter()
+        // Only Wizard's own terminal can wait out a sign-in, and it lists `/login` itself.
+        .filter(|row| row.name != "login")
         .map(|row| {
             // What typing it while a turn runs does, so a client need not know the table.
             let mut meta = serde_json::Map::new();
@@ -153,11 +155,29 @@ pub(super) struct AcpSurface<'a> {
     pub base_change: Option<Config>,
     /// The prompt `/goal` wants run as a turn once the command has answered.
     pub goal_turn: Option<String>,
+    /// Whether the client can run a browser sign-in and be waited on.
+    pub signs_in: bool,
+    /// A sign-in to ask the client for: the provider, and whether to replace a
+    /// session that is already signed in.
+    pub sign_in: Option<(String, bool)>,
     /// Everything the command said, in order. This is the answer.
     pub out: String,
 }
 
 impl AcpSurface<'_> {
+    /// Ask Wizard's own terminal to sign in to `provider`. Another editor has
+    /// no way to wait for that here.
+    fn start_sign_in(&mut self, provider: &str, force: bool) {
+        if self.signs_in {
+            self.sign_in = Some((provider.to_string(), force));
+        } else {
+            self.say(format!(
+                "signing in opens a browser and waits for it, which this editor cannot: run \
+                 `wizard --login {provider}` in a shell"
+            ));
+        }
+    }
+
     fn say(&mut self, text: impl Into<String>) {
         let text = text.into();
         let text = text.trim_end();
@@ -246,6 +266,11 @@ impl AcpSurface<'_> {
             let menu = providers::add_menu(base, &providers::process_env);
             return self.say(menu);
         }
+        // The subscription signs in through the browser; once that lands, the
+        // provider is added and switched to.
+        if what == "chatgpt" && !providers::chatgpt_signed_in() {
+            return self.start_sign_in(&what, false);
+        }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let base = self.base_change.as_ref().unwrap_or(self.base);
         let mut add = match providers::plan_add(&what, &args, base, &providers::process_env) {
@@ -290,6 +315,10 @@ impl AcpSurface<'_> {
 impl CommandSurface for AcpSurface<'_> {
     fn surface(&self) -> Surface {
         Surface::Acp
+    }
+
+    async fn login(&mut self, provider: String, force: bool) {
+        self.start_sign_in(&provider, force);
     }
 
     fn project_root(&self) -> PathBuf {

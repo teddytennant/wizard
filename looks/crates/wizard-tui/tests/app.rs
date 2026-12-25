@@ -3619,3 +3619,11 @@ fn after_wizard_dies_nothing_waits_and_ctrl_c_quits() {
     }
     assert!(app.quit);
 }
+
+#[test]
+fn esc_ends_the_wait_for_a_sign_in() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::SigningIn(true));
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(sent(&mut rx), [Request::Cancel]);
+}

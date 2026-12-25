@@ -437,6 +437,8 @@ pub struct App {
     pub hold: Option<Hold>,
     /// When Esc was last pressed with nothing to stop, for Esc Esc.
     pub esc_at: Option<Instant>,
+    /// A browser sign-in is being waited for, which Esc ends.
+    pub signing_in: bool,
     /// The viewer in a Rex split, and the socket it is fed over.
     pub pop: Option<crate::pop::Pop>,
     pub pop_listener: Option<crate::pop::Listener>,
@@ -637,6 +639,7 @@ impl App {
             rewinding: None,
             hold: None,
             esc_at: None,
+            signing_in: false,
             pop: None,
             pop_listener: None,
             log: Vec::new(),
@@ -1003,6 +1006,15 @@ impl App {
             Event::Notice { level, text } => self.on_notice(level, text),
             // drawn above the composer, not in the transcript
             Event::Subagents(runs) => self.subagents = runs,
+            Event::SigningIn(on) => {
+                self.signing_in = on;
+                if on {
+                    self.on_notice(
+                        NoticeLevel::Info,
+                        "Esc stops waiting for the sign-in.".into(),
+                    );
+                }
+            }
             Event::Steered { text, read } => self.on_notice(
                 NoticeLevel::Info,
                 agent_core::subagents::steer_note(&text, read),

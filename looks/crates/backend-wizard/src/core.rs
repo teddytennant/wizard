@@ -55,6 +55,8 @@ enum Pending {
         pages: u16,
     },
     SetConfig,
+    /// `authenticate`, waiting on a browser.
+    SignIn(&'static str),
     Prompt,
     /// A command that runs while a turn does; see [`Core::request_during_turn`].
     Command,
@@ -131,6 +133,8 @@ impl Replay {
 }
 
 pub struct Core {
+    /// The `authenticate` being waited on, if a sign-in is.
+    signing_in: Option<u64>,
     cwd: String,
     resume: Option<String>,
     backend: String,
@@ -187,6 +191,7 @@ impl Core {
     pub fn new(cwd: String, resume: Option<String>, backend: String) -> Self {
         Core {
             cwd,
+            signing_in: None,
             resume,
             backend,
             next_id: 1,
@@ -306,7 +311,7 @@ impl Core {
                 "protocolVersion": 1,
                 "clientCapabilities": {},
                 "clientInfo": {"name": "wizard", "version": env!("CARGO_PKG_VERSION")},
-                "_meta": {"wizard": {"unknownCommands": self.answer_unknown, "subagents": true, "questions": true, "tasks": true}},
+                "_meta": {"wizard": {"unknownCommands": self.answer_unknown, "subagents": true, "questions": true, "tasks": true, "signIn": true}},
             }),
             Pending::Initialize,
         );
@@ -436,6 +441,10 @@ impl Core {
                     if let Some(sid) = self.session.clone() {
                         self.notify("session/cancel", json!({"sessionId": sid}));
                     }
+                } else if self.signing_in.take().is_some() {
+                    self.notify("_wizard/cancel_sign_in", json!({}));
+                    self.notice(NoticeLevel::Info, "Sign-in cancelled.");
+                    self.emit(Event::SigningIn(false));
                 }
             }
             Request::NewSession => {
@@ -843,6 +852,29 @@ impl Core {
                     self.emit(Event::UserMessage(text.to_string()));
                 }
             }
+            "_wizard/sign_in" if self.session.as_deref() == Some(str_of(&params, "sessionId")) => {
+                let method = str_of(&params, "methodId");
+                let who = if method == "chatgpt-oauth" {
+                    "ChatGPT"
+                } else {
+                    "xAI"
+                };
+                // Wizard ends a wait already running when the next one starts.
+                let id = self.request(
+                    "authenticate",
+                    json!({
+                        "methodId": method,
+                        "_meta": {"sessionId": params["sessionId"], "force": params["force"]},
+                    }),
+                    Pending::SignIn(who),
+                );
+                self.signing_in = Some(id);
+                self.notice(
+                    NoticeLevel::Info,
+                    format!("Signing in to {who}; your browser should open."),
+                );
+                self.emit(Event::SigningIn(true));
+            }
             "_wizard/auth_url" => {
                 let url = str_of(&params, "url");
                 self.notice(NoticeLevel::Warn, format!("Sign in to continue: {url}"));
@@ -883,6 +915,28 @@ impl Core {
         let err = msg.get("error");
         let result = msg.get("result").cloned().unwrap_or(Value::Null);
         match p {
+            // Not the one being waited for: cancelled, or replaced by a newer one.
+            Pending::SignIn(_) if self.signing_in != Some(id) => {}
+            Pending::SignIn(who) => {
+                self.signing_in = None;
+                self.emit(Event::SigningIn(false));
+                match err {
+                    Some(e) => self.notice(
+                        NoticeLevel::Error,
+                        match e["data"].as_str() {
+                            Some(why) => format!("{who} sign-in failed: {why}"),
+                            None => format!("{who} sign-in failed: {}", wire::rpc_error_text(e)),
+                        },
+                    ),
+                    None => match result["_meta"]["wizard"]["switchError"].as_str() {
+                        Some(why) => self.notice(
+                            NoticeLevel::Warn,
+                            format!("Signed in to {who}, but could not switch to it: {why}"),
+                        ),
+                        None => self.notice(NoticeLevel::Info, format!("Signed in to {who}.")),
+                    },
+                }
+            }
             Pending::Initialize => {
                 if let Some(e) = err {
                     return self.fatal(format!("initialize failed: {}", wire::rpc_error_text(e)));
