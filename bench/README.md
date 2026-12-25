@@ -56,4 +56,14 @@ On the held-out tasks, four runs each, that one and the default both solved 147 
 
 It costs 48% less than the default and 33% less than Claude Code (p = 0.0002 for both), so it is now what the lab uses for this model. The tasks are too easy, or two runs too few, to say which of the three solves more. One run of the default got no answer from the provider and is left out. The Claude Code run that failed was out of time after 25 minutes on a machine that was busy with other builds.
 
+**Wizard itself.** A third time through the same tasks, on 2026-12-25, two runs each, Sonnet 5.6 at Wizard's default effort:
+
+| | Solved | Cost a run | Time a run |
+| --- | --- | --- | --- |
+| The harness search chose | 30 of 30 | $0.26 | 7m 37s |
+| `wizard -p` | 30 of 30 | $0.40 | 7m 49s |
+| `wizard -p --no-completion-review` | 30 of 30 | $0.39 | 5m 28s |
+
+`wizard -p` costs 51% more than the small harness (p = 0.0002) and solves no more, so on work like this it is worth running `wizard -p --harness`. The completion review adds 2m 21s to a run (95% interval 1m 15s to 3m 29s) and a third of a cent. It had nothing to catch here, since every run was right without it, so this says what it takes and not what it is worth.
+
 Three runs were first counted as failed because of the checks: two for having `FnOnce` in the code, where only `Once` was meant, and one for being slow on that busy machine. The checks are fixed, and the 16 runs of those two tasks were judged again.
