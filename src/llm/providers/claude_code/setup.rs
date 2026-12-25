@@ -59,7 +59,9 @@ impl Setup<'_> {
                          (or pass --yes to let Wizard run it)"
                     );
                 }
+                // stdout is for the run's result; the installer's words are not it
                 if !shell(command)
+                    .stdout(std::io::stderr())
                     .status()
                     .context("running the installer")?
                     .success()
@@ -133,7 +135,8 @@ pub fn ensure_ready_with(assume_yes: bool) -> Result<bool> {
         assume_yes,
         interactive: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
         input: &mut input,
-        output: &mut std::io::stdout(),
+        // never stdout: under `-p` that holds the result and nothing else
+        output: &mut std::io::stderr(),
     }
     .run()
 }
