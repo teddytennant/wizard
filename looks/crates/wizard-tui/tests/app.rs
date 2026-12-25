@@ -699,6 +699,8 @@ fn a_stopped_command_is_not_a_failure() {
     call.status = agent_core::ToolStatus::Failed;
     call.output = Some("terminated by signal".into());
     app.on_event(Event::Tool(call));
+    // long enough to be timed
+    app.turn.as_mut().unwrap().started -= std::time::Duration::from_secs(3);
     app.on_event(Event::TurnEnd(StopReason::Cancelled));
     let sb = scrollback(&mut app);
     assert!(
@@ -1175,6 +1177,8 @@ fn landed(calls: &[(&str, serde_json::Value, bool)]) -> (wizard_tui::feel::Landi
             ..Default::default()
         }));
     }
+    // long enough to be timed
+    app.turn.as_mut().unwrap().started -= std::time::Duration::from_secs(3);
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
     let p = app.payout.as_mut().unwrap();
     assert!(p.at.ends_with('M'), "a turn says when it ended: {:?}", p.at);
@@ -3762,4 +3766,21 @@ fn the_selected_row_of_the_list_stays_on_a_short_screen() {
             key(&mut app, KeyCode::Down);
         }
     }
+}
+
+#[test]
+fn a_turn_too_quick_to_time_shows_no_time() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(run_call(
+        "1",
+        "true",
+        agent_core::ToolStatus::Completed,
+        None,
+    ));
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    app.land_payout();
+    let said = scrollback(&mut app);
+    assert!(!said.contains("0.0s"), "{said}");
 }

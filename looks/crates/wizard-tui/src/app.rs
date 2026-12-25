@@ -575,6 +575,8 @@ pub struct Rewind {
 pub const QUEUE_SHOWN: usize = 3;
 
 /// The flash ctrl+b leaves until the turn goes on or ends.
+/// A turn shorter than this would be timed as `0.0s`.
+pub const TOO_QUICK_TO_TIME: Duration = Duration::from_millis(50);
 const MOVING_TO_BACKGROUND: &str = "moving the running command to the background";
 const QUEUED: &str = "queued · the agent reads it at its next step";
 

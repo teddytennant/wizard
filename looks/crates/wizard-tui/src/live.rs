@@ -526,7 +526,10 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
     };
     l.push(span(face, st));
     l.push(plain(" "));
-    let took = if p.took < Duration::from_secs(10) {
+    // no time at all rather than `0.0s`
+    let took = if p.took < crate::app::TOO_QUICK_TO_TIME {
+        String::new()
+    } else if p.took < Duration::from_secs(10) {
         format!("{:.1}s", p.took.as_secs_f64())
     } else {
         feel::duration(p.took)
@@ -569,15 +572,26 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
     if let Some(c) = p.cost.filter(|c| *c >= 0.005) {
         facts.push(vec![span(format!("${c:.2}"), style::dim())]);
     }
+    let timed = !took.is_empty();
     let row = |with_word: bool, with_clock: bool| {
         let mut l = l.clone();
         if said_failing {
             l.push(span(lead.to_string(), style::err()));
-            l.push(span(format!(" after {took}"), lead_st));
+            if timed {
+                l.push(span(format!(" after {took}"), lead_st));
+            }
         } else if !word {
-            l.push(span(format!("{lead} {took}"), lead_st));
-        } else if with_word {
-            l.push(span(format!("{lead} for {took}"), lead_st));
+            let lead = match timed {
+                true => format!("{lead} {took}"),
+                false => lead.trim_end_matches(" after").to_string(),
+            };
+            l.push(span(lead, lead_st));
+        } else if with_word || !timed {
+            let lead = match timed {
+                true => format!("{lead} for {took}"),
+                false => lead.to_string(),
+            };
+            l.push(span(lead, lead_st));
         } else {
             l.push(span(took.clone(), lead_st));
         }
