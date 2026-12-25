@@ -25,6 +25,8 @@ from lab.store import LabError  # noqa: E402
 KERNEL = ROOT / "src/agent/kernel.rs"
 # It reads what a model and its commands wrote, so a mistake must not become a memory error, and it is a pure function.
 BANNED = {"unsafe": r"\bunsafe\b", "IO, clocks, threads and processes": r"\bstd::(\{[^;]*\b)?(fs|io|net|env|process|thread|time|os)\b|\basm!",
+          # It is a function of the log. The clock plays the same logs again, so what is kept between them would only fool it.
+          "state outside State": r"\b(Mutex|RwLock|Atomic\w+|OnceLock|thread_local|mpsc)\b|\bstatic\s+mut\b",
           "crates other than anyhow and sha2": r"\bextern\s+crate\b|#\[link", "turning off the checks": r"#!?\[path|\bcfg!?\("}
 FILES = {"../../lab/lab/default.json", "../../lab/lab/system.md"}
 

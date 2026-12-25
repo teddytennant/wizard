@@ -22,7 +22,12 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 KERNEL = "src/agent/kernel.rs"
 FILES = [KERNEL, "src/headless/harness.rs", "tests/fixtures/kernel.jsonl", "lab/lab", "lab/codegen"]
-FIRST = "//! Generated from lab/lab/core.py by lab/codegen. Do not edit: change core.py and generate it again."
+HEADER = """//! Generated from lab/lab/core.py by lab/codegen. Do not edit: change core.py and generate it again.
+//!
+//! A log of events in, what to do next out, with no IO, clock or async. Every action is the same bytes as
+//! core.py's; how it gets there is its own affair. `lab/codegen/check.py` holds it to that, and `cargo test`
+//! does on the cases in tests/fixtures/kernel.jsonl.
+"""
 # Better by less than this is the clock's noise.
 MARGIN = 0.97
 
@@ -49,14 +54,15 @@ def attempt(folder: Path, args) -> dict:
 
 
 def judge(kernel: Path, folder: Path, args, seed: int) -> tuple:
-    """Microseconds, or None, and what check.py said. In a fresh copy: only kernel.rs is the attempt's."""
+    """Microseconds, or None, and what check.py found, in a line. In a fresh copy: only kernel.rs is the attempt's."""
     copy(folder)
     shutil.copyfile(kernel, folder / KERNEL)
     done = subprocess.run([sys.executable, str(folder / "lab/codegen/check.py"), "--fuzz", str(args.fuzz), "--seed", str(seed)],
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     found = re.search(r"^(\d+) microseconds", done.stdout, re.M)
     shutil.rmtree(folder / "lab/codegen/target", ignore_errors=True)
-    return float(found[1]) if done.returncode == 0 and found else None, done.stdout.strip()
+    said = next((line for line in done.stdout.splitlines() if re.match(r"wrong: |\d+ microseconds", line)), "check.py failed")
+    return float(found[1]) if done.returncode == 0 and found else None, said
 
 
 def main() -> int:
@@ -73,7 +79,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="codegen-", ignore_cleanup_errors=True) as scratch:
         work = Path(scratch)
         now, said = judge(ROOT / KERNEL, work / "now", args, seed)
-        print(f"now: {said.splitlines()[-1] if said else 'nothing'}", flush=True)
+        print(f"now: {said}", flush=True)
         folders = [work / f"attempt{i + 1}" for i in range(args.n)]
         with concurrent.futures.ThreadPoolExecutor(args.n) as pool:
             infos = list(pool.map(lambda folder: attempt(folder, args), folders))
@@ -81,15 +87,13 @@ def main() -> int:
         best, winner = now, None
         for folder, info in zip(folders, infos):
             took, said = judge(folder / KERNEL, work / f"judge-{folder.name}", args, seed)
-            print(f"{folder.name} ({info['id']}, {info['status']}, ${info.get('usd') or 0:.2f}): {said.splitlines()[-1] if said else 'nothing'}", flush=True)
+            print(f"{folder.name} ({info['id']}, {info['status']}, ${info.get('usd') or 0:.2f}): {said}", flush=True)
             if took and (best is None or took < best * MARGIN):
                 best, winner = took, folder
         if not winner:
-            print("none is faster than the one there is")
+            print("none is faster than the one there is" if now else "none is right")
             return 1
-        source = (winner / KERNEL).read_text(encoding="utf-8")
-        if not source.startswith(FIRST):
-            source = f"{FIRST}\n{source}"
+        source = HEADER + re.sub(r"\A(//!.*\n)*", "", (winner / KERNEL).read_text(encoding="utf-8"))
         if args.dry_run:
             print(f"{winner.name} would replace {KERNEL}")
             return 0

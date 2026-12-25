@@ -56,9 +56,9 @@ impl State {
 - `anyhow`, `sha2` and `std`. No other crates.
 - No `unsafe`. It reads what a model and its commands wrote.
 - No IO, clocks, threads or environment. `default.json` and `system.md` come in with `include_str!` as they do now.
+- No state outside `State`: a `static` is a constant or a `LazyLock` of one, so no `Mutex`, atomics or `thread_local`. Nothing one log left behind may help with the next.
 - `Err` for a log or harness that makes no sense, never a panic.
 - It has to compile on Rust 1.95 without nightly features, and give the same bytes on x86-64 and aarch64.
-- The first line stays as it is.
 
 # Stop when
 

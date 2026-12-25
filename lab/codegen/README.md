@@ -16,6 +16,6 @@ python3 lab/codegen/check.py
 
 is that judge. It builds the kernel in a crate of its own in under a minute, compares every action with `core.py` on the recorded and made-up logs, and holds each short cut of the Rust interface against the long way round ([`replay.rs`](replay.rs)). Then it times the logs of one long run, one that drops old output, and 40 short ones. `cargo test kernel` checks the recorded cases again inside Wizard.
 
-`unsafe` is refused even where it would be faster. The kernel reads what a model and its commands wrote, and a comparison of outputs does not find a memory error.
+`check.py` also refuses two things that would be faster. `unsafe`, because the kernel reads what a model and its commands wrote, and comparing outputs does not find a memory error. And state outside `State`: the clock plays the same logs over and over, so a cache that outlives a log would only fool it.
 
 After a change to `core.py`, `default.json` or `system.md`, run `python3 lab/tests/kernel_fixture.py` first: it writes the recorded cases again.
