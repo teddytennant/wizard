@@ -27,6 +27,7 @@ use crate::config::providers::{
 use crate::config::{
     Config, Credentials, GatewayConfig, GatewayKind, Mode, ProviderConfig, ProviderKind,
 };
+use crate::llm::oauth_callback::Left;
 use crate::platform::hardware::{self, GgufModel};
 use crate::tui::skin::Skin;
 use crate::tui::theme;
@@ -294,14 +295,19 @@ pub async fn run() -> Result<Option<(Config, FirstRun)>> {
                 retry = Some(rejection);
                 screen = Some(opened);
             }
-            Ok(Finished::Saved {
+            Ok(Finished::Ready {
                 config,
                 notice,
                 login,
             }) => {
                 opened.close();
                 if let Some(login) = login {
-                    sign_in(login).await?;
+                    match sign_in(login).await {
+                        Ok(()) => config.save().context("saving config from onboarding")?,
+                        // Back to the choice of provider, on a new screen.
+                        Err(err) if err.is::<Left>() => continue,
+                        Err(err) => return Err(err),
+                    }
                 }
                 return Ok(Some((*config, FirstRun { notice })));
             }
@@ -361,8 +367,9 @@ impl Screen {
 
 /// What a pass over the screens came to.
 enum Finished {
-    /// Saved, the key checked where there was one to check.
-    Saved {
+    /// The key checked where there was one to check, and the config saved
+    /// unless a sign-in still has to work first.
+    Ready {
         config: Box<Config>,
         notice: Option<String>,
         login: Option<Login>,
@@ -1032,8 +1039,7 @@ fn while_waiting<T: Send + 'static>(
 /// Check the credential, then save. The pasted key is staged in memory for
 /// the check and written only once the provider has not refused it, so a
 /// rejected key never reaches the disk and a write that fails is reported
-/// as that. The config is saved before a sign-in, so an abandoned one leaves
-/// `wizard --login` as the only step left.
+/// as that.
 async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Finished> {
     let FirstRunPick {
         answers,
@@ -1099,8 +1105,12 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
     if let Some(key) = &pasted {
         crate::platform::credentials::store(&name, key).context("saving the API key")?;
     }
-    config.save().context("saving config from onboarding")?;
-    Ok(Finished::Saved {
+    // With a sign-in to come, nothing is written until it has worked: a saved
+    // config would skip this screen next time and open signed out.
+    if login.is_none() {
+        config.save().context("saving config from onboarding")?;
+    }
+    Ok(Finished::Ready {
         config: Box::new(config),
         notice,
         login,
@@ -1110,11 +1120,15 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
 /// The browser sign-in, on the plain terminal.
 async fn sign_in(login: Login) -> Result<()> {
     let paste = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        crate::llm::oauth_callback::PasteChannel::Stdin
+        crate::llm::oauth_callback::PasteChannel::Keys
     } else {
         crate::llm::oauth_callback::PasteChannel::Disabled
     };
-    let report = |line: &str| println!("{line}");
+    // The reader of keys has the terminal raw while the later lines print.
+    let report = |line: &str| println!("{}\r", line.replace('\n', "\r\n"));
+    if paste.accepts_paste() {
+        println!("Esc goes back to the choice of provider.");
+    }
     let (name, outcome) = match login {
         Login::ClaudeCode => (
             "claude",
@@ -1134,10 +1148,7 @@ async fn sign_in(login: Login) -> Result<()> {
         ),
     };
     outcome.with_context(|| {
-        format!(
-            "sign-in failed; the config is saved, so run `wizard --login {name}` and \
-             then `wizard`"
-        )
+        format!("sign-in to {name} failed and nothing was saved. Run `wizard` to choose again")
     })
 }
 

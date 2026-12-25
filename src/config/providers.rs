@@ -268,7 +268,7 @@ pub fn fix(provider: &ProviderConfig, state: State) -> Option<String> {
         }
         State::NotInstalled => "install Claude Code, then sign in with `claude`".to_string(),
         State::SignedOut => match provider.credentials() {
-            Credentials::Account { login } => format!("wizard --login {login}"),
+            Credentials::Account { login } => format!("/login {login}"),
             _ => "sign in again".to_string(),
         },
         State::NotRunning => format!("start the server at {}", provider.base_url),

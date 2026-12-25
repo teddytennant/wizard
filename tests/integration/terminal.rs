@@ -451,3 +451,44 @@ fn print_at_a_terminal_leaves_no_spinner_above_the_answer() {
     let spinner = before.rfind('…').expect("the spinner was drawn");
     assert!(before[spinner..].contains("\x1b[2K"), "{written:?}");
 }
+
+/// Esc during a first-run sign-in printed `^[` and did nothing, and Ctrl-C
+/// left a config behind, so the next start skipped setup and opened signed out.
+#[test]
+fn leaving_a_first_sign_in_goes_back_and_saves_nothing() {
+    for leave in ["\x1b", "\x03"] {
+        let mock = Mock::start(Vec::new());
+        let home = Home::new(&mock);
+        let config = home.0.join(".wizard/config.toml");
+        std::fs::remove_file(&config).expect("a fresh install");
+        let mut command = home.command(&[]);
+        command.env("BROWSER", "true");
+        let mut tty = Tty::spawn(command);
+        let question = "How do you want to run Wizard?";
+        tty.wait_for(question);
+        // The second row: sign in with ChatGPT.
+        tty.press("\x1b[B");
+        std::thread::sleep(Duration::from_millis(100));
+        tty.press("\r");
+        tty.wait_for("waiting for the browser callback");
+        assert!(
+            !config.exists(),
+            "nothing is saved before the sign-in works"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        let seen = tty.written().len();
+        tty.press(leave);
+        let began = Instant::now();
+        while !tty.written()[seen..].contains(question) {
+            assert!(
+                began.elapsed() < Duration::from_secs(20),
+                "{leave:?}: {:?}",
+                &tty.written()[seen..]
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        tty.press("\x1b");
+        assert_eq!(tty.exit_code(), Some(0));
+        assert!(!config.exists(), "{leave:?}");
+    }
+}

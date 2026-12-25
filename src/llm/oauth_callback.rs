@@ -24,9 +24,12 @@
 
 use std::io::{BufRead, Write};
 use std::net::TcpListener as StdTcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
@@ -267,11 +270,27 @@ pub enum PasteChannel {
     /// The sign-in owns the terminal (`wizard --login …`): prompt on stderr and
     /// read pasted redirects from stdin.
     Stdin,
+    /// As [`Self::Stdin`], on a screen that has somewhere to go back to: keys
+    /// are read one at a time, so Esc and Ctrl-C end the flow with [`Left`]
+    /// and not the process.
+    Keys,
     /// Something else owns stdin, the TUI is reading keystrokes, the GUI has
     /// no terminal at all, so there is nothing to prompt on and nothing to
     /// read. The loopback listener is the only channel.
     Disabled,
 }
+
+impl PasteChannel {
+    /// Whether this flow takes a pasted redirect at all.
+    pub fn accepts_paste(self) -> bool {
+        self != Self::Disabled
+    }
+}
+
+/// The person pressed Esc or Ctrl-C while a sign-in was waiting.
+#[derive(Debug, thiserror::Error)]
+#[error("the sign-in was cancelled")]
+pub struct Left;
 
 /// What a provider must supply to accept a pasted redirect: the callback path
 /// its `classify` expects, and the `state` it minted.
@@ -284,6 +303,8 @@ pub enum PasteChannel {
 pub struct PasteSpec {
     pub callback_path: &'static str,
     pub state: String,
+    /// Where the paste is read from.
+    pub channel: PasteChannel,
 }
 
 /// [`serve_redirect`], plus a second way in: whatever the human pastes on
@@ -308,7 +329,16 @@ where
     // classifier without cloning it or boxing it.
     let served = serve_redirect(listener, cancel, &classify);
     tokio::pin!(served);
-    let mut pasted = stdin_lines();
+    let mut keys = None;
+    let mut pasted = if spec.channel == PasteChannel::Keys {
+        let (reader, lines) = KeyLines::start()?;
+        keys = Some(reader);
+        lines
+    } else {
+        stdin_lines()
+    };
+    // Keys are read raw, where a line needs its own carriage return.
+    let end = if keys.is_some() { "\r\n" } else { "\n" };
     prompt_for_paste();
 
     loop {
@@ -317,7 +347,13 @@ where
             line = pasted.recv() => {
                 // stdin closed (piped input, ^D): the listener is all that is
                 // left, and it still has its own timeout.
-                let Some(line) = line else { return served.await };
+                let Some(line) = line else {
+                    return match keys {
+                        // The reader only closes its end when told to leave.
+                        Some(_) => Err(Left.into()),
+                        None => served.await,
+                    };
+                };
                 if line.is_empty() {
                     prompt_for_paste();
                     continue;
@@ -328,9 +364,9 @@ where
                     // Not a redirect at all, a stray keystroke, a half-copied
                     // line. Say so and keep both channels open.
                     Callback::Ignored => {
-                        eprintln!(
+                        eprint!(
                             "that does not look like the redirect URL: it should contain \
-                             `?code=…&state=…`"
+                             `?code=…&state=…`{end}"
                         );
                         prompt_for_paste();
                     }
@@ -449,6 +485,78 @@ fn stdin_lines() -> mpsc::Receiver<String> {
         }
     });
     rx
+}
+
+/// Lines typed or pasted at a raw terminal. The channel closes on Esc or
+/// Ctrl-C. Dropping this stops the reader and puts the terminal back, before
+/// whatever reads keys next.
+struct KeyLines {
+    stop: Arc<AtomicBool>,
+    reader: Option<std::thread::JoinHandle<()>>,
+}
+
+impl KeyLines {
+    fn start() -> Result<(Self, mpsc::Receiver<String>)> {
+        crossterm::terminal::enable_raw_mode().context("enabling raw mode")?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let (tx, rx) = mpsc::channel(1);
+        let reader = std::thread::spawn(move || {
+            let mut line = String::new();
+            while !stopped.load(Ordering::Relaxed) {
+                match crossterm::event::poll(Duration::from_millis(50)) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(_) => return,
+                }
+                let Ok(Event::Key(key)) = crossterm::event::read() else {
+                    continue;
+                };
+                if key.kind == KeyEventKind::Release {
+                    continue;
+                }
+                match key.code {
+                    KeyCode::Esc => return,
+                    KeyCode::Char('c' | 'd') if key.modifiers == KeyModifiers::CONTROL => return,
+                    // A pasted newline arrives as Ctrl-J.
+                    KeyCode::Char('j') if key.modifiers == KeyModifiers::CONTROL => {}
+                    KeyCode::Enter => {}
+                    KeyCode::Char(c) => {
+                        line.push(c);
+                        eprint!("{c}");
+                        continue;
+                    }
+                    KeyCode::Backspace => {
+                        if line.pop().is_some() {
+                            eprint!("\u{8} \u{8}");
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                }
+                eprint!("\r\n");
+                if tx
+                    .blocking_send(std::mem::take(&mut line).trim().to_string())
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        let reader = Some(reader);
+        Ok((Self { stop, reader }, rx))
+    }
+}
+
+impl Drop for KeyLines {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        let _ = crossterm::terminal::disable_raw_mode();
+        eprintln!();
+    }
 }
 
 // ---------------------------------------------------------------------------

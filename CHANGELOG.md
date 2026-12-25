@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- On first run, Esc or Ctrl-C while a browser sign-in is waiting goes back to the choice of provider, and nothing is saved until the sign-in works. Ctrl-C left a config that opened signed out from then on. The hint for a signed-out provider names `/login`.
 - "Don't ask again" for `rm q`, `sudo rm zz` or `bash -c ls` offers that exact command, where it saved `rm:*`, `sudo:*` or `bash:*`. The option says where the rule is saved, or that it lasts the session.
 - A review that answered `PASS/FAIL: FAIL` was read as a pass.
 - A run that exits 5 or 6, with a gate or the review still failing, says so in its `json` and `stream-json` result (`is_error`, `errors`), which read `success`.
