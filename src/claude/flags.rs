@@ -1121,7 +1121,10 @@ fn read_piped_stdin() -> anyhow::Result<String> {
     let mut next = match rx.recv_timeout(STDIN_WAIT) {
         Ok(chunk) => chunk,
         Err(RecvTimeoutError::Timeout) => {
-            eprint_line("wizard: nothing on stdin after 3s; going on without it");
+            eprint_line(
+                "wizard: nothing on stdin after 3s; going on without it \
+                 (for a slow command, save its output to a file first)",
+            );
             return Ok(String::new());
         }
         Err(RecvTimeoutError::Disconnected) => return Ok(String::new()),
