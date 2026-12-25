@@ -206,7 +206,11 @@ pub fn parse_verdict(output: &str) -> Option<GoalVerdict> {
             )));
         }
     }
-    if starts_with_token(&upper, "ACHIEVED") {
+    // a line with both, such as the choice read back, has decided nothing
+    let both = ["NOT ACHIEVED", "NOT_ACHIEVED", "NOT-ACHIEVED"]
+        .iter()
+        .any(|token| upper.contains(token));
+    if starts_with_token(&upper, "ACHIEVED") && !both {
         return Some(GoalVerdict::Achieved);
     }
     None
@@ -1278,6 +1282,7 @@ mod tests {
             Some(GoalVerdict::Achieved)
         );
         assert_eq!(parse_verdict("Achievedness is unclear"), None);
+        assert_eq!(parse_verdict("ACHIEVED/NOT ACHIEVED: NOT ACHIEVED"), None);
     }
 
     #[test]
