@@ -38,6 +38,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - A call that a rule, a hook, plan mode or you turned down no longer reads as one that ran, live or after a resume. The codex look said `Ran rm -f zz` under its own `You canceled` line, the pi look said `(failed) Took`, and the grok look counted a refused read as a file read. A denial from a `PermissionRequest` hook or a permission prompt tool now says who denied it.
 - The codex look shows a command's output while it runs, where it said wizard does not stream it, and its approval lines say you approved wizard, not codex.
 - A command that moves to the background says so in plain words in every look. The codex, pi and opencode looks printed the instructions meant for the model, `task_output(1, wait=true)` and all.
+- A failed subagent or other tool shows why in the default TUI, where the line was cut off before the reason.
 - Stopping a command with Esc keeps what it had printed, on screen and in what the model is told. The lines vanished and the model heard only that it was interrupted.
 - The completion review of a `-p` run gives up on a provider that is failing as soon as the run itself would, and says each retry as it goes. It was silent for minutes and then printed the raw reply.
 - A subagent you stop reads as stopped, not as failed.

@@ -732,6 +732,9 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
         ]);
         if full {
             rows.extend(wrap(&line, cols, pad));
+        } else if failed && call.kind != ToolKind::Execute {
+            // wizard's own error is one long line with the reason at its end
+            rows.extend(wrap(&line, cols, pad).into_iter().take(FAILED_ROWS));
         } else {
             rows.push(line.truncate(cols));
         }
