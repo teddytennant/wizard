@@ -481,7 +481,7 @@ impl ClaudeRun {
                 }));
             }
             AgentEvent::ToolFinished { name, output } => {
-                self.tool_result(&mut frames, name, &output.content, output.is_error, None);
+                self.tool_result(&mut frames, name, output, None);
             }
             AgentEvent::SubagentRunStarted { run, .. } => {
                 let parent = self
@@ -498,7 +498,7 @@ impl ClaudeRun {
             }
             AgentEvent::SubagentRunToolFinished { run, name, output } => {
                 let parent = self.subagent_parent.get(run).cloned().flatten();
-                self.tool_result(&mut frames, name, &output.content, output.is_error, parent);
+                self.tool_result(&mut frames, name, output, parent);
             }
             AgentEvent::SubagentRunDone { run, .. } => {
                 self.subagent_parent.remove(run);
@@ -579,10 +579,10 @@ impl ClaudeRun {
         &mut self,
         frames: &mut Vec<Value>,
         name: &str,
-        content: &str,
-        is_error: bool,
+        output: &crate::tools::ToolOutput,
         parent: Option<String>,
     ) {
+        let (content, is_error) = (output.content.as_str(), output.is_error);
         let at = self
             .pending
             .iter()
@@ -610,13 +610,17 @@ impl ClaudeRun {
             }),
         );
         if name == "execute" {
-            // Claude Code's structured Bash result. Wizard's `execute` returns
-            // one merged text, so it all goes in `stdout`.
+            // Claude Code's structured Bash result. A command that wrote nothing
+            // to stderr has all it said in the one text.
+            let (stdout, stderr) = match &output.streams {
+                Some(streams) => (streams.stdout.as_str(), streams.stderr.as_str()),
+                None => (content, ""),
+            };
             map.insert(
                 "tool_use_result".into(),
                 json!({
-                    "stdout": content,
-                    "stderr": "",
+                    "stdout": stdout,
+                    "stderr": stderr,
                     "interrupted": false,
                     "isImage": false,
                     "noOutputExpected": content.is_empty(),

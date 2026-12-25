@@ -410,6 +410,17 @@ pub struct ToolOutput {
     /// message cannot carry image blocks on OpenAI, but a user message can
     /// everywhere (see `ChatMessage::user_with_images`).
     pub images: Vec<Image>,
+    /// A command's two streams apart, for `tool_use_result` in `stream-json`.
+    /// Set only when it wrote to stderr; `content` has both for the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streams: Option<Box<Streams>>,
+}
+
+/// What a command wrote to each of its pipes.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Streams {
+    pub stdout: String,
+    pub stderr: String,
 }
 
 impl ToolOutput {
@@ -418,6 +429,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: false,
             images: Vec::new(),
+            streams: None,
         }
     }
 
@@ -426,6 +438,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: true,
             images: Vec::new(),
+            streams: None,
         }
     }
 
@@ -436,6 +449,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: false,
             images,
+            streams: None,
         }
     }
 }

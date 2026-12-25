@@ -1409,6 +1409,16 @@ impl Tool for ExecuteTool {
                 })
                 .await;
         }
+        // taken before the merge, which leaves nothing in `stderr`
+        let streams = (!result.stderr.trim_end().is_empty()).then(|| {
+            let cut = |text: &str| {
+                crate::tools::truncate_output_without_spill(text.to_string(), execute_cap())
+            };
+            Box::new(crate::tools::Streams {
+                stdout: cut(&result.stdout),
+                stderr: cut(&result.stderr),
+            })
+        });
         if args.merge_streams {
             merge_streams(&mut result);
         }
@@ -1418,6 +1428,7 @@ impl Tool for ExecuteTool {
         }
         let mut output = render_command_result(&result, ctx);
         note_pipeline_failure(&mut output, &args.command, &result);
+        output.streams = streams;
         Ok(output)
     }
 }
@@ -2511,6 +2522,26 @@ mod tests {
     /// What the command had printed when the user stopped it stays in the
     /// result, on both capture paths.
     #[cfg(unix)]
+    #[tokio::test]
+    async fn the_two_streams_are_kept_apart_beside_the_merged_text() {
+        for merge_streams in [false, true] {
+            let out = ExecuteTool
+                .execute(
+                    serde_json::json!({
+                        "command": "echo out; echo err >&2",
+                        "merge_streams": merge_streams,
+                    }),
+                    &ToolContext::new("."),
+                )
+                .await
+                .unwrap();
+            let streams = out.streams.expect("something went to stderr");
+            assert_eq!(streams.stdout.trim_end(), "out");
+            assert_eq!(streams.stderr.trim_end(), "err");
+            assert!(out.content.contains("err"), "{}", out.content);
+        }
+    }
+
     #[tokio::test]
     async fn an_interrupt_keeps_what_the_command_printed() {
         for console in [ConsoleAccess::None, ConsoleAccess::Interactive] {
