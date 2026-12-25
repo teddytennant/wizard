@@ -2701,17 +2701,21 @@ mod tests {
         let ctx = tmp.ctx().with_events(events);
         let out = ExecuteTool
             .execute(
-                json!({ "command": "echo one; sleep 1.5; echo two >&2" }),
+                json!({ "command": "echo one; sleep 4; echo two >&2" }),
                 &ctx,
             )
             .await
             .unwrap();
         assert!(!out.is_error, "{}", out.content);
-        let Ok(AgentEvent::ToolOutputTail(tail)) = seen.try_recv() else {
-            panic!("nothing was reported while the command ran");
-        };
-        assert_eq!(tail, "one\n");
-        assert!(seen.try_recv().is_err(), "nothing new, nothing sent");
+        let mut tails = Vec::new();
+        while let Ok(AgentEvent::ToolOutputTail(tail)) = seen.try_recv() {
+            tails.push(tail);
+        }
+        // A busy machine can be late enough to report the second line too.
+        assert_eq!(tails.first().map(String::as_str), Some("one\n"));
+        let sent = tails.len();
+        tails.dedup();
+        assert_eq!(tails.len(), sent, "nothing new, nothing sent");
     }
 
     /// Nobody reads the channel and the command prints far more than is kept: it still ends.
