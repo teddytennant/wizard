@@ -5,13 +5,15 @@ saved beside the tree (everything but the objects, which a fork borrows), so `gi
 as they were at that step.
 
 Ignored files (target/, node_modules/, .venv/) and repositories inside this one are not in the snapshots. A fork gets the ones
-there now, copy-on-write.
+there now, copy-on-write. Ignored is what the project's git ignores: a file it tracks is not, whatever .gitignore says.
 """
 import errno
 import fcntl
+import fnmatch
 import hashlib
 import io
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -91,6 +93,22 @@ def prune(kept: list) -> int:
     return before - size()
 
 
+def through(layer: dict, path: str):
+    """Where a file of an overlay is, or None if the fork deleted it."""
+    for folder in map(Path, (layer["upper"], *layer["lower"])):
+        for part in Path(path).parts:
+            folder /= part
+            try:
+                kind = os.lstat(folder).st_mode
+            except OSError:
+                break
+            if stat.S_ISCHR(kind):  # how an overlay marks what is deleted
+                return None
+        else:
+            return folder
+    return None
+
+
 def mode_of(path: Path):
     """The mode of a regular file, None for anything else."""
     try:
@@ -105,16 +123,45 @@ def like(mode: int, executable: bool) -> int:
     return mode & 0o666 | ((mode & 0o444) >> 2 if executable else 0)
 
 
+def fits(pattern: str, name: str) -> bool:
+    """Whether one part of a .gitignore pattern matches one folder name."""
+    return fnmatch.fnmatchcase(name, re.sub(r"\\(.)", r"[\1]", pattern).replace("[^", "[!"))
+
+
+def rests(parts: list, inside: tuple) -> list:
+    """What is left of a pattern for the folder `inside` the one it was written for. `**` may stand for any part of the way."""
+    if not inside or not parts:
+        return [parts]
+    if parts[0] == "**":
+        return rests(parts[1:], inside) + rests(parts, inside[1:])
+    return rests(parts[1:], inside[1:]) if fits(parts[0], inside[0]) else []
+
+
+def narrowed(text: str, inside: tuple) -> list:
+    """The lines of a .gitignore, as they would read in the folder `inside` its own."""
+    out = []
+    for line in text.splitlines():
+        turn = "!" * line.startswith("!")
+        pattern = line[len(turn):]
+        if not inside or not pattern or line.startswith("#") or "/" not in pattern.rstrip().rstrip("/"):
+            out.append(line)
+            continue
+        for rest in rests(pattern.removeprefix("/").split("/"), inside):
+            left = [part.strip() for part in rest if part != "**"]
+            if rest and (turn or left not in ([], [""], ["*"])):  # or it ignores the folder itself, or all in it, and then the work there is no less work
+                out.append(f"{turn}/{'/'.join(rest)}")
+    return out
+
+
 class Files:
     """The files of one run: its directory, its /tmp and its repository."""
 
     def __init__(self, run):
         self.head, self.store, self.work, self.tmp = run.head, run.path / "files.git", Path(run.head["files"]), run.path / "tmp"
+        self.everywhere = self.tracked = None  # see `ignore` and `forced`
         if not (self.store / "info/attributes").exists():  # written last, so a store only half made is made again
             self.git("init", "-q", "--bare", str(self.store), work=None)
             (self.store / "info").mkdir(exist_ok=True)
-            if home().is_relative_to(self.work):  # a run in the home directory must not snapshot its own snapshots
-                (self.store / "info/exclude").write_text(f"/{home().relative_to(self.work)}\n")
             write(self.store / "info/attributes", RAW)
 
     def repo(self):
@@ -129,17 +176,79 @@ class Files:
                    GIT_OBJECT_DIRECTORY=str(objects()), GIT_INDEX_FILE=str(self.store / index), LC_ALL="C")
         if work:
             env["GIT_WORK_TREE"] = str(self.work if work == "work" else work)
-        run = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.quotePath=false", "-c", "gc.auto=0", *args],
+        run = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.quotePath=false", "-c", "gc.auto=0", "-c", f"core.excludesFile={self.excluded(index)}", *args],
                              cwd=env.get("GIT_WORK_TREE", "/"), env=env, input=input, capture_output=True, pass_fds=HOLDS.get())
         if run.returncode not in ok:
             raise LabError(f"git {args[0]} failed on {self.work}: {run.stderr.decode(errors='replace').strip()[-1000:]}")
         return run.stdout
 
+    def excluded(self, index: str) -> str:
+        """What is ignored besides what the .gitignore files in the directory say. Nothing is in the run's /tmp."""
+        return str(self.store / "exclude") if index == "index" else os.devnull
+
+    def ignore(self):
+        """Write that down: the user's own list, the repository's, and what the .gitignore files above the directory say about it."""
+        top, dirs, lines = Path(self.head["dir"]), self.repo(), []
+        if self.everywhere is None:
+            env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k.startswith("GIT_CONFIG")}, **({"GIT_DIR": str(dirs[0])} if dirs else {})}
+            named = subprocess.run(["git", "config", "--path", "--get", "core.excludesFile"], cwd="/", env=env, capture_output=True).stdout.rstrip(b"\n")
+            self.everywhere = Path(os.fsdecode(named) or Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config", "git/ignore"))
+        above = [folder for folder in reversed(top.parents) if folder.is_relative_to(self.root())]
+        for path, inside in ((self.everywhere, ()), *([(dirs[1] / "info/exclude", self.inside())] if dirs else ()),
+                             *((folder / ".gitignore", top.relative_to(folder).parts) for folder in above)):
+            try:
+                lines += narrowed(path.read_text(errors="surrogateescape"), inside)
+            except OSError:
+                pass  # most have none
+        if home().is_relative_to(self.work):  # a run in the home directory must not snapshot its own snapshots
+            lines.append(f"/{home().relative_to(self.work)}")
+        text = "".join(f"{line}\n" for line in lines)
+        if not (self.store / "exclude").exists() or (self.store / "exclude").read_text(errors="surrogateescape") != text:
+            write(self.store / "exclude", text)
+
+    def root(self) -> Path:
+        """The top of the checkout the directory is in, by the name the run knows it by. The directory itself if it is in none."""
+        top = Path(self.head["dir"])
+        return next((folder for folder in (top, *top.parents) if os.path.lexists(folder / ".git")), top) if self.repo() else top
+
+    def inside(self) -> tuple:
+        return Path(self.head["dir"]).relative_to(self.root()).parts
+
+    def forced(self):
+        """Add the files the project tracks though they are ignored: a dist/ that is committed, what was added with `git add -f`."""
+        dirs = self.repo()
+        try:
+            was = os.stat(dirs[0] / "index")
+        except (OSError, TypeError):
+            return
+        if not self.tracked or self.tracked[0] != (was.st_ino, was.st_mtime_ns, was.st_size):
+            env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_DIR": str(dirs[0]), "GIT_WORK_TREE": str(dirs[0])}
+            listed = subprocess.run(["git", "ls-files", "-z"], cwd=dirs[0], env=env, capture_output=True).stdout.decode(errors="surrogateescape").split("\0")[:-1]
+            start = "".join(f"{part}/" for part in self.inside())
+            self.tracked = (was.st_ino, was.st_mtime_ns, was.st_size), {path.removeprefix(start) for path in listed if path.startswith(start)}
+        missing, here, laid = self.tracked[1] - set(self.git("ls-files", "-z").decode(errors="surrogateescape").split("\0")), [], []
+        for path in sorted(missing):
+            layer = next((layer for layer in self.head.get("layers", ()) if path.startswith(layer["path"] + "/")), None)
+            place = self.work / path if not layer else through(layer, path.removeprefix(layer["path"] + "/"))
+            if place and (place.is_symlink() or place.is_file()) and (layer or place.parent.resolve() == self.work.resolve() / os.path.dirname(path)):
+                (laid if layer else here).append((path, place))
+        given = lambda paths: "\0".join([*paths, ""]).encode(errors="surrogateescape")
+        if here:
+            self.git("--literal-pathspecs", "add", "-f", "--ignore-errors", "--pathspec-from-file=-", "--pathspec-file-nul", input=given(path for path, _ in here), ok=(0, 1, 128))
+        lines = []
+        for path, place in laid:  # in an ignored folder of a fork, which is mounted there and not in the directory
+            data = os.fsencode(os.readlink(place)) if place.is_symlink() else place.read_bytes()
+            id = self.git("hash-object", "-w", "--stdin", input=data).decode().strip()
+            lines.append(f"{'120000' if place.is_symlink() else '100755' if os.access(place, os.X_OK) else '100644'} {id}\t{path}")
+        if lines:
+            self.git("update-index", "-z", "--index-info", input=given(lines))
+
     def too_big(self) -> bool:
         """Whether the tree is too large to snapshot, found without reading any file and stopping at the limit."""
+        self.ignore()
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update(GIT_DIR=str(self.store), GIT_WORK_TREE=str(self.work))
-        listing = subprocess.Popen(["git", "ls-files", "-z", "--others", "--exclude-standard"], cwd=self.work, env=env,
+        listing = subprocess.Popen(["git", "-c", f"core.excludesFile={self.excluded('index')}", "ls-files", "-z", "--others", "--exclude-standard"], cwd=self.work, env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         count, size, rest = 0, 0, b""
         while count <= LIMIT and size <= HEAVY and (chunk := listing.stdout.read(1 << 16)):
@@ -156,8 +265,12 @@ class Files:
         return count > LIMIT or size > HEAVY
 
     def tree(self, work: Path, index: str) -> str:
+        if index == "index":
+            self.ignore()
         # Exit 1 is a file git cannot read or a nested repository with no commit: the rest is still added.
         self.git("add", "-A", "--ignore-errors", ".", f":(exclude,top){STAGE}", work=work, index=index, ok=(0, 1, 128))
+        if index == "index":
+            self.forced()
         return self.git("write-tree", work=work, index=index).decode().strip()
 
     @contextmanager
@@ -314,7 +427,9 @@ class Files:
     def unsaved(self, part: str) -> set:
         """The files that are not as the last snapshot has them: git could not read them, or they were just written to."""
         root, index = (self.work, "index") if part == "tree" else (self.tmp, "index-tmp")
-        return set(self.git("diff-files", "-z", "--name-only", "--ignore-submodules=all", work=root, index=index).decode(errors="surrogateescape").split("\0")[:-1])
+        found = self.git("diff-files", "-z", "--name-only", "--ignore-submodules=all", work=root, index=index).decode(errors="surrogateescape").split("\0")[:-1]
+        laid = tuple(layer["path"] + "/" for layer in self.head.get("layers", ()))  # mounted there while it runs, see `forced`
+        return {path for path in found if part != "tree" or not path.startswith(laid)}
 
     def unread(self) -> list:
         """The files the last snapshot does not have, or has otherwise: git may not read them, or they were written to since."""
