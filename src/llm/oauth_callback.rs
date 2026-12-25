@@ -965,8 +965,7 @@ mod tests {
     /// Bind a port the rest of the suite cannot take from us.
     fn bind_private() -> (StdTcpListener, u16) {
         let port = private_test_port();
-        let listener = StdTcpListener::bind(("127.0.0.1", port)).expect("the private port is ours");
-        (listener, port)
+        (take_test_port(port), port)
     }
 
     /// Play the browser: send the redirect and read the page back. Async on
