@@ -102,7 +102,7 @@ impl ChatgptTokens {
         cache.tokens.clone().ok_or_else(|| {
             anyhow::Error::new(ProviderError::http(
                 401,
-                "not signed in to ChatGPT; run `wizard --login chatgpt` first",
+                "not signed in to ChatGPT; run `/login chatgpt` (or `wizard --login chatgpt`) first",
             ))
         })
     }

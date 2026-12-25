@@ -117,6 +117,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - A deny or ask rule such as `Bash(rm:*)` missed `>/dev/null rm x`, `\rm x`, `"rm" x`, a `case` branch, and `rm` run by `setsid`, `stdbuf`, `xargs` or `sudo`. Allow rules match what they did before.
 - A command stopped with Esc is reported to the model as interrupted by the user, where it did not say who stopped it.
 - Setup says to change things later with `wizard setup`. It said `/setup`, which in the Wizard TUI only names other commands.
+- `/usage` and the ChatGPT sign-in errors name `/login`, which works in place, where they sent you to a shell.
 
 ## [2026.12.12] - 2026-12-12
 
