@@ -113,8 +113,17 @@ fn effective(call: &ToolCall, tcx: &ToolCx) -> Eff {
     }
     let failed = call.status == ToolStatus::Failed;
     let done = matches!(call.status, ToolStatus::Completed | ToolStatus::Failed);
+    let text = match out {
+        Some(o) if failed && agent_core::rejected_by_person(&o) => {
+            Some(match agent_core::denial_reason(&o) {
+                Some(why) => format!("denied: {why}"),
+                None => "denied".to_string(),
+            })
+        }
+        out => out,
+    };
     Eff {
-        text: out,
+        text,
         error: failed,
         running: matches!(call.status, ToolStatus::Pending | ToolStatus::Running),
         done,
@@ -385,8 +394,12 @@ fn bash(call: &ToolCall, eff: &Eff, tcx: &ToolCx, c: &mut Ctx) {
             }
         }
     }
+    // a call that never ran did not fail and took no time
+    let said = call.output.as_deref().unwrap_or("");
+    let refused = agent_core::denied(said) || said.starts_with("not run:");
     if eff.error
         && eff.done
+        && !refused
         && tcx.abort_message.is_none()
         && !out.contains("Command exited with code")
         && !out.contains("Command aborted")
@@ -395,7 +408,7 @@ fn bash(call: &ToolCall, eff: &Eff, tcx: &ToolCx, c: &mut Ctx) {
         c.blank();
         c.push_spans(vec![span("(failed)", th.fg(Tok::Error))]);
     }
-    if matches!(call.status, ToolStatus::Pending) && tcx.abort_message.is_none() {
+    if refused || (matches!(call.status, ToolStatus::Pending) && tcx.abort_message.is_none()) {
         return;
     }
     let label = if eff.running { "Elapsed" } else { "Took" };

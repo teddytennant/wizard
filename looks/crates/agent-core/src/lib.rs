@@ -85,28 +85,52 @@ pub enum ToolKind {
 /// success or a refusal.
 pub const INTERRUPTED_OUTPUT: &str = "interrupted before it finished";
 
-/// Whether a failed call was turned down, by the user or by a rule, rather than
-/// having gone wrong. Read from what it answered, so a replayed session says
-/// the same as the live one did.
+/// Whether a failed call was turned down (by the user, a rule, a hook or plan mode) rather
+/// than having gone wrong: it never ran. Read from what it answered, so a replayed session says
+/// the same as the live one did. Wizard keeps the same list in `permissions::denial`.
 pub fn denied(output: &str) -> bool {
+    let output = output.strip_prefix("Error: ").unwrap_or(output);
     [
         "The user doesn't want to proceed with this tool use.",
         "Claude requested permissions to ",
         "Auto mode refused ",
+        "blocked by pre_tool_use hook: ",
+        "blocked by plan mode: ",
     ]
     .iter()
     .any(|start| output.starts_with(start))
         || (output.starts_with("Permission to use ") && output.contains(" has been denied"))
+        || (output.starts_with("Cannot write to ") && output.contains(" while in plan mode: "))
+        || output.ends_with("Add an allow rule, or answer with a PermissionRequest hook.")
+        || (output.starts_with("Workflow ") && output.ends_with(" blocked by permission rules"))
+        || output.contains(" is not available in this turn; use only the tools you were given")
 }
 
-/// What the user typed when turning a call down.
+/// Whether `output` is what a person's "no" tells the model. It is instructions to the model, so
+/// a look says `denied` instead of printing it.
+pub fn rejected_by_person(output: &str) -> bool {
+    output
+        .strip_prefix("Error: ")
+        .unwrap_or(output)
+        .starts_with("The user doesn't want to proceed with this tool use.")
+}
+
+/// Why a call was turned down, when the refusal gave a reason: what the user typed, or what a
+/// hook said.
 pub fn denial_reason(output: &str) -> Option<&str> {
-    let said = output
-        .strip_prefix("The user doesn't want to proceed with this tool use.")?
-        .split_once("the user said:\n")?
-        .1
-        .trim();
-    (!said.is_empty()).then_some(said)
+    let output = output.strip_prefix("Error: ").unwrap_or(output);
+    let said = if let Some(rest) =
+        output.strip_prefix("The user doesn't want to proceed with this tool use.")
+    {
+        rest.split_once("the user said:\n")?.1
+    } else if let Some(reason) = output.strip_prefix("blocked by pre_tool_use hook: ") {
+        reason
+    } else if output.starts_with("Permission to use ") {
+        output.split_once(" has been denied by ")?.1.split_once(": ")?.1
+    } else {
+        return None;
+    };
+    Some(said.trim()).filter(|said| !said.is_empty())
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -651,5 +675,28 @@ mod plan_mode_tests {
         assert_eq!(plan_mode("omakase on — chef's choice"), Some(true));
         assert_eq!(plan_mode("omakase off — back to plan mode"), Some(true));
         assert_eq!(plan_mode("switched to genie mode"), None);
+    }
+}
+
+#[cfg(test)]
+mod denial_tests {
+    use super::{denial_reason, denied};
+
+    #[test]
+    fn rules_hooks_and_plan_mode_are_all_refusals() {
+        for said in [
+            "Permission to use Bash has been denied by a hook: not today",
+            "blocked by pre_tool_use hook: not today",
+            "Error: blocked by plan mode: only read-only tools are allowed",
+            "Cannot write to /p/a while in plan mode: only read-only tools are allowed",
+            "Workflow ship blocked by permission rules",
+        ] {
+            assert!(denied(said), "{said}");
+        }
+        assert!(!denied("cp: Permission denied"));
+        assert_eq!(
+            denial_reason("blocked by pre_tool_use hook: not today"),
+            Some("not today")
+        );
     }
 }

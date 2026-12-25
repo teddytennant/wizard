@@ -529,3 +529,17 @@ fn blocks_fit_80_columns() {
     assert!(r.iter().skip(1).all(|l| line_w(l) == 80));
     assert!(plain(&r)[3].starts_with(' '));
 }
+
+#[test]
+fn a_refused_command_is_not_said_to_have_run() {
+    let c = call(
+        "execute",
+        ToolKind::Execute,
+        json!({ "command": "rm x" }),
+        ToolStatus::Failed,
+        Some("Permission to use Bash with command rm x has been denied."),
+    );
+    let text = plain(&rows(&c, &cx(80, false))).join("\n");
+    assert!(text.contains("has been denied"), "{text}");
+    assert!(!text.contains("Took") && !text.contains("(failed)"), "{text}");
+}

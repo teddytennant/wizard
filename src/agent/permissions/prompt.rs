@@ -205,22 +205,45 @@ pub fn rejection(feedback: Option<&str>) -> String {
 }
 
 /// How a transcript shows a tool result that is a refusal: `denied`, with
-/// what the person said when they said something. `None` for any other
+/// why when the refusal gave a reason of its own. `None` for any other
 /// result. Read from the text, so a session read back from disk shows the
-/// same as the live turn did.
+/// same as the live turn did. The looks keep the same list in
+/// `agent_core::denied`.
 pub fn denial(result: &str) -> Option<String> {
     let result = result.trim_start();
+    let because = |said: &str| format!("denied: {}", said.trim());
     if result.starts_with("The user doesn't want to proceed with this tool use.") {
         return Some(match result.split_once("the user said:\n") {
-            Some((_, said)) => format!("denied: {}", said.trim()),
+            Some((_, said)) => because(said),
             None => "denied".to_string(),
         });
     }
-    let rule = result.starts_with("Permission to use ") && result.contains(" has been denied");
-    let other = ["Claude requested permissions to ", "Auto mode refused "]
+    if let Some(reason) = result.strip_prefix("blocked by pre_tool_use hook: ") {
+        return Some(because(reason));
+    }
+    if result.starts_with("blocked by plan mode: ")
+        || (result.starts_with("Cannot write to ") && result.contains(" while in plan mode: "))
+    {
+        return Some("denied: plan mode".to_string());
+    }
+    if result.starts_with("Permission to use ") {
+        if let Some((_, by)) = result.split_once(" has been denied by ") {
+            return Some(match by.split_once(": ") {
+                Some((_, said)) => because(said),
+                None => "denied".to_string(),
+            });
+        }
+        return result
+            .contains(" has been denied")
+            .then(|| "denied".to_string());
+    }
+    let refused = ["Claude requested permissions to ", "Auto mode refused "]
         .iter()
-        .any(|start| result.starts_with(start));
-    (rule || other).then(|| "denied".to_string())
+        .any(|start| result.starts_with(start))
+        || result.ends_with("Add an allow rule, or answer with a PermissionRequest hook.")
+        || (result.starts_with("Workflow ") && result.ends_with(" blocked by permission rules"))
+        || result.contains(" is not available in this turn; use only the tools you were given");
+    refused.then(|| "denied".to_string())
 }
 
 impl Policy {
@@ -286,5 +309,41 @@ impl Policy {
             );
         }
         "This command requires approval".to_string()
+    }
+}
+
+#[cfg(test)]
+mod denial_tests {
+    use super::denial;
+
+    #[test]
+    fn every_refusal_reads_as_denied() {
+        for (said, shown) in [
+            ("Permission to use Bash with command ls has been denied.", "denied"),
+            (
+                "Permission to use Bash has been denied by a hook: not today",
+                "denied: not today",
+            ),
+            ("blocked by pre_tool_use hook: not today", "denied: not today"),
+            (
+                "blocked by plan mode: only read-only tools are allowed",
+                "denied: plan mode",
+            ),
+            (
+                "Cannot write to /p/a while in plan mode: only read-only tools are allowed",
+                "denied: plan mode",
+            ),
+            (
+                "x needs approval. No one is available to approve it. Add an allow rule, or \
+                 answer with a PermissionRequest hook.",
+                "denied",
+            ),
+            ("Workflow ship blocked by permission rules", "denied"),
+        ] {
+            assert_eq!(denial(said).as_deref(), Some(shown), "{said}");
+        }
+        for said in ["No such file or directory", "cp: Permission denied"] {
+            assert_eq!(denial(said), None, "{said}");
+        }
     }
 }

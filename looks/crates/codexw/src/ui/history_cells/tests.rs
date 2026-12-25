@@ -1162,3 +1162,67 @@ fn an_edit_is_numbered_by_where_it_landed_in_the_file() {
     assert!(shown.contains("2 -    println!(\"hello\");"), "{shown}");
     assert!(shown.contains("2 +    println!(\"hi\");"), "{shown}");
 }
+
+#[test]
+fn a_call_that_was_turned_down_is_never_said_to_have_run() {
+    let rejected = "The user doesn't want to proceed with this tool use. The tool use was rejected.";
+    for (name, kind, input, what) in [
+        ("execute", ToolKind::Execute, json!({"command": "rm -f zz"}), "rm -f zz"),
+        ("write_file", ToolKind::Edit, json!({"path": "w.txt", "content": "1"}), "w.txt"),
+        ("read_file", ToolKind::Read, json!({"path": "secret"}), "cat secret"),
+        ("web_search", ToolKind::Search, json!({"query": "rust"}), "rust"),
+        ("fake__sleep", ToolKind::Other, json!({}), "fake.sleep"),
+        ("spawn_subagent", ToolKind::Other, json!({"task": "look", "subagent": "scout"}), "scout"),
+    ] {
+        for said in [
+            rejected,
+            "Permission to use X has been denied.",
+            "blocked by pre_tool_use hook: not today",
+            "blocked by plan mode: only read-only tools are allowed",
+            "not run: interrupted",
+        ] {
+            // as a loaded session, which has no record of the prompt's own line
+            let mut log = quiet_log();
+            log.replay = true;
+            log.apply(&Event::TurnStart);
+            let mut call = ToolCall {
+                id: "c".into(),
+                name: name.into(),
+                kind,
+                input: input.clone(),
+                status: ToolStatus::Running,
+                ..Default::default()
+            };
+            let mut cells = log.apply(&Event::Tool(call.clone()));
+            call.status = ToolStatus::Failed;
+            call.output = Some(said.into());
+            cells.extend(log.apply(&Event::Tool(call)));
+            cells.extend(log.apply(&Event::TextDelta("ok\n".into())));
+            cells.extend(log.apply(&Event::TurnEnd(agent_core::StopReason::EndTurn)));
+            let text = texts(&cells, 100).concat().join("\n");
+            for claim in ["Ran ", "Explored", "Called ", "Spawned", "Searched", "Added ", "Edited ", "Failed to apply"] {
+                assert!(!text.contains(claim), "{name}, {said}: {claim} in\n{text}");
+            }
+            let verb = if said.starts_with("not run:") { "Not run" } else { "Denied" };
+            assert!(text.contains(&format!("✗ {verb} {what}")), "{name}, {said}:\n{text}");
+        }
+    }
+}
+
+#[test]
+fn an_edit_waiting_for_an_answer_is_not_said_to_be_made() {
+    let mut log = quiet_log();
+    log.apply(&Event::TurnStart);
+    let req = agent_core::PermissionRequest {
+        kind: ToolKind::Edit,
+        diff: Some(FileDiff {
+            path: "w.txt".into(),
+            old: None,
+            new: "x".into(),
+        }),
+        ..Default::default()
+    };
+    let text = texts(&log.permission_preview(&req), 80).concat().join("\n");
+    assert!(text.contains("Proposed change to w.txt"), "{text}");
+    assert!(!text.contains("Added"), "{text}");
+}
