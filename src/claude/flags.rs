@@ -297,7 +297,10 @@ impl ClaudeFlags {
         if let Some(path) = &self.append_system_prompt_file {
             match std::fs::read_to_string(path) {
                 Ok(text) => parts.push(text.trim().to_string()),
-                Err(err) => eprintln!("wizard: cannot read {}: {err}", path.display()),
+                Err(err) => crate::platform::stdio::eprint_line(&format!(
+                    "wizard: cannot read {}: {err}",
+                    path.display()
+                )),
             }
         }
         if let Some(text) = &self.append_system_prompt {
@@ -475,7 +478,9 @@ impl ClaudeFlags {
         if let Some(model) = &self.model {
             let model = settings.resolve_model(model);
             match settings.refuse_model(&model) {
-                Some(why) => eprintln!("wizard: --model ignored: {why}"),
+                Some(why) => {
+                    crate::platform::stdio::eprint_line(&format!("wizard: --model ignored: {why}"))
+                }
                 None => set_model(config, &model),
             }
         }
@@ -922,7 +927,7 @@ fn refuse_sign_in_words(task: &[String]) -> anyhow::Result<()> {
 pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     use std::io::IsTerminal;
     let usage = |why: String| {
-        eprintln!("wizard: {why}");
+        crate::platform::stdio::eprint_line(&format!("wizard: {why}"));
         std::process::exit(2);
     };
     if let Some(value) = &cli.claude.settings
@@ -943,7 +948,9 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     check_paths(&cli.claude, cli.cwd.as_deref()).unwrap_or_else(usage);
     for name in unknown_tools(&cli.claude) {
         // not refused: a plugin's tool is only known once the plugin has loaded
-        eprintln!("wizard: --tools: {name} is not a built-in tool");
+        crate::platform::stdio::eprint_line(&format!(
+            "wizard: --tools: {name} is not a built-in tool"
+        ));
     }
     // before anything is sent: an answer to a schema nobody can check is money lost
     if let Some(text) = &cli.claude.json_schema
@@ -1003,7 +1010,9 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
         .take_if(|prompt| prompt.trim().is_empty())
         .is_some();
     let refuse_blank = || {
-        eprintln!("wizard: the prompt is empty. Pass the task: wizard -p \"<task>\"");
+        crate::platform::stdio::eprint_line(
+            "wizard: the prompt is empty. Pass the task: wizard -p \"<task>\"",
+        );
         std::process::exit(2);
     };
     if cli.claude.print {
@@ -1154,7 +1163,9 @@ fn choose_session(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     use crate::claude::session_flags::{Request, select};
     let flags = &cli.claude;
     if flags.fork_session && flags.resume_id.is_none() && !flags.continue_session && !cli.resume {
-        eprintln!("wizard: --fork-session needs --resume or --continue; ignored");
+        crate::platform::stdio::eprint_line(
+            "wizard: --fork-session needs --resume or --continue; ignored",
+        );
     }
     let request = Request {
         resume: flags.resume_id.as_deref(),
@@ -1222,11 +1233,15 @@ fn tell_about_claude_sessions(root: &std::path::Path) {
     if rows.is_empty() {
         return;
     }
-    eprintln!("wizard: no Wizard session here to resume; Claude Code's newest for this directory:");
+    crate::platform::stdio::eprint_line(
+        "wizard: no Wizard session here to resume; Claude Code's newest for this directory:",
+    );
     for row in &rows {
-        eprintln!("  {}  {}", row.session_id, row.title);
+        crate::platform::stdio::eprint_line(&format!("  {}  {}", row.session_id, row.title));
     }
-    eprintln!("`wizard resume --claude` continues one (`--list` shows them all).");
+    crate::platform::stdio::eprint_line(
+        "`wizard resume --claude` continues one (`--list` shows them all).",
+    );
 }
 
 /// How long `-p` waits for the first byte of a pipe, and then for a pipe that

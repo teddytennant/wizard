@@ -342,7 +342,7 @@ async fn dispatch(mut cli: cli::Cli) -> Result<i32> {
 fn check_settings(config: &Config) -> Result<()> {
     let root = std::env::current_dir()?;
     for problem in agent::permissions::check_unattended(config, &root)? {
-        eprintln!("wizard: {problem}");
+        platform::stdio::eprint_line(&format!("wizard: {problem}"));
     }
     Ok(())
 }
@@ -594,13 +594,13 @@ async fn run_interactive(
     let env = std::env::var(tui::skin::ENV_SKIN).ok();
     let saved = tui::skin::resolve_name(config.ui.skin.as_deref(), env.as_deref());
     if let Some(gone) = tui::skin::retired(&saved) {
-        eprintln!("the {gone} look is gone; starting the Wizard TUI");
+        platform::stdio::eprint_line(&format!("the {gone} look is gone; starting the Wizard TUI"));
     }
     if std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
         && let Some(line) = cli::terminal::ignored_notice(std::env::args_os())
     {
-        eprintln!("wizard: {line}");
+        platform::stdio::eprint_line(&format!("wizard: {line}"));
     }
     // Every look started from here runs on this command line.
     let flags = cli::run_flags::hand_down(std::env::args_os())
@@ -629,7 +629,9 @@ async fn run_interactive(
                     }
                 }
                 Err(err) => {
-                    eprintln!("warning: {err:#}; drawing the codex look instead");
+                    platform::stdio::eprint_line(&format!(
+                        "warning: {err:#}; drawing the codex look instead"
+                    ));
                 }
             }
         }

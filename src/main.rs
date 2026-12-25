@@ -83,13 +83,18 @@ fn main() {
             // Make sure the error lands on a sane terminal even when the TUI
             // errored out mid-frame.
             wizard::tui::app::restore_terminal_best_effort();
-            eprintln!("error: {}", wizard::llm::plain_error(&err));
+            wizard::platform::stdio::eprint_line(&format!(
+                "error: {}",
+                wizard::llm::plain_error(&err)
+            ));
             1
         }
     };
     let code = match wizard::platform::stdio::stdout_lost() {
         Some(why) => {
-            eprintln!("error: could not write to stdout: {why}");
+            wizard::platform::stdio::eprint_line(&format!(
+                "error: could not write to stdout: {why}"
+            ));
             2
         }
         None => code,

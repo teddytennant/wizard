@@ -1122,3 +1122,59 @@ fn an_empty_prompt_is_refused_unless_stdin_brings_the_task() {
     assert_eq!(out.status.code(), Some(0));
     assert!(asked.contains("say hi"), "{asked}");
 }
+
+/// A line of input that is not JSON was reported with `eprintln!`, which
+/// panics on a full or closed stderr, and the messages after it were lost.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stderr_that_cannot_be_written_does_not_end_the_run() {
+    let full = || {
+        std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .expect("/dev/full")
+    };
+    let mock = Mock::start(vec![Reply::Text("the answer")]);
+    let home = Home::new(&mock);
+    let format = [
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+    ];
+    let mut child = home
+        .command(&[&["-p"], &format[..]].concat())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(full())
+        .spawn()
+        .expect("spawn");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(
+            b"not json\n{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+        )
+        .expect("write");
+    let out = child.wait_with_output().expect("exit");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text(&out.stdout).contains("the answer"));
+
+    // nothing to run, and a run that fails: each keeps its own exit code
+    let mock = Mock::start(vec![Reply::Status(401)]);
+    let home = Home::new(&mock);
+    let status = home
+        .command(&[&["-p"], &format[..]].concat())
+        .stdin(Stdio::null())
+        .stderr(full())
+        .status()
+        .expect("run");
+    assert_eq!(status.code(), Some(0));
+    let status = home
+        .command(&["-p", "hi", "--agent", "nobody"])
+        .stderr(full())
+        .status()
+        .expect("run");
+    assert_eq!(status.code(), Some(1));
+}

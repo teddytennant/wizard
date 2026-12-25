@@ -152,7 +152,7 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 Err(_) if text.trim().is_empty() => {}
                 Err(err) => {
                     rejects.store(true, Ordering::Relaxed);
-                    eprintln!("{}", rejection(number, &text, &err));
+                    crate::platform::stdio::eprint_line(&rejection(number, &text, &err));
                 }
             }
         }
@@ -294,7 +294,9 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // A bad line among good ones is skipped. Input that gave nothing to run
     // because of one is a failure.
     if !ran && rejected.load(Ordering::Relaxed) {
-        eprintln!("Nothing to run: no line was a {{\"type\":\"user\"}} message.");
+        crate::platform::stdio::eprint_line(
+            "Nothing to run: no line was a {\"type\":\"user\"} message.",
+        );
         exit = 1;
     }
     Ok(exit)

@@ -113,6 +113,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - A reason typed when denying a tool (Tab in the Wizard TUI) reaches the model, which goes on with it. It was thrown away and the turn stopped.
 - In the Wizard TUI and the looks, a `--disallowedTools`, `--allowedTools`, `--tools` or other flag over 4096 characters was dropped without a word, so a command it refused ran. Flags are handed to the look whole, through a private file when they are long.
 - `sleep 60 | wizard -p "task"` went on without stdin, as it said, and then could hang until the pipe closed.
+- `wizard -p --input-format stream-json` panicked on a line that is not JSON when stderr was full or closed, and lost the messages after it. It goes on. Other notes a run makes on a stderr nobody can read, and the last error of a killed terminal, no longer panic either.
 
 ## [2026.12.12] - 2026-12-12
 
