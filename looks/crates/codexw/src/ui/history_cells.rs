@@ -29,8 +29,8 @@ pub use messages::{
     stream_tail_lines, wrap_with_gutter,
 };
 pub use notices::{
-    ErrorCell, FinalMessageSeparator, INTERRUPTED, InfoCell, NoteCell,
-    PATCH_SNIPPET_NOTE, WarningCell,
+    ErrorCell, FinalMessageSeparator, INTERRUPTED, InfoCell, NoteCell, PATCH_SNIPPET_NOTE,
+    WarningCell,
 };
 pub use tools::{
     McpCell, PlanUpdateCell, ProposedPlanCell, WebSearchCell, format_and_truncate_tool_result,
@@ -251,8 +251,8 @@ fn classify_tool(call: &ToolCall, cwd: Option<&std::path::Path>) -> ToolClass {
                 input,
                 &["description", "name", "agent", "subagent_type", "subagent"],
             )
-                .unwrap_or("subagent")
-                .to_string();
+            .unwrap_or("subagent")
+            .to_string();
             let prompt = str_in(input, &["prompt", "task", "instructions"])
                 .unwrap_or("")
                 .to_string();

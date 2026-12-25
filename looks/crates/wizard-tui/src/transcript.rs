@@ -680,8 +680,6 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
     }
     let out = text::clean(raw);
     let out = as_said(&out, failed);
-    if call.kind == ToolKind::Execute {
-            }
     let lines: Vec<&str> = out
         .lines()
         .filter(|l| !l.trim().is_empty() || full)
@@ -1329,7 +1327,6 @@ mod tests {
         assert_eq!(as_said("stderr:\n   Compiling x", false), "   Compiling x");
         assert_eq!(as_said("ok\nexit code: 0", false), "ok\nexit code: 0");
     }
-
 
     #[test]
     fn exit_codes_are_read_from_the_output() {

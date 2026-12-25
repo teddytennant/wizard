@@ -541,5 +541,8 @@ fn a_refused_command_is_not_said_to_have_run() {
     );
     let text = plain(&rows(&c, &cx(80, false))).join("\n");
     assert!(text.contains("has been denied"), "{text}");
-    assert!(!text.contains("Took") && !text.contains("(failed)"), "{text}");
+    assert!(
+        !text.contains("Took") && !text.contains("(failed)"),
+        "{text}"
+    );
 }

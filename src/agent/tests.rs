@@ -5468,10 +5468,9 @@ impl LlmProvider for Trailing {
             message: Some(ChatMessage::assistant("half")),
             ..Default::default()
         };
-        Ok(futures_util::StreamExt::boxed(futures_util::StreamExt::chain(
-            stream::iter([Ok(word)]),
-            stream::pending(),
-        )))
+        Ok(futures_util::StreamExt::boxed(
+            futures_util::StreamExt::chain(stream::iter([Ok(word)]), stream::pending()),
+        ))
     }
     async fn context_window(&self, _model: &str) -> Option<u32> {
         None

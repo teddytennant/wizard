@@ -4139,7 +4139,10 @@ fn a_reason_typed_with_a_denial_is_under_the_call() {
 fn why_a_tool_failed_is_not_cut_off_its_line() {
     let (mut app, _rx) = app();
     app.cols = 90;
-    let why = format!("subagent 'worker' chat failed: {}: the model is gone", "so ".repeat(40));
+    let why = format!(
+        "subagent 'worker' chat failed: {}: the model is gone",
+        "so ".repeat(40)
+    );
     app.on_event(Event::History {
         session_id: "s1".into(),
         items: vec![agent_core::HistoryItem::Tool(agent_core::ToolCall {

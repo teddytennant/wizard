@@ -319,12 +319,18 @@ mod denial_tests {
     #[test]
     fn every_refusal_reads_as_denied() {
         for (said, shown) in [
-            ("Permission to use Bash with command ls has been denied.", "denied"),
+            (
+                "Permission to use Bash with command ls has been denied.",
+                "denied",
+            ),
             (
                 "Permission to use Bash has been denied by a hook: not today",
                 "denied: not today",
             ),
-            ("blocked by pre_tool_use hook: not today", "denied: not today"),
+            (
+                "blocked by pre_tool_use hook: not today",
+                "denied: not today",
+            ),
             (
                 "blocked by plan mode: only read-only tools are allowed",
                 "denied: plan mode",

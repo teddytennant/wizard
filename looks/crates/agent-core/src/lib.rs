@@ -126,7 +126,11 @@ pub fn denial_reason(output: &str) -> Option<&str> {
     } else if let Some(reason) = output.strip_prefix("blocked by pre_tool_use hook: ") {
         reason
     } else if output.starts_with("Permission to use ") {
-        output.split_once(" has been denied by ")?.1.split_once(": ")?.1
+        output
+            .split_once(" has been denied by ")?
+            .1
+            .split_once(": ")?
+            .1
     } else {
         return None;
     };

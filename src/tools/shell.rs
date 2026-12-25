@@ -2576,7 +2576,10 @@ mod tests {
             let (result, (), ()) = tokio::join!(run, interrupt, drain);
             let err = format!("{:#}", anyhow::Error::new(result.expect_err("stopped")));
             assert!(err.contains("interrupted by the user"), "{err}");
-            assert!(err.contains("to-out\nstderr:\nto-err"), "{console:?}: {err}");
+            assert!(
+                err.contains("to-out\nstderr:\nto-err"),
+                "{console:?}: {err}"
+            );
         }
     }
 

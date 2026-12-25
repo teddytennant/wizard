@@ -1162,14 +1162,40 @@ fn an_edit_is_numbered_by_where_it_landed_in_the_file() {
 
 #[test]
 fn a_call_that_was_turned_down_is_never_said_to_have_run() {
-    let rejected = "The user doesn't want to proceed with this tool use. The tool use was rejected.";
+    let rejected =
+        "The user doesn't want to proceed with this tool use. The tool use was rejected.";
     for (name, kind, input, what) in [
-        ("execute", ToolKind::Execute, json!({"command": "rm -f zz"}), "rm -f zz"),
-        ("write_file", ToolKind::Edit, json!({"path": "w.txt", "content": "1"}), "w.txt"),
-        ("read_file", ToolKind::Read, json!({"path": "secret"}), "cat secret"),
-        ("web_search", ToolKind::Search, json!({"query": "rust"}), "rust"),
+        (
+            "execute",
+            ToolKind::Execute,
+            json!({"command": "rm -f zz"}),
+            "rm -f zz",
+        ),
+        (
+            "write_file",
+            ToolKind::Edit,
+            json!({"path": "w.txt", "content": "1"}),
+            "w.txt",
+        ),
+        (
+            "read_file",
+            ToolKind::Read,
+            json!({"path": "secret"}),
+            "cat secret",
+        ),
+        (
+            "web_search",
+            ToolKind::Search,
+            json!({"query": "rust"}),
+            "rust",
+        ),
         ("fake__sleep", ToolKind::Other, json!({}), "fake.sleep"),
-        ("spawn_subagent", ToolKind::Other, json!({"task": "look", "subagent": "scout"}), "scout"),
+        (
+            "spawn_subagent",
+            ToolKind::Other,
+            json!({"task": "look", "subagent": "scout"}),
+            "scout",
+        ),
     ] {
         for said in [
             rejected,
@@ -1197,11 +1223,27 @@ fn a_call_that_was_turned_down_is_never_said_to_have_run() {
             cells.extend(log.apply(&Event::TextDelta("ok\n".into())));
             cells.extend(log.apply(&Event::TurnEnd(agent_core::StopReason::EndTurn)));
             let text = texts(&cells, 100).concat().join("\n");
-            for claim in ["Ran ", "Explored", "Called ", "Spawned", "Searched", "Added ", "Edited ", "Failed to apply"] {
+            for claim in [
+                "Ran ",
+                "Explored",
+                "Called ",
+                "Spawned",
+                "Searched",
+                "Added ",
+                "Edited ",
+                "Failed to apply",
+            ] {
                 assert!(!text.contains(claim), "{name}, {said}: {claim} in\n{text}");
             }
-            let verb = if said.starts_with("not run:") { "Not run" } else { "Denied" };
-            assert!(text.contains(&format!("✗ {verb} {what}")), "{name}, {said}:\n{text}");
+            let verb = if said.starts_with("not run:") {
+                "Not run"
+            } else {
+                "Denied"
+            };
+            assert!(
+                text.contains(&format!("✗ {verb} {what}")),
+                "{name}, {said}:\n{text}"
+            );
         }
     }
 }

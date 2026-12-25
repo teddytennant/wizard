@@ -839,8 +839,7 @@ pub fn group_entry(
             });
             match (opened(*k), p) {
                 // a member opened with `→` shows its body in place
-                (true, Part::Tool(c)) if groups(c) =>
-                {
+                (true, Part::Tool(c)) if groups(c) => {
                     let class = classify(c).unwrap_or(Class::Generic);
                     rows.extend(tools_body::open_entry(*k, c, class, geo, th, cwd).rows);
                 }
