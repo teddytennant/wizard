@@ -517,8 +517,11 @@ mod parent {
         let inner = command(home.path());
         let mut shell = Command::new("sh");
         shell
-            // `<&0` because a shell gives a background job /dev/null.
-            .args(["-c", r#""$0" sample <&0 & echo $! >"$PID_FILE"; wait"#])
+            // A shell gives a background job /dev/null, dash even before `<&0`.
+            .args([
+                "-c",
+                r#"exec 3<&0; "$0" sample <&3 & echo $! >"$PID_FILE"; wait"#,
+            ])
             .arg(inner.get_program())
             .env("PID_FILE", &pid_file)
             .current_dir(home.path());

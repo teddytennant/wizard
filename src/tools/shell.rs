@@ -2732,15 +2732,10 @@ mod tests {
             panic!("nothing was reported while the command ran");
         };
         assert!(tail.len() <= LIVE_TAIL_BYTES, "{}", tail.len());
-        assert!(tail.ends_with("\n1000000\n"), "{tail:.40}");
-        assert!(
-            tail.lines()
-                .next()
-                .unwrap()
-                .parse::<u32>()
-                .is_ok_and(|n| n > 999_000),
-            "starts on a whole line"
-        );
+        // Taken wherever the flood had got to, and cut at the start of a line.
+        let mut lines = tail.lines().map(|line| line.parse::<u32>().unwrap());
+        let (first, second) = (lines.next().unwrap(), lines.next().unwrap());
+        assert_eq!(second, first + 1, "{tail:.40}");
     }
 
     /// A command whose budget is a kill (the git tools, scripted tools) is not the user's to move.

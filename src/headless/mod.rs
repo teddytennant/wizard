@@ -2420,8 +2420,11 @@ mod tests {
         agent.set_print(true);
         let (tx, mut rx) = mpsc::channel(32);
         let claim = critic::Claim::Finished("check the file");
+        let started = tokio::time::Instant::now();
         let reviewed = run_completion_review(&agent, claim, &[], 1, None, &tx).await;
         assert!(matches!(reviewed, Reviewed::NotRun));
+        let waited = started.elapsed();
+        assert!(waited <= Duration::from_secs(30), "{waited:?}");
         let mut said = Vec::new();
         while let Ok(event) = rx.try_recv() {
             if let AgentEvent::Notice(line) = event {
@@ -2429,7 +2432,7 @@ mod tests {
             }
         }
         let (last, retries) = said.split_last().expect("the review said something");
-        assert!(!retries.is_empty() && retries.len() < 4, "{said:?}");
+        assert!(!retries.is_empty(), "{said:?}");
         assert!(
             retries[0].starts_with("review: LLM unavailable (HTTP 500)"),
             "{said:?}"
