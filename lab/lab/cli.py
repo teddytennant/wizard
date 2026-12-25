@@ -137,6 +137,10 @@ def first_line(text: str, width=100) -> str:
     return line if len(line) <= width else line[: width - 3] + "..."
 
 
+def on_one_line(command: str, width: int) -> str:
+    return first_line(" ⏎ ".join(line for line in command.splitlines() if line.strip()), width)
+
+
 def verdict(info: dict) -> str:
     return "passed" if info["passed"] else "failed the check" if info["passed"] is False else info["status"]
 
@@ -192,7 +196,7 @@ def progress(args):
             return
         kind, line = event["kind"], ""
         if kind == "start":
-            line = f"$ {first_line(str(event['arguments'].get('command') or event['name'] + ' ' + str(event['arguments'].get('path', ''))))}"
+            line = f"$ {on_one_line(str(event['arguments'].get('command') or event['name'] + ' ' + str(event['arguments'].get('path', ''))), 100)}"
         elif kind == "result" and event["exit"]:
             line = f"  exit {event['exit']}, {span(event['secs'])}"
         elif kind == "check":
@@ -451,7 +455,7 @@ def print_steps(log: list):
         for n, call in enumerate(calls):
             done = results.get(call["id"])
             mark = "  no result" if not done else f"  exit {done['exit']}" if done["exit"] else ""
-            print(f"{sample['step'] if not n else '':4}  {first_line(called(call), 130)}{mark}" + (f"  {span(done['secs'])}" if done and done["secs"] >= 1 else ""))
+            print(f"{sample['step'] if not n else '':4}  {on_one_line(called(call), 130)}{mark}" + (f"  {span(done['secs'])}" if done and done["secs"] >= 1 else ""))
 
 
 def by(log: list) -> str:

@@ -94,6 +94,9 @@ class Driver:
         for path in map(str, git_dirs(self.work, up=not self.run.head.get("ceiling")) or () if not self.run.head.get("parent") else ()):  # it may be somewhere else
             if path.startswith("/tmp/"):
                 paths[path] = path
+        top = str(self.files.root()) if self.files else "/tmp"
+        if top.startswith("/tmp/") and top != self.run.head["dir"]:  # or git would say that all the rest of the repository was deleted
+            paths[top] = top
         return paths
 
     def hand_over(self):
@@ -300,6 +303,8 @@ class Driver:
         if not done["end"]:
             write(Path(path), words)
         self.add({"kind": "check", "command": command, "exit": done["exit"], "text": words, "secs": done["secs"]})
+        if self.files:
+            self.files.save()  # what the check left behind is not the run's work, and `unread` need not tell of it
         return done["exit"] == 0
 
 

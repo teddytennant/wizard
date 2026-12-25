@@ -107,7 +107,7 @@ def bisect(run: Run, check: str, source, n: int, report, jobs=8, **limits) -> di
     if not own or own["command"] != check or own["exit"] == 0:  # not known to fail
         end = Attempts([fork(run, **limits)], source, check).drive()[0]
         if end["passed"]:
-            raise LabError(f"{run.id} passes `{check}` as it ended ({end['id']} is where that was checked), so no step lost it")
+            raise LabError(f"{run.id} passes `{check if len(check) < 60 else check[:57] + '...'}` as it ended ({end['id']} is where that was checked), so no step lost it")
     rates = {}
 
     def saved(step: int) -> bool:

@@ -1194,6 +1194,25 @@ class Applying(Lab):
         self.assertEqual((self.git("log", "--format=%s"), before), ("with dist\nfirst\n", "ignored\n"))
         self.assertFalse((self.work / "keep.gen").exists())
 
+    def test_the_rest_of_the_repository_is_there(self):
+        """A private /tmp must not make git say that what is beside the directory was deleted."""
+        pkg = self.work / "pkg"
+        pkg.mkdir()
+        (pkg / "b").write_text("b\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "x")
+        self.lab("run", "$ git status --short; cat ../a.txt\n= x", "--dir", str(pkg))
+        self.lab("fork", "r1", "--say", "$ echo c > b; git status --short; cat ../a.txt\n= x")
+        self.assertTrue(self.results("r1")[0].startswith("hello\n"), self.results("r1"))
+        self.assertTrue(self.results("r2")[-1].startswith(" M b\nhello\n"), self.results("r2"))
+        self.assertEqual((pkg / "b").read_text(), "b\n")
+
+    def test_what_the_check_leaves_is_not_the_runs(self):
+        self.lab("run", "= x")
+        self.lab("fork", "r1", "--say", "$ echo b > b\n= x", "--check", "echo x > left")
+        self.assertNotIn("still in", self.lab("apply", "r2"))
+        self.assertFalse((self.work / "left").exists())
+
     def test_what_is_ignored_from_above(self):
         """Below the top of a repository, and by the lists that are in no .gitignore."""
         (self.work / ".gitignore").write_text("__pycache__/\n/pkg/node_modules\npkg/**/deep\n/node\n*.log\n!pkg/keep.log\n")
