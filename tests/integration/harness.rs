@@ -471,3 +471,48 @@ fn lab_stop_and_an_interrupt_end_a_command_under_way() {
         assert_eq!(home.log("r1").last().unwrap()["status"], "stopped");
     }
 }
+
+#[test]
+fn what_is_said_during_a_command_is_answered_after_it() {
+    let (url, seen) = server(vec![
+        Turn::Calls(vec![run("until [ -e go ]; do sleep 0.02; done")]),
+        Turn::Says("done, and heard"),
+    ]);
+    let home = Home::new(&url, json!({}));
+    let child = home
+        .wizard(&["-p", "--harness", "../h.json", "do the task"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let folder = home.path().join(".wizard/lab/runs/r1");
+    let start = Instant::now();
+    while !std::fs::read_to_string(folder.join("log.jsonl"))
+        .unwrap_or_default()
+        .contains("\"reply\"")
+    {
+        assert!(start.elapsed() < Duration::from_secs(30), "never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let inbox = folder.join("inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+    let said = json!({"kind": "user", "text": "and look at b too"});
+    std::fs::write(inbox.join("1.json.new"), said.to_string()).unwrap();
+    std::fs::rename(inbox.join("1.json.new"), inbox.join("1.json")).unwrap();
+    std::fs::write(home.path().join("work/go"), "").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let kinds: Vec<_> = home
+        .log("r1")
+        .iter()
+        .filter(|e| e["kind"] == "user" || e["kind"] == "result")
+        .map(|e| e["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kinds, ["user", "result", "user"]);
+    assert_eq!(std::fs::read_dir(&inbox).unwrap().count(), 0);
+    assert!(
+        seen.lock().unwrap()[1]
+            .to_string()
+            .contains("look at b too")
+    );
+}

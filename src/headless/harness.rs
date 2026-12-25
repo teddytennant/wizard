@@ -429,8 +429,9 @@ struct Run {
     sink: Box<dyn EventSink>,
     /// The process group of every command, for what `&` left running.
     groups: Vec<u32>,
-    /// What others left for this run, waiting for the calls to be answered.
-    queue: VecDeque<Json>,
+    /// What others left in the inbox, each with its file, waiting for the calls
+    /// to be answered.
+    queue: VecDeque<(PathBuf, Json)>,
 }
 
 impl Run {
@@ -652,13 +653,17 @@ impl Run {
             .collect();
         paths.sort();
         let mut spent = 0.0;
+        let mut counted = Vec::new();
         for path in paths {
+            if self.queue.iter().any(|(queued, _)| *queued == path) {
+                continue;
+            }
             let event = Json::parse(&std::fs::read_to_string(&path)?)?;
-            std::fs::remove_file(&path)?;
             if event.str_at("kind")? == "spent" {
                 spent += kernel::canonical(event.at("usd")?).parse().unwrap_or(0.0);
+                counted.push(path);
             } else {
-                self.queue.push_back(event);
+                self.queue.push_back((path, event));
             }
         }
         if spent != 0.0 {
@@ -668,11 +673,14 @@ impl Run {
                 ("usd", round(spent, 6).into()),
             ]))?;
         }
+        for path in counted {
+            std::fs::remove_file(&path)?;
+        }
         Ok(())
     }
 
     fn deliver(&mut self) -> Result<()> {
-        while let Some(event) = self.queue.pop_front() {
+        while let Some((path, event)) = self.queue.pop_front() {
             if event.str_at("kind")? == "user" {
                 self.add(event)?;
                 self.sink.event(AgentEvent::Done {
@@ -690,6 +698,8 @@ impl Run {
                     self.add(event)?;
                 }
             }
+            // Not before it is in the log: a kill in between would lose it.
+            std::fs::remove_file(&path)?;
         }
         Ok(())
     }
