@@ -440,7 +440,7 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
     else:
         cut, snap = next(((i, e["snap"]) for i, e in enumerate(log) if e["kind"] == "sample" and e["step"] == at), (None, None))
         if cut is None:
-            raise LabError(f"{parent.id} has no step {at} (it has {sum(e['kind'] == 'sample' for e in log)})")
+            raise LabError(f"{parent.id} has no step {at} (it has {max((e['step'] for e in log if e['kind'] == 'sample'), default=0)})")
     files = Files(parent)
     if not files.work.is_dir():
         raise LabError(f"{files.work} is gone, so {parent.id} can't be forked" + (f". This writes out the files it had: {files.way_to(snap)}" if snap else ""))
@@ -452,13 +452,15 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
     head["named"] = sorted({*head["named"], *(path for path in named(f"{say}\n{answer}") if not Path(path).is_relative_to(head["top"]))})
     model = model or parent.head["model"]
     log = log[:cut]
-    harness, first = core.lower({**parent.harness, **(changes or {})}, model), sum(e["kind"] == "sample" for e in log) + 1
-    past = [p for p in parent.head.get("past", ()) if p["until"] < first]
-    if first > 1:
-        used, by = asked(parent, first - 1)
+    harness = core.lower({**parent.harness, **(changes or {})}, model)
+    # Counted in requests and not in steps: one that got no reply was sent again as the same step.
+    sent = sum(e["kind"] == "sample" for e in log)
+    past = [p for p in parent.head.get("past", ()) if p["until"] <= sent]
+    if sent:
+        used, by = asked(parent, sent)
         if past or (used, by) != (harness, model):
-            past.append({"until": first, "harness": used, "model": by})
-    run = Run.create({**head, "files": "", "model": model, "parent": parent.id, "at": at or first, "making": True,
+            past.append({"until": sent + 1, "harness": used, "model": by})
+    run = Run.create({**head, "files": "", "model": model, "parent": parent.id, "at": at or sum(e["kind"] == "reply" for e in log) + 1, "making": True,
                       "inherited_usd": round(sum(e.get("usd") or 0 for e in log), 6), "start": {k: v for k, v in snap.items() if k != "named"}, **({"past": past} if past else {})}, harness, log)
     try:
         with open(run.path / "log.jsonl", "a") as held:  # until it is whole it counts as running
@@ -494,9 +496,9 @@ def fill(run: Run, parent: Run, files: Files, snap: dict, now: dict, log: list, 
     run.update("making")
 
 
-def asked(run: Run, step: int) -> tuple:
-    """The harness and the model of the request of `step`. The steps a fork inherited went out with those of the run they are from."""
-    past = next((p for p in run.head.get("past", ()) if step < p["until"]), None)
+def asked(run: Run, nth: int) -> tuple:
+    """The harness and the model of the `nth` request in the log. Those a fork inherited went out with the ones of the run they are from."""
+    past = next((p for p in run.head.get("past", ()) if nth < p["until"]), None)
     return (past["harness"], past["model"]) if past else (run.harness, run.head["model"])
 
 

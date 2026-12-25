@@ -2080,6 +2080,24 @@ class Trying(Lab):
         self.assertIn("lost at step 3, or by what was said after it", out)
         self.assertIn("> $ rm a.txt", out)
 
+    @unittest.skipIf(NO_FORKS, NO_FORKS)
+    def test_replay_after_a_request_without_a_reply(self):
+        """It is sent again as the same step, so a fork can't tell by the step which harness a request went out with."""
+        proc = self.start("run", "~ 5 $ echo one\n= fin")
+        self.until(lambda: (self.root / "home/runs/r1/log.jsonl").exists() and '"sample"' in (self.root / "home/runs/r1/log.jsonl").read_text(), "the request")
+        self.lab("stop", "r1")
+        proc.communicate(timeout=60)
+        self.lab("say", "r1", "$ echo two\n= ok")
+        self.lab("fork", "r1", "--say", "= ok", "--set", "system=Be brief.")
+        self.lab("fork", "r2", "--say", "= ok", "--set", "system=Be long.", "--model", "other")
+        self.lab("fork", "r3", "--at", "2", "--set", "effort=high")
+        for id in ("r1", "r2", "r3", "r4"):
+            self.assertIn("the same", self.lab("replay", id))
+            for step in range(1, self.info("show", id)["steps"] + 1):
+                self.lab("show", id, "--step", str(step), "--full")
+                self.assertEqual(self.err, "")
+        self.assertEqual([store.Run(id, self.root / "home").head["at"] for id in ("r2", "r4")], [3, 2])
+
 
 class Core(unittest.TestCase):
     def test_what_was_sent_is_never_changed_silently(self):

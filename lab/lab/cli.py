@@ -513,8 +513,9 @@ def show_step(run: Run, log: list, args) -> int:
         raise LabError(f"{run.id} has no step {args.step} (it has {run.info(log)['steps']})")
     sample, before, reply, after = step
     if args.full:
-        harness, model = asked(run, args.step)
-        request = core.State(harness, {**run.head, "model": model}, log[: log.index(sample)]).request()
+        before = log[: next(i for i, e in enumerate(log) if e is sample)]
+        harness, model = asked(run, sum(e["kind"] == "sample" for e in before) + 1)
+        request = core.State(harness, {**run.head, "model": model}, before).request()
         if core.sha(request) != sample["sha"]:
             print(f"lab: this is not byte for byte what was sent, the harness code has changed since {run.id} ran", file=sys.stderr)
         print(core.canonical(request))
@@ -615,7 +616,7 @@ def cmd_replay(args) -> int:
     for n, event in enumerate(log):
         if event["kind"] == "sample":
             sent += 1
-            if used != (used := asked(run, event["step"])):  # a fork goes on with another harness than what it inherited was sent with
+            if used != (used := asked(run, sent)):  # a fork goes on with another harness than what it inherited was sent with
                 harness, head = used[0], {**run.head, "model": used[1]}
                 old, new = (core.State(h, head, log[:n]) for h in (harness, core.lower({**harness, **changes}, used[1])))
             request = new.request()
