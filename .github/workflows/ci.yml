@@ -252,10 +252,25 @@ jobs:
           set -eu
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           python3 lab/tests/test_lab.py
-          # The oldest one it says it runs on, from those the image ships.
-          "$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.10.*/x64/bin/python3 | head -1)" lab/tests/test_lab.py
           # The Rust kernel has to give the bytes the Python one gives.
           target/debug/wizard lab verify --core "$PWD/target/debug/wizard core" --fuzz 3000
+
+  # The oldest Python it says it runs on, which the images no longer ship, and
+  # repositories that keep their refs as Git 3.0 will by default.
+  lab-oldest:
+    name: Lab on Python 3.10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Lab
+        run: |
+          set -eu
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          git config --global init.defaultRefFormat reftable
+          pipx run --spec uv==0.14.0 uv run --no-project --python 3.10 lab/tests/test_lab.py
 
   rust-release:
     name: Rust release build
@@ -339,7 +354,7 @@ jobs:
   # the `Workflow invariants` step above will fail before a rename can merge.
   rust:
     name: Rust checks
-    needs: [rust-lint, rust-test, rust-release, rust-looks]
+    needs: [rust-lint, rust-test, lab-oldest, rust-release, rust-looks]
     # Without this a failed leg SKIPS the gate, and GitHub does not treat a
     # skipped required check as a failing one: the pull request sits at
     # "Expected - Waiting for status to be reported" with a green tick on
