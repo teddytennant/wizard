@@ -2177,8 +2177,17 @@ class Core(unittest.TestCase):
     def test_a_model_is_told_of_the_meter_only_if_there_is_one(self):
         for meter in (True, False):
             for harness in (core.lower({"meter": meter}, "m"), core.plain(core.lower({"meter": meter}, "m"))):
-                self.assertEqual("After each step you see" in harness["system"], meter)
-                self.assertNotRegex(harness["system"], "  | \n")
+                told = core.State(harness, {"dir": "/work"}, []).messages[0]["content"][0]["text"]
+                self.assertEqual("After each step you see" in told, meter)
+                self.assertNotRegex(told, "  | \n|[{}]")
+
+    def test_what_a_search_measures_is_what_it_writes(self):
+        """Changing a compiled harness gives what compiling the changed spec gives."""
+        rng = random.Random(3)
+        for _ in range(300):
+            spec, change = verify.made_up_spec(rng), {k: v for k, v in verify.made_up_spec(rng).items() if k in core.DEFAULT}
+            for model in ("claude-sonnet-5-6", "gpt-6"):
+                self.assertEqual(core.lower({**core.lower(spec, model), **change}, model), core.lower(search.found_for(spec, model, change), model))
 
     def test_lowering(self):
         spec = {"timeout": 5, "space": {"timeout": [1]}, "models": {"claude-*": {"timeout": 6}, "claude-sonnet-*": {"timeout": 7, "evidence": {}}}}

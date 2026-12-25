@@ -23,11 +23,13 @@ import difflib
 import errno
 import fcntl
 import json
+import math
 import os
 import re
 import shutil
 import signal
 import sys
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -840,6 +842,8 @@ def cmd_search(args) -> int:
     from . import search
     os.nice(10)
     spec, model = spec_file(args.spec), model_of(args)
+    if not (os.access(args.spec, os.W_OK) and os.access(Path(args.spec).resolve().parent, os.W_OK)):
+        raise LabError(f"{args.spec} can't be written to, and that is where the result goes")
     provider = source(args, args.provider or "")
     say = (lambda line: None) if args.json else (lambda line: print(line, flush=True))
     try:
@@ -848,10 +852,7 @@ def cmd_search(args) -> int:
     finally:
         provider.close()
     if found["accept"]:
-        spec = spec_file(args.spec)  # it may have been edited meanwhile
-        entry = spec.setdefault("models", {}).setdefault(model, {})
-        entry.update(found["change"])
-        entry["evidence"] = {k: found[k] for k in ("why", "score", "cost", "base", "trials", "held_out")}
+        spec = search.found_for(spec_file(args.spec), model, found["change"], {k: found[k] for k in ("why", "score", "cost", "base", "trials", "held_out")})  # it may have been edited meanwhile
         write(Path(args.spec), json.dumps(spec, indent=1, ensure_ascii=False) + "\n")
     if args.json:
         print(json.dumps(found))
@@ -891,12 +892,13 @@ def parser() -> argparse.ArgumentParser:
 
     say = argparse.ArgumentParser(add_help=False)
     say.add_argument("--json", action="store_true", help="print the result as JSON, one object a line where there are several")
-    drive = argparse.ArgumentParser(add_help=False, parents=[say])
+    terms = argparse.ArgumentParser(add_help=False, parents=[say])
+    terms.add_argument("--max-usd", metavar="USD", type=number(float, 0.01), help="stop a run once it has spent this much; `say` starts a new count")
+    terms.add_argument("--max-time", metavar="TIME", type=duration, help="stop a run after this long (90s, 10m, 2h)")
+    terms.add_argument("-v", "--verbose", action="store_true", help="steps on stderr as they happen (the default on a terminal)")
+    terms.add_argument("-q", "--quiet", action="store_true", help="no steps on stderr")
+    drive = argparse.ArgumentParser(add_help=False, parents=[terms])
     drive.add_argument("--check", metavar="CMD", default="", help="a command that exits 0 if the work is right, run when the agent is done, for 30 minutes at most (for `say` and `fork`: the run's last one)")
-    drive.add_argument("--max-usd", metavar="USD", type=number(float, 0.01), help="stop a run once it has spent this much; `say` starts a new count")
-    drive.add_argument("--max-time", metavar="TIME", type=duration, help="stop a run after this long (90s, 10m, 2h)")
-    drive.add_argument("-v", "--verbose", action="store_true", help="steps on stderr as they happen (the default on a terminal)")
-    drive.add_argument("-q", "--quiet", action="store_true", help="no steps on stderr")
     change = argparse.ArgumentParser(add_help=False)
     change.add_argument("--harness", metavar="FILE", help="a harness spec (`lab harness` prints the default)")
     alter = argparse.ArgumentParser(add_help=False)
@@ -968,10 +970,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("-n", type=number(int, 1), default=4, help="continuations from each step tried (4)")
     p = command("harness", cmd_harness, "Print a harness as compiled for a model, its hash on stderr.", which, alter)
     p.formatter_class = argparse.RawDescriptionHelpFormatter
-    p.epilog = "A harness is a JSON object with any of these keys, and optionally `models`, {PATTERN: {KEY: VALUE}},\nfor what one model gets instead, and `space`, {KEY: [VALUE...]}, for `lab search` to try. The default has an\nentry for claude-sonnet-5-6 already; what a file sets wins over it.\n\n  system        what the model is told first; {dir} is the directory\n" \
+    p.epilog = "A harness is a JSON object with any of these keys, and optionally `models`, {PATTERN: {KEY: VALUE}},\nfor what one model gets instead, and `space`, {KEY: [VALUE...]}, for `lab search` to try. The default has an\nentry for claude-sonnet-5-6 already; what a file sets wins over it.\n\n  system        what the model is told first; {dir} is the directory and {meter} says that it sees what it\n                used, if `meter` is on\n" \
         + "\n".join(f"  {k:<12}  {v['about']} ({json.dumps(v['default'])})" for k, v in core.DATA["harness"].items())
     p.add_argument("file", nargs="?")
-    p = command("bench", cmd_bench, "Run harnesses over a folder of tasks and compare them.", drive, which, where, many)
+    p = command("bench", cmd_bench, "Run harnesses over a folder of tasks and compare them.", terms, which, where, many)
     p.add_argument("--tasks", metavar="DIR", required=True, help="a folder of tasks, each with task.md, files/ and check.sh")
     p.add_argument("--harness", metavar="FILE", action="append", help="one per arm, the first is the base: a spec, `default`, or NAME=cmd:COMMAND for another agent (the task is on its stdin)")
     p.add_argument("--only", metavar="TASK", action="append", help="just this task")
@@ -979,7 +981,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--budget", type=number(float, 0.01), default=0.0, metavar="USD", help="start no more runs once this much is spent, the ones in --log included")
     p.add_argument("--log", type=Path, metavar="FILE", help="keep each finished trial here, and don't run the ones that are in it again")
     p = command("search", cmd_search, 'Find what a model does best with, from the choices in the spec\'s "space", and write it into the spec if held-out tasks agree.',
-                drive, which, where, many)
+                terms, which, where, many)
     p.add_argument("spec")
     p.add_argument("--tasks", metavar="DIR", required=True)
     p.add_argument("--only", metavar="TASK", action="append", help="just this task")
@@ -995,6 +997,16 @@ def parser() -> argparse.ArgumentParser:
     p = command("tui", cmd_tui, "Open Wizard's interface on a new run, or on an old one.", which)
     p.add_argument("id", nargs="?")
     return top
+
+
+def full() -> str:
+    """The folder whose disk is full. A write that fails doesn't say."""
+    def left(path):
+        try:
+            return shutil.disk_usage(path).free
+        except OSError:
+            return math.inf
+    return min((str(home()), os.getcwd(), tempfile.gettempdir()), key=left)
 
 
 SAVES = (cmd_run, cmd_try, cmd_fork, cmd_say, cmd_bisect, cmd_diff, cmd_apply, cmd_bench, cmd_search, cmd_acp)
@@ -1034,7 +1046,8 @@ def main(argv=None) -> int:
         os.dup2(os.open(os.devnull, os.O_WRONLY), 1)  # `lab show r1 | head`
         return WORKED
     except OSError as error:  # a full disk, a folder that is gone or not ours
-        print(f"lab: {error.strerror or error}" + (f": {error.filename}" if error.filename else ""), file=sys.stderr)
+        where = error.filename or (full() if error.errno == errno.ENOSPC else "")
+        print(f"lab: {error.strerror or error}" + (f": {where}" if where else ""), file=sys.stderr)
         if error.errno == errno.ENOSPC:
             os.dup2(os.open(os.devnull, os.O_WRONLY), 1)  # or Python tries once more on the way out
         return BROKE

@@ -299,6 +299,12 @@ def candidates(space: dict) -> list:
     return out
 
 
+def found_for(spec: dict, model: str, change: dict, evidence=None) -> dict:
+    """The spec with what was found for a model."""
+    models = spec.get("models", {})
+    return {**spec, "models": {**models, model: {**models.get(model, {}), **change, **({"evidence": evidence} if evidence else {})}}}
+
+
 def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, budget=0.0, report=lambda info: None, **limits) -> dict:
     """The best overrides for `model`, and the evidence. Halves the field each round, doubling the trials the rest get.
 
@@ -337,6 +343,9 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
             paid.append(info["usd"] or 0)
             report(info)
     arms = {"base": base, **{core.canonical(c): {**base, **c} for c in field}}
+    for name, arm in arms.items():
+        if name != "base" and core.lower(arm, model) != core.lower(found_for(spec, model, json.loads(name)), model):
+            raise LabError(f"{name} would not run as it would be written down, so there is no use in measuring it")
     while len(arms) > 2:
         got = bench(train, arms, model, source, trials, jobs, heard, budget * 0.6 - spent if budget else 0, seed=turn, **limits)
         turn += 1
