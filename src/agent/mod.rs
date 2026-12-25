@@ -1834,7 +1834,8 @@ impl Agent {
     }
 
     /// Cap the retries of each model call in the turns that follow, for a
-    /// caller with something else to try. `None` is the usual ladder.
+    /// caller with something else to try, which also reports the error such a
+    /// turn returns: the turn itself does not. `None` is the usual ladder.
     pub fn set_retry_limit(&mut self, limit: Option<u32>) {
         self.retry_limit = limit;
     }

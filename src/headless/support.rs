@@ -92,6 +92,10 @@ pub(super) async fn run_with_fallback(
         let native =
             crate::llm::provider::probe_native_tools(agent.client().as_ref(), &model).await;
         agent.set_model(model.clone(), native);
+        let why = match &turn {
+            Err(err) => format!(" ({})", crate::llm::plain_error(err)),
+            Ok(_) => String::new(),
+        };
         // The failures so far were another model's.
         agent.reset_breaker();
         agent.set_retry_limit(limit(fallbacks));
@@ -99,7 +103,7 @@ pub(super) async fn run_with_fallback(
         let _ = tx.send(AgentEvent::StreamRetrying).await;
         let _ = tx
             .send(AgentEvent::Notice(format!(
-                "the model kept failing; switching to the fallback model {model}"
+                "the model kept failing{why}; switching to the fallback model {model}"
             )))
             .await;
         turn = agent

@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- With `--fallback-model`, a model that fails during the run is reported by the notice that switches, with the reason. It was printed as `error:` first.
 - The codex look draws the lines of a failed subagent's report as lines. They ran together, `reported was:Let me do that`.
 - `--help` calls `--output-format text` what it is, the answer written once when the run ends. It also called it streaming output.
 - A `-p` run stopped before the first token reports the time it waited in `duration_api_ms`, where it said 0, and a `total_cost_usd` of 0 no longer prints as `-0.0`.

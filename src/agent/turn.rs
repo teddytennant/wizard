@@ -2706,14 +2706,18 @@ impl Agent {
                     Some(advice) if !self.print => format!("{said}\n{advice}"),
                     _ => said,
                 };
-                let _ = emit(&events, AgentEvent::Error(shown)).await;
-                let _ = emit(
-                    &events,
-                    AgentEvent::Done {
-                        reason: DoneReason::Stopped,
-                    },
-                )
-                .await;
+                // A caller with something else to try says what failed itself,
+                // and the turn is not the end of anything.
+                if self.retry_limit.is_none() {
+                    let _ = emit(&events, AgentEvent::Error(shown)).await;
+                    let _ = emit(
+                        &events,
+                        AgentEvent::Done {
+                            reason: DoneReason::Stopped,
+                        },
+                    )
+                    .await;
+                }
                 Err(err)
             }
         };

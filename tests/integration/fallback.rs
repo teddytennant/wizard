@@ -218,6 +218,20 @@ fn a_fallback_answers_for_a_model_that_is_down() {
 }
 
 #[test]
+fn a_switch_says_why_once_and_not_as_an_error_first() {
+    let fixture = Fixture::new("down");
+    let output = fixture.run(&["-p", "x", "--fallback-model", "up"], "");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!said.contains("error:"), "{said}");
+    assert_eq!(said.matches("the server is on fire").count(), 1, "{said}");
+    assert!(
+        said.contains("switching to the fallback model up"),
+        "{said}"
+    );
+}
+
+#[test]
 fn stream_input_without_a_fallback_gets_every_retry() {
     let alone = Fixture::new("down");
     alone.run(&["-p", "x"], "");
