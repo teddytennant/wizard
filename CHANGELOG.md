@@ -70,6 +70,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - `wizard fix the failing test` without a terminal runs it as `-p` does, as the help said. It refused.
 - `wizard doctor` shows what is wrong with a `config.toml` once, not twice.
 - A `-p` result's `thinkingTokens` and `thinking_tokens` are the reasoning tokens the backend reported. They were always 0.
+- A queued message in the Wizard TUI names one key for sending it now, not two: `↵` in the footer, or `ctrl+x ctrl+s` under the message when a draft is in the composer or the footer has no room.
 - Sending a message now, as Enter on an empty composer does in the Wizard TUI, moves the running command to the background and starts nothing else from that step, so the message goes with its results. It waited for the command, and for every command after it in the same step. The Wizard TUI shows the message in the conversation once the agent has read it, and above the composer until then.
 - `wizard -p` reads a pipe until it closes. A producer that took over 3 seconds, or one byte that was not UTF-8, lost the whole input without a word. With a prompt of its own as well, a pipe that stays silent is left after 3 seconds and said; with no other prompt it is waited for. More than 10 MB is refused.
 - When `wizard acp` dies under the Wizard TUI, it says how to go on and Ctrl-C quits. The next message waited for the model forever.

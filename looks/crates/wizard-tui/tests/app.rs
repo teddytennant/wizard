@@ -3892,3 +3892,30 @@ fn the_header_keeps_the_end_of_a_long_path_at_any_width() {
         );
     }
 }
+
+#[test]
+fn a_queued_message_shows_one_hint_for_sending_it_now() {
+    let (mut app, _rx) = app();
+    app.cols = 100;
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnStart);
+    typed(&mut app, "second");
+    key(&mut app, KeyCode::Enter);
+    let hints = |app: &mut App| {
+        let (rows, ..) = wizard_tui::live::build(app);
+        let said: String = rows.iter().map(|l| l.text() + "\n").collect();
+        (
+            said.matches("ctrl+x ctrl+s").count(),
+            said.matches("↵ send queued").count(),
+        )
+    };
+    assert_eq!(hints(&mut app), (0, 1));
+    // a draft: `↵` would queue it, and the chord is what sends
+    typed(&mut app, "third");
+    assert_eq!(hints(&mut app), (1, 0));
+    // no room in the footer for its hint
+    app.editor.clear();
+    app.cols = 30;
+    assert_eq!(hints(&mut app), (1, 0));
+}
