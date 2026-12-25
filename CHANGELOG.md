@@ -122,6 +122,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - A bad `--json-schema`, `--cwd`, `--agent`, `--worktree` name or `--login` exits 2 like other bad flag values. They exited 1.
 - A subscription provider, which has no address, no longer leaves a bare `@` in the `-p --verbose` banner or `/status`.
 - The codex look's startup tip calls the look `/ui wizard` goes back to the usual one, not "the house one", and `/ui` in the full looks no longer offers jcode, which is gone.
+- A note typed beside a yes to a tool in the claude look reaches the model, as a message to the running turn. It was dropped.
 
 ## [2026.12.12] - 2026-12-12
 
