@@ -78,10 +78,12 @@ class Session:
         elif kind == "start":
             self.begin(event["id"], event["name"], event["arguments"])
         elif kind == "result" and event["id"] in self.started:
-            self.started.discard(event["id"])
             text = re.sub(r"\n\n\[step \d+, [^\n]*\]$", "", event["text"])  # the interface shows its own meter
-            self.update("tool_call_update", replay, toolCallId=event["id"], status="failed" if event["exit"] else "completed",
-                        content=[{"type": "content", "content": {"type": "text", "text": text}}])
+            self.finished(event["id"], text, event["exit"], replay)
+
+    def finished(self, id: str, text: str, code, replay=False):
+        self.started.discard(id)
+        self.update("tool_call_update", replay, toolCallId=id, status="completed" if code == 0 else "failed", content=[{"type": "content", "content": {"type": "text", "text": text}}])
 
     def begin(self, id: str, name: str, args, replay=False):
         self.started.add(id)
@@ -104,6 +106,8 @@ class Session:
             driver.say(words)
             self.prompting = False
             status = driver.drive()
+            for id in sorted(self.started):  # cut off with the turn, and answered in the log only when it goes on
+                self.finished(id, "Interrupted.", None)
         finally:
             self.prompting = False
             over.set()
