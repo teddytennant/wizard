@@ -181,6 +181,17 @@ impl State {
             State::NotRunning => "not running",
         }
     }
+
+    /// [`label`](Self::label) as what follows a provider's name in a sentence.
+    fn after_name(self) -> &'static str {
+        match self {
+            State::Ready => "is ready",
+            State::NeedsKey => "needs a key",
+            State::NotInstalled => "is not installed",
+            State::SignedOut => "is signed out",
+            State::NotRunning => "is not running",
+        }
+    }
 }
 
 pub fn state(provider: &ProviderConfig) -> State {
@@ -504,8 +515,8 @@ pub fn blocked(
     let state = state(provider);
     let fix = fix(provider, state)?;
     Some(format!(
-        "{current} is {}: {fix}\n\n{}",
-        state.label(),
+        "{current} {}: {fix}\n\n{}",
+        state.after_name(),
         listing()
     ))
 }
@@ -1241,6 +1252,17 @@ mod tests {
         );
         assert!(
             listing(&Config::default(), "local", &no_env).starts_with("no provider is set up."),
+        );
+    }
+
+    #[test]
+    fn a_provider_without_a_key_is_said_in_a_sentence() {
+        let mut config = config_with(&[("cloud", OPENAI_BASE_URL)]);
+        config.providers[0].name = "unit-test-no-such-key".to_string();
+        let why = blocked(&config, "unit-test-no-such-key", &no_env).expect("blocked");
+        assert!(
+            why.starts_with("unit-test-no-such-key needs a key: /provider add"),
+            "{why}"
         );
     }
 
