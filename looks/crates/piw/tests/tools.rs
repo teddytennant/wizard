@@ -546,3 +546,29 @@ fn a_refused_command_is_not_said_to_have_run() {
         "{text}"
     );
 }
+
+/// Ten lines of a command whose call returned while it went on, as the backend hands it over.
+fn moved_command() -> agent_core::ToolCall {
+    let lines: String = (1..=10).map(|i| format!("compiled crate {i}\n")).collect();
+    let note = "[still running after 3s; moved to background task #1. Output above is what it \
+                had produced by then. task_kill(1) stops it.]";
+    agent_core::ToolCall {
+        id: "moved".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "make".into(),
+        input: serde_json::json!({"command": "make"}),
+        status: agent_core::ToolStatus::Completed,
+        output: Some(agent_core::command_said(&format!("{lines}{note}"))),
+        diff: None,
+        parent_id: None,
+    }
+}
+
+#[test]
+fn a_moved_command_says_so_where_the_time_it_took_would_be() {
+    let cx = cx(100, false);
+    let shown = plain(&rows(&moved_command(), &cx)).join("\n");
+    assert!(shown.contains("in background as task 1"), "{shown}");
+    assert!(!shown.contains("Took"), "{shown}");
+}

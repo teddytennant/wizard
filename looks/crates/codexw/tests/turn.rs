@@ -98,3 +98,38 @@ fn a_command_runs_beside_the_turn_when_wizard_says_so_and_waits_when_it_does_not
         .on_backend(Event::TurnEnd(agent_core::StopReason::EndTurn));
     assert_eq!(h.sent(), vec![Request::Prompt("/compact".into())]);
 }
+
+/// Ten lines of a command whose call returned while it went on, as the backend hands it over.
+fn moved_command() -> agent_core::ToolCall {
+    let lines: String = (1..=10).map(|i| format!("compiled crate {i}\n")).collect();
+    let note = "[still running after 3s; moved to background task #1. Output above is what it \
+                had produced by then. task_kill(1) stops it.]";
+    agent_core::ToolCall {
+        id: "moved".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "make".into(),
+        input: serde_json::json!({"command": "make"}),
+        status: agent_core::ToolStatus::Completed,
+        output: Some(agent_core::command_said(&format!("{lines}{note}"))),
+        diff: None,
+        parent_id: None,
+    }
+}
+
+#[test]
+fn a_moved_command_is_not_said_to_have_run() {
+    let mut h = harness(100, 40, 0);
+    running(&mut h);
+    h.app.on_backend(Event::Tool(agent_core::ToolCall {
+        status: agent_core::ToolStatus::Running,
+        output: None,
+        ..moved_command()
+    }));
+    h.app.on_backend(Event::Tool(moved_command()));
+    h.app.on_backend(Event::TurnEnd(agent_core::StopReason::EndTurn));
+    h.draw();
+    let screen = h.screen.text();
+    assert!(screen.contains("In background as task 1: make"), "{screen}");
+    assert!(!screen.contains("Ran make"), "{screen}");
+}

@@ -782,6 +782,7 @@ impl ChatLog {
                     if let Some(Active::Exec(cell)) = self.active.as_mut()
                         && cell.complete_call(&call.id, output, duration)
                     {
+                        cell.moved(&call.id, agent_core::in_background(call));
                         flush = cell.should_flush();
                     }
                     if flush {

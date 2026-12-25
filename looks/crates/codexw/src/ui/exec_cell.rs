@@ -55,6 +55,8 @@ pub struct ExecCall {
     pub user_shell: bool,
     /// Started with `run_in_background`: nothing for Ctrl+B to move.
     pub background: bool,
+    /// The call returned and the command goes on: what the cell says of it.
+    pub moved: Option<String>,
 }
 
 impl ExecCall {
@@ -70,6 +72,7 @@ impl ExecCall {
             duration: None,
             user_shell: false,
             background: false,
+            moved: None,
         }
     }
 
@@ -108,6 +111,13 @@ impl ExecCell {
     pub fn live_output(&mut self, id: &str, text: String) {
         if let Some(call) = self.calls.iter_mut().rev().find(|c| c.id == id) {
             call.output = Some(ExecOutput { text, exit_code: 0 });
+        }
+    }
+
+    /// The latest call with this id returned with its command still going.
+    pub fn moved(&mut self, id: &str, note: Option<String>) {
+        if let Some(call) = self.calls.iter_mut().rev().find(|c| c.id == id) {
+            call.moved = note;
         }
     }
 
@@ -383,7 +393,9 @@ impl HistoryCell for ExecCell {
             for raw in output.text.lines() {
                 lines.extend(adaptive_wrap_line(&ansi_line(raw), &opts));
             }
-            if let Some(d) = call.duration {
+            if let Some(moved) = &call.moved {
+                lines.push(Line::from(moved.clone().bold()));
+            } else if let Some(d) = call.duration {
                 let mut result = if output.exit_code == 0 {
                     Line::from("✓".green().bold())
                 } else {
@@ -431,7 +443,8 @@ impl ExecCell {
             let (group, remaining) = calls.split_at(group_len);
             calls = remaining;
 
-            let entry: (&str, Vec<Span<'static>>) = match &call.kind {
+            let moved = group.iter().find_map(|c| c.moved.clone());
+            let mut entry: (&str, Vec<Span<'static>>) = match &call.kind {
                 ExecKind::Read { .. } => {
                     let mut names: Vec<&str> = Vec::new();
                     for c in group {
@@ -464,6 +477,9 @@ impl ExecCell {
                 }
                 ExecKind::Run => ("Run", vec![plain_span(&call.command)]),
             };
+            if let Some(moved) = moved {
+                entry.1.push(format!(" ({moved})").bold());
+            }
             let (title, spans) = entry;
             let initial = Line::from(vec![title.cyan(), " ".into()]);
             let subsequent = Line::from(" ".repeat(line_width(&initial)));
@@ -483,16 +499,20 @@ impl ExecCell {
             return Vec::new();
         };
         let bullet = match call.output.as_ref().filter(|_| call.duration.is_some()) {
+            // neither worked nor failed yet
+            _ if call.moved.is_some() => "•".dim(),
             Some(o) if o.exit_code == 0 => "•".green().bold(),
             Some(_) => "•".red().bold(),
             None => activity_marker(Some(call.started), self.animations),
         };
-        let title = if call.duration.is_none() {
-            "Running"
+        let title = if let Some(moved) = &call.moved {
+            format!("I{}:", &moved[1..])
+        } else if call.duration.is_none() {
+            "Running".to_string()
         } else if call.user_shell {
-            "You ran"
+            "You ran".to_string()
         } else {
-            "Ran"
+            "Ran".to_string()
         };
         let mut header = Line::from(vec![bullet, " ".into(), title.bold(), " ".into()]);
         let header_prefix = line_width(&header);

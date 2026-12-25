@@ -735,6 +735,9 @@ pub fn command_said(out: &str) -> String {
     let id = number(after);
     let said = match why.strip_prefix("the user moved it to the background (ctrl+b) after ") {
         Some(secs) => format!("you moved it to the background after {secs}, as task {id}"),
+        None if why.starts_with("the user sent a message") => {
+            format!("you sent a message, so it moved to the background as task {id}")
+        }
         None => {
             let secs = why.rsplit(' ').next().unwrap_or(why);
             format!("still running after {secs}, so it moved to the background as task {id}")
@@ -744,6 +747,24 @@ pub fn command_said(out: &str) -> String {
         "" => said,
         above => format!("{above}\n{said}"),
     }
+}
+
+/// What a command's row says when the call returned and the command goes on. It reads
+/// [`command_said`]'s last line, so it holds live and after a resume. A row that has this shows
+/// no time: the call's time is not the command's.
+pub fn in_background(call: &ToolCall) -> Option<String> {
+    if call.kind != ToolKind::Execute || call.status != ToolStatus::Completed {
+        return None;
+    }
+    let out = call.output.as_deref()?.trim_end();
+    let last = out.rsplit('\n').next()?;
+    let (said, id) = last.rsplit_once(" as task ")?;
+    let moved = ["you moved ", "you sent a message, ", "still running after "]
+        .iter()
+        .any(|start| said.starts_with(start))
+        && said.contains(" to the background");
+    let ours = moved || said == "running in the background";
+    (ours && id.parse::<u64>().is_ok()).then(|| format!("in background as task {id}"))
 }
 
 #[cfg(test)]
@@ -774,6 +795,13 @@ mod command_said_tests {
             command_said(&note("still running")),
             "one\nstill running after 1s, so it moved to the background as task 2"
         );
+        assert_eq!(
+            command_said(&note(
+                "the user sent a message, and the command was moved to the background so that \
+                 you can read it now"
+            )),
+            "one\nyou sent a message, so it moved to the background as task 2"
+        );
         assert_eq!(command_said("[1, 2]"), "[1, 2]");
         let stopped = "tool 'execute' failed: interrupted by the user before it finished; it may \
                        have run partly";
@@ -782,6 +810,49 @@ mod command_said_tests {
             command_said(&format!("Error: {stopped}. It had printed:\none\ntwo\n")),
             "one\ntwo\ninterrupted by the user before it finished"
         );
+    }
+}
+
+#[cfg(test)]
+mod in_background_tests {
+    use super::{command_said, in_background, ToolCall, ToolKind, ToolStatus};
+
+    fn call(output: &str) -> ToolCall {
+        ToolCall {
+            id: "a".into(),
+            name: "execute".into(),
+            kind: ToolKind::Execute,
+            title: String::new(),
+            input: serde_json::Value::Null,
+            status: ToolStatus::Completed,
+            output: Some(command_said(output)),
+            diff: None,
+            parent_id: None,
+        }
+    }
+
+    #[test]
+    fn every_way_to_the_background_is_told() {
+        for why in [
+            "still running",
+            "the user moved it to the background (ctrl+b)",
+            "the user sent a message, and the command was moved to the background so that you \
+             can read it now",
+        ] {
+            let out = format!("one\n[{why} after 1s; moved to background task #2. It stops it.]");
+            assert_eq!(
+                in_background(&call(&out)).as_deref(),
+                Some("in background as task 2"),
+                "{out}"
+            );
+        }
+        let started = call("Background task #7 started. You will be notified when it finishes;");
+        assert_eq!(
+            in_background(&started).as_deref(),
+            Some("in background as task 7")
+        );
+        assert_eq!(in_background(&call("saved as task 3")), None);
+        assert_eq!(in_background(&call("done")), None);
     }
 }
 

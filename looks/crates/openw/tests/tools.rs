@@ -941,3 +941,32 @@ async fn the_mock_tools_turn_draws_the_todos_block_and_the_write_tail() {
     assert_eq!(rows[wrote + 3], "  ┃   2");
     assert!(wrote < todos);
 }
+
+/// Ten lines of a command whose call returned while it went on, as the backend hands it over.
+fn moved_command() -> agent_core::ToolCall {
+    let lines: String = (1..=10).map(|i| format!("compiled crate {i}\n")).collect();
+    let note = "[still running after 3s; moved to background task #1. Output above is what it \
+                had produced by then. task_kill(1) stops it.]";
+    agent_core::ToolCall {
+        id: "moved".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "make".into(),
+        input: serde_json::json!({"command": "make"}),
+        status: agent_core::ToolStatus::Completed,
+        output: Some(agent_core::command_said(&format!("{lines}{note}"))),
+        diff: None,
+        parent_id: None,
+    }
+}
+
+#[test]
+fn a_moved_command_says_so_above_output_that_is_cut() {
+    let mut hn = session(100, 60, CAPTURE_CWD, vec![moved_command()]);
+    let screen = hn.text();
+    let said = screen.find("in background as task 1").expect(&screen);
+    assert!(
+        said < screen.find("compiled crate 1").expect(&screen),
+        "{screen}"
+    );
+}

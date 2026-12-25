@@ -290,6 +290,9 @@ fn exec_entry(key: EntryKey, c: &ToolCall, expanded: bool, geo: &Geo, th: &Theme
     // `(user) ` stands between the label and the title of a `!cmd` block
     let tag = if user { "(user) " } else { "" };
     let title_x = geo.cx + 6 + tag.len() as u16;
+    // said after the command, which gives up the room for it
+    let moved = agent_core::in_background(c).map_or_else(String::new, |m| format!("  {m}"));
+    let moved_w = display_width(&moved);
     if !expanded {
         let mut r = bullet_row(c, geo, th);
         r = r.seg(geo.cx + 2, "Run", bold(th.gray));
@@ -297,7 +300,12 @@ fn exec_entry(key: EntryKey, c: &ToolCall, expanded: bool, geo: &Geo, th: &Theme
             r = r.seg(geo.cx + 6, tag, st(th.gray));
         }
         let room = (geo.cx as usize + geo.cw).saturating_sub(title_x as usize + 1);
-        r = r.seg(title_x, tuikit::width::truncate(&head, room), st(th.gray));
+        let shown = tuikit::width::truncate(&head, room.saturating_sub(moved_w));
+        let moved_x = title_x + display_width(&shown) as u16;
+        r = r.seg(title_x, shown, st(th.gray));
+        if !moved.is_empty() {
+            r = r.seg(moved_x, moved, bold(th.text_primary));
+        }
         return Entry {
             key,
             kind: Kind::Tool,
@@ -329,11 +337,12 @@ fn exec_entry(key: EntryKey, c: &ToolCall, expanded: bool, geo: &Geo, th: &Theme
         r = r.seg(geo.cx + 6, tag, st(th.gray));
     }
     let room = geo.cw.saturating_sub(6 + tag.len());
-    r = r.seg(
-        title_x,
-        tuikit::width::truncate(&head, room),
-        st(th.text_primary),
-    );
+    let shown = tuikit::width::truncate(&head, room.saturating_sub(moved_w));
+    let moved_x = title_x + display_width(&shown) as u16;
+    r = r.seg(title_x, shown, st(th.text_primary));
+    if !moved.is_empty() {
+        r = r.seg(moved_x, moved, bold(th.text_primary));
+    }
     rows.push(r);
     // `$ command`, highlighted as shell, wrapped under the prompt
     let lines = syntax::highlight(th.syntax(), "bash", &cmd, th.accent_skill);

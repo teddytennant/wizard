@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- A command that moves to the background says so on its row in every look, `in background as task 1`, with no time beside it. It read as finished, with the note at the end of the output where a long one hid it.
 - The claude look counts the commands that failed in its folded summary, `Ran 2 shell commands (1 failed)`, where a command that exited 1 read like any other.
 - Setup wraps a hint that does not fit the screen, where 80 columns cut it off before the file or command it named.
 - `--input-format stream-json` without the matching output format exits 2, as other bad flags do, where it exited 1.

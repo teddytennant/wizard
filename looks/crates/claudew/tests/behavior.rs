@@ -1547,3 +1547,34 @@ fn a_failed_command_is_said_to_have_failed() {
         "{screen}"
     );
 }
+
+/// Ten lines of a command whose call returned while it went on, as the backend hands it over.
+fn moved_command() -> agent_core::ToolCall {
+    let lines: String = (1..=10).map(|i| format!("compiled crate {i}\n")).collect();
+    let note = "[still running after 3s; moved to background task #1. Output above is what it \
+                had produced by then. task_kill(1) stops it.]";
+    agent_core::ToolCall {
+        id: "moved".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "make".into(),
+        input: serde_json::json!({"command": "make"}),
+        status: agent_core::ToolStatus::Completed,
+        output: Some(agent_core::command_said(&format!("{lines}{note}"))),
+        diff: None,
+        parent_id: None,
+    }
+}
+
+#[test]
+fn a_moved_command_is_not_folded_and_says_so_above_its_output() {
+    let mut hn = harness();
+    hn.event(Event::Tool(moved_command()));
+    let screen = claudew::ui::transcript::rows(&hn.app, 100, false)
+        .iter()
+        .map(|row| row.0.iter().map(|s| s.0.as_str()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(screen.contains("In background as task 1"), "{screen}");
+    assert!(!screen.contains("Ran 1 shell command"), "{screen}");
+}

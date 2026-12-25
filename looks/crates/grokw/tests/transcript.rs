@@ -748,3 +748,37 @@ fn a_refused_read_is_not_a_file_read() {
     assert!(t.contains("denied"), "{t}");
     assert!(!t.contains("Read 1 file"), "{t}");
 }
+
+/// Ten lines of a command whose call returned while it went on, as the backend hands it over.
+fn moved_command() -> agent_core::ToolCall {
+    let lines: String = (1..=10).map(|i| format!("compiled crate {i}\n")).collect();
+    let note = "[still running after 3s; moved to background task #1. Output above is what it \
+                had produced by then. task_kill(1) stops it.]";
+    agent_core::ToolCall {
+        id: "moved".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "make".into(),
+        input: serde_json::json!({"command": "make"}),
+        status: agent_core::ToolStatus::Completed,
+        output: Some(agent_core::command_said(&format!("{lines}{note}"))),
+        diff: None,
+        parent_id: None,
+    }
+}
+
+#[test]
+fn a_moved_command_says_so_on_its_collapsed_row() {
+    let mut h = Harness::new(100, 30);
+    let command = "cargo build --workspace --all-targets --release ".repeat(3);
+    h.event(agent_core::Event::Tool(agent_core::ToolCall {
+        input: serde_json::json!({ "command": command }),
+        ..moved_command()
+    }));
+    let screen = h.text();
+    let row = screen
+        .lines()
+        .find(|l| l.contains("Run cargo"))
+        .expect(&screen);
+    assert!(row.contains("in background as task 1"), "{screen}");
+}

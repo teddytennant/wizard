@@ -1044,6 +1044,16 @@ pub(crate) async fn run_command_interactive(
     })
 }
 
+/// The task a result of `execute` says its command moved to: the call returned and the command
+/// did not, so a row for it must not read as finished. Read off the last line, which
+/// [`render_command_result`] writes, so it holds for a resumed session too.
+pub(crate) fn moved_to_background(content: &str) -> Option<u32> {
+    let last = content.trim_end().rsplit('\n').next()?;
+    let note = last.strip_prefix('[')?.strip_suffix("stops it.]")?;
+    let (_, after) = note.split_once("; moved to background task #")?;
+    after.split_once('.')?.0.parse().ok()
+}
+
 /// Render a [`CommandResult`] as the model-facing tool output: stdout, then a
 /// labelled stderr section, then the exit code when non-zero. `is_error`
 /// mirrors the exit status. A timed-out result is an error carrying the

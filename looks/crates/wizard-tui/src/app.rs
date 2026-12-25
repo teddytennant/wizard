@@ -188,11 +188,7 @@ impl Turn {
 /// time ran out.
 fn in_background(call: &ToolCall) -> bool {
     let asked = |k: &str| call.input.get(k).and_then(|v| v.as_bool()) == Some(true);
-    asked("run_in_background")
-        || call
-            .output
-            .as_deref()
-            .is_some_and(|o| o.contains("moved to background task"))
+    asked("run_in_background") || agent_core::in_background(call).is_some()
 }
 
 /// A `/command`, and not the path that a message starts with.
@@ -1457,7 +1453,8 @@ impl App {
         let long_run = self.commands_in_a_row >= COMMAND_ROWS_KEPT
             && piece.call.kind == ToolKind::Execute
             && piece.call.status == ToolStatus::Completed
-            && piece.call.diff.is_none();
+            && piece.call.diff.is_none()
+            && agent_core::in_background(&piece.call).is_none();
         if piece.quiet.is_none() && (transcript::is_routine(&piece.call) || long_run) {
             let mut call = piece.call;
             // the row only names it, and the log has its output

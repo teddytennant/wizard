@@ -97,6 +97,11 @@ pub fn bash(c: &ToolCall, cx: &RenderCx) -> Vec<Block> {
     } else {
         inner.push(text_rows(&format!("$ {cmd}"), w, text));
     }
+    // above the output, which is cut at its end
+    // (a result that is one line is that line saying so)
+    if let Some(moved) = agent_core::in_background(c).filter(|_| out.lines().count() > 1) {
+        inner.push(text_rows(&moved, w, Style::new().fg(t.warning)));
+    }
     if !shown.is_empty() && !message {
         inner.push(text_rows(&shown, w, text));
     }

@@ -1019,7 +1019,13 @@ fn card_lines(tool: &ToolItem, collapsed: bool, tick: u64, width: usize) -> Vec<
     };
 
     let (label, mut summary) = tool_label(name, args);
-    let label = format!("Ran {label}");
+    let label = match output
+        .filter(|_| name == "execute")
+        .and_then(crate::tools::shell::moved_to_background)
+    {
+        Some(id) => format!("In background as task {id}: {label}"),
+        None => format!("Ran {label}"),
+    };
     // An edit names its file once, here, with the line it landed on; the body
     // below is the change itself rather than a sentence about it.
     let edit = edit_diff_lines(name, args, output.filter(|_| !is_error));

@@ -413,10 +413,15 @@ fn bash(call: &ToolCall, eff: &Eff, tcx: &ToolCx, c: &mut Ctx) {
     }
     let label = if eff.running { "Elapsed" } else { "Took" };
     c.blank();
-    c.push_spans(vec![span(
-        format!("{label} {}", duration(tcx.time.elapsed)),
-        th.fg(Tok::Muted),
-    )]);
+    // a command that goes on took no time yet
+    let said = match agent_core::in_background(call) {
+        Some(moved) => span(moved, th.bold(Tok::ToolTitle)),
+        None => span(
+            format!("{label} {}", duration(tcx.time.elapsed)),
+            th.fg(Tok::Muted),
+        ),
+    };
+    c.push_spans(vec![said]);
     // a command that has held the turn a while can be moved out of its way
     if eff.running
         && tcx.time.elapsed >= Duration::from_secs(2)

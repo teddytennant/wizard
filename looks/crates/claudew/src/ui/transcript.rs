@@ -444,6 +444,8 @@ fn folds(t: &ToolCall) -> bool {
         && t.diff.is_none()
         && !is_plan_call(t)
         && !is_task_call(t)
+        // a command that is still going keeps its row, which says so
+        && agent_core::in_background(t).is_none()
         && bucket(t).0 != "used"
 }
 
@@ -841,7 +843,12 @@ fn tool(app: &App, t: &ToolCall, w: usize, detail: bool) -> Vec<Row> {
             } else {
                 lines.len().min(3)
             };
-            let mut body = lines[..shown].join("\n");
+            // above the output, where a long one does not push it out of sight
+            let mut body = match agent_core::in_background(t).filter(|_| lines.len() > 1) {
+                Some(m) => format!("I{}\n", &m[1..]),
+                None => String::new(),
+            };
+            body.push_str(&lines[..shown].join("\n"));
             if shown < lines.len() {
                 body.push_str(&format!(
                     "\n… +{} lines (ctrl+o to expand)",

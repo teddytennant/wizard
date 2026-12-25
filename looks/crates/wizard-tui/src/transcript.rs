@@ -407,10 +407,15 @@ pub fn tool_header(
     l.push(span(label(call), style::bold()));
     l.push(plain("  "));
     let t = near_target(call, cwd);
-    let mut tail: Vec<text::Span> = Vec::new();
-    for f in facts(call) {
-        tail.push(f);
+    // the call returned and the command did not: its time would read as how long it took
+    let moved = agent_core::in_background(call);
+    let elapsed = elapsed.filter(|_| moved.is_none());
+    let mut tail: Vec<text::Span> = moved.map(|m| span(m, style::bold())).into_iter().collect();
+    let facts = facts(call);
+    if !tail.is_empty() && !facts.is_empty() {
+        tail.push(plain("  "));
     }
+    tail.extend(facts);
     if children > 0 {
         if !tail.is_empty() {
             tail.push(plain(" "));

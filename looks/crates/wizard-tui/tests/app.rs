@@ -4314,3 +4314,40 @@ fn how_to_leave_a_stopped_wizard_is_said_once() {
     assert_eq!(sb.matches("ctrl+c twice to quit").count(), 1, "{sb}");
     assert_eq!(app.editor.text(), "hello");
 }
+
+/// Ten lines of a command whose call returned while it went on, as the backend hands it over.
+fn moved_command() -> agent_core::ToolCall {
+    let lines: String = (1..=10).map(|i| format!("compiled crate {i}\n")).collect();
+    let note = "[still running after 3s; moved to background task #1. Output above is what it \
+                had produced by then. task_kill(1) stops it.]";
+    agent_core::ToolCall {
+        id: "moved".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "make".into(),
+        input: serde_json::json!({"command": "make"}),
+        status: agent_core::ToolStatus::Completed,
+        output: Some(agent_core::command_said(&format!("{lines}{note}"))),
+        diff: None,
+        parent_id: None,
+    }
+}
+
+#[test]
+fn a_moved_command_says_so_on_its_row_and_shows_no_time() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "build");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnStart);
+    app.on_event(Event::Tool(agent_core::ToolCall {
+        status: agent_core::ToolStatus::Running,
+        output: None,
+        ..moved_command()
+    }));
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    app.on_event(Event::Tool(moved_command()));
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    let said = scrollback(&mut app);
+    let row = said.lines().find(|l| l.contains("run  make")).expect(&said);
+    assert!(row.ends_with("in background as task 1"), "{said}");
+}

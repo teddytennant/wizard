@@ -1003,12 +1003,19 @@ fn tool_cell(tool: &ToolItem, folded: bool, tick: u64, width: usize) -> Vec<Line
         (None, None) => None,
     };
     let shape = Shape::of(tool);
-    let verb = match denial {
-        Some(_) => "Denied",
-        None => shape.verb(&tool.name, running),
+    // the call returned and its command did not: it neither ran nor failed yet
+    let moved = output
+        .filter(|_| matches!(shape, Shape::Exec) && !running && denial.is_none())
+        .and_then(crate::tools::shell::moved_to_background)
+        .map(|id| format!("In background as task {id}:"));
+    let verb = match (&moved, denial.is_some()) {
+        (_, true) => "Denied",
+        (Some(moved), false) => moved.as_str(),
+        (None, false) => shape.verb(&tool.name, running),
     };
     let bullet = match denial {
         Some(_) => Span::styled("✗", dim()),
+        None if moved.is_some() => Span::styled("•", dim()),
         None => tool_bullet(running, failed, tick),
     };
 
@@ -1016,7 +1023,7 @@ fn tool_cell(tool: &ToolItem, folded: bool, tick: u64, width: usize) -> Vec<Line
     let mut header = vec![
         bullet.clone(),
         Span::raw(" "),
-        Span::styled(verb, text_style().bold()),
+        Span::styled(verb.to_string(), text_style().bold()),
         Span::raw(" "),
     ];
     let header_prefix = 2 + verb.width() + 1;
@@ -2995,6 +3002,24 @@ mod tests {
             assert_eq!(row.width(), widest + 4, "every row is the same width");
         }
         assert_eq!(flat(&card[1]), format!("│ short{} │", " ".repeat(20)));
+    }
+
+    #[test]
+    fn a_moved_command_is_not_said_to_have_run() {
+        let lines: String = (1..=10).map(|i| format!("compiled crate {i}\n")).collect();
+        let output = format!(
+            "{lines}[still running after 3s; moved to background task #1. Output above is \
+             what it had produced by then. task_kill(1) stops it.]"
+        );
+        let call = tool(
+            "execute",
+            serde_json::json!({"command": "make"}),
+            Some(&output),
+        );
+        for folded in [false, true] {
+            let header = flat(&tool_cell(&call, folded, 0, 80)[0]);
+            assert_eq!(header, "• In background as task 1: make");
+        }
     }
 
     #[test]
