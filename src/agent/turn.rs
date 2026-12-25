@@ -839,7 +839,10 @@ pub fn shown_result(content: &str, failed: bool) -> &str {
             return shown;
         }
     }
-    content.strip_prefix("Error: ").unwrap_or(content)
+    match content.strip_prefix("Error: ") {
+        Some(rest) if super::permissions::denial(rest).is_some() => rest,
+        _ => content,
+    }
 }
 
 /// The result of a call left unstarted because the user cut in.

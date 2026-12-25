@@ -1385,7 +1385,7 @@ fn shell_updates(command: &str, output: &str, n: usize) -> [SessionUpdate; 3] {
     } else {
         ToolCallStatus::Completed
     };
-    let shown = crate::agent::shown_result(output, failed);
+    let shown = output.strip_prefix("Error: ").unwrap_or(output);
     let fields = ToolCallUpdateFields::new()
         .status(status)
         .content(vec![ToolCallContent::from(truncate(
