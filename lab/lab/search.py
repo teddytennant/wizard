@@ -125,7 +125,7 @@ def finish(command: str, hide: list, cwd: Path, env: dict, given: str, timeout: 
 
 
 SERIAL = itertools.count(1)
-MARGIN = 0.05  # a cheaper harness is taken if it solved no fewer, and the interval rules out that it really solves this much less
+MARGIN = 0.1  # a cheaper harness is taken if it solved no fewer, and the interval rules out that it really solves this much less
 
 
 def digest(folder: Path) -> str:
@@ -233,8 +233,8 @@ def compare(rows: list, base: str, other: str, key, draws=20000) -> dict:
     """`other` minus `base`, task by task: the mean difference, its 95% interval, and how often chance alone does as well.
 
     Trials of one task are not independent, so the task is the unit. The p-value flips the sign of whole tasks, the interval
-    resamples them. For `passed` the interval is never narrower than one for as many trials: five passes out of five each don't
-    show that two harnesses solve as many.
+    resamples them. For `passed` the interval is never narrower than one for a single trial of each task: a harness that can't do
+    one kind of task at all fails it every time, so more trials of the same tasks don't show that there is no such kind.
     """
     a, b = by_task(rows, base, key), by_task(rows, other, key)
     diffs = [b[t] - a[t] for t in sorted(a.keys() & b.keys())]
@@ -251,13 +251,13 @@ def compare(rows: list, base: str, other: str, key, draws=20000) -> dict:
     means = sorted(sum(rng.choices(diffs, k=len(diffs))) / len(diffs) for _ in range(2000))
     low, high = means[49], means[1949]
     if key is passed:
-        less, more = spread(*([sum(key(r) for r in rows if r["arm"] == arm), sum(r["arm"] == arm for r in rows)] for arm in (base, other)))
+        less, more = spread(*((sum(rates[t] for t in a.keys() & b.keys()), len(diffs)) for rates in (a, b)))
         low, high = min(low, less), max(high, more)
     return {"diff": mean, "low": low, "high": high, "p": p, "tasks": len(diffs)}
 
 
 def spread(a: tuple, b: tuple) -> tuple:
-    """The 95% interval of the difference between two pass rates, each (passes, trials): Newcombe's, from the Wilson score of each."""
+    """The 95% interval of the difference between two pass rates, each (passes, tasks): Newcombe's, from the Wilson score of each."""
     def score(k, n, z=1.96):
         rate, scale = k / n, 1 + z * z / n
         middle, half = (rate + z * z / (2 * n)) / scale, z / scale * math.sqrt(rate * (1 - rate) / n + z * z / (4 * n * n))
@@ -308,9 +308,9 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
         raise LabError(f"only {len(held)} held-out tasks of {len(paths)}: no result on so few could be told from chance (6 is the least)")
     against = f"against the base on {len(held)} held-out tasks, {n} runs each" + (f", for up to ${budget:g}" if budget else "")
     say(f"{len(field)} candidates on {len(train)} tasks, then the best one {against}" if len(field) > 1 else f"1 candidate {against}")
-    if spread((len(held) * n,) * 2, (len(held) * n,) * 2)[0] <= -MARGIN:
-        least = next(k for k in itertools.count(1) if spread((k, k), (k, k))[0] > -MARGIN)
-        say(f"with so few, a harness that only costs less can't be shown to solve as many below -n {math.ceil(least / len(held))}")
+    least = next(k for k in itertools.count(1) if spread((k, k), (k, k))[0] > -MARGIN)
+    if len(held) < least:
+        say(f"a harness that only costs less can't be shown to solve as many on so few: that takes {least} held-out tasks, whatever -n is")
     spent, rows, trials, turn = 0.0, [], max(1, n // 2), 0
     paid = []  # what every trial cost, those left out of the comparison too
 

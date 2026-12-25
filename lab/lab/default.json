@@ -61,8 +61,8 @@
     "why": "costs less",
     "score": {
      "diff": 0.0,
-     "low": -0.031,
-     "high": 0.031,
+     "low": -0.0994,
+     "high": 0.0994,
      "p": 1.0,
      "tasks": 37
     },

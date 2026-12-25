@@ -14,7 +14,7 @@ A task is a folder: `task.md` is what the agent is told, `files/` what it starts
 wizard lab bench --tasks bench/hard --harness default --harness mine.json -n 3
 ```
 
-They need Linux with Go, gcc with its sanitizers, rustc and Python 3 on the PATH. Speed is measured in CPU time, so a busy machine changes nothing.
+They need Linux with Go, gcc with its sanitizers, rustc and Python 3 on the PATH. Speed is judged by CPU time. Limits on the clock are only there for what hangs, and are wide enough for a busy machine.
 
 The hard tasks come with a solution. `bench/prove.sh bench/hard/*/` checks the tasks themselves: each check has to fail on the files as given and pass on the solution.
 
@@ -42,7 +42,9 @@ The hard tasks come with a solution. `bench/prove.sh bench/hard/*/` checks the t
 
 All of it on Claude Sonnet 5.6, on 2026-12-24, at list prices. Costs are compared task by task.
 
-**Search.** `lab search` on `tasks/`, 11 combinations of effort, tools and the meter: 39 tasks to choose on, 37 held out, 798 runs, $69.85. The one it chose has low effort, an edit tool beside bash, and no meter. On the held-out tasks, four runs each, it solved as many as the default (+0.0%, 95% interval -3.1% to +3.1%) for $0.072 a run instead of $0.111 (p < 0.0001).
+**Search.** `lab search` on `tasks/`, 11 combinations of effort, tools and the meter: 39 tasks to choose on, 37 held out, 798 runs, $69.85. The part of the budget meant for choosing ran out during the first round, 502 runs into 936, so the choice rests on about 42 runs of each, one a task: enough to tell what is cheap, not what is best. It chose low effort, an edit tool beside bash, and no meter.
+
+On the held-out tasks, four runs each, that one and the default both solved 147 of 148, for $0.072 a run instead of $0.111 (p < 0.0001). The 95% interval for the difference in what they solve is -9.9% to +9.9%, by tasks. With the 15 hard tasks below, which it hadn't seen either, it is -7.3% to +7.3%. When the search ran, it counted runs where it should have counted tasks, and so claimed ±3.1% and ruled out a loss of 5 points. That takes 73 held-out tasks. The rule now is 10 points, which 35 can show.
 
 **Hard tasks.** Then the same harness on `hard/`, which the search never saw, two runs of each task:
 
