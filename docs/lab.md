@@ -10,6 +10,12 @@ wizard lab run 'calc.py should also take decimals and unary minus' --check 'pyth
 
 The answer is printed, then one line: the run's id, how it went, steps, cost, time. The exit code is 0 if it worked, 1 if the task failed, 2 if it could not be done. `wizard lab` lists the commands and `wizard lab COMMAND -h` their options.
 
+The lab keeps to itself: Wizard's own sessions work as they always did and their model isn't told of it. To let the model hand work to `wizard lab`, give it the skill:
+
+```sh
+curl -fsSL --create-dirs -o ~/.wizard/skills/lab/SKILL.md https://raw.githubusercontent.com/teddytennant/wizard/main/lab/SKILL.md
+```
+
 ## A run
 
 A run is a directory, `~/.wizard/lab/runs/r12`: what it is (`head.json`), its harness (`harness.json`), everything that happened (`log.jsonl`), and a snapshot of the files before each model call. The log is only ever appended to, and the process that writes it holds a lock on it, so the status of a run is read off the disk and is never out of date. Kill the process at any point and `wizard lab say r12 'go on'` continues it. Only a fork killed while its files were still being copied can't go on, and says so. A run started with `--check` is held to it again after each `say`, and so are its forks.
