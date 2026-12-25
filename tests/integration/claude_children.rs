@@ -156,3 +156,22 @@ fn a_signal_that_cuts_the_run_takes_its_claude_children_too() {
     let left = gone_within(&home.children(), Duration::from_secs(3));
     assert!(left.is_empty(), "still running after the signal: {left:?}");
 }
+
+/// `--provider claude` checks the install first, and said so on stdout, in
+/// front of the result a script was about to parse.
+#[test]
+fn stdout_is_the_result_alone_when_the_run_names_claude() {
+    let home = Home::new("stdout", ANSWER, ANSWER);
+    let out = home
+        .command()
+        .args(["hi", "--provider", "claude", "--output-format", "json"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("Found claude"), "{said}");
+    serde_json::from_str::<serde_json::Value>(stdout.trim()).unwrap_or_else(|err| {
+        panic!("{err}: {stdout}");
+    });
+}

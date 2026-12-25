@@ -58,6 +58,22 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - Esc on the first setup screen gives the terminal back. A refused key is asked for again on its own screen (a refused key for your own endpoint used to leave the cursor on xAI), and a key that could not be checked is said before it is saved.
 - The Wizard TUI shows a command's output without the labels written for the model, counts search matches, and keeps the end of a long project path in its header.
 - `wizard login` says `wizard auth login` instead of sending the words to the model, and a bad `--cwd` names the directory.
+- Sending a message while a command runs keeps that command's row in the Wizard TUI. It vanished, and the status said it was waiting for the model.
+- In the Wizard TUI, Enter on an empty composer sends the queued message at once, as its hint says, by moving the running command to the background. It waited for the command to finish.
+- `wizard -p` reads a pipe until it closes. A producer that took over 3 seconds, or one byte that was not UTF-8, lost the whole input without a word. A pipe that stays silent is left after 3 seconds and said, and more than 10 MB is refused.
+- When `wizard acp` dies under the Wizard TUI, it says how to go on and Ctrl-C quits. The next message waited for the model forever.
+- The Wizard TUI says when a background command ends and how, and its footer stops counting it.
+- `wizard --print` at a terminal no longer leaves the spinner line above the answer.
+- A server address typed without `http://` or `https://` gets one, and an address that cannot be used is not retried.
+- A reply that breaks off half way is no longer answered with "Nothing answered".
+- `wizard doctor` says why a provider failed once, in plain words.
+- The retry line gives the reason a call failed, where it could say only "starting chat completion".
+- `wizard -p ""` is refused with exit 2, unless stdin brings the task.
+- A sovereign `-p` run says how it ended once.
+- The setup menu shows the selected row in a terminal too short for its border.
+- The completion review takes a background command's ending only from `task_output`, so a printed line cannot fake one.
+- `-p --output-format json` keeps stdout to the result when Wizard finds or installs `claude` or `cursor-agent`.
+- Keys in `config.toml` that nothing reads are named by `wizard doctor` and once at start, with the nearest key.
 
 ## [2026.12.12] - 2026-12-12
 

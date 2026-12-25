@@ -213,7 +213,8 @@ fn brief(err: &anyhow::Error) -> String {
             ..
         }) => return format!("HTTP {status}"),
         Some(_) => crate::llm::plain_error(err),
-        None => err.to_string(),
+        // the failure itself, not the layer that was doing something when it happened
+        None => err.root_cause().to_string(),
     };
     let line = text.lines().next().unwrap_or_default();
     match line.char_indices().nth(MAX) {
@@ -843,6 +844,11 @@ mod tests {
             ProviderError::transport(format!("{}\nsecond line", "x".repeat(200))).into();
         assert_eq!(brief(&long).chars().count(), 81);
         assert_eq!(brief(&anyhow::anyhow!("not signed in")), "not signed in");
+        let gone = anyhow::anyhow!("claude exited before finishing the reply");
+        assert_eq!(
+            brief(&gone.context("starting chat completion")),
+            "claude exited before finishing the reply"
+        );
     }
 
     /// A cancelled call is the user's decision, not the provider's, so it

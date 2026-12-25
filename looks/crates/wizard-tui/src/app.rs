@@ -1014,6 +1014,14 @@ impl App {
                 self.clear_pending();
                 self.fatal = Some(e);
                 self.turn = None;
+                self.hold = None;
+                self.say_how_to_go_on();
+                // nothing will send what was queued: it goes back to be copied or kept
+                if !self.queue.is_empty() {
+                    let text = std::mem::take(&mut self.queue).join("\n\n");
+                    let text = self.pastes.collapse(&text);
+                    self.editor.set_text(&text);
+                }
                 self.set_progress(Progress::Error);
             }
             Event::Permission(mut req) => {
@@ -1801,12 +1809,23 @@ impl App {
         let text = text.trim_end().to_string();
         if text.trim().is_empty() {
             // an empty Enter while something is queued sends it now, cutting in
-            if self.turn.is_some() {
-                self.steer_queue();
+            if self.turn.is_some() && self.steer_queue() {
+                self.background();
             }
             return;
         }
         self.remember(&text);
+        // with wizard gone only the commands the TUI answers alone still work
+        let word = text.split_whitespace().next().unwrap_or("");
+        let local = word
+            .strip_prefix('/')
+            .is_some_and(|name| ["quit", "exit", "q", "help", "copy"].contains(&name));
+        if self.fatal.is_some() && !local {
+            let draft = self.pastes.collapse(&text);
+            self.editor.set_text(&draft);
+            self.say_how_to_go_on();
+            return;
+        }
         if is_command(&text) && self.hold.is_some() {
             self.flash("the session is still loading");
             self.editor.set_text(&text);
@@ -1825,6 +1844,19 @@ impl App {
             return;
         }
         self.send_or_queue(text);
+    }
+
+    /// Wizard is not running any more, and this TUI does not start another.
+    fn say_how_to_go_on(&mut self) {
+        let resume = match self.session_id.as_str() {
+            "" => "start `wizard` again".to_string(),
+            id => format!("`wizard --resume {id}` goes on from here"),
+        };
+        self.gap(Block::Notice);
+        self.commits.push(Piece::Notice(
+            NoticeLevel::Warn,
+            format!("ctrl+c twice to quit, then {resume}"),
+        ));
     }
 
     /// A message that is not a command: sent now, or queued behind the running turn.
@@ -1856,25 +1888,32 @@ impl App {
     }
 
     /// The queued messages reach the running turn at its next step; queued commands stay.
-    fn steer_queue(&mut self) {
+    fn steer_queue(&mut self) -> bool {
         let messages = agent_core::commands::take_messages(&self.commands, &mut self.queue, |q| q);
-        if !messages.is_empty() {
+        let any = !messages.is_empty();
+        if any {
             self.steer(messages.join("\n\n"));
         }
+        any
     }
 
     pub fn steer(&mut self, text: String) {
         self.user_turns.push(text.clone());
+        // what has ended goes above the message; what still runs keeps its row below it
+        self.commit_ended(true);
         self.echo_user(&text);
         let seed = self.next_seed();
         let verb = feel::pick_verb(seed, &self.feel.recent_verbs);
-        let mut t = Turn::new(&text, false, &self.usage, seed, verb);
-        if let Some(old) = self.turn.take() {
-            (t.started, t.waited) = (old.started, old.waited);
-            t.motion = crate::motion::Motion::new(t.ms());
+        match &mut self.turn {
+            Some(turn) => {
+                turn.prompt = text.clone();
+                (turn.seed, turn.verb) = (seed, verb);
+                turn.retry = None;
+                turn.stopping = false;
+                turn.motion = crate::motion::Motion::new(turn.ms());
+            }
+            None => self.turn = Some(Turn::new(&text, false, &self.usage, seed, verb)),
         }
-        self.flush_text(true);
-        self.turn = Some(t);
         self.send(Request::Steer(text));
     }
 

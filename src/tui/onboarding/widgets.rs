@@ -297,11 +297,20 @@ fn frame_body(
     rows: usize,
 ) -> Rect {
     let area = frame.area();
-    let box_height = u16::try_from(rows.max(1) + 2).unwrap_or(u16::MAX);
+    // Too short for the chrome and one row inside it: the rows matter more
+    // than the border, then than the subtitle and the keys.
+    let tight = area.height < 7;
+    let (head_height, foot_height, border) = match tight {
+        false => (3, 1, 2),
+        true => (u16::from(area.height > 1), u16::from(area.height > 3), 0),
+    };
+    let box_height = u16::try_from(rows.max(1) + border)
+        .unwrap_or(u16::MAX)
+        .min(area.height.saturating_sub(head_height + foot_height));
     let [header, body, foot, _] = Layout::vertical([
-        Constraint::Length(3),
+        Constraint::Length(head_height),
         Constraint::Length(box_height),
-        Constraint::Length(1),
+        Constraint::Length(foot_height),
         Constraint::Min(0),
     ])
     .areas(area);
@@ -319,11 +328,14 @@ fn frame_body(
     ]);
     frame.render_widget(Paragraph::new(header_lines), header);
 
-    let block = Block::default()
-        .borders(Borders::ALL)
+    let mut block = Block::default()
+        .borders(if tight { Borders::NONE } else { Borders::ALL })
         .border_type(theme::border_type())
-        .border_style(dim())
-        .title(Span::styled(" wizard setup ", dim()));
+        .border_style(dim());
+    // a title takes a row even with no border to sit on
+    if !tight {
+        block = block.title(Span::styled(" wizard setup ", dim()));
+    }
     let inner = block.inner(body);
     frame.render_widget(block, body);
 
@@ -619,7 +631,7 @@ mod tests {
     fn the_selected_row_is_on_screen_at_every_height() {
         let _pin = theme::pin(theme::minimal());
         let options: Vec<Opt> = (0..6).map(|n| Opt::new(format!("row{n}"), "")).collect();
-        for height in 7..14 {
+        for height in 1..14 {
             for selected in 0..options.len() {
                 let backend = ratatui::backend::TestBackend::new(40, height);
                 let mut terminal = ratatui::Terminal::new(backend).expect("terminal");

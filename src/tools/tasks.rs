@@ -190,7 +190,7 @@ impl TaskEntry {
 pub struct TaskRegistry {
     tasks: Mutex<HashMap<u32, TaskEntry>>,
     next_id: AtomicU32,
-    /// Woken when a task finishes or a monitor prints a line.
+    /// Woken when a task starts or finishes, or a monitor prints a line.
     changed: tokio::sync::Notify,
 }
 
@@ -219,6 +219,7 @@ impl TaskRegistry {
                 monitor: None,
             },
         );
+        self.changed.notify_waiters();
         id
     }
 
@@ -452,7 +453,7 @@ impl TaskRegistry {
         }
     }
 
-    /// A future that resolves at the next finish or monitor line. Enable it
+    /// A future that resolves at the next start, finish or monitor line. Enable it
     /// before checking what to wait for, or a change in between is missed.
     pub fn changed(&self) -> tokio::sync::futures::Notified<'_> {
         self.changed.notified()

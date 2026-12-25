@@ -40,7 +40,7 @@
 //!
 //! `wizard acp` calls [`run`].
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,6 +76,7 @@ use crate::ext::mcp::McpManager;
 use crate::llm::{self, ChatMessage, Role};
 use crate::tools::CommandDispatch;
 use crate::tools::subagent_tasks::{FROM_USER, Inbox};
+use crate::tools::tasks::TaskRegistry;
 
 mod auth;
 mod command;
@@ -140,6 +141,8 @@ pub async fn run(config: Config) -> Result<()> {
         answer_unknown: std::sync::atomic::AtomicBool::new(false),
         subagent_rows: std::sync::atomic::AtomicBool::new(false),
         questions: std::sync::atomic::AtomicBool::new(false),
+        told_unknown_keys: std::sync::atomic::AtomicBool::new(false),
+        task_news: std::sync::atomic::AtomicBool::new(false),
         prompting: std::sync::Mutex::new(None),
     });
     if refresh_due {
@@ -204,6 +207,9 @@ pub async fn run(config: Config) -> Result<()> {
                 init_state
                     .subagent_rows
                     .store(asked("subagents"), Ordering::Relaxed);
+                init_state
+                    .task_news
+                    .store(asked("tasks"), Ordering::Relaxed);
                 if asked("questions") && !init_state.questions.swap(true, Ordering::Relaxed) {
                     listen_to_extensions(Arc::clone(&init_state));
                 }
@@ -257,6 +263,7 @@ pub async fn run(config: Config) -> Result<()> {
                     Ok(response) => {
                         let id = response.session_id.clone();
                         responder.respond(response)?;
+                        tell_unknown_keys(&new_session_state, &cx, &id)?;
                         advertise_commands(&cx, id, &cwd)
                     }
                     Err(err) => responder.respond_with_error(err),
@@ -488,6 +495,10 @@ struct State {
     answer_unknown: std::sync::atomic::AtomicBool,
     /// The client asked the same way (`wizard.subagents`) to be told about subagent runs.
     subagent_rows: std::sync::atomic::AtomicBool,
+    /// [`tell_unknown_keys`] has run.
+    told_unknown_keys: std::sync::atomic::AtomicBool,
+    /// The client asked (`wizard.tasks`) to be told when background commands start and end.
+    task_news: std::sync::atomic::AtomicBool,
     /// The client asked (`wizard.questions`) to be put the `interview` tool's
     /// questions and pi extensions' dialogs. Other clients have them declined.
     questions: std::sync::atomic::AtomicBool,
@@ -564,6 +575,46 @@ impl State {
             .get_or_insert_with(|| connection.clone());
     }
 
+    /// Watch the background commands of the session's agent, if the client asked. Called
+    /// wherever a session may have got another agent or registry: a new or loaded session,
+    /// a model switch, `/clear`.
+    async fn watch_tasks_of(&self, id: &str) {
+        if !self.task_news.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(connection) = self
+            .connection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return;
+        };
+        let mut sessions = self.sessions.lock().await;
+        let Some(entry) = sessions.get_mut(id) else {
+            return;
+        };
+        // a turn holds the agent; the registry it had before the turn still holds
+        let Ok(agent) = entry.agent.try_lock() else {
+            return;
+        };
+        let registry = agent.view().tasks;
+        drop(agent);
+        let replaced = match &entry.tasks {
+            Some(watch) if Arc::ptr_eq(&watch.registry, &registry) => return,
+            watch => watch.is_some(),
+        };
+        let tell = move |params: Value| {
+            let sent = UntypedMessage::new(TASKS_METHOD, params)
+                .and_then(|message| connection.send_notification(message));
+            if let Err(err) = &sent {
+                tracing::warn!("acp: task update failed: {err}");
+            }
+            sent.is_ok()
+        };
+        entry.tasks = Some(TaskWatch::start(registry, id.to_string(), replaced, tell));
+    }
+
     /// Send every open session its options again, after a model list landed.
     async fn tell_sessions(&self) {
         let Some(connection) = self
@@ -615,6 +666,8 @@ struct SessionEntry {
     board: Arc<subagents::Board>,
     /// What the commands typed during a turn use; see [`Busy`].
     busy: Busy,
+    /// Tells the client about the agent's background commands; see [`State::watch_tasks_of`].
+    tasks: Option<TaskWatch>,
 }
 
 /// What a session keeps for the commands typed while a turn holds its agent.
@@ -635,6 +688,71 @@ const BACKGROUND_METHOD: &str = "_wizard/background";
 /// What a pi extension's `sendUserMessage` is sent as: the client takes the text as a message
 /// the user typed, queued behind a running turn as in the terminal.
 const MESSAGE_METHOD: &str = "_wizard/message";
+/// How many background commands a session is running and which have just ended:
+/// `{"sessionId", "running": 1, "ended": [{"id": 1, "command": "make", "status": "exit 0"}]}`.
+const TASKS_METHOD: &str = "_wizard/tasks";
+
+/// The watcher of one session's [`TaskRegistry`]. Dropping it ends it.
+struct TaskWatch {
+    registry: Arc<TaskRegistry>,
+    _task: tokio::task::JoinSet<()>,
+}
+
+impl TaskWatch {
+    /// `replaced`: the session had another registry before, so the count is told even if
+    /// it is zero.
+    fn start(
+        registry: Arc<TaskRegistry>,
+        session: String,
+        replaced: bool,
+        tell: impl FnMut(Value) -> bool + Send + 'static,
+    ) -> Self {
+        let mut task = tokio::task::JoinSet::new();
+        task.spawn(watch_tasks(Arc::clone(&registry), session, replaced, tell));
+        Self {
+            registry,
+            _task: task,
+        }
+    }
+}
+
+/// Tell the client about a session's background commands as they change, until `tell` fails.
+/// Nothing else reaches a client between turns, so it would go on showing one that had ended.
+/// It sleeps until the registry wakes it.
+async fn watch_tasks(
+    tasks: Arc<TaskRegistry>,
+    session: String,
+    replaced: bool,
+    mut tell: impl FnMut(Value) -> bool,
+) {
+    let mut ran = if replaced { usize::MAX } else { 0 };
+    let mut told = HashSet::new();
+    loop {
+        // armed before the list is read, so a change in between still wakes
+        let changed = tasks.changed();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let all = tasks.list();
+        let running = all.iter().filter(|t| !t.status.is_finished()).count();
+        let ended: Vec<Value> = all
+            .iter()
+            .filter(|t| t.status.is_finished() && told.insert(t.id))
+            .map(|t| {
+                serde_json::json!({"id": t.id, "command": t.command,
+                                   "status": t.status.describe()})
+            })
+            .collect();
+        if running != ran || !ended.is_empty() {
+            ran = running;
+            if !tell(serde_json::json!(
+                {"sessionId": session, "running": running, "ended": ended}
+            )) {
+                return;
+            }
+        }
+        changed.await;
+    }
+}
 
 /// Send a session's subagent rows; see [`subagents`].
 fn send_rows(connection: &ConnectionTo<Client>, session: &SessionId, rows: Value) {
@@ -644,6 +762,25 @@ fn send_rows(connection: &ConnectionTo<Client>, session: &SessionId, rows: Value
     if let Err(err) = sent {
         tracing::warn!("acp: subagent update failed: {err}");
     }
+}
+
+/// Name the keys in `config.toml` that nothing reads, once, in the first new
+/// session.
+fn tell_unknown_keys(
+    state: &State,
+    connection: &ConnectionTo<Client>,
+    id: &SessionId,
+) -> Result<(), acp::Error> {
+    if state.told_unknown_keys.swap(true, Ordering::Relaxed) {
+        return Ok(());
+    }
+    for key in Config::unknown_keys() {
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            wizard_chunk(&format!("config.toml: {key}"), "info"),
+        ))?;
+    }
+    Ok(())
 }
 
 /// Tell the client which slash commands a session runs. Sent after the
@@ -699,8 +836,10 @@ async fn open_session(
             steer: None,
             board: Arc::default(),
             busy: Busy::default(),
+            tasks: None,
         },
     );
+    state.watch_tasks_of(&session_id).await;
     Ok(NewSessionResponse::new(session_id).config_options(options))
 }
 
@@ -874,6 +1013,7 @@ async fn set_config_option(
         }
         entry.selection = selection.clone();
     }
+    state.watch_tasks_of(&id).await;
     let saved = match pick.filter(|_| save) {
         Some(pick) => state.save_default(&pick),
         None => Ok(()),
@@ -926,7 +1066,7 @@ async fn load_session(
     selection.permission = permission_of(&*agent.lock().await);
     let options = state.config_options(&selection).await;
     state.sessions.lock().await.insert(
-        id,
+        id.clone(),
         SessionEntry {
             agent,
             cancel,
@@ -940,8 +1080,10 @@ async fn load_session(
             steer: None,
             board: Arc::default(),
             busy: Busy::default(),
+            tasks: None,
         },
     );
+    state.watch_tasks_of(&id).await;
 
     // `_meta.isReplay` lets a client that already holds the transcript (T3
     // Code, Zeron) drop these instead of painting the history twice.
@@ -1549,6 +1691,7 @@ async fn slash_command(
         }
     }
     drop(agent);
+    state.watch_tasks_of(&id).await;
 
     if let Some(pick) = pick.filter(|_| save)
         && let Err(err) = state.save_default(&pick)
@@ -2231,19 +2374,23 @@ fn internal<E: std::fmt::Display>(err: E) -> acp::Error {
 }
 
 /// A turn that ended in error. The turn has already put its detail and what to
-/// do next in the transcript; a provider that refused the key is answered as
-/// the authentication failure it is, not as an internal one.
+/// do next in the transcript, so a failed model call is answered in the same
+/// words, for a client to see that it says nothing new. A provider that refused
+/// the key is answered as the authentication failure it is, not as an internal
+/// one.
 fn prompt_failed(err: anyhow::Error) -> acp::Error {
-    let refused = err
-        .downcast_ref::<crate::llm::ProviderError>()
-        .is_some_and(|provider| matches!(provider.status, Some(401 | 403)));
-    if !refused {
+    let Some(provider) = err.downcast_ref::<crate::llm::ProviderError>() else {
         return internal(err);
-    }
-    let advice = crate::config::providers::advice(&err).unwrap_or_default();
+    };
     tracing::warn!("acp: {err:#}");
-    let detail = format!("{}\n{advice}", crate::llm::plain_error(&err));
-    acp::Error::auth_required().data(detail)
+    let mut detail = crate::llm::plain_error(&err);
+    if let Some(advice) = crate::config::providers::advice(&err) {
+        detail = format!("{detail}\n{advice}");
+    }
+    match provider.status {
+        Some(401 | 403) => acp::Error::auth_required().data(detail),
+        _ => acp::util::internal_error(detail),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2883,7 +3030,48 @@ mod tests {
             "{data}"
         );
 
+        // out of credit: the server's words, not the layers and the body
+        let body = r#"402 Payment Required: {"error": {"message": "out of credit"}}"#;
+        let broke = anyhow::Error::from(crate::llm::ProviderError::http(402, body))
+            .context("starting chat completion");
+        let said = prompt_failed(broke).data.expect("detail").to_string();
+        assert!(said.contains("out of credit"), "{said}");
+        assert!(
+            !said.contains("starting chat") && !said.contains("{"),
+            "{said}"
+        );
+
         let other = prompt_failed(anyhow::anyhow!("disk full"));
         assert_eq!(other.code, acp::ErrorCode::InternalError);
+    }
+
+    #[tokio::test]
+    async fn a_task_is_told_once_and_the_watcher_ends_with_the_session() {
+        use crate::tools::tasks::TaskStatus;
+        let registry = Arc::new(TaskRegistry::new());
+        let (told, mut news) = mpsc::unbounded_channel();
+        let watch = TaskWatch::start(Arc::clone(&registry), "s".into(), false, move |params| {
+            told.send(params).is_ok()
+        });
+        tokio::task::yield_now().await;
+        assert!(news.try_recv().is_err(), "nothing to say yet");
+
+        // started and ended before the watcher runs again
+        let (id, _kill) = registry.add_virtual("true");
+        registry.finish_virtual(id, TaskStatus::Done(0));
+        let first = news.recv().await.expect("told");
+        assert_eq!(first["running"], 0);
+        assert_eq!(first["ended"].as_array().map(Vec::len), Some(1), "{first}");
+
+        // the next one wakes it: a start alone, without the first again
+        let _second = registry.add_virtual("sleep 9");
+        let second = news.recv().await.expect("told");
+        assert_eq!(second["running"], 1);
+        assert_eq!(second["ended"], serde_json::json!([]));
+
+        drop(watch);
+        // its end of the channel goes with it
+        assert!(news.recv().await.is_none());
+        assert_eq!(Arc::strong_count(&registry), 1);
     }
 }

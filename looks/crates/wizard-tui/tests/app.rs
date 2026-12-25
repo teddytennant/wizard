@@ -3514,3 +3514,95 @@ fn a_task_list_shows_only_while_this_turn_is_working_through_it() {
     app.on_event(Event::Todos(list(true)));
     assert!(!tasks(&mut app), "and a finished list goes away");
 }
+
+fn run_call(
+    id: &str,
+    command: &str,
+    status: agent_core::ToolStatus,
+    output: Option<&str>,
+) -> Event {
+    Event::Tool(agent_core::ToolCall {
+        id: id.into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        input: serde_json::json!({ "command": command }),
+        output: output.map(str::to_string),
+        status,
+        ..Default::default()
+    })
+}
+
+#[test]
+fn steering_keeps_the_row_of_the_command_that_is_running() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnStart);
+    let command = "sleep 3; exit 7";
+    app.on_event(run_call(
+        "c1",
+        command,
+        agent_core::ToolStatus::Running,
+        None,
+    ));
+    typed(&mut app, "also this");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    assert!(sent(&mut rx).contains(&Request::Steer("also this".into())));
+    let turn = app.turn.as_ref().expect("the turn goes on");
+    assert_eq!(turn.running, ["c1"], "it still runs");
+    app.on_event(run_call(
+        "c1",
+        command,
+        agent_core::ToolStatus::Failed,
+        Some("exit code 7"),
+    ));
+    assert!(app.turn.as_ref().expect("still going").running.is_empty());
+    let all = scrollback(&mut app);
+    assert!(all.contains("sleep 3; exit 7"), "{all}");
+}
+
+#[test]
+fn enter_on_an_empty_composer_sends_the_queue_now() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnStart);
+    // nothing queued: Enter leaves the command alone
+    key(&mut app, KeyCode::Enter);
+    assert!(!sent(&mut rx).contains(&Request::Background));
+    typed(&mut app, "now please");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        sent(&mut rx),
+        [Request::Steer("now please".into()), Request::Background]
+    );
+}
+
+#[test]
+fn after_wizard_dies_nothing_waits_and_ctrl_c_quits() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::Ready {
+        session_id: "s-1".into(),
+        config: Default::default(),
+    });
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::Fatal("wizard acp exited".into()));
+    sent(&mut rx);
+    typed(&mut app, "are you there");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.turn.is_none(), "no turn that could never end");
+    assert_eq!(app.editor.text(), "are you there", "the draft is kept");
+    assert!(sent(&mut rx).is_empty());
+    let all = scrollback(&mut app);
+    assert!(all.contains("wizard --resume s-1"), "{all}");
+    for _ in 0..3 {
+        keys::on_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        );
+    }
+    assert!(app.quit);
+}

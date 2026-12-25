@@ -247,6 +247,9 @@ pub async fn run_tui(
     if let Some(warning) = app.config.active_provider_warning() {
         app.notice(format!("wizard: {warning}"));
     }
+    for key in crate::config::Config::unknown_keys() {
+        app.notice(format!("wizard: config.toml: {key}"));
+    }
 
     // session_start hooks fire before the first draw; their activity (and
     // any failures) lands in the transcript as notices.

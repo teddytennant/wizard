@@ -856,14 +856,15 @@ fn key_for(
 /// that URL; a 200 from `/models` passes, key or no key. Esc at any step goes back
 /// to the list.
 fn first_compat(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
-    let base_url = match text_input(
-        terminal,
-        "Base URL",
-        "The server's /v1 root.",
-        COMPAT_DEFAULT_URL,
-    )? {
-        Some(value) => value.trim_end_matches('/').to_string(),
-        None => return Ok(None),
+    let mut about = "The server's /v1 root.".to_string();
+    let base_url = loop {
+        let Some(typed) = text_input(terminal, "Base URL", &about, COMPAT_DEFAULT_URL)? else {
+            return Ok(None);
+        };
+        match crate::config::providers::with_scheme(&typed) {
+            Ok(url) => break url,
+            Err(why) => about = why,
+        }
     };
     let Some(pasted) = endpoint_key(
         terminal,

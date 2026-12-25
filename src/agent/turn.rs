@@ -781,18 +781,23 @@ fn running_work(ctx: &ToolContext) -> Vec<String> {
 /// subagent finished, a monitor printed, or the user wrote. The next step's
 /// drain hands it over.
 async fn background_news(ctx: &ToolContext) {
-    let tasks = ctx.tasks.changed();
-    let subagents = ctx.subagents.changed();
-    tokio::pin!(tasks, subagents);
-    tasks.as_mut().enable();
-    subagents.as_mut().enable();
-    if ctx.tasks.has_news() || ctx.subagents.has_news() {
-        return;
-    }
-    tokio::select! {
-        () = tasks => {}
-        () = subagents => {}
-        () = ctx.inbox.user_wrote() => {}
+    loop {
+        let tasks = ctx.tasks.changed();
+        let subagents = ctx.subagents.changed();
+        tokio::pin!(tasks, subagents);
+        tasks.as_mut().enable();
+        subagents.as_mut().enable();
+        if ctx.tasks.has_news() || ctx.subagents.has_news() {
+            return;
+        }
+        tokio::select! {
+            // a command that only started is nothing to wake for
+            () = tasks => if !ctx.tasks.any_running() {
+                return;
+            },
+            () = subagents => return,
+            () = ctx.inbox.user_wrote() => return,
+        }
     }
 }
 

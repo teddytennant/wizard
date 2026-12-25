@@ -668,6 +668,25 @@ pub fn check_gateway_allow_list(config: &Config) -> Check {
 mod gateway_allow_list_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_provider_that_cannot_be_reached_is_said_once() {
+        let provider = ProviderConfig {
+            name: "local".to_string(),
+            kind: crate::llm::registry::ProviderKind::OPENAI,
+            base_url: "http://127.0.0.1:1/v1".to_string(),
+            model: "m".to_string(),
+            ..ProviderConfig::default()
+        };
+        let check = check_provider(&provider).await;
+        assert_eq!(check.status, Status::Fail);
+        assert_eq!(
+            check.detail.matches("127.0.0.1:1").count(),
+            1,
+            "{}",
+            check.detail
+        );
+    }
+
     /// A group id in the allow-list is called out.
     ///
     /// The allow-list authorises a *chat*, not a person, the inbound message
@@ -771,7 +790,7 @@ async fn check_provider(provider: &ProviderConfig) -> Check {
             label,
             format!("{} ({}) reachable", client.label(), provider.model),
         ),
-        Ok(Err(err)) => Check::fail(label, format!("{err:#}")),
+        Ok(Err(err)) => Check::fail(label, crate::llm::plain_error(&err)),
         Err(_) => Check::fail(
             label,
             format!("no answer within {}s", PROBE_TIMEOUT.as_secs()),
@@ -908,6 +927,12 @@ pub async fn run_checks(project_root: &Path) -> Vec<Check> {
     // Config first: later checks reuse it when it loads.
     let config_path = Config::path().unwrap_or_else(|_| PathBuf::from("~/.wizard/config.toml"));
     checks.push(check_config_file(&config_path));
+
+    // Not a failure: an older or newer Wizard may have written them.
+    let unknown = Config::unknown_keys();
+    if !unknown.is_empty() {
+        checks.push(Check::skip("config keys", unknown.join("; ")));
+    }
 
     match Config::load() {
         Ok(config) => {

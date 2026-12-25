@@ -411,3 +411,17 @@ fn a_refused_endpoint_key_is_asked_for_again_for_that_endpoint() {
     assert!(config.contains("my-model"), "{config}");
     assert!(config.contains("\"custom\""), "{config}");
 }
+
+/// The spinner's line is erased before the answer is written under it.
+#[test]
+fn print_at_a_terminal_leaves_no_spinner_above_the_answer() {
+    let mock = Mock::start(vec![Reply::Text("the answer")]);
+    let home = Home::new(&mock);
+    let mut tty = Tty::spawn(home.command(&["--print", "hello"]));
+    tty.wait_for("the answer");
+    assert_eq!(tty.exit_code(), Some(0));
+    let written = tty.written();
+    let before = &written[..written.find("the answer").expect("answer")];
+    let spinner = before.rfind('…').expect("the spinner was drawn");
+    assert!(before[spinner..].contains("\x1b[2K"), "{written:?}");
+}

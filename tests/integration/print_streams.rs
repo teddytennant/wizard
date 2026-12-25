@@ -253,7 +253,7 @@ fn a_plain_answer_is_all_stdout_holds() {
     assert_eq!(
         text(&out.stderr),
         format!(
-            "{}[finished]\n[finished: 100 prompt + 10 completion tokens]\n",
+            "{}[finished: 100 prompt + 10 completion tokens]\n",
             banner(&mock, "say hi")
         )
     );
@@ -312,7 +312,6 @@ fn text_said_before_a_tool_call_is_progress_not_the_answer() {
         text(&out.stderr),
         format!(
             "{}hmm, a shell\nLet me look around.\n→ execute {{\"command\":\"echo hi\"}}\n← execute [ok]\n\
-             [finished]\n\
              [finished: 200 prompt + 20 completion tokens]\n",
             banner(&mock, "say bash")
         ),
@@ -911,4 +910,115 @@ fn a_mistyped_active_provider_is_said_on_stderr() {
         err.contains("\"fkae\"") && err.contains("there are: fake"),
         "{err}"
     );
+}
+
+/// Run `wizard args`, write each piece to its stdin after its pause, close,
+/// and return the output with what the model was asked.
+fn piped(args: &[&str], pieces: &[(u64, &[u8])]) -> (Output, String) {
+    let mock = Mock::start(vec![Reply::Text("ok")]);
+    let home = Home::new(&mock);
+    let mut child = home
+        .command(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let mut stdin = child.stdin.take().expect("stdin");
+    for (pause, bytes) in pieces {
+        std::thread::sleep(std::time::Duration::from_millis(*pause));
+        let _ = stdin.write_all(bytes);
+    }
+    drop(stdin);
+    let out = child.wait_with_output().expect("exit");
+    let asked = mock
+        .requests
+        .lock()
+        .unwrap()
+        .first()
+        .map(|request| request["messages"].to_string())
+        .unwrap_or_default();
+    (out, asked)
+}
+
+/// A build that takes longer than the wait to close its end of the pipe lost
+/// everything it had written, and the run still exited 0.
+#[test]
+fn a_slow_pipe_is_read_until_it_closes() {
+    let (out, asked) = piped(
+        &["-p", "why did it fail"],
+        &[(0, b"error[E0308]\n"), (4500, b"error: aborting\n")],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert!(asked.contains("error[E0308]"), "{asked}");
+    assert!(asked.contains("error: aborting"), "{asked}");
+    let err = text(&out.stderr);
+    assert_eq!(
+        err.matches("waiting for stdin to close").count(),
+        1,
+        "{err}"
+    );
+}
+
+#[test]
+fn a_byte_that_is_not_utf8_does_not_lose_the_pipe() {
+    let (out, asked) = piped(&["-p", "what failed"], &[(0, b"caf\xe9 failed\n")]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(asked.contains("caf\u{fffd} failed"), "{asked}");
+}
+
+#[test]
+fn a_silent_pipe_is_said_and_left_behind() {
+    let (out, asked) = piped(&["-p", "say hi"], &[(4500, b"")]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(asked.contains("say hi"), "{asked}");
+    let err = text(&out.stderr);
+    assert!(err.contains("nothing on stdin after 3s"), "{err}");
+}
+
+#[test]
+fn a_pipe_with_no_end_is_refused() {
+    let flood = vec![b'y'; 11 * 1024 * 1024];
+    let (out, asked) = piped(&["-p", "say hi"], &[(0, &flood)]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("stdin is over 10 MB"));
+    assert_eq!(asked, "", "nothing was sent");
+}
+
+#[test]
+fn a_stray_byte_does_not_end_a_stream_json_conversation() {
+    let args = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ];
+    let line = b"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"caf\xe9\"}}\n";
+    let (out, asked) = piped(&args, &[(0, line)]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(asked.contains("caf\u{fffd}"), "{asked}");
+}
+
+#[test]
+fn an_empty_prompt_is_refused_unless_stdin_brings_the_task() {
+    let mock = Mock::start(Vec::new());
+    let home = Home::new(&mock);
+    for args in [&["-p", ""][..], &["-p", "  "], &["--prompt", ""]] {
+        let out = home
+            .command(args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("binary runs");
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let err = text(&out.stderr);
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(err.contains("the prompt is empty"), "{err}");
+    }
+    assert_eq!(mock.calls(), 0);
+
+    let (out, asked) = piped(&["-p", ""], &[(0, b"say hi\n")]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(asked.contains("say hi"), "{asked}");
 }
