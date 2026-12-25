@@ -1230,3 +1230,24 @@ fn reasoning_tokens_are_in_the_result() {
         24
     );
 }
+
+/// The notice printed the response body as JSON, and for a dead server the URL and the error
+/// once per layer.
+#[test]
+fn a_model_that_does_not_start_is_said_in_words_before_the_fallback() {
+    let refused = Mock::refusing(Some("GET"));
+    // nothing listens on port 1
+    for mock in [refused, Mock { port: 1 }] {
+        let home = Home::new(&mock);
+        let out = home.run(&["-p", "say hi", "--fallback-model", "other"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let notice = stderr
+            .lines()
+            .find(|line| line.contains("did not start"))
+            .unwrap_or_else(|| panic!("{stderr}"));
+        assert!(notice.ends_with("; trying other"), "{notice}");
+        assert!(!notice.contains('{'), "{notice}");
+        let url = format!("127.0.0.1:{}/", mock.port);
+        assert_eq!(notice.matches(&url).count(), 1, "{notice}");
+    }
+}

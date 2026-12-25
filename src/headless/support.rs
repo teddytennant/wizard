@@ -52,8 +52,9 @@ pub(super) async fn open_agent(
             Err(err) => match fallbacks.pop_front() {
                 Some(model) => {
                     crate::platform::stdio::eprint_line(&format!(
-                        "wizard: {} did not start ({err:#}); trying {model}",
-                        config.active().model
+                        "wizard: {} did not start ({}); trying {model}",
+                        config.active().model,
+                        crate::llm::plain_error(&err)
                     ));
                     crate::claude::flags::set_model(config, &model);
                 }
