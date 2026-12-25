@@ -61,7 +61,7 @@ def value(rng, depth=0):
 def made_up_spec(rng) -> dict:
     def some():
         out = {}
-        for key, choices in {"system": ["", "in {dir} at {dir}", words(rng)], "tools": [["bash"], ["edit", "bash"], []], "effort": ["", "high"],
+        for key, choices in {"system": ["", "in {dir} at {dir}", "{meter}{dir}{meter}{{dir}meter}", words(rng)], "tools": [["bash"], ["edit", "bash"], []], "effort": ["", "high"],
                              "timeout": [1, 600], "max_timeout": [7], "output": [1000], "meter": [True, False], "finish": ["", "Sure?", words(rng)],
                              "shrink_at": [0, 1, 3000], "shrink_keep": [1, 2, 6], "steps": [0, 1, 5]}.items():
             if rng.random() < (0.6 if key.startswith("shrink") else 0.3):

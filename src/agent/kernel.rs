@@ -1220,12 +1220,6 @@ pub fn lower(spec: &Json, model: &str) -> Result<Map> {
             bail!("unknown tool '{name}' (have: {})", have.join(", "));
         }
     }
-    if !flat.get("meter").is_some_and(Json::truthy) {
-        let system = flat.get("system").and_then(Json::as_str);
-        let system = system.context("a system prompt")?;
-        let system = system.replace(words_of("metered"), "");
-        flat.insert("system", system);
-    }
     Ok(flat)
 }
 
@@ -1443,6 +1437,18 @@ impl State {
             .get("system")
             .and_then(Json::as_str)
             .context("no 'system' in the harness")?
+            .replace(
+                "{meter}",
+                if harness
+                    .get("meter")
+                    .context("no 'meter' in the harness")?
+                    .truthy()
+                {
+                    words_of("metered")
+                } else {
+                    ""
+                },
+            )
             .replace("{dir}", head.str_at("dir")?);
         let model = canonical(head.at("model")?);
         let mut state = State {

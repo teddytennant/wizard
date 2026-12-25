@@ -65,8 +65,6 @@ def lower(spec: dict, model: str) -> dict:
     for tool in flat["tools"]:
         if not isinstance(tool, str) or tool not in TOOLS:
             raise BadHarness(f"unknown tool '{tool}' (have: {', '.join(TOOLS)})")
-    if not flat["meter"]:
-        flat["system"] = flat["system"].replace(DATA["metered"], "")
     return flat
 
 
@@ -107,7 +105,8 @@ class State:
 
     def __init__(self, harness: dict, head: dict, log: list):
         self.harness, self.head = harness, head
-        self.messages = [{"role": "system", "content": [{"type": "text", "text": harness["system"].replace("{dir}", head["dir"])}]}]
+        system = harness["system"].replace("{meter}", DATA["metered"] if harness["meter"] else "").replace("{dir}", head["dir"])
+        self.messages = [{"role": "system", "content": [{"type": "text", "text": system}]}]
         self.step = 0          # model calls so far; the reply to call n is step n
         self.turn = 0          # model calls since the user last spoke
         self.pending = []      # calls of the last reply with no result yet

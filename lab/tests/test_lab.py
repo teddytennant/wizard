@@ -2080,6 +2080,24 @@ class Trying(Lab):
         self.assertIn("1999", self.lab("show", "r1", "--step", "1"))
         self.assertIn("every one the same", self.lab("replay", "r1"))
 
+    @unittest.skipIf(NO_FORKS, NO_FORKS)
+    def test_replay_after_a_request_without_a_reply(self):
+        """It is sent again as the same step, so a fork can't tell by the step which harness a request went out with."""
+        proc = self.start("run", "~ 5 $ echo one\n= fin")
+        self.until(lambda: (self.root / "home/runs/r1/log.jsonl").exists() and '"sample"' in (self.root / "home/runs/r1/log.jsonl").read_text(), "the request")
+        self.lab("stop", "r1")
+        proc.communicate(timeout=60)
+        self.lab("say", "r1", "$ echo two\n= ok")
+        self.lab("fork", "r1", "--say", "= ok", "--set", "system=Be brief.")
+        self.lab("fork", "r2", "--say", "= ok", "--set", "system=Be long.", "--model", "other")
+        self.lab("fork", "r3", "--at", "2", "--set", "effort=high")
+        for id in ("r1", "r2", "r3", "r4"):
+            self.assertIn("the same", self.lab("replay", id))
+            for step in range(1, self.info("show", id)["steps"] + 1):
+                self.lab("show", id, "--step", str(step), "--full")
+                self.assertEqual(self.err, "")
+        self.assertEqual([store.Run(id, self.root / "home").head["at"] for id in ("r2", "r4")], [3, 2])
+
     def test_bisect_finds_the_step(self):
         # Only the original makes the mistake at step 4, so whatever starts before it passes.
         self.lab("run", "$ echo 1\n$ echo 2\n$ echo 3\n$ if [ $LAB_RUN = r1 ]; then rm a.txt; fi\n$ echo 5\n$ echo 6\n$ echo 7\n= x", "--check", "test -e a.txt", code=1)
@@ -2107,24 +2125,6 @@ class Trying(Lab):
         out = self.lab("bisect", "r1", "-n", "1")
         self.assertIn("lost at step 3, or by what was said after it", out)
         self.assertIn("> $ rm a.txt", out)
-
-    @unittest.skipIf(NO_FORKS, NO_FORKS)
-    def test_replay_after_a_request_without_a_reply(self):
-        """It is sent again as the same step, so a fork can't tell by the step which harness a request went out with."""
-        proc = self.start("run", "~ 5 $ echo one\n= fin")
-        self.until(lambda: (self.root / "home/runs/r1/log.jsonl").exists() and '"sample"' in (self.root / "home/runs/r1/log.jsonl").read_text(), "the request")
-        self.lab("stop", "r1")
-        proc.communicate(timeout=60)
-        self.lab("say", "r1", "$ echo two\n= ok")
-        self.lab("fork", "r1", "--say", "= ok", "--set", "system=Be brief.")
-        self.lab("fork", "r2", "--say", "= ok", "--set", "system=Be long.", "--model", "other")
-        self.lab("fork", "r3", "--at", "2", "--set", "effort=high")
-        for id in ("r1", "r2", "r3", "r4"):
-            self.assertIn("the same", self.lab("replay", id))
-            for step in range(1, self.info("show", id)["steps"] + 1):
-                self.lab("show", id, "--step", str(step), "--full")
-                self.assertEqual(self.err, "")
-        self.assertEqual([store.Run(id, self.root / "home").head["at"] for id in ("r2", "r4")], [3, 2])
 
 
 class Core(unittest.TestCase):
@@ -2170,9 +2170,9 @@ class Core(unittest.TestCase):
     def test_what_was_found_for_a_model_comes_before_the_spec(self):
         found = core.DATA["models"]["claude-sonnet-5-6"]
         plain, tuned = core.lower({}, "other"), core.lower({}, "claude-sonnet-5-6")
-        self.assertEqual({k: tuned[k] for k in tuned if tuned[k] != plain[k] and k != "system"}, {k: v for k, v in found.items() if k != "evidence"})
+        self.assertEqual({k: tuned[k] for k in tuned if tuned[k] != plain[k]}, {k: v for k, v in found.items() if k != "evidence"})
         self.assertEqual(core.lower({"meter": True, "models": {"claude-*": {"effort": "high"}}}, "claude-sonnet-5-6"),
-                         {**tuned, "meter": True, "effort": "high", "system": plain["system"]})
+                         {**tuned, "meter": True, "effort": "high"})
 
     def test_a_model_is_told_of_the_meter_only_if_there_is_one(self):
         for meter in (True, False):
@@ -2593,6 +2593,12 @@ class Protocol(Lab):
         self.assertEqual([u["content"]["text"][:2] for u in updates if u["sessionUpdate"] == "user_message_chunk"], ["$ ", "= "])
         self.assertIn("result", self.prompt("= third")[0])
 
+    def test_parameters_of_the_wrong_kind(self):
+        self.open()
+        text = lambda text: {"sessionId": self.session, "prompt": [{"type": "text", "text": text}]}
+        for method, given in (("session/new", {"cwd": 5, "mcpServers": []}), ("session/load", {"sessionId": 5}), ("session/prompt", {**text("x"), "sessionId": ["r1"]}), ("session/prompt", text(5))):
+            self.assertEqual(self.ask(method, **given)[0]["error"]["code"], -32602, method)
+
     @unittest.skipIf(NO_FORKS, NO_FORKS)
     def test_paths_in_tmp(self):
         """They are the user's own, whichever message names them."""
@@ -2621,12 +2627,6 @@ class Protocol(Lab):
         self.assertEqual(self.info("show", "r1")["status"], "done")
         self.patch(mock.patch.dict(os.environ, self.env))
         run = store.Run("r1", self.root / "home")
-    def test_parameters_of_the_wrong_kind(self):
-        self.open()
-        text = lambda text: {"sessionId": self.session, "prompt": [{"type": "text", "text": text}]}
-        for method, given in (("session/new", {"cwd": 5, "mcpServers": []}), ("session/load", {"sessionId": 5}), ("session/prompt", {**text("x"), "sessionId": ["r1"]}), ("session/prompt", text(5))):
-            self.assertEqual(self.ask(method, **given)[0]["error"]["code"], -32602, method)
-
         self.assertIn("mine", files.Files(run).git("ls-tree", "--name-only", run.head["final"]["tree"], work=None).decode())
 
     def test_a_prompt_that_is_none(self):
