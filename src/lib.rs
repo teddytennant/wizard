@@ -245,7 +245,10 @@ async fn dispatch(mut cli: cli::Cli) -> Result<i32> {
     if cli.harness.is_some() {
         anyhow::ensure!(cli.claude.wants_print(), "--harness runs headless; add -p");
         #[cfg(unix)]
-        return Ok(headless::harness::run(config, cli).await);
+        {
+            check_settings(&config)?;
+            return Ok(headless::harness::run(config, cli).await);
+        }
         #[cfg(not(unix))]
         anyhow::bail!("--harness needs Linux or macOS");
     }
@@ -278,6 +281,7 @@ async fn dispatch(mut cli: cli::Cli) -> Result<i32> {
     // `wizard --gateway` is a flag rather than a subcommand for historical
     // reasons.
     if cli.gateway {
+        check_settings(&config)?;
         return gateway(config).await;
     }
 
@@ -331,6 +335,16 @@ async fn dispatch(mut cli: cli::Cli) -> Result<i32> {
             run_interactive(config, cli, first_run).await
         }
     }
+}
+
+/// [`agent::permissions::check_unattended`], for the runs that do not go
+/// through [`headless::run`].
+fn check_settings(config: &Config) -> Result<()> {
+    let root = std::env::current_dir()?;
+    for problem in agent::permissions::check_unattended(config, &root)? {
+        eprintln!("wizard: {problem}");
+    }
+    Ok(())
 }
 
 /// `--cwd`, naming the directory when it cannot be entered.

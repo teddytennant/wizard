@@ -280,7 +280,7 @@ pub async fn run(config: Config) -> Result<()> {
                     Ok(response) => {
                         let id = response.session_id.clone();
                         responder.respond(response)?;
-                        tell_config_problems(&new_session_state, &cx, &id)?;
+                        tell_config_problems(&new_session_state, &cx, &id, &cwd)?;
                         advertise_commands(&new_session_state, &cx, id, &cwd)
                     }
                     Err(err) => responder.respond_with_error(err),
@@ -313,7 +313,7 @@ pub async fn run(config: Config) -> Result<()> {
                 match load_session(&load_session_state, args, &cx).await {
                     Ok(response) => {
                         responder.respond(response)?;
-                        tell_config_problems(&load_session_state, &cx, &id)?;
+                        tell_config_problems(&load_session_state, &cx, &id, &cwd)?;
                         advertise_commands(&load_session_state, &cx, id, &cwd)
                     }
                     Err(err) => responder.respond_with_error(err),
@@ -839,6 +839,7 @@ fn tell_config_problems(
     state: &State,
     connection: &ConnectionTo<Client>,
     id: &SessionId,
+    cwd: &Path,
 ) -> Result<(), acp::Error> {
     if state.told_config_problems.swap(true, Ordering::Relaxed) {
         return Ok(());
@@ -854,6 +855,16 @@ fn tell_config_problems(
         connection.send_notification(SessionNotification::new(
             id.clone(),
             wizard_chunk(&ignored, "info"),
+        ))?;
+    }
+    for problem in crate::agent::permissions::problems(&state.config(), cwd) {
+        let level = match problem.stops_a_headless_run() {
+            true => "error",
+            false => "warning",
+        };
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            wizard_chunk(&problem.to_string(), level),
         ))?;
     }
     for key in Config::unknown_keys() {

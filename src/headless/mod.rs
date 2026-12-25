@@ -1545,6 +1545,9 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     for key in Config::unknown_keys() {
         crate::headless::output::eprint_line(&format!("wizard: config.toml: {key}"));
     }
+    for problem in crate::agent::permissions::check_unattended(&config, &project_root)? {
+        crate::headless::output::eprint_line(&format!("wizard: {problem}"));
+    }
 
     // `--input-format stream-json` is a conversation, not a goal.
     if cli.claude.print

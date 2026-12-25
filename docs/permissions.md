@@ -150,3 +150,11 @@ Keys that are not listed are ignored; `docs/claude-code-parity.md` says why for 
 A project's settings files can carry hooks and `env`, which run code, so they go through the same [project trust](hooks.md#project-trust) decision as `.wizard/hooks.toml`. A settings file with none of `hooks`, `env`, `statusLine` or a helper-command key is just data and is not gated.
 
 Until a project is trusted, its settings files still contribute `deny` and `ask` rules, and a `defaultMode` of `plan` or `dontAsk`, because those can only make Wizard stricter. Their `allow` rules, `env`, hooks and a looser `defaultMode` are ignored. Your own `~/.claude/settings.json` and `~/.wizard/settings.json` are always read.
+
+## A file that cannot be read
+
+A settings file that is not valid JSON, or cannot be opened, is left out whole. So is one rule or list inside a valid file that Wizard cannot understand. Either way Wizard names the file (with line and column for a JSON error) on stderr under `-p`, in the TUI, and in `wizard doctor`.
+
+A lost `deny` or `ask` rule in your own files (`~/.claude`, `~/.wizard`, `[permissions]` in `config.toml`, `--settings`) or an administrator's stops a headless run or the gateway before it starts, since nothing is there to ask. The TUI opens and shows it as an error. A project's files only warn, so a broken file in a repository you cloned does not lock you out of it; the rules in that file are not in force until it is fixed.
+
+A `--settings` value that cannot be read or parsed, or a `--disallowedTools` rule that does not parse, is a usage error (exit 2).

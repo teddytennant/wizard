@@ -32,6 +32,9 @@ impl Rule {
         let (tool, spec) = match raw.find('(') {
             None => (raw, None),
             Some(open) => {
+                if !raw.contains(')') {
+                    return Err(format!("`{raw}`: no closing parenthesis"));
+                }
                 if !raw.ends_with(')') {
                     return Err(format!("`{raw}`: text after the closing parenthesis"));
                 }
@@ -41,6 +44,14 @@ impl Rule {
         };
         if tool.is_empty() {
             return Err(format!("`{raw}`: missing tool name"));
+        }
+        // `Bash[rm]` or `Bash rm` would name a tool nothing has, and so deny
+        // nothing. An MCP server's name is its own business.
+        let name_like = |c: char| c.is_alphanumeric() || "_-*.:".contains(c);
+        if !tool.starts_with("mcp__") && !tool.chars().all(name_like) {
+            return Err(format!(
+                "`{raw}`: not a tool name; a rule is Tool or Tool(specifier)"
+            ));
         }
         let spec = spec.filter(|s| !s.trim().is_empty() && s.trim() != "*");
         Ok(Rule {

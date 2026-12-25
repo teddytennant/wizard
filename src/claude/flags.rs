@@ -891,6 +891,25 @@ fn refuse_sign_in_words(task: &[String]) -> anyhow::Result<()> {
 /// prompt (or extra context) from stdin.
 pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     use std::io::IsTerminal;
+    let usage = |why: String| {
+        eprintln!("wizard: {why}");
+        std::process::exit(2);
+    };
+    if let Some(value) = &cli.claude.settings
+        && let Err(why) = crate::claude::settings_problems::check_flag(value)
+    {
+        usage(why);
+    }
+    // A rule that does not parse would deny nothing.
+    for raw in cli
+        .disallowed_tools
+        .iter()
+        .flat_map(|value| crate::config::split_rules(value))
+    {
+        if let Err(why) = crate::agent::permissions::Rule::parse(&raw, "".as_ref()) {
+            usage(format!("--disallowedTools {why}"));
+        }
+    }
     // before anything is sent: an answer to a schema nobody can check is money lost
     if let Some(text) = &cli.claude.json_schema
         && let Err(why) = crate::claude::stream::schema::parse(text)

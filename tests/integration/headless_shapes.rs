@@ -873,3 +873,79 @@ fn a_looks_acp_runs_on_the_flags_of_the_wizard_that_started_it() {
     assert!(config.contains("reasoning_effort = \"high\""), "{config}");
     assert!(!config.contains("run-model"), "{config}");
 }
+
+#[test]
+fn settings_that_cannot_be_read_are_named_and_stop_a_run_that_lost_rules() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let settings = home.0.join(".wizard/settings.json");
+    let said = |output: &Output| String::from_utf8_lossy(&output.stderr).into_owned();
+
+    std::fs::write(&settings, r#"{"permissions":{"deny":["Bash(echo:*)"],}}"#).expect("write");
+    let output = home.run(&["-p", "echo hi"]);
+    assert!(
+        !output.status.success() && output.stdout.is_empty(),
+        "{}",
+        said(&output)
+    );
+    assert!(
+        said(&output).contains("settings.json:1:41: trailing comma"),
+        "{}",
+        said(&output)
+    );
+    let doctor = home.run(&["doctor"]);
+    let report = String::from_utf8_lossy(&doctor.stdout);
+    assert!(
+        report.contains("settings.json:1:41: trailing comma"),
+        "{report}"
+    );
+
+    // A rule that cannot be understood is as lost as the file.
+    std::fs::write(&settings, r#"{"permissions":{"deny":"Bash(echo:*)"}}"#).expect("write");
+    let output = home.run(&["-p", "echo hi"]);
+    assert!(
+        said(&output).contains("permissions.deny is not a list"),
+        "{}",
+        said(&output)
+    );
+    assert!(!output.status.success());
+    std::fs::remove_file(&settings).expect("remove");
+
+    // A repository's broken file is said, and the run goes on.
+    std::fs::create_dir(home.0.join(".claude")).expect("mkdir");
+    std::fs::write(home.0.join(".claude/settings.local.json"), "{,").expect("write");
+    let output = Command::new(env!("CARGO_BIN_EXE_wizard"))
+        .args(["-p", "hello"])
+        .env("HOME", &home.0)
+        .env("WIZARD_HOME", home.0.join(".wizard"))
+        .env("CLAUDE_CONFIG_DIR", home.0.join("claude-home"))
+        .env_remove("WIZARD_MODEL")
+        .current_dir(&home.0)
+        .output()
+        .expect("binary runs");
+    assert!(output.status.success(), "{}", said(&output));
+    assert!(
+        said(&output).contains("settings.local.json:1:2"),
+        "{}",
+        said(&output)
+    );
+
+    for (value, names) in [
+        ("/no/such.json", "--settings /no/such.json: "),
+        (
+            "{\"a\":1,}",
+            "--settings (the JSON given):1:8: trailing comma",
+        ),
+    ] {
+        let output = home.run(&["-p", "hello", "--settings", value]);
+        assert_eq!(output.status.code(), Some(2), "{}", said(&output));
+        assert!(said(&output).contains(names), "{}", said(&output));
+    }
+    let output = home.run(&["-p", "hello", "--disallowedTools", "Bash(rm:*"]);
+    assert_eq!(output.status.code(), Some(2), "{}", said(&output));
+    assert!(
+        said(&output).contains("no closing parenthesis"),
+        "{}",
+        said(&output)
+    );
+}

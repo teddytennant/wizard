@@ -119,6 +119,18 @@ pub fn check_config_file(path: &Path) -> Check {
     }
 }
 
+/// Every settings file, and `[permissions]`, can be read and understood.
+pub fn check_settings_files(config: &Config, project_root: &Path) -> Check {
+    let label = "settings";
+    let problems = crate::agent::permissions::problems(config, project_root);
+    let said: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    match problems.iter().any(|problem| problem.loses_rules) {
+        true => Check::fail(label, said.join("; ")),
+        false if said.is_empty() => Check::pass(label, "settings files read"),
+        false => Check::skip(label, said.join("; ")),
+    }
+}
+
 /// One `hooks.toml` parses. Missing file means no hooks, fine.
 pub fn check_hooks_file(label: &str, path: &Path) -> Check {
     match std::fs::read_to_string(path) {
@@ -927,6 +939,11 @@ pub async fn run_checks(project_root: &Path) -> Vec<Check> {
     // Config first: later checks reuse it when it loads.
     let config_path = Config::path().unwrap_or_else(|_| PathBuf::from("~/.wizard/config.toml"));
     checks.push(check_config_file(&config_path));
+
+    checks.push(check_settings_files(
+        &Config::load().unwrap_or_default(),
+        project_root,
+    ));
 
     // Not a failure: an older or newer Wizard may have written them.
     let unknown = Config::unknown_keys();
