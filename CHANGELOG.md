@@ -41,7 +41,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - A resumed session says `denied`, `stopped` and `not run` as the live one did, not the text written for the model.
 - An interrupted reply from Claude, through the subscription or the API, is written to `usage.jsonl` with the prompt it was billed for.
 - A Claude Code process that died between two messages is replaced at once, with no `Broken pipe` error and no 5 second wait.
-- On first run, Esc or Ctrl-C while a browser sign-in is waiting goes back to the choice of provider, and nothing is saved until the sign-in works. Ctrl-C left a config that opened signed out from then on. In the TUI the hint for a signed-out provider names `/login`.
+- On first run, Esc or Ctrl-C while an xAI or ChatGPT sign-in is waiting goes back to the choice of provider, and so does Ctrl-C at Claude Code's own sign-in (not on Windows) or a Claude sign-in that ends signed out. Nothing is saved until the sign-in works. Ctrl-C left a config that opened signed out from then on. In the TUI the hint for a signed-out provider names `/login`.
 - "Don't ask again" for `rm q`, `sudo rm zz` or `bash -c ls` offers that exact command, where it saved `rm:*`, `sudo:*` or `bash:*`. The option says where the rule is saved, or that it lasts the session.
 - A review that answered `PASS/FAIL: FAIL` was read as a pass.
 - The completion review knows which gates the run had to pass. It failed runs for work only a gate had asked for, and for a reply it is never shown.

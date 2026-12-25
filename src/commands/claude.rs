@@ -326,15 +326,12 @@ pub async fn run<S: CommandSurface + Send + ?Sized>(name: &str, args: &str, surf
     let root = surface.project_root();
     let args = args.trim();
     match name {
-        "permissions" => match super::views::permissions(
-            &surface.snapshot(),
-            surface.policy(),
-            &root,
-            args,
-        ) {
-            Ok(text) => surface.notice(text),
-            Err(message) => surface.error(message),
-        },
+        "permissions" => {
+            match super::views::permissions(&surface.snapshot(), surface.policy(), &root, args) {
+                Ok(text) => surface.notice(text),
+                Err(message) => surface.error(message),
+            }
+        }
         "hooks" => surface.notice(super::views::hooks(&root)),
         "loop" => match super::loop_cmd::run(args, &root) {
             Ok(text) => surface.notice(text),
