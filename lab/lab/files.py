@@ -5,7 +5,8 @@ saved beside the tree (everything but the objects, which a fork borrows), so `gi
 as they were at that step.
 
 Ignored files (target/, node_modules/, .venv/) and repositories inside this one are not in the snapshots. A fork gets the ones
-there now, copy-on-write. Ignored is what the project's git ignores: a file it tracks is not, whatever .gitignore says.
+there now, copy-on-write. Ignored is what the project's git ignores: a file it tracks is not, whatever .gitignore says, nor is one
+that was in a snapshot before it was ignored. The run's /tmp is kept the same way.
 """
 import errno
 import fcntl
@@ -16,6 +17,7 @@ import shutil
 import stat
 import subprocess
 import tarfile
+import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -32,12 +34,7 @@ HOLDS = ContextVar("holds", default=())  # this thread's open locks. Its gits sh
 STAGE = ".lab-apply"  # where `apply` prepares files, in the directory they are for
 
 
-def staging(root: Path) -> Path:
-    """That directory. Git doesn't show it, in case we are killed and it stays."""
-    place = root / STAGE
-    place.mkdir(exist_ok=True)
-    (place / ".gitignore").write_text("*\n")
-    return place
+TMP = Path("/tmp")  # everyone's, where the paths are that a task names
 
 
 @contextmanager
@@ -110,20 +107,36 @@ def prune(kept: list) -> int:
     return before - size()
 
 
+def named(head: dict) -> list:
+    """The paths in /tmp that the task of a run names, as they are in it."""
+    return [os.path.relpath(path, TMP) for path in head["named"]]
+
+
 def through(layer: dict, path: str):
     """Where a file of an overlay is, or None if the fork deleted it."""
     for folder in map(Path, (layer["upper"], *layer["lower"])):
         for part in Path(path).parts:
+            alone = replaced(folder)
             folder /= part
             try:
                 kind = os.lstat(folder).st_mode
             except OSError:
+                if alone:
+                    return None
                 break
             if stat.S_ISCHR(kind):  # how an overlay marks what is deleted
                 return None
         else:
             return folder
     return None
+
+
+def replaced(folder: Path) -> bool:
+    """Whether a folder of an overlay hides the one below: it was deleted and made again."""
+    try:
+        return os.getxattr(folder, "user.overlay.opaque", follow_symlinks=False) == b"y"
+    except (OSError, AttributeError):  # it has no such mark, or this is not Linux
+        return False
 
 
 def mode_of(path: Path):
@@ -138,6 +151,10 @@ def mode_of(path: Path):
 def like(mode: int, executable: bool) -> int:
     """The mode of a file, but whether it can be executed, which is all git knows of one."""
     return mode & 0o666 | ((mode & 0o444) >> 2 if executable else 0)
+
+
+def entries(paths: list) -> bytes:
+    return "\0".join([*paths, ""]).encode(errors="surrogateescape")
 
 
 class Files:
@@ -210,16 +227,28 @@ class Files:
             place = self.work / path if not layer else through(layer, path.removeprefix(layer["path"] + "/"))
             if place and (place.is_symlink() or place.is_file()) and (layer or place.parent.resolve() == self.work.resolve() / os.path.dirname(path)):
                 (laid if layer else here).append((path, place))
-        given = lambda paths: "\0".join([*paths, ""]).encode(errors="surrogateescape")
         if here:
-            self.git("--literal-pathspecs", "add", "-f", "--ignore-errors", "--pathspec-from-file=-", "--pathspec-file-nul", input=given(path for path, _ in here), ok=(0, 1, 128))
+            self.git("--literal-pathspecs", "add", "-f", "--ignore-errors", "--pathspec-from-file=-", "--pathspec-file-nul", input=entries([path for path, _ in here]), ok=(0, 1, 128))
+        self.enter(laid, "index")  # in an ignored folder of a fork, which is mounted there and not in the directory
+
+    def enter(self, found: list, index: str):
+        """Put files in an index, given as (path, where it is), whatever git would say of the folder they are in."""
         lines = []
-        for path, place in laid:  # in an ignored folder of a fork, which is mounted there and not in the directory
+        for path, place in found:
             data = os.fsencode(os.readlink(place)) if place.is_symlink() else place.read_bytes()
-            id = self.git("hash-object", "-w", "--stdin", input=data).decode().strip()
+            id = self.git("hash-object", "-w", "--stdin", work=None, input=data).decode().strip()
             lines.append(f"{'120000' if place.is_symlink() else '100755' if os.access(place, os.X_OK) else '100644'} {id}\t{path}")
         if lines:
-            self.git("update-index", "-z", "--index-info", input=given(lines))
+            self.git("update-index", "-z", "--index-info", work=None, index=index, input=entries(lines))
+
+    def pick(self, root: Path, names: list, onto="") -> str:
+        """A tree of the files with these names in a folder, and of those in the tree `onto`."""
+        index = f"index-pick-{os.getpid()}-{threading.get_ident()}"
+        self.git("read-tree", onto or "--empty", work=None, index=index)
+        self.enter([(name, root / name) for name in names if mode_of(root / name) is not None or (root / name).is_symlink()], index)
+        tree = self.git("write-tree", work=None, index=index).decode().strip()
+        (self.store / index).unlink()
+        return tree
 
     def too_big(self) -> bool:
         """Whether the tree is too large to snapshot, found without reading any file and stopping at the limit."""
@@ -273,6 +302,8 @@ class Files:
         dirs = self.repo()
         if dirs:
             snap["git"] = self.git("hash-object", "-w", "--stdin", input=self.pack(*dirs)).decode().strip()
+        if "named" in (self.head.get("start") or {}):
+            snap["named"] = self.pick(self.tmp, named(self.head))
         return snap
 
     def pack(self, own: Path, common: Path) -> bytes:
@@ -326,9 +357,9 @@ class Files:
             self.git("checkout-index", "-a", "-f", work=into, index=index)
             (self.store / index).unlink()
             self.dress(snap[part], now[part], live, into)
-        for path in self.loose()[1]:  # git has no empty directories
-            if not os.path.lexists(work / path):
-                (work / path).mkdir(parents=True, exist_ok=True)
+            for path in self.loose(part)[1]:  # git has no empty directories
+                if not os.path.lexists(into / path):
+                    (into / path).mkdir(parents=True, exist_ok=True)
         if "git" not in snap:
             return
         own, common = self.repo()
@@ -367,16 +398,31 @@ class Files:
             except OSError:
                 pass
 
-    def ignored(self) -> list:
-        """Ignored paths in the live directory, whole folders where everything in one is ignored."""
-        out = self.git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+    def seed(self, snap: dict):
+        """Start a fork's indexes from the snapshot it is made of. Git goes on following a file that is ignored by now only because its index
+        has it, and with an empty one the fork would seem to have deleted it. What is mounted from the parent is followed by nobody."""
+        for part, root, index in (("tree", self.work, "index"), ("tmp", self.tmp, "index-tmp")):
+            self.git("read-tree", snap[part], work=root, index=index)
+            laid = [os.path.relpath(root / layer["path"], root) for layer in self.head["layers"]]
+            laid = tuple(path + "/" for path in laid if not path.startswith("../"))
+            paths = [path for path in self.git("ls-files", "-z", work=root, index=index).decode(errors="surrogateescape").split("\0")[:-1] if f"{path}/".startswith(laid)]
+            if paths:
+                self.git("update-index", "-z", "--force-remove", "--stdin", work=root, index=index, input="\0".join([*paths, ""]).encode(errors="surrogateescape"))
+
+    def ignored(self, part="tree") -> list:
+        """Ignored paths in the live directory or /tmp, whole folders where everything in one is ignored."""
+        out = self.git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", **self.whose(part))
         return [p for p in out.decode(errors="surrogateescape").split("\0") if p and not p.startswith(".git/")]
 
-    def loose(self) -> tuple:
-        """As of the last snapshot: the repositories inside the directory, its empty folders, and the .git of each folder that became
-        a repository since the first one. The files of those are still in the snapshots."""
-        inner, above = [], set()
-        for entry in self.git("ls-files", "-s", "-z").decode(errors="surrogateescape").split("\0"):
+    def whose(self, part: str) -> dict:
+        return {"work": self.work, "index": "index"} if part == "tree" else {"work": self.tmp, "index": "index-tmp"}
+
+    def loose(self, part="tree") -> tuple:
+        """As of the last snapshot: the repositories inside the directory (or the /tmp), its empty folders, and the .git of each folder that
+        became a repository since the first one. The files of those are still in the snapshots."""
+        inner, above, whose = [], set(), self.whose(part)
+        root = whose["work"]
+        for entry in self.git("ls-files", "-s", "-z", **whose).decode(errors="surrogateescape").split("\0"):
             what, _, path = entry.partition("\t")
             if what.startswith("160000"):
                 inner.append(path)
@@ -384,10 +430,11 @@ class Files:
             while folder and folder not in above:
                 above.add(folder)
                 folder = os.path.dirname(folder)
-        others = self.git("ls-files", "-z", "--others", "--exclude-standard", "--directory").decode(errors="surrogateescape").split("\0")
+        others = self.git("ls-files", "-z", "--others", "--exclude-standard", "--directory", **whose).decode(errors="surrogateescape").split("\0")
         folders = [p.rstrip("/") for p in others if p.endswith("/") and p != ".git/"]
-        fresh = [p for p in folders if os.path.lexists(self.work / p / ".git")]  # one without a commit
-        return inner + fresh, [p for p in folders if p not in fresh], sorted(f"{p}/.git" for p in above if os.path.lexists(self.work / p / ".git"))
+        fresh = [p for p in folders if os.path.lexists(root / p / ".git")]  # one without a commit
+        became = sorted(f"{p}/.git" for p in above if os.path.lexists(root / p / ".git"))
+        return inner + fresh, [p for p in folders if p not in fresh], became + ([".git"] if part == "tmp" and os.path.lexists(root / ".git") else [])
 
     def diff(self, old: str, new: str) -> dict:
         """path -> (status, new mode, new id) for every file that differs between two trees. Repositories inside are left out."""
@@ -409,8 +456,9 @@ class Files:
 
     def unsaved(self, part: str) -> set:
         """The files that are not as the last snapshot has them: git could not read them, or they were just written to."""
-        root, index = (self.work, "index") if part == "tree" else (self.tmp, "index-tmp")
-        found = self.git("diff-files", "-z", "--name-only", "--ignore-submodules=all", work=root, index=index).decode(errors="surrogateescape").split("\0")[:-1]
+        if part == "named":
+            return set()
+        found = self.git("diff-files", "-z", "--name-only", "--ignore-submodules=all", **self.whose(part)).decode(errors="surrogateescape").split("\0")[:-1]
         laid = tuple(layer["path"] + "/" for layer in self.head.get("layers", ()))  # mounted there while it runs, see `forced`
         return {path for path in found if part != "tree" or not path.startswith(laid)}
 
@@ -442,6 +490,19 @@ class Files:
                     out += [p for p in (os.path.relpath(os.path.join(folder, f), root) for f in files) if p not in gone]
         return sorted(set(out))
 
+    def stage_of(self, root: Path) -> str:
+        """The name of the folder in `root` where new files are prepared. The real /tmp is where others may have one too."""
+        return STAGE if root in (self.work, self.tmp) else f"{STAGE}-{hashlib.sha1(os.fsencode(self.work)).hexdigest()[:12]}"
+
+    def staging(self, root: Path) -> Path:
+        """That folder. Git doesn't show it, in case we are killed and it stays."""
+        place = root / self.stage_of(root)
+        place.mkdir(mode=0o700, exist_ok=True)
+        if os.lstat(place).st_uid != os.getuid() or place.is_symlink():
+            raise LabError(f"{place} is somebody else's")
+        (place / ".gitignore").write_text("*\n")
+        return place
+
     def stage(self, root: Path, todo: dict, tree: str, mode=lambda path: None):
         """Write the new files of `todo`, as `diff` gives it, into a folder beside the old ones. A disk that fills up does it here.
 
@@ -450,9 +511,9 @@ class Files:
         kept = [path for path, what in todo.items() if what[0] != "D"]
         if not kept:
             return
-        index, place = f"index-stage-{os.getpid()}", staging(root) / "new"
+        index, place = f"index-stage-{os.getpid()}", self.staging(root) / "new"
         self.git("read-tree", tree, work=root, index=index)
-        self.git("checkout-index", "-f", "-z", "--stdin", f"--prefix={STAGE}/new/", work=root, index=index, input="\0".join(kept).encode(errors="surrogateescape"))
+        self.git("checkout-index", "-f", "-z", "--stdin", f"--prefix={place.relative_to(root)}/", work=root, index=index, input="\0".join(kept).encode(errors="surrogateescape"))
         (self.store / index).unlink()
         for path in kept:
             if todo[path][1] in ("100644", "100755"):
@@ -471,13 +532,16 @@ class Files:
                     break
                 folder.rmdir()
         for path in [path for path, what in todo.items() if what[0] != "D"]:
-            target, made = root / path, root / STAGE / "new" / path
+            target, made = root / path, root / self.stage_of(root) / "new" / path
             if target.is_dir() and not target.is_symlink():
                 shutil.rmtree(target)  # only empty folders are left in it, see in_the_way
             target.parent.mkdir(parents=True, exist_ok=True)
             try:
                 os.replace(made, target)
             except OSError as error:
+                if error.errno == errno.EBUSY:  # the file itself is: a path in /tmp that the run we are in was given
+                    shutil.copyfile(made, target)
+                    continue
                 if error.errno != errno.EXDEV:  # something else is mounted there
                     raise
                 near = target.with_name(f"{STAGE}-{target.name}")
@@ -485,5 +549,5 @@ class Files:
                 os.replace(near, target)
 
     def unstage(self):
-        for root in (self.work, self.tmp):
-            shutil.rmtree(root / STAGE, ignore_errors=True)
+        for root in {self.work, self.tmp, TMP}:
+            shutil.rmtree(root / self.stage_of(root), ignore_errors=True)

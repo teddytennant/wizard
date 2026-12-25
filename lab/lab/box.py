@@ -136,9 +136,13 @@ def arrange(setup: dict) -> dict:
     home = os.environ["LAB_HOME"]
     keep = dict(sorted({**setup["mounts"], home: home, setup["top"]: setup["files"]}.items(), key=lambda item: len(item[0])))
     held = {target: os.open(source, os.O_PATH) for target, source in keep.items()}
+    laid = {}
     for layer in setup["layers"]:
         if os.path.isdir(layer["lower"][-1]):
-            overlay(os.path.join(setup["files"], layer["path"]), layer["lower"], layer["upper"], layer["work"])
+            target = os.path.join(setup["files"], layer["path"])
+            overlay(target, layer["lower"], layer["upper"], layer["work"])
+            if target.startswith("/tmp/") and not any(Path(target).is_relative_to(place) for place in (setup["files"], setup["tmp"], home)):
+                laid[target] = os.open(target, os.O_PATH)  # the new /tmp hides this one too
     mount(setup["tmp"], "/tmp", None, BIND | REC)
     for target, fd in held.items():
         if target != keep[target] or target.startswith("/tmp/") or target == home and setup["files"] != setup["top"] and Path(home).is_relative_to(setup["top"]):
@@ -149,6 +153,10 @@ def arrange(setup: dict) -> dict:
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 open(target, "x").close()
             mount(source, target, None, BIND | REC)
+        os.close(fd)
+    for target, fd in laid.items():
+        os.makedirs(target, exist_ok=True)
+        mount(f"/proc/self/fd/{fd}", target, None, BIND | REC)
         os.close(fd)
     for path in setup["hide"]:
         cover(path, setup["top"])

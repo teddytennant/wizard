@@ -14,7 +14,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from .files import HOLDS, SHARED, STAGE, Files, git_dirs, hold, mode_of, staging, through
+from .files import HOLDS, SHARED, TMP, Files, git_dirs, hold, mode_of, named, through
 from .store import LabError, Run, runs
 
 PASSING = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "packed-refs", "gc.log", "gc.pid")  # handled below, or of no use to anyone else
@@ -75,16 +75,22 @@ class Merge:
     """What it takes to bring the change from `old` to `new` into the directory of `files`, which is `now`.
 
     `within` is a pair of snapshots: only what differs between those two is looked at. `force` overwrites what
-    has something else by now, `leave` leaves that as it is. `come` and `go` are whole repositories, by path, that nobody
-    else has: `come` are to be copied from the fork, `go` are to be deleted.
+    has something else by now, `leave` leaves that as it is. `come` and `go` are whole folders, by path, that nobody else has: repositories,
+    and what a fork made at a path in /tmp its task names. `come` are to be copied from the fork, `go` are to be deleted.
+
+    The files are in three parts: those of the directory, those of its run's own /tmp, and those the task names in the real /tmp, which only
+    a run that is no fork works on.
     """
 
-    def __init__(self, files: Files, old: dict, new: dict, now: dict, within=None, force=False, leave=False, objects=()):
+    def __init__(self, files: Files, old: dict, new: dict, now: dict, within=None, force=False, leave=False, objects=(), names=()):
         self.files, self.new, self.clash, self.elsewhere, self.come, self.go = files, new, [], [], {}, {}
         self.trees = {}
-        for part, name in (("tree", ""), ("tmp", "/tmp/")):
-            root = files.work if part == "tree" else files.tmp
+        real = all("named" in state for state in (old, new, now))
+        for part, name in (("tree", ""), ("tmp", "/tmp/"), *([("named", "/tmp/")] if real else [])):
+            root = {"tree": files.work, "tmp": files.tmp, "named": TMP}[part]
             want = files.diff(now[part], new[part])
+            if real and part == "tmp":
+                want = {path: what for path, what in want.items() if not f"{path}/".startswith(tuple(f"{name}/" for name in names))}
             if not force:
                 asked, since = files.diff(old[part], new[part]), files.diff(old[part], now[part])
                 want = {path: what for path, what in want.items() if path in asked}
@@ -93,8 +99,8 @@ class Merge:
                     want = {path: what for path, what in want.items() if path in mine}
                 if leave:
                     want = {path: what for path, what in want.items() if path not in since}
-                if part == "tree":  # in a /tmp nobody else sees, the last one to write is right
-                    self.clash += [path for path in want if path in since]
+                if part != "tmp":  # in a /tmp nobody else sees, the last one to write is right
+                    self.clash += [name + path for path in want if path in since]
             lost = {*files.in_the_way(root, want), *(files.unsaved(part) & want.keys() if want else ())}
             self.clash += [f"{name}{path} (not in any snapshot, so it would be lost)" for path in sorted(lost)]
             self.trees[part] = (root, want)
@@ -148,7 +154,8 @@ class Merge:
     def changes(self) -> list:
         """(status, what) of everything it will write: files by their path, the rest in words."""
         files = self.trees["tree"][1]
-        out = [(what[0], path) for path, what in files.items()] + [(status, f"{path} (a repository)") for status, all in (("A", self.come), ("D", self.go)) for path in all]
+        out = [(what[0], path) for path, what in files.items()] + [(what[0], f"/tmp/{path}") for path, what in self.trees.get("named", (0, {}))[1].items()]
+        out += [(status, f"{path}/" if os.path.isabs(path) else f"{path} (a repository)") for status, all in (("A", self.come), ("D", self.go)) for path in all]
         if self.trees["tmp"][1] and not out:
             out.append(("M", "files in the /tmp of the run it was forked from"))
         if not self.repo or not (self.refs or self.index or self.rest):
@@ -170,10 +177,14 @@ class Merge:
         modes = {part: {path: mode_of(root / path) for path, what in want.items() if what[0] == "D"} for part, (root, want) in self.trees.items()}
         return {part: {path: mode for path, mode in found.items() if mode is not None and mode & 0o044 != 0o044} for part, found in modes.items()}
 
-    def prepare(self, made: Path, mode, source: Path = None):
+    def aside(self, path: str) -> Path:
+        """Where to prepare a folder, or put one out of sight, so that moving it is one step."""
+        return self.files.staging(TMP if os.path.isabs(path) else self.files.work)
+
+    def prepare(self, made: Path, mode, run: Run = None):
         """Everything that needs room on the disk. It changes nothing anyone can see. `mode` gives that of a new file, from its part and path."""
         for n, path in enumerate(self.come):
-            shutil.copytree(source / path, staging(self.files.work) / f".come{n}", symlinks=True, ignore=odd)
+            shutil.copytree(in_fork(run, path), self.aside(path) / f".come{n}", symlinks=True, ignore=odd)
         if self.refs or self.index:
             bring(made, self.repo[1] / "objects")
         for part, (root, want) in self.trees.items():
@@ -182,12 +193,12 @@ class Merge:
     def write(self, why: str):
         work = self.files.work
         for n, path in enumerate(self.go):  # first out of sight in one step, and `unstage` deletes them
-            os.rename(work / path, staging(work) / f".gone{n}")
+            os.rename(work / path, self.aside(path) / f".gone{n}")
         for root, want in self.trees.values():
             self.files.adopt(root, want)
         for n, path in enumerate(self.come):
             (work / path).parent.mkdir(parents=True, exist_ok=True)
-            os.rename(work / STAGE / f".come{n}", work / path)
+            os.rename(self.aside(path) / f".come{n}", work / path)
         if self.refs:
             self.write_refs(why)
         if self.index:
@@ -272,6 +283,23 @@ def made_in(run: Run) -> list:
     return [path for path in (*inner, *became) if path not in there] + ([".git"] if own else [])
 
 
+def in_fork(run: Run, path: str) -> Path:
+    """Where a fork has a folder that `Merge` names: by its path in the project, or in /tmp."""
+    return run.path / "tmp" / os.path.relpath(path, TMP) if os.path.isabs(path) else Path(run.head["files"], path)
+
+
+def new_folders(run: Run) -> tuple:
+    """The folders a fork has at paths in /tmp its task names, and those of them that `apply` can't bring along whole, since they were in part its parent's."""
+    if "named" not in run.head["start"]:
+        return [], []
+    mine = run.path / "tmp"
+    found = [path for path in sorted(run.head["named"]) if (folder := in_fork(run, path)).is_dir() and not folder.is_symlink()]
+    found = [path for path in found if not any(Path(path).is_relative_to(other) for other in found if other != path)]
+    laid = [Path(layer["path"]) for layer in run.head.get("layers", ()) if Path(layer["path"]).is_relative_to(mine)]
+    torn = [path for path in found if any(place.is_relative_to(in_fork(run, path)) for place in laid)]
+    return [path for path in found if path not in torn], torn
+
+
 def dot_of(path: Path) -> Path:
     return path if path.name == ".git" else path / ".git"
 
@@ -295,7 +323,7 @@ def content(path: Path) -> str:
                     while part := file.read(1 << 20):
                         seen.update(part)
             seen.update(b"\0")
-    for asked in (("ls-files", "-s", "-z"), ("for-each-ref", "--format=%(refname) %(objectname) %(symref)"), STASHES):
+    for asked in () if not dot.exists() else (("ls-files", "-s", "-z"), ("for-each-ref", "--format=%(refname) %(objectname) %(symref)"), STASHES):
         seen.update(git(dot, *asked, ok=(0, 128)).encode(errors="surrogateescape") + b"\0")
     return seen.hexdigest()
 
@@ -306,14 +334,14 @@ def some(names: list, most=5) -> str:
 
 def inner_commits(run: Run, files: Files) -> list:
     """The repositories inside that were there before, and at a commit a fork made and they don't have: (path, their .git as the fork has changed it, the original's
-    as `git_dirs` gives it, the commit). A submodule has its .git in that of the project."""
+    as `git_dirs` gives it, the commit). A submodule has its .git in that of the project, or of the worktree."""
     out, over = [], {layer["path"]: layer for layer in run.head.get("layers", ())}
     ours, theirs = files.repo(), Files(run).repo()
     for path in files.loose()[0]:
         dirs = git_dirs(files.work / path)
         if not dirs or path not in over:
             continue
-        for top, layer in ((files.work / path, over[path]), *([(ours[1] / "modules", over.get(str(theirs[1] / "modules")))] if ours and theirs else [])):
+        for top, layer in ((files.work / path, over[path]), *([(ours[1] / "modules", over.get(str(theirs[1] / "modules"))), (ours[0] / "modules", over.get(str(ours[0] / "modules")))] if ours and theirs else [])):
             if layer and dirs[1].is_relative_to(top):
                 rel = dirs[1].relative_to(top)
                 read = lambda name: found.read_text().strip() if (found := through(layer, str(rel / name))) and found.is_file() else ""
@@ -406,6 +434,12 @@ def stop_at(clash: list, what: str, way_out: str):
         raise LabError(f"{what}, so nothing was written:{shown}\n{way_out}")
 
 
+def look(run: Run, files: Files) -> dict:
+    """A snapshot of the directory as it is, with the files in the real /tmp that the task names."""
+    now = files.save()
+    return {**now, "named": files.pick(TMP, named(run.head))} if "named" in run.head["start"] else now
+
+
 def steady(run: Run, files: Files):
     """Another fork's apply that was cut short left this directory in between, and what is there now is nobody's work."""
     for other in runs():
@@ -433,15 +467,20 @@ def apply(run: Run, force=False, final: dict = None) -> list:
             take_back(run, *place, leave=force)
         final, prior = final or run.head["final"], run.head.get("applied")
         old = prior["final"] if prior and prior["final"] != final and not force else run.head["start"]
-        now = files.save()
-        merge = Merge(files, old, final, now, force=force, objects=objects)
+        if "named" in run.head["start"]:  # it may have come to name some since
+            old, final = ({"named": run.head["start"]["named"], **state} for state in (old, final))
+        now = look(run, files)
+        merge = Merge(files, old, final, now, force=force, objects=objects, names=named(run.head))
         mine = Path(run.head["files"])
         merge.come = {path: content(mine / path) for path in made_in(run) if not os.path.lexists(files.work / path) and dot_of(mine / path).is_dir()}
+        merge.come.update({path: content(in_fork(run, path)) for path in new_folders(run)[0] if not os.path.lexists(path)})
+        for path in [path for path in merge.trees.get("named", (0, {}))[1] if any((TMP / path).is_relative_to(folder) for folder in merge.come)]:
+            del merge.trees["named"][1][path]  # it comes with the folder
         lost = [path for path in merge.clash if "not in any snapshot" in path]
         stop_at(lost, f"{files.work} has files in the way", "move them first")
         stop_at(merge.elsewhere, "another worktree is on a branch this would move", f"check out something else there, then `lab apply {run.id}`")
         if merge.clash:
-            other = [f"{status} {path}" for status, path in Merge(files, old, final, now, force=True, objects=objects).changes() if (status, path) not in merge.changes()]
+            other = [f"{status} {path}" for status, path in Merge(files, old, final, now, force=True, objects=objects, names=named(run.head)).changes() if (status, path) not in merge.changes()]
             stop_at(merge.clash, f"{files.work} has changed since {run.id} was forked",
                     f"`lab apply {run.id} --force` makes the files exactly {run.id}'s, and `--undo` can take that back" +
                     (f". It also undoes what else was done here: {some(other)}" if other else ""))
@@ -450,7 +489,7 @@ def apply(run: Run, force=False, final: dict = None) -> list:
             git(dirs[0], "update-ref", f"refs/lab/{run.id}", id)
         if not merge.empty():
             applied = {"before": now, "old": old, "final": final, "force": force, "prior": prior, "private": merge.private(), "repos": merge.come}
-            merge.prepare(made, lambda part, path: mode_of((mine if part == "tree" else run.path / "tmp") / path), mine)
+            merge.prepare(made, lambda part, path: mode_of((mine if part == "tree" else run.path / "tmp") / path), run)
             run.update(applied={**applied, "under_way": True})  # first: an apply cut short can be undone as well
             try:
                 merge.write(f"lab apply {run.id}")
@@ -493,13 +532,13 @@ def take_back(run: Run, parent: Run, files: Files, made: Path, objects: list, le
     """Put back what the last apply changed."""
     applied = run.head["applied"]
     final, before = applied["final"], applied["before"]
-    merge = Merge(files, final, before, files.save(), within=(before if applied["force"] else applied["old"], final), leave=leave, objects=objects)
+    merge = Merge(files, final, before, look(run, files), within=(before if applied["force"] else applied["old"], final), leave=leave, objects=objects, names=named(run.head))
     for path, was in applied.get("repos", {}).items():
         if os.path.lexists(files.work / path):
             if content(files.work / path) == was:
                 merge.go[path] = was
             elif not leave:
-                merge.clash.append(f"{path} (a repository, so delete it yourself if nothing in it is worth keeping)")
+                merge.clash.append(f"{path} (a {'folder' if os.path.isabs(path) else 'repository'}, so delete it yourself if nothing in it is worth keeping)")
     stop_at(merge.elsewhere, "another worktree is on a branch this would move", f"check out something else there, then `lab apply {run.id} --undo`")
     stop_at(merge.clash, f"{files.work} has changed since {run.id} was applied",
             f"put those back by hand (`lab show {run.id} --diff` has what {run.id} changed), or commit what you have and use git")
@@ -553,10 +592,16 @@ def left(run: Run) -> list:
         if path not in brought or path != ".git" and content(mine / path) != brought[path]:  # the rest of a .git is merged once it is there
             out.append(f"there was a {path} already, so the repository {run.id} made is still in {mine / path}" if path.endswith(".git") else
                        f"{path} is a repository of its own, so what {run.id} changed in it is still in {mine / path}")
+    folders, torn = new_folders(run)
+    for path in folders + torn:
+        folder = in_fork(run, path)
+        if path in torn or any(not inside.is_dir() for inside in folder.rglob('*')) and (not os.path.lexists(path) or content(folder) != content(Path(path))):
+            out.append(f"{path} was there already, so what {run.id} made there is still in {folder}" if path not in torn else
+                       f"{path} was not brought along: a part of it is in {run.path / 'over'}, on top of what {run.head['parent']} had, and the rest in {folder}")
     there = {layer["path"] for layer in run.head.get("layers", ())}
     unseen += [path for path in Files(run).ignored() if path.rstrip("/") not in there and not same(mine / path, files.work / path)]
     if unseen:
-        out.append(f"git ignores these, so they were left in {run.path}: {some(sorted(unseen, key=lambda path: (path.endswith('/'), path)))}")
+        out.append(f"git ignores these, or did when {run.id} was forked, so they were left in {run.path}: {some(sorted(unseen, key=lambda path: (path.endswith('/'), path)))}")
     if "git" in run.head["start"] and "git" not in run.head["final"]:
         out.append(f"{run.id} deleted .git, and here it stays")
     return out + [f"{path} could not be read, or was written to after {run.id} ended, so it is still in {mine / path}" for path in Files(run).unread()]

@@ -631,6 +631,127 @@ class Forking(Lab):
         for id in ("r4", "r3"):
             self.lab("rm", id)
 
+    def test_a_file_ignored_after_the_first_snapshot_stays(self):
+        """The parent's index follows it still. A fork whose index did not seemed to have deleted it, and `apply` did."""
+        self.git("init", "-q")
+        (self.work / "data.csv").write_text("data\n")
+        self.lab("run", "= x")
+        (self.work / ".gitignore").write_text("data.csv\nvenv\n")
+        self.lab("fork", "r2", "--say", "$ echo more >> a.txt\n= x")
+        self.assertIn("M a.txt", self.lab("apply", "r3"))
+        self.assertEqual((self.work / "data.csv").read_text(), "data\n")
+        self.lab("fork", "r2", "--say", "$ echo more >> data.csv\n= x")
+        self.assertIn("M data.csv", self.lab("apply", "r4"))
+        self.lab("apply", "r4", "--undo")
+        self.assertEqual((self.work / "data.csv").read_text(), "data\n")
+        self.lab("run", "$ mkdir venv; echo secret > .env; echo mod > venv/mod\n$ echo .env >> .gitignore\n$ " + json.dumps({"command": "lab try -n 2 --check true", "timeout": 900}) + "\n= x")
+        self.assertEqual([(self.work / path).read_text() for path in (".env", "venv/mod", "data.csv")], ["secret\n", "mod\n", "data\n"])
+        self.lab("fork", "r5", "--say", "$ rm .env\n= x")  # and deleting it is a change like any other
+        self.assertIn("D .env", self.lab("apply", "r8"))
+
+    def test_all_of_tmp_goes_with_a_fork(self):
+        """What a .gitignore there hides, repositories, empty folders."""
+        make = ("$ mkdir -p $T/ve/bin $T/empty $T/repo $T/had; echo '*' > $T/ve/.gitignore; echo tool > $T/ve/bin/tool; echo f > $T/repo/f; echo h > $T/had/h; "
+                "cd $T/repo; git init -q; git add f; git -c user.name=t -c user.email=t@t commit -qm kept\n$ cd $T/had; git init -q\n$ true\n= x")
+        look = "$ cat $T/ve/bin/tool $T/repo/f; git -C $T/repo log --format=%s; git -C $T/had status --short; ls -d $T/empty\n"
+        self.lab("run", make)
+        self.lab("fork", "r2", "--at", "3", "--say", look + "$ echo mine > $T/ve/bin/tool; rm -r $T/repo; mkdir $T/repo\n= x")
+        self.assertEqual(self.results("r3")[2].split("\n")[:5], ["tool", "f", "kept", "?? h", "/tmp/empty"])
+        self.lab("fork", "r2", "--say", look + "= x")
+        self.assertEqual(self.results("r4")[-1].split("\n")[:3], ["tool", "f", "kept"])  # nothing r3 did
+        self.lab("fork", "r3", "--say", "$ cat $T/ve/bin/tool; ls -A $T/repo; echo end\n= x")
+        self.assertEqual(self.results("r5")[-1].split("\n")[:2], ["mine", "end"])
+
+    def test_what_is_made_at_a_named_path_in_tmp_is_applied(self):
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="labnamed") as shared:
+            old, new, folder = (Path(shared, name) for name in ("old", "new", "folder"))
+            old.write_text("old\n")
+            old.chmod(0o600)
+            task = f"$ echo mine > {old}; echo made > {new}; mkdir -p {folder}/in; echo deep > {folder}/in/file; cd {folder}; git init -q\n= x"
+            said = self.lab("run", task, "--check", f"test -s {new}", "-n", "2")
+            for line in (f"M {old}", f"A {new}", f"A {folder}/"):
+                self.assertIn(line, said)
+            self.assertEqual((old.read_text(), new.read_text(), (folder / "in/file").read_text()), ("mine\n", "made\n", "deep\n"))
+            self.assertEqual((old.stat().st_mode & 0o777, (folder / ".git").is_dir(), list(Path("/tmp").glob(".lab-apply-*"))), (0o600, True, []))
+            listed = lambda: [json.loads(line) for line in self.lab("ls", "--json").splitlines()]
+            winner = next(run["id"] for run in listed() if run["parent"] and run["passed"])
+            self.lab("apply", winner, "--undo")
+            self.assertEqual((old.read_text(), new.exists(), folder.exists()), ("old\n", False, False))
+            old.write_text("someone else's\n")
+            self.lab("apply", winner, code=2)
+            self.assertIn(str(old), self.err)
+            self.assertEqual((old.read_text(), new.exists(), folder.exists()), ("someone else's\n", False, False))
+            old.write_text("old\n")
+            self.lab("fork", "r2", "--say", f"$ cat {old}; echo again | tee {new} > {old}\n= x")
+            last = max((run["id"] for run in listed()), key=lambda id: int(id[1:]))
+            self.lab("apply", last)
+            self.assertEqual(old.read_text(), "again\n")
+            self.lab("say", last, f"$ echo more >> {old}; echo third > {shared}/third\n= x")
+            self.lab("apply", last)
+            self.assertEqual((old.read_text(), Path(shared, "third").read_text()), ("again\nmore\n", "third\n"))
+            self.lab("apply", last, "--undo")
+            self.assertEqual((old.read_text(), new.exists(), Path(shared, "third").exists()), ("old\n", False, False))
+
+    def test_a_copy_made_in_a_run_hands_over_what_the_task_names(self):
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="labnamed") as shared:
+            old, new = Path(shared, "old"), Path(shared, "new")
+            old.write_text("old\n")
+            call = json.dumps({"command": f"lab try -n 1 --check 'test -s {new}'", "timeout": 900})
+            self.lab("run", f"$ {call}\n$ [ $LAB_DEPTH = 1 ] || echo by copy | tee {old} > {new}\n$ cat {old} {new}\n= x")
+            self.assertEqual(self.results("r2")[2].split("\n")[:2], ["by copy", "by copy"])
+            self.assertEqual((old.read_text(), new.read_text()), ("by copy\n", "by copy\n"))
+
+    def test_worktrees_and_their_submodules(self):
+        """A submodule of a worktree has its .git in that of the worktree, named by its whole path."""
+        lib, main, tree = self.root / "lib", self.root / "main", self.root / "tree"
+        commit = "git -c user.name=t -c user.email=t@t commit -qam"
+        for place in (lib, main):
+            place.mkdir()
+            self.git("init", "-q", "-b", "main", cwd=place)
+            (place / "f").write_text("f\n")
+            self.git("add", ".", cwd=place)
+            self.git("commit", "-qm", "first", cwd=place)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "sub", cwd=main)
+        self.git("commit", "-qam", "sub", cwd=main)
+        self.git("worktree", "add", "-q", str(tree), "-b", "side", cwd=main)
+        self.git("-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init", cwd=tree)
+        self.lab("run", "= x", "--dir", tree)
+        self.lab("fork", "r2", "--say", f"$ cd sub && echo g >> f && {commit} second && git log --format=%s\n= x")
+        self.assertEqual(self.results("r3")[0].split("\n")[:2], ["second", "first"])
+        self.assertEqual((self.git("log", "--format=%s", cwd=tree / "sub"), self.git("status", "--short", cwd=tree)), ("first\n", ""))
+        self.lab("fork", "r3", "--say", f"$ cd sub && echo h >> f && {commit} third && git log --format=%s\n= x")
+        self.assertEqual(self.results("r4")[-1].split("\n")[:3], ["third", "second", "first"])
+        self.lab("apply", "r3")
+        self.assertEqual(self.git("log", "--format=%s", "refs/lab/r3", cwd=tree / "sub"), "second\nfirst\n")
+        (main / ".gitignore").write_text(".trees\n")
+        self.git("worktree", "add", "-q", ".trees/in", "-b", "inner", cwd=main)
+        self.lab("run", "= x", "--dir", main)
+        self.lab("fork", "r5", "--say", f"$ cd .trees/in && echo g >> f && {commit} inside && git log -1 --format=%s\n= x")
+        self.assertIn("inside", self.results("r6")[0])
+        self.assertEqual(self.git("log", "-1", "--format=%s", cwd=main / ".trees/in"), "sub\n")
+
+    def test_a_folder_deleted_and_made_again(self):
+        """What was in it before is hidden, and must not show through in what `apply` takes from it."""
+        self.git("init", "-q")
+        (self.work / "dist/js").mkdir(parents=True)
+        for name in ("one", "two"):
+            (self.work / "dist/js" / name).write_text(name)
+        (self.work / ".gitignore").write_text("dist\n")
+        self.lab("run", "= x")
+        self.lab("fork", "r2", "--say", "$ rm -r dist/js; mkdir dist/js; echo new > dist/js/one\n= x")
+        layer = store.Run("r3", self.root / "home").head["layers"][0]
+        self.assertEqual((files.through(layer, "js/one").read_text(), files.through(layer, "js/two")), ("new\n", None))
+
+    def test_a_home_that_is_a_link(self):
+        """The lab's own store is in it, under another name, and must not be in the snapshots."""
+        (self.root / "link").symlink_to(self.work)
+        self.lab("run", "$ true\n= x", LAB_HOME=str(self.root / "link/.wizard/lab"))
+        head = json.loads((self.work / ".wizard/lab/runs/r1/head.json").read_text())
+        listed = subprocess.run(
+            ["git", "ls-tree", "-r", "--name-only", head["final"]["tree"]], cwd=self.work / ".wizard/lab/runs/r1/files.git", capture_output=True, text=True,
+            env={**os.environ, "GIT_DIR": ".", "GIT_OBJECT_DIRECTORY": str(self.work / ".wizard/lab/objects")}, check=True).stdout
+        self.assertEqual(listed, "a.txt\n")
+
     def test_rm_older_than_now_is_everything(self):
         self.lab("run", "= x")
         time.sleep(1.1)
@@ -1043,11 +1164,17 @@ class Applying(Lab):
         self.git("branch", "old")
         (self.work / "b").write_text("mine\n")
         self.git("stash")
-        self.forked("$ git config user.name t; git config user.email t; git checkout -qb feature; echo n > n; rm c; git add -A; git commit -qm new\n"
+        shared = Path(tempfile.mkdtemp(dir="/tmp", prefix="labnamed"))  # what the task names in the real /tmp is a part of it as well
+        self.addCleanup(shutil.rmtree, shared)
+        (shared / "old").write_text("old\n")
+        self.lab("run", f"$ true\n= {shared}/old, {shared}/new and {shared}/folder")
+        self.lab("fork", "r1", "--say", f"$ echo mine > {shared}/old; echo new > {shared}/new; mkdir {shared}/folder; echo in > {shared}/folder/in\n"
+                    "$ git config user.name t; git config user.email t; git checkout -qb feature; echo n > n; rm c; git add -A; git commit -qm new\n"
                     "$ echo s1 > n; git stash -q; echo s2 > n; git stash -q; git branch -D old; git tag t; echo staged > a.txt; git add a.txt; echo loose > a.txt\n"
-                    "$ git init -q sub; echo s > sub/s; mkdir -p in; git init -q in/sub; git -C in/sub config user.name x")
+                    "$ git init -q sub; echo s > sub/s; mkdir -p in; git init -q in/sub; git -C in/sub config user.name x\n= y")
         inner = lambda: [(self.work / name / ".git/config").exists() for name in ("sub", "in/sub")]
-        seen = lambda: {**self.seen(), "stash": self.git("stash", "list", "--format=%gs %H"), "inner": inner()}
+        seen = lambda: {**self.seen(), "stash": self.git("stash", "list", "--format=%gs %H"), "inner": inner(),
+                        "named": {str(p.relative_to(shared)): p.read_text() for p in shared.rglob("*") if p.is_file()}}
         before, real_git, real_replace, real_rename = seen(), apply.git, os.replace, os.rename
         writes = {"update-ref", "symbolic-ref", "update-index"}
         with mock.patch.dict(os.environ, LAB_HOME=str(self.root / "home")):
@@ -1067,8 +1194,8 @@ class Applying(Lab):
                         return real(*args, **more)
                     return call
                 with mock.patch.object(apply, "git", tick(real_git, lambda own, name, *_: name in writes)), \
-                        mock.patch("os.replace", tick(real_replace, lambda _, to: str(to).startswith(str(self.work)))), \
-                        mock.patch("os.rename", tick(real_rename, lambda _, to: str(to).startswith(str(self.work)))):
+                        mock.patch("os.replace", tick(real_replace, lambda _, to: str(to).startswith((str(self.work), str(shared))))), \
+                        mock.patch("os.rename", tick(real_rename, lambda _, to: str(to).startswith((str(self.work), str(shared))))):
                     try:
                         work(store.Run("r2"))
                     except SystemExit:
@@ -1091,7 +1218,7 @@ class Applying(Lab):
                         if seen() != start:
                             other(store.Run("r2"))
                 apply.undo(store.Run("r2")) if work is apply.undo else None
-            self.assertGreater(points, 30)
+            self.assertGreater(points, 40)
 
     def test_forcing_it_through_keeps_the_way_back(self):
         self.forked("$ echo theirs > a.txt; echo theirs > b; echo theirs > c")
@@ -2018,7 +2145,9 @@ class Protocol(Lab):
         self.until((self.work / "go").exists, "the command")
         self.assertIn("running", self.ask("session/prompt", sessionId=self.session, prompt=[{"type": "text", "text": "hey"}])[0]["error"]["message"])
         self.send("session/cancel", wait=False, sessionId=self.session)
-        self.assertEqual(self.reply(id)[0]["result"], {"stopReason": "cancelled"})
+        end, updates = self.reply(id)
+        self.assertEqual(end["result"], {"stopReason": "cancelled"})
+        self.assertEqual([u["status"] for u in updates if u["sessionUpdate"] == "tool_call_update"], ["failed"])
         self.assertEqual(alive("sleep\x0068.5"), [])
         self.assertEqual(self.prompt("= still here")[0]["result"], {"stopReason": "end_turn"})
 

@@ -25,9 +25,10 @@ class LabError(Exception):
 
 
 def home() -> Path:
+    """Without links in it: it is compared with the directories of runs, which have none either."""
     if os.environ.get("LAB_HOME"):
-        return Path(os.environ["LAB_HOME"]).absolute()
-    return Path(os.environ.get("WIZARD_HOME") or Path.home() / ".wizard").absolute() / "lab"
+        return Path(os.environ["LAB_HOME"]).resolve()
+    return Path(os.environ.get("WIZARD_HOME") or Path.home() / ".wizard").resolve() / "lab"
 
 
 def clean(words: str) -> str:

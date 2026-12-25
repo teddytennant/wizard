@@ -13,7 +13,8 @@ from pathlib import Path
 
 from . import core
 from .box import Box, private_mounts
-from .files import Files, checkout, git_dirs
+from .files import TMP, Files, checkout, git_dirs
+from .files import named as named_in
 from .model import Refused, timed
 from .store import LabError, Run, clean, home, python, unlock, write
 
@@ -81,17 +82,13 @@ class Driver:
         return self
 
     def shared(self) -> dict:
-        """The paths in /tmp the task names that exist. The run works on the real ones, a fork on copies."""
+        """The paths in /tmp the task names that exist. The run works on the real ones, a fork on copies of the files and in the real folders."""
         if not self.run.head["private"]:
             return {}
         paths = {path: path for path in self.run.head["named"] if os.path.exists(path)}
         if self.run.head.get("parent"):
-            for path in [p for p in paths if not os.path.isdir(p)]:
-                copy = self.run.path / "tmp" / os.path.relpath(path, "/tmp")
-                if not copy.exists() or not copy.stat().st_size:  # an empty one is where the original was mounted
-                    copy.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(path, copy)
-                del paths[path]
+            own_copies(self.run)
+            paths = {path: path for path in paths if os.path.isdir(path)}
         for path in map(str, git_dirs(self.work) or () if not self.run.head.get("parent") else ()):  # it may be somewhere else
             if path.startswith("/tmp/"):
                 paths[path] = path
@@ -375,6 +372,25 @@ def create(task: str, dir: str, model: str, spec: dict, provider="", plain=False
     return run
 
 
+def own_copies(run: Run):
+    """Give a fork its own copy of every file in /tmp that its task names. If its parent worked on the real ones, `start` says what those
+    were, for `apply` to tell what the fork did to them."""
+    mine, start, had = run.path / "tmp", run.head["start"], run.head.get("copied", [])
+    names, files = named_in(run.head), Files(run)
+    if names and "named" not in start and not Run(run.head["parent"]).head.get("parent"):
+        start = {**start, "named": files.pick(mine, [name for name in names if os.path.lexists(TMP / name)])}
+    shared = [name for name in names if (TMP / name).is_dir()]
+    outside = [name for name in names if name not in had and (TMP / name).is_file() and not any(Path(name).is_relative_to(folder) for folder in shared)]
+    new = [name for name in outside if not (mine / name).exists() or not (mine / name).stat().st_size]  # an empty one is where the original was mounted
+    for name in new:
+        (mine / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(TMP / name, mine / name)
+    if "named" in start:
+        start = {**start, "named": files.pick(mine, new, start["named"])}
+    if new or start != run.head["start"]:
+        run.update(start=start, copied=had + new)
+
+
 def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model: str = "", answer: str = "", **limits) -> Run:
     """A new run that starts where `parent` was before model call `at` (default: where it is now)."""
     parent.whole()
@@ -402,7 +418,7 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
         if past or (used, by) != (harness, model):
             past.append({"until": first, "harness": used, "model": by})
     run = Run.create({**head, "files": "", "model": model, "parent": parent.id, "at": at or first, "making": True,
-                      "inherited_usd": round(sum(e.get("usd") or 0 for e in log), 6), "start": snap, **({"past": past} if past else {})}, harness, log)
+                      "inherited_usd": round(sum(e.get("usd") or 0 for e in log), 6), "start": {k: v for k, v in snap.items() if k != "named"}, **({"past": past} if past else {})}, harness, log)
     try:
         with open(run.path / "log.jsonl", "a") as held:  # until it is whole it counts as running
             fcntl.flock(held, fcntl.LOCK_EX)
@@ -423,6 +439,8 @@ def fill(run: Run, parent: Run, files: Files, snap: dict, now: dict, log: list, 
     # The projects' objects this fork reads, by the path each is mounted at: its parent's, and those its parent read.
     lent = {**parent.head.get("lent", {}), str(run.path / "objects"): str(files.repo()[1] / "objects")} if "git" in snap else {}
     run.update(layers=layers(parent, files, run), lent=lent)
+    Files(run).seed(snap)
+    own_copies(run)
     with open(run.path / "log.jsonl", "a") as out:
         def add(event):
             log.append(event)
@@ -443,22 +461,24 @@ def asked(run: Run, step: int) -> tuple:
 
 def layers(parent: Run, files: Files, run: Run) -> list:
     """An overlay for each ignored folder and each repository inside: the parent's below, this run's changes on top. Ignored
-    files are copied."""
-    out, above = [], {l["path"]: l for l in parent.head.get("layers", ())}
-    paths = {path: Path(parent.head["files"]) / path for path in {p.rstrip("/") for p in files.ignored()} | {*files.loose()[0], *files.loose()[2]} | set(above)}
+    files are copied. A path is relative to the project, or absolute: something in the run's own directory, such as its /tmp, or in a .git elsewhere."""
+    ours = lambda path: str(run.path / Path(path).relative_to(parent.path)) if Path(path).is_relative_to(parent.path) else path
+    out, above = [], {ours(l["path"]): l for l in parent.head.get("layers", ())}
+    outside = lambda part: {p.rstrip("/") for p in files.ignored(part)} | {*files.loose(part)[0], *files.loose(part)[2]}
+    paths = {path: Path(parent.head["files"]) / path for path in outside("tree") | set(above)}
+    paths.update({str(run.path / "tmp" / path): parent.path / "tmp" / path for path in outside("tmp")})
     top = Path(parent.head["top"])
     while around := next((path for path in paths if home().is_relative_to(top / path)), None):  # home is mounted as it is, see box.py
         source = paths.pop(around)
         if top / around != home():
             paths.update({f"{around}/{name}": source / name for name in os.listdir(source)})
     mine, theirs = Files(run).repo(), files.repo()
-    for part in ("modules", "lfs") if mine else ():  # what submodules and git-lfs keep in the .git
-        old, new = str(theirs[1] / part), str(mine[1] / part)
-        if old in above:
-            above[new] = above.pop(old)
-            del paths[old]
-        if new in above or os.path.isdir(old):
-            paths[new] = Path(old)
+    if mine:
+        for part in ("modules", "lfs", *(("worktrees",) if theirs[0] == theirs[1] else ())):  # what submodules, git-lfs and worktrees keep in the .git
+            if os.path.isdir(theirs[1] / part):
+                paths.setdefault(str(mine[1] / part), theirs[1] / part)
+        if theirs[0] != theirs[1] and os.path.isdir(theirs[0] / "modules"):  # those of a worktree, which its submodules name by the whole path
+            paths[str(theirs[0] / "modules")] = theirs[0] / "modules"
     for path, source in sorted(paths.items()):
         if path in above:
             lower = [above[path]["upper"], *above[path]["lower"]]
