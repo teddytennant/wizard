@@ -702,7 +702,7 @@ pub(crate) mod tests {
         let value: serde_json::Value =
             serde_json::from_str(buf.contents().trim()).expect("valid JSON");
         assert_eq!(value["result"], "the answer is 42");
-        assert_eq!(value["text"], "looked around. the answer is 42");
+        assert_eq!(value["text"], "looked around. \n\nthe answer is 42");
     }
 
     #[test]

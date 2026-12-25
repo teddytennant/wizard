@@ -605,3 +605,23 @@ fn duration_api_ms_is_the_time_the_model_was_waited_for() {
     let result = run.result("done", serde_json::Map::new());
     assert_eq!(result["duration_api_ms"], result["duration_ms"]);
 }
+
+#[test]
+fn what_was_said_before_each_tool_call_stands_apart() {
+    let mut run = ClaudeRun::new(info(false));
+    for (step, said) in ["Let me do step 1.", "Now step 2.\n", "Done."]
+        .iter()
+        .enumerate()
+    {
+        run.on_event(&AgentEvent::TextDelta((*said).to_string()));
+        if step < 2 {
+            run.on_event(&AgentEvent::ToolStarted {
+                name: "execute".to_string(),
+                args: json!({"command": "true"}),
+            });
+        }
+        run.on_event(&AgentEvent::StepCompleted { step: step as u32 });
+    }
+    assert_eq!(run.all_text(), "Let me do step 1.\n\nNow step 2.\n\nDone.");
+    assert_eq!(run.answer(), "Done.");
+}

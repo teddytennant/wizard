@@ -97,6 +97,16 @@ fn terminal_reason(reason: &str, over_budget: bool) -> &'static str {
     }
 }
 
+/// `said` followed by `next`, a blank line between them.
+fn join_replies(mut said: String, next: &str) -> String {
+    if !said.is_empty() && !next.is_empty() {
+        said.truncate(said.trim_end_matches('\n').len());
+        said.push_str("\n\n");
+    }
+    said.push_str(next);
+    said
+}
+
 fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
@@ -132,8 +142,6 @@ pub struct ClaudeRun {
     subagent_parent: HashMap<u64, Option<String>>,
     last_text: String,
     all_text: String,
-    /// The last text remembered ended its reply, so the next starts apart.
-    reply_break: bool,
     meter: Meter,
     pub steps: u64,
     pub turns: u64,
@@ -162,7 +170,6 @@ impl ClaudeRun {
             subagent_parent: HashMap::new(),
             last_text: String::new(),
             all_text: String::new(),
-            reply_break: false,
             steps: 0,
             turns: 0,
             calls: 0,
@@ -201,14 +208,10 @@ impl ClaudeRun {
         }
     }
 
-    /// Everything the assistant said, step after step.
+    /// Everything the assistant said, step after step, a blank line between
+    /// what it said at each.
     pub fn all_text(&self) -> String {
-        let apart = if self.reply_break && !self.text.is_empty() && !self.all_text.is_empty() {
-            "\n\n"
-        } else {
-            ""
-        };
-        format!("{}{apart}{}", self.all_text, self.text)
+        join_replies(self.all_text.clone(), &self.text)
     }
 
     /// Estimated cost so far, in USD.
@@ -509,7 +512,6 @@ impl ClaudeRun {
             }
             AgentEvent::ReplyEnded => {
                 self.end_step(&mut frames, "end_turn");
-                self.reply_break = true;
             }
             AgentEvent::Done { .. } => {
                 self.turns += 1;
@@ -541,10 +543,7 @@ impl ClaudeRun {
             return;
         }
         self.last_text = self.text.clone();
-        if std::mem::take(&mut self.reply_break) && !self.all_text.is_empty() {
-            self.all_text.push_str("\n\n");
-        }
-        self.all_text.push_str(&self.text);
+        self.all_text = join_replies(std::mem::take(&mut self.all_text), &self.text);
     }
 
     fn tool_use(
@@ -641,7 +640,6 @@ impl ClaudeRun {
         self.calls = 0;
         self.last_text.clear();
         self.all_text.clear();
-        self.reply_break = false;
         self.errors.clear();
         self.denials.clear();
     }
