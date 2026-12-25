@@ -1889,7 +1889,14 @@ where
                     // The prompt of an interrupted reply was read all the same.
                     // So was the time spent on it, whether or not the
                     // backend had said what it cost yet.
-                    if let retry::Climbed::Cancelled(Some(partial)) = &cut {
+                    if let retry::Climbed::Cancelled(None) = &cut {
+                        // stopped before the reply began, and waited all the same
+                        let usage = StepUsage {
+                            waited_ms: since(began),
+                            ..StepUsage::default()
+                        };
+                        billed(usage, None).await;
+                    } else if let retry::Climbed::Cancelled(Some(partial)) = &cut {
                         let mut usage = partial.usage;
                         // A backend that had said what the prompt cost
                         // says what the reply did only at its end, which

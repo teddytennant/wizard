@@ -82,7 +82,11 @@ impl Meter {
     /// the fallback rate, an over-estimate, which is the safe side for
     /// `--max-budget-usd` and the wrong one to report.
     pub fn cost_usd(&self) -> f64 {
-        self.lines.iter().map(|line| line.priced().usd).sum()
+        // an empty sum of floats is -0.0, which JSON prints with its sign
+        self.lines
+            .iter()
+            .map(|line| line.priced().usd)
+            .fold(0.0, |sum, usd| sum + usd)
     }
 
     /// The first model whose price is the fallback's guess.
@@ -240,4 +244,16 @@ pub fn fresh_input(tokens: &TurnTokens) -> u64 {
         .prompt
         .saturating_sub(tokens.cache_read)
         .saturating_sub(tokens.cache_write)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::claude::stream::Price;
+
+    #[test]
+    fn a_run_with_no_call_costs_zero_without_a_sign() {
+        let meter = Meter::new("m", Price::default(), None);
+        assert!(meter.cost_usd().is_sign_positive());
+    }
 }
