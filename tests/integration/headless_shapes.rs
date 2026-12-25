@@ -100,6 +100,16 @@ fn respond(mut stream: TcpStream, refuse: Option<&'static str>) {
             sse.push_str(&chunk(serde_json::json!({"content": said}), None));
             sse.push_str(&chunk(serde_json::json!({}), Some("stop")));
         }
+    } else if text.contains("nap then mark") && !has_tool_result {
+        for (index, command) in ["sleep 30", "touch marked"].into_iter().enumerate() {
+            let arguments = serde_json::json!({"command": command}).to_string();
+            sse.push_str(&chunk(
+                serde_json::json!({"tool_calls": [{"index": index, "id": format!("call_{index}"),
+                    "type": "function", "function": {"name": "execute", "arguments": arguments}}]}),
+                None,
+            ));
+        }
+        sse.push_str(&chunk(serde_json::json!({}), Some("tool_calls")));
     } else if wants_tool {
         sse.push_str(&chunk(
             serde_json::json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
@@ -948,4 +958,70 @@ fn settings_that_cannot_be_read_are_named_and_stop_a_run_that_lost_rules() {
         "{}",
         said(&output)
     );
+}
+
+/// What a look sends for "send this now": the message, then the background request.
+#[test]
+fn a_looks_send_now_holds_back_the_steps_other_commands() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
+        .arg("acp")
+        .env("HOME", &home.0)
+        .env("WIZARD_HOME", home.0.join(".wizard"))
+        .env("CLAUDE_CONFIG_DIR", home.0.join(".claude"))
+        .env_remove("WIZARD_MODEL")
+        .current_dir(&home.0)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("wizard acp starts");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout")).lines();
+    let mut send = |frame: Value| writeln!(stdin, "{frame}").expect("write");
+    let mut until = |wanted: &dyn Fn(&Value) -> bool| loop {
+        let line = stdout.next().expect("a reply").expect("readable");
+        let value: Value = serde_json::from_str(&line).expect("json");
+        if wanted(&value) {
+            return value;
+        }
+    };
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": 1, "clientCapabilities": {}}}),
+    );
+    until(&|v| v["id"] == 1);
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "session/new",
+        "params": {"cwd": home.0, "mcpServers": []}}),
+    );
+    let id = until(&|v| v["id"] == 2)["result"]["sessionId"].clone();
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "session/prompt",
+        "params": {"sessionId": id, "prompt": [{"type": "text", "text": "nap then mark"}]}}),
+    );
+    until(&|v| v["params"]["update"]["sessionUpdate"] == "tool_call");
+    // the call is announced just before its command starts waiting
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/steer",
+        "params": {"sessionId": id, "text": "look at this"}}),
+    );
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/background",
+        "params": {"sessionId": id}}),
+    );
+    until(&|v| v["id"] == 3 && v.get("method").is_none());
+    let _ = child.kill();
+    let _ = child.wait();
+
+    assert!(!exists(&home.0, "marked"), "the second command ran");
+    let log = std::fs::read_dir(home.sessions())
+        .expect("sessions")
+        .flatten()
+        .find(|entry| entry.path().extension().is_some_and(|e| e == "jsonl"))
+        .map(|entry| std::fs::read_to_string(entry.path()).expect("session"))
+        .expect("a session file");
+    assert!(log.contains("asked for it to be read"), "{log}");
 }

@@ -3586,6 +3586,70 @@ fn steering_keeps_the_row_of_the_command_that_is_running() {
 }
 
 #[test]
+fn a_steered_message_is_in_the_conversation_only_once_it_is_read() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnStart);
+    app.on_event(run_call(
+        "1",
+        "sleep 60",
+        agent_core::ToolStatus::Running,
+        None,
+    ));
+    typed(&mut app, "look at this");
+    key(&mut app, KeyCode::Enter);
+    scrollback(&mut app);
+    key(&mut app, KeyCode::Enter);
+    assert!(
+        !scrollback(&mut app).contains("look at this"),
+        "not sent yet"
+    );
+    let live = |app: &mut App| -> String {
+        let (rows, ..) = wizard_tui::live::build(app);
+        rows.iter().map(|l| l.text() + "\n").collect()
+    };
+    assert!(live(&mut app).contains("look at this  not read yet"));
+    for read in [false, true] {
+        app.on_event(Event::Steered {
+            text: "look at this".into(),
+            read,
+        });
+    }
+    assert!(scrollback(&mut app).contains("look at this"));
+    assert!(!live(&mut app).contains("not read yet"));
+    sent(&mut rx);
+
+    // the turn ends before the message gets to it, and it starts one of its own
+    app.on_event(run_call(
+        "3",
+        "sleep 60",
+        agent_core::ToolStatus::Running,
+        None,
+    ));
+    typed(&mut app, "too late");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    app.on_event(Event::TurnStart);
+    assert!(scrollback(&mut app).contains("too late"));
+    assert!(app.steering.is_empty());
+    sent(&mut rx);
+
+    // a `!` command has no model to read it: the message follows the command
+    let (mut app, mut rx) = self::app();
+    typed(&mut app, "!make");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(run_call("2", "make", agent_core::ToolStatus::Running, None));
+    typed(&mut app, "after it");
+    key(&mut app, KeyCode::Enter);
+    sent(&mut rx);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&mut rx), [Request::Background]);
+    assert_eq!(app.queue, ["after it"]);
+}
+
+#[test]
 fn enter_on_an_empty_composer_sends_the_queue_now() {
     let (mut app, mut rx) = app();
     typed(&mut app, "first");

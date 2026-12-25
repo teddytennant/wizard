@@ -4025,6 +4025,95 @@ async fn a_message_typed_mid_turn_is_read_at_the_next_step_after_the_tool_result
     assert!(agent.inbox().take_user().is_empty(), "read exactly once");
 }
 
+/// A step's call during which the user sends a message and, when `now`, asks for it to be
+/// read at once.
+struct SentDuring {
+    now: bool,
+    runs: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl crate::tools::Tool for SentDuring {
+    fn name(&self) -> &str {
+        "slow_work"
+    }
+
+    fn description(&self) -> &str {
+        "Work the user types during (test tool)."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+
+    async fn execute(
+        &self,
+        _args: Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolOutput, crate::tools::ToolError> {
+        if self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            ctx.inbox
+                .push(crate::tools::subagent_tasks::FROM_USER, "stop there");
+            if self.now {
+                ctx.inbox.urge();
+            }
+        }
+        Ok(ToolOutput::ok("the work's result"))
+    }
+}
+
+#[tokio::test]
+async fn a_message_to_be_read_now_is_not_held_behind_the_steps_other_calls() {
+    for (now, ran) in [(true, 1), (false, 2)] {
+        let tmp = TempDir::new();
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(SentDuring {
+            now,
+            runs: Arc::clone(&runs),
+        }));
+        let mut two = tool_call_chunk("slow_work", json!({}));
+        let calls = two.message.as_mut().expect("a message");
+        calls.content.extend(
+            tool_call_chunk("slow_work", json!({ "again": true }))
+                .message
+                .expect("a message")
+                .content,
+        );
+        let (mut agent, provider) = test_agent_in(
+            &tmp,
+            vec![vec![two], vec![final_chunk("stopping")]],
+            Vec::new(),
+            registry,
+        );
+        let (tx, _rx) = mpsc::channel(64);
+        agent.run_turn("do both", tx).await.expect("turn ok");
+
+        assert_eq!(
+            runs.load(std::sync::atomic::Ordering::SeqCst),
+            ran,
+            "now: {now}"
+        );
+        let requests = provider.requests.lock().unwrap();
+        let messages = &requests[1].messages;
+        let answered = messages
+            .iter()
+            .flat_map(|m| &m.content)
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult(result) => Some(result.content.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(answered.len(), 2, "both calls are answered: {answered:?}");
+        assert_eq!(
+            answered[1].contains("asked for it to be read"),
+            now,
+            "{answered:?}"
+        );
+        assert_eq!(messages.last().expect("messages").text(), "stop there");
+    }
+}
+
 #[tokio::test]
 async fn a_message_the_turn_ended_too_soon_to_read_waits_for_the_surface() {
     let (mut agent, _provider, _tmp) = test_agent(vec![vec![final_chunk("done")]]);

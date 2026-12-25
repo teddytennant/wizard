@@ -31,7 +31,7 @@ The user can hand over sooner. While a turn waits on a foreground `execute`, **C
 
 Inside tmux the first Ctrl+B is tmux's own prefix, so there the line reads `ctrl+b ctrl+b` and the key is pressed twice. **Ctrl+X Ctrl+B** does the same where that is awkward. Ctrl+B with no command running does nothing in the looks, and opens the task list in Wizard's own screen. A subagent the turn waits on moves the same way (Claude Code's key does both): the call returns at once with its id, and its report reaches the model when it finishes, as for a subagent started with `background: true`.
 
-**Ctrl+Enter** sends what is typed to the running turn now. The agent reads it at the top of its next step, and a foreground command it is waiting on moves to the background so that step comes at once. A terminal that cannot tell Ctrl+Enter from Enter is served by **Ctrl+X Ctrl+S**, which is also the key the hint under a queued message names. Both are Claude Code's keys. In `piw` Ctrl+X copies the last message, as in Pi, so Ctrl+S is the fallback there, while a turn runs.
+**Ctrl+Enter** sends what is typed to the running turn now. The agent reads it at the top of its next step, and a foreground command it is waiting on moves to the background so that step comes at once. Calls of the current step that have not started are not run; each is answered saying you cut in, and the model can ask for it again. A terminal that cannot tell Ctrl+Enter from Enter is served by **Ctrl+X Ctrl+S**, which is also the key the hint under a queued message names. Both are Claude Code's keys. In `piw` Ctrl+X copies the last message, as in Pi, so Ctrl+S is the fallback there, while a turn runs.
 
 ## Asking for it up front
 

@@ -3046,6 +3046,10 @@ impl App {
         } else {
             self.submit()
         };
+        // with or without a command to move, the step's next call is not to hold it up
+        if let Some(inbox) = &self.steer {
+            inbox.urge();
+        }
         sent.or_else(|| self.foreground_command().then_some(AppAction::Background))
     }
 

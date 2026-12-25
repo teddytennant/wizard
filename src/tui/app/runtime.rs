@@ -1166,6 +1166,9 @@ impl Session {
                 }
             }
             AppAction::Background => {
+                if let Some(inbox) = &self.app.steer {
+                    inbox.urge();
+                }
                 if let Some(cancel) = &self.agent_cancel {
                     cancel.background();
                 }

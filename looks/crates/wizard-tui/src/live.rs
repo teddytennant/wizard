@@ -69,6 +69,17 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
             span(row, style::dim()),
         ]));
     }
+    for q in &app.steering {
+        bottom.push(
+            Line::new(vec![
+                plain(" ".repeat(INDENT)),
+                span("↳ ", style::dim()),
+                span(q.lines().next().unwrap_or("").to_string(), style::dim()),
+                span("  not read yet", style::dim()),
+            ])
+            .truncate(cols),
+        );
+    }
     for (i, q) in app.queue.iter().enumerate().take(crate::app::QUEUE_SHOWN) {
         let lead = if i == 0 { "↳ " } else { "  " };
         bottom.push(

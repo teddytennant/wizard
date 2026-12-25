@@ -807,6 +807,10 @@ async fn background_news(ctx: &ToolContext) {
     }
 }
 
+/// The result of a call left unstarted because the user cut in.
+const CUT_IN_RESULT: &str = "(not executed: the user sent a message and asked for it to be read \
+    now; call this again if it is still wanted)";
+
 const SKIP_NOTICE: &str = "Operator control: skip the current sub-task and move on to the next \
     part of the task.";
 
@@ -1200,6 +1204,12 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                     "(not executed — interrupted by user)",
                 );
                 ended = Some(cancelled_reason(policy));
+                break;
+            }
+            // A message they asked to have read now goes with this step's results, so
+            // nothing more is started in front of it.
+            if host.ctx().inbox.urged() {
+                answer_skipped_calls(&mut results, &tool_calls[index..], CUT_IN_RESULT);
                 break;
             }
             let mut outcome = match host.intercept(call, sink).await {

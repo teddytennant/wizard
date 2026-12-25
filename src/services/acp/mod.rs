@@ -398,6 +398,10 @@ pub async fn run(config: Config) -> Result<()> {
                         .await
                         .get(id.unwrap_or_default())
                 {
+                    // before the command lets go, so the step sees it
+                    if let Some(inbox) = &entry.steer {
+                        inbox.urge();
+                    }
                     entry.cancel.background();
                 }
                 Ok(())
