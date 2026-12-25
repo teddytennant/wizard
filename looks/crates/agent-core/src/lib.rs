@@ -678,6 +678,76 @@ mod plan_mode_tests {
     }
 }
 
+/// The lines `execute` writes to the model about a command, said to a person, or left out
+/// where the row already says it.
+pub fn command_said(out: &str) -> String {
+    if matches!(
+        out.trim(),
+        "(command succeeded with no output)" | "(Bash completed with no output)"
+    ) {
+        return String::new();
+    }
+    let number = |text: &str| -> String { text.chars().take_while(char::is_ascii_digit).collect() };
+    if let Some(rest) = out.strip_prefix("Background task #") {
+        let id = number(rest);
+        if rest[id.len()..].starts_with(" started") {
+            return format!("running in the background as task {id}");
+        }
+    }
+    let (above, last) = out.rsplit_once('\n').unwrap_or(("", out));
+    let Some((why, after)) = last
+        .strip_prefix('[')
+        .filter(|_| last.ends_with("stops it.]"))
+        .and_then(|note| note.split_once("; moved to background task #"))
+    else {
+        return out.to_string();
+    };
+    let id = number(after);
+    let said = match why.strip_prefix("the user moved it to the background (ctrl+b) after ") {
+        Some(secs) => format!("you moved it to the background after {secs}, as task {id}"),
+        None => {
+            let secs = why.rsplit(' ').next().unwrap_or(why);
+            format!("still running after {secs}, so it moved to the background as task {id}")
+        }
+    };
+    match above {
+        "" => said,
+        above => format!("{above}\n{said}"),
+    }
+}
+
+#[cfg(test)]
+mod command_said_tests {
+    use super::command_said;
+
+    #[test]
+    fn what_execute_tells_the_model_is_said_to_a_person() {
+        assert_eq!(command_said("(command succeeded with no output)"), "");
+        assert_eq!(
+            command_said(
+                "Background task #1 started. You will be notified when it finishes; \
+                 task_output(1, wait=true) blocks until it does, task_kill(1) stops it."
+            ),
+            "running in the background as task 1"
+        );
+        let note = |why: &str| {
+            format!(
+                "one\n[{why} after 1s; moved to background task #2. Output above is what it had \
+                 produced by then. task_kill(2) stops it.]"
+            )
+        };
+        assert_eq!(
+            command_said(&note("the user moved it to the background (ctrl+b)")),
+            "one\nyou moved it to the background after 1s, as task 2"
+        );
+        assert_eq!(
+            command_said(&note("still running")),
+            "one\nstill running after 1s, so it moved to the background as task 2"
+        );
+        assert_eq!(command_said("[1, 2]"), "[1, 2]");
+    }
+}
+
 #[cfg(test)]
 mod denial_tests {
     use super::{denial_reason, denied};
