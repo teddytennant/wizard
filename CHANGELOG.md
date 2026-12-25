@@ -79,6 +79,19 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - The completion review takes a background command's ending only from `task_output`, so a printed line cannot fake one.
 - `-p --output-format json` keeps stdout to the result when Wizard finds or installs `claude` or `cursor-agent`.
 - Keys in `config.toml` that nothing reads are named by `wizard doctor` and once at start, with the nearest key.
+- A reply you interrupt is kept, marked as interrupted, so the model knows what it said and `--resume` shows it. It stayed on screen and was lost to the model and the session file.
+- `/provider add chatgpt`, `/login chatgpt` and `/login xai` sign in from the Wizard TUI. The URL is shown, the session stays usable while the browser is open, and Esc stops the wait. They said to run the command in the terminal. An editor is told to run `wizard --login`.
+- A command typed in full runs as typed. `/login` and Enter ran `/reload-plugins`, `/last` ran `/release-notes` and `/settings` ran `/privacy-settings`. A name the list only guessed at is now completed, not run, in the Wizard TUI and the claude, grok, opencode and pi looks.
+- In the Wizard TUI, Enter on an empty line while the model is writing stops the reply and sends the queued message. It said it was moving a command to the background when there was none.
+- The Wizard TUI's `/` menu keeps the selected row on screen in a very short terminal.
+- Quitting the Wizard TUI over a running background command says it will be killed and asks once more.
+- A queued message no longer leaves `Queued.` and `Read:` lines around it in the Wizard TUI.
+- The Wizard TUI leaves the time off a turn that rounds to 0.0s.
+- `-p --input-format stream-json` names a line that is not JSON on stderr, and exits 1 when that left nothing to run. It skipped the line without a word.
+- A retry line with a long reason is cut between clauses, not in the middle of one.
+- The `result` of `-p --output-format json` and `stream-json` gives the HTTP status in `api_error_status` when the provider answered with one. It was always `null`.
+- A `WIZARD_HOME` that is a file or cannot be read is said as that, where it said there was no config yet.
+- Setup and the model pickers offer Fable 5.2, Opus 5.6, Sonnet 5.6 and Haiku 5.5, and OpenRouter defaults to Sonnet 5.6. Configs that name older models keep them.
 
 ## [2026.12.12] - 2026-12-12
 
