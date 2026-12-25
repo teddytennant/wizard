@@ -1218,3 +1218,17 @@ fn a_bad_session_id_is_a_usage_error() {
         assert!(err.contains("a session id is"), "{err}");
     }
 }
+
+#[test]
+fn help_says_what_text_output_does() {
+    let mock = Mock::start(Vec::new());
+    let out = Home::new(&mock).run(&["help", "all"]);
+    let help = text(&out.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        help.contains("`text` writes the final answer when the run ends"),
+        "{help}"
+    );
+}

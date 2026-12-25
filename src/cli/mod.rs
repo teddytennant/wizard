@@ -126,9 +126,9 @@ pub struct Cli {
     #[arg(long, hide = true)]
     pub bg: bool,
 
-    /// Output format for headless (sovereign `-p`) runs: `text` streams
-    /// human-readable output (default), `json` emits one final JSON summary
-    /// object, `stream-json` emits one JSON object per line as events
+    /// Output format for headless (sovereign `-p`) runs: `text` writes the
+    /// final answer when the run ends (default), `json` emits one final JSON
+    /// summary object, `stream-json` emits one JSON object per line as events
     /// arrive. Ignored by the TUI and the gateway.
     #[arg(long, value_enum, default_value_t)]
     pub output_format: OutputFormat,
