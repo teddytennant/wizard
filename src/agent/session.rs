@@ -286,7 +286,12 @@ pub fn summarize(id: &str, path: &Path) -> Option<SessionSummary> {
             said = true;
             if message.role == Role::User {
                 if let Ok(SessionLine::Message(record)) = serde_json::from_str(&line) {
-                    first_user = record.message.text().lines().next().map(str::to_string);
+                    let text = record.message.text();
+                    let typed = match crate::agent::parse_bash_record(&text) {
+                        Some((command, _)) => format!("!{command}"),
+                        None => text,
+                    };
+                    first_user = typed.lines().next().map(str::to_string);
                 }
                 break;
             }
@@ -1982,5 +1987,17 @@ mod tests {
             texts(&session.load_history().unwrap()),
             ["the task", "working", "next"]
         );
+    }
+
+    #[test]
+    fn a_session_that_opens_with_a_shell_command_is_listed_by_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Session::create(dir.path()).unwrap();
+        log.append(&ChatMessage::user(
+            "<bash-input>echo hiya</bash-input>\n<bash-output>hiya</bash-output>",
+        ))
+        .unwrap();
+        let summary = summarize("s", log.path()).unwrap();
+        assert_eq!(summary.summary, "!echo hiya");
     }
 }

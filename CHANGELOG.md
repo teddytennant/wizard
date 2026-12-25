@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- A resumed session and the `/resume` list show a `!` command as you typed it, with its output under it, not in `<bash-input>` tags.
 - A resumed session says `denied`, `stopped` and `not run` as the live one did, not the text written for the model.
 - An interrupted reply from Claude, through the subscription or the API, is written to `usage.jsonl` with the prompt it was billed for.
 - A Claude Code process that died between two messages is replaced at once, with no `Broken pipe` error and no 5 second wait.

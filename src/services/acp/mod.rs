@@ -1309,6 +1309,15 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
             Some(_) => &message.content[..1],
             None => &message.content[..],
         };
+        // A `!` command and its output are one message here. Replay them as
+        // the command and the call that ran it.
+        if message.role == Role::User
+            && let text = message.text()
+            && let Some((command, output)) = crate::agent::parse_bash_record(&text)
+        {
+            updates.extend(shell_updates(command, output, updates.len()));
+            continue;
+        }
         for block in shown {
             let update = match (message.role, block) {
                 (Role::User, llm::ContentBlock::Text(text)) => SessionUpdate::UserMessageChunk(
@@ -1364,6 +1373,37 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
         }
     }
     updates
+}
+
+/// A saved `!` command as it showed while it ran. `n` keeps its call id apart.
+fn shell_updates(command: &str, output: &str, n: usize) -> [SessionUpdate; 3] {
+    let id = ToolCallId::new(format!("history-shell-{n}"));
+    let args = serde_json::json!({ "command": command });
+    let failed = output.starts_with("Error: ");
+    let status = if failed {
+        ToolCallStatus::Failed
+    } else {
+        ToolCallStatus::Completed
+    };
+    let shown = crate::agent::shown_result(output, failed);
+    let fields = ToolCallUpdateFields::new()
+        .status(status)
+        .content(vec![ToolCallContent::from(truncate(
+            shown,
+            TOOL_OUTPUT_CAP,
+        ))]);
+    [
+        SessionUpdate::UserMessageChunk(ContentChunk::new(ContentBlock::from(format!(
+            "!{command}"
+        )))),
+        SessionUpdate::ToolCall(
+            ToolCall::new(id.clone(), tool_title("execute", &args))
+                .kind(tool_kind("execute"))
+                .status(ToolCallStatus::Completed)
+                .raw_input(args),
+        ),
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(id, fields)),
+    ]
 }
 
 /// pi extensions start with the first prompt rather than with `session/new`, before anything
@@ -3050,6 +3090,29 @@ mod tests {
             panic!("expected the reply last: {:?}", updates[4]);
         };
         assert_eq!(text(chunk), "It is empty.");
+    }
+
+    #[test]
+    fn history_updates_replay_a_shell_command_as_it_showed() {
+        let history = vec![ChatMessage::user(
+            "<bash-input>echo hiya</bash-input>\n<bash-output>hiya</bash-output>",
+        )];
+        let updates = history_updates(&history);
+        let [
+            SessionUpdate::UserMessageChunk(said),
+            SessionUpdate::ToolCall(call),
+            SessionUpdate::ToolCallUpdate(result),
+        ] = &updates[..]
+        else {
+            panic!("expected the command, its call and its output: {updates:?}");
+        };
+        assert_eq!(said.content, ContentBlock::from("!echo hiya".to_string()));
+        assert_eq!(call.raw_input, Some(json!({ "command": "echo hiya" })));
+        assert_eq!(result.tool_call_id, call.tool_call_id);
+        assert_eq!(
+            result.fields.content,
+            Some(vec![ToolCallContent::from("hiya".to_string())])
+        );
     }
 
     /// A call that worked and printed `Error: ` replays as completed: the
