@@ -1082,6 +1082,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         };
 
         if tool_calls.is_empty() {
+            sink.turn_event(AgentEvent::ReplyEnded).await;
             if policy.operator_control
                 && continuations < CONTINUE_LIMIT
                 && let Some(nudge) = unfinished_nudge(done_reason.as_deref())

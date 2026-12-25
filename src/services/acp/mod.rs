@@ -1400,6 +1400,7 @@ async fn run_prompt(
         ask: true,
         questions: state.questions.load(Ordering::Relaxed),
         asked: HashMap::new(),
+        reply_over: false,
     };
 
     // Pump session updates out while the turn runs, then respond. Closing the
@@ -2050,6 +2051,8 @@ struct Translator {
     /// Ids handed out to approval requests, per tool, for the `ToolStarted`
     /// that follows to reuse: the client sees one call, not two.
     asked: HashMap<String, VecDeque<String>>,
+    /// The last reply is complete: more text starts a paragraph of its own.
+    reply_over: bool,
 }
 
 impl Translator {
@@ -2152,7 +2155,13 @@ impl Translator {
 
     fn handle(&mut self, event: AgentEvent) {
         match event {
-            AgentEvent::TextDelta(text) => {
+            AgentEvent::ReplyEnded => self.reply_over = true,
+            AgentEvent::TextDelta(mut text) => {
+                // An editor appends chunks to one message until something
+                // else comes between, and nothing does between two replies.
+                if std::mem::take(&mut self.reply_over) {
+                    text.insert_str(0, "\n\n");
+                }
                 self.send(SessionUpdate::AgentMessageChunk(ContentChunk::new(
                     ContentBlock::from(text),
                 )));
@@ -2163,6 +2172,7 @@ impl Translator {
                 )));
             }
             AgentEvent::ToolStarted { name, args } => {
+                self.reply_over = false;
                 let id = match self.asked.get_mut(&name).and_then(VecDeque::pop_front) {
                     Some(id) => id,
                     None => self.alloc_call_id(),
@@ -2536,6 +2546,7 @@ mod tests {
             ask: true,
             questions: false,
             asked: HashMap::new(),
+            reply_over: false,
         };
         translator.handle(AgentEvent::StreamRetrying);
         let Ok(Outgoing::Update(notification)) = rx.try_recv() else {
@@ -2564,6 +2575,7 @@ mod tests {
             ask: true,
             questions: false,
             asked: HashMap::new(),
+            reply_over: false,
         };
         translator.handle(AgentEvent::ToolStarted {
             name: crate::tools::plan::EXIT_PLAN_TOOL_NAME.to_string(),
@@ -2609,6 +2621,7 @@ mod tests {
                 ask: true,
                 questions: asked,
                 asked: HashMap::new(),
+                reply_over: false,
             };
             let (gate, answers) = InterviewGate::open();
             let questions = vec![InterviewQuestion {
@@ -2660,6 +2673,7 @@ mod tests {
             ask: true,
             questions: false,
             asked: HashMap::new(),
+            reply_over: false,
         };
         let item = |content: &str, status, form: Option<&str>| TodoItem {
             content: content.to_string(),
@@ -2706,6 +2720,7 @@ mod tests {
             ask: true,
             questions: false,
             asked: HashMap::new(),
+            reply_over: false,
         };
         let mut texts = |output: crate::tools::ToolOutput| {
             translator.handle(AgentEvent::ToolStarted {
@@ -2748,6 +2763,7 @@ mod tests {
             ask: true,
             questions: false,
             asked: HashMap::new(),
+            reply_over: false,
         };
         translator.handle(AgentEvent::Notice("elided 2 results".into()));
         translator.handle(AgentEvent::Error("401 bad key".into()));

@@ -98,6 +98,11 @@ pub enum AgentEvent {
         source: ImageSource,
         images: Vec<ImageRef>,
     },
+    /// A model reply that called no tool is complete. Whether the turn ends
+    /// on it is not yet known: the loop may ask again (background work still
+    /// running, a `Stop` hook, a reply cut off), and then this one was not the
+    /// answer and whatever follows is a separate message.
+    ReplyEnded,
     /// One agent step (model round-trip) completed. 1-based.
     StepCompleted { step: u32 },
     /// Non-fatal error surfaced to the user; the loop may continue.
@@ -393,6 +398,7 @@ impl AgentEvent {
             | Self::Error(_)
             | Self::Notice(_)
             | Self::StreamRetrying
+            | Self::ReplyEnded
             | Self::HookFired { .. }
             | Self::PlanReady { .. }
             | Self::Interview { .. }

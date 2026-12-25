@@ -21,6 +21,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 - `wizard -p` on a subscription reports what its tokens cost at list price in `total_cost_usd`, as Claude Code does, where it said 0.
 - A run that ends any way but finishing says how in words: `[stopped at the step limit (--max-turns)]`.
+- Replies no longer run together. When a turn goes on past a reply (a background command still running, a `Stop` hook), `-p` prints only the last one, and the terminal UI, chat gateway and json `text` set them apart.
 - `[[providers]] kind = "claude-code"` works, and a `claude-code` or `cursor` entry needs no `base_url`. Another kind without one gets an error that says so.
 
 ### Removed

@@ -4633,6 +4633,7 @@ impl App {
             | AgentEvent::Error(_)
             | AgentEvent::Notice(_)
             | AgentEvent::StreamRetrying
+            | AgentEvent::ReplyEnded
             | AgentEvent::HookFired { .. } => {}
             // The pre-phase's drafts and verdict, as a card that is always
             // folded: it is tens of KB, and the point of the turn is the

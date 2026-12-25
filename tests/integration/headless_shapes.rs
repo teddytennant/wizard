@@ -55,7 +55,28 @@ fn respond(mut stream: TcpStream) {
     let has_tool_result = text.contains("\"role\":\"tool\"");
     let wants_tool = text.contains("echo hi") && !has_tool_result;
     let mut sse = chunk(serde_json::json!({"role": "assistant"}), None);
-    if wants_tool {
+    if text.contains("serve in the background") {
+        // Start it, end the turn over it, end again to wait, then report.
+        if !has_tool_result {
+            sse.push_str(&chunk(
+                serde_json::json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                    "function": {"name": "execute",
+                        "arguments": "{\"command\":\"sleep 3\",\"run_in_background\":true}"}}]}),
+                None,
+            ));
+            sse.push_str(&chunk(serde_json::json!({}), Some("tool_calls")));
+        } else {
+            let said = if text.contains("[background task #1 finished") {
+                "It finished."
+            } else if text.contains("Still running in the background") {
+                "I will wait."
+            } else {
+                "Started it."
+            };
+            sse.push_str(&chunk(serde_json::json!({"content": said}), None));
+            sse.push_str(&chunk(serde_json::json!({}), Some("stop")));
+        }
+    } else if wants_tool {
         sse.push_str(&chunk(
             serde_json::json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
                 "function": {"name": "execute", "arguments": "{\"command\":\"echo hi\"}"}}]}),
@@ -569,4 +590,40 @@ fn a_flag_turns_permissions_on_and_every_settings_layer_applies() {
         "the deny rule applies once permissions are on: {text}"
     );
     assert!(text.contains("denied"), "{text}");
+}
+
+/// A reply the loop asks past (here: over a background command still running)
+/// is not the answer, and it does not run into the one that is.
+#[test]
+fn replies_before_the_last_one_are_not_part_of_the_answer() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let run =
+        |format: &str| home.run(&["-p", "serve in the background", "--output-format", format]);
+
+    let text = run("text");
+    assert_eq!(String::from_utf8_lossy(&text.stdout), "It finished.\n");
+
+    let json = lines(&run("json")).pop().expect("a result");
+    assert_eq!(json["result"], "It finished.");
+    assert_eq!(json["text"], "Started it.\n\nI will wait.\n\nIt finished.");
+
+    let stream = lines(&run("stream-json"));
+    let said: Vec<(&str, &Value)> = stream
+        .iter()
+        .filter(|v| v["message"]["content"][0]["type"] == "text")
+        .map(|v| {
+            (
+                v["message"]["content"][0]["text"].as_str().unwrap_or(""),
+                &v["message"]["id"],
+            )
+        })
+        .collect();
+    let words: Vec<&str> = said.iter().map(|(text, _)| *text).collect();
+    assert_eq!(words, ["Started it.", "I will wait.", "It finished."]);
+    assert!(
+        said[0].1 != said[1].1 && said[1].1 != said[2].1,
+        "each reply is a message of its own: {said:?}"
+    );
+    assert_eq!(stream.last().expect("result")["result"], "It finished.");
 }

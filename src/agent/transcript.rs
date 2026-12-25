@@ -655,8 +655,8 @@ impl TranscriptModel {
             AgentEvent::ConsoleOpened { .. }
             | AgentEvent::ConsoleWaiting { .. }
             | AgentEvent::ConsoleClosed { .. } => {}
-            // The turn is over; nothing may still be streaming.
-            AgentEvent::Done { .. } => self.commit_inner(),
+            // The turn or the reply is over; nothing may still be streaming.
+            AgentEvent::Done { .. } | AgentEvent::ReplyEnded => self.commit_inner(),
             // Everything below reports on the *run*, not on the conversation:
             // step counters and token counts drive a status bar, the todo list
             // an overlay, and every `SubagentRun*` event belongs to that run's

@@ -133,6 +133,8 @@ pub struct ClaudeRun {
     subagent_parent: HashMap<u64, Option<String>>,
     last_text: String,
     all_text: String,
+    /// The last text remembered ended its reply, so the next starts apart.
+    reply_break: bool,
     meter: Meter,
     pub steps: u64,
     pub turns: u64,
@@ -162,6 +164,7 @@ impl ClaudeRun {
             subagent_parent: HashMap::new(),
             last_text: String::new(),
             all_text: String::new(),
+            reply_break: false,
             steps: 0,
             turns: 0,
             calls: 0,
@@ -202,7 +205,12 @@ impl ClaudeRun {
 
     /// Everything the assistant said, step after step.
     pub fn all_text(&self) -> String {
-        format!("{}{}", self.all_text, self.text)
+        let apart = if self.reply_break && !self.text.is_empty() && !self.all_text.is_empty() {
+            "\n\n"
+        } else {
+            ""
+        };
+        format!("{}{apart}{}", self.all_text, self.text)
     }
 
     /// Estimated cost so far, in USD.
@@ -499,6 +507,10 @@ impl ClaudeRun {
                 self.steps += 1;
                 self.end_step(&mut frames, "end_turn");
             }
+            AgentEvent::ReplyEnded => {
+                self.end_step(&mut frames, "end_turn");
+                self.reply_break = true;
+            }
             AgentEvent::Done { .. } => {
                 self.turns += 1;
                 self.end_step(&mut frames, "end_turn");
@@ -529,6 +541,9 @@ impl ClaudeRun {
             return;
         }
         self.last_text = self.text.clone();
+        if std::mem::take(&mut self.reply_break) && !self.all_text.is_empty() {
+            self.all_text.push_str("\n\n");
+        }
         self.all_text.push_str(&self.text);
     }
 
@@ -623,6 +638,7 @@ impl ClaudeRun {
         self.calls = 0;
         self.last_text.clear();
         self.all_text.clear();
+        self.reply_break = false;
         self.errors.clear();
         self.denials.clear();
     }

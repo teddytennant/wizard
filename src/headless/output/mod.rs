@@ -151,8 +151,8 @@ impl EventSink for BudgetSink {
 ///
 /// The answer is the text of the last model reply, held back until the run
 /// ends because nothing before that says it is the last. A reply followed by a
-/// tool call, by a review that sent the run back, or by the next cycle was
-/// narration, and is written to stderr at that point instead. A reply that a
+/// tool call or by another reply (the loop asked again, a review sent the run
+/// back, the next cycle) was narration, and is written to stderr at that point instead. A reply that a
 /// retry throws away is dropped, so it can neither be printed twice nor reach
 /// stdout half-finished.
 pub struct TextSink {
@@ -165,9 +165,9 @@ pub struct TextSink {
     subagents: HashMap<u64, String>,
     /// The model reply in flight, or the last one of a finished turn.
     reply: String,
-    /// The turn that produced `reply` has ended, so it is the answer unless
-    /// something new starts before the run does.
-    turn_over: bool,
+    /// `reply` is complete, so it is the answer unless something new starts
+    /// before the run ends.
+    reply_over: bool,
     /// How that turn ended. Said only if another follows it; the last one is
     /// said once, by `finish`.
     ended: Option<DoneReason>,
@@ -193,7 +193,7 @@ impl TextSink {
             completion_tokens: 0,
             subagents: HashMap::new(),
             reply: String::new(),
-            turn_over: false,
+            reply_over: false,
             ended: None,
             mid_line: false,
             denied: false,
@@ -218,10 +218,10 @@ impl TextSink {
             .unwrap_or("subagent")
     }
 
-    /// The model is about to say or do something new. A reply held over from
-    /// a turn that already ended was not the last word after all.
+    /// The model is about to say or do something new. A reply held over after
+    /// it was complete was not the last word after all.
     fn model_active(&mut self) {
-        if std::mem::take(&mut self.turn_over) {
+        if std::mem::take(&mut self.reply_over) {
             self.narrate();
         }
         if let Some(reason) = self.ended.take() {
@@ -271,6 +271,7 @@ impl EventSink for TextSink {
         if !matches!(
             event,
             AgentEvent::Done { .. }
+                | AgentEvent::ReplyEnded
                 | AgentEvent::Usage { .. }
                 | AgentEvent::ContextSize { .. }
                 | AgentEvent::ServedBy(_)
@@ -473,10 +474,11 @@ impl EventSink for TextSink {
             | AgentEvent::ConsoleWaiting { .. }
             | AgentEvent::ConsoleOutput { .. }
             | AgentEvent::ConsoleClosed { .. } => {}
+            AgentEvent::ReplyEnded => self.reply_over = true,
             AgentEvent::Done { reason } => {
                 self.spinner.hide();
                 self.ended = Some(reason);
-                self.turn_over = true;
+                self.reply_over = true;
             }
         }
     }
