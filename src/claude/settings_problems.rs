@@ -47,9 +47,12 @@ impl fmt::Display for Problem {
     }
 }
 
-/// `bytes` as a settings object, `None` for an empty file. The error is the
-/// line, column and reason.
-pub fn parse(bytes: &[u8]) -> Result<Option<Value>, (Option<(usize, usize)>, String)> {
+/// Why a settings file did not parse: the line and column when the parser gave
+/// them, and the reason.
+pub type Unparsed = (Option<(usize, usize)>, String);
+
+/// `bytes` as a settings object, `None` for an empty file.
+pub fn parse(bytes: &[u8]) -> Result<Option<Value>, Unparsed> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     if bytes.trim_ascii().is_empty() {
         return Ok(None);
