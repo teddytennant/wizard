@@ -836,11 +836,19 @@ fn key_for(
             row.key_env
         ),
     };
-    let subtitle = reason.map_or(subtitle, str::to_string);
+    let mut subtitle = reason.map_or(subtitle, str::to_string);
     let title = format!("{} API key", row.label);
-    let pasted = match secret_input(terminal, &title, &subtitle)? {
-        Some(value) => Some(value.trim().to_string()).filter(|key| !key.is_empty()),
-        None => return Ok(None),
+    let pasted = loop {
+        let Some(value) = secret_input(terminal, &title, &subtitle)? else {
+            return Ok(None);
+        };
+        let key = Some(value.trim().to_string()).filter(|key| !key.is_empty());
+        if key.is_some() || env_value.is_some() {
+            break key;
+        }
+        // Empty means the variable, and there is none: going on would open
+        // the app with no model.
+        subtitle = format!("${} is not set. Paste a key, or esc.", row.key_env);
     };
 
     Ok(Some(FirstRunPick {
@@ -866,15 +874,23 @@ fn first_compat(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
             Err(why) => about = why,
         }
     };
-    let Some(pasted) = endpoint_key(
-        terminal,
-        "Enter to skip if the server takes none. Stored in ~/.wizard/credentials.toml (0600).",
-    )?
-    else {
-        return Ok(None);
-    };
-    let Some(model) = pick_endpoint_model(terminal, &base_url, pasted.as_deref())? else {
-        return Ok(None);
+    let mut about =
+        "Enter to skip if the server takes none. Stored in ~/.wizard/credentials.toml (0600)."
+            .to_string();
+    let (pasted, model) = loop {
+        let Some(pasted) = endpoint_key(terminal, &about)? else {
+            return Ok(None);
+        };
+        match pick_endpoint_model(terminal, &base_url, pasted.as_deref())? {
+            EndpointModel::Picked(model) => break (pasted, model),
+            EndpointModel::Cancelled => return Ok(None),
+            EndpointModel::Refused(reason) => {
+                about = match pasted {
+                    Some(_) => format!("{reason}. Paste it again, or esc."),
+                    None => format!("{} wants a key. Paste it, or esc.", url_host(&base_url)),
+                };
+            }
+        }
     };
     Ok(Some(endpoint_pick(base_url, model, pasted)))
 }
@@ -918,12 +934,22 @@ fn endpoint_answers(base_url: String, model: String, api_key: Option<String>) ->
     }
 }
 
+/// How asking for the endpoint's model came out.
+enum EndpointModel {
+    Picked(String),
+    Cancelled,
+    /// The server would not list its models to this key.
+    Refused(String),
+}
+
 /// The endpoint's model: one of the server's own, or an id typed in.
 fn pick_endpoint_model(
     terminal: &mut Tui,
     base_url: &str,
     key: Option<&str>,
-) -> Result<Option<String>> {
+) -> Result<EndpointModel> {
+    let picked =
+        |model: Option<String>| model.map_or(EndpointModel::Cancelled, EndpointModel::Picked);
     let provider = Answers::first_run(endpoint_answers(base_url.to_string(), String::new(), None))
         .into_config()
         .active();
@@ -936,6 +962,10 @@ fn pick_endpoint_model(
         key,
         async move { server_models(&provider).await },
     )?;
+    let models = match models {
+        Ok(models) => models,
+        Err(reason) => return Ok(EndpointModel::Refused(reason)),
+    };
     if !models.is_empty() {
         let mut options: Vec<Opt> = models.iter().map(|id| Opt::new(id, "")).collect();
         options.push(Opt::new("Another model id…", "type it"));
@@ -946,12 +976,12 @@ fn pick_endpoint_model(
             &options,
             0,
         )? {
-            Some(at) if at < models.len() => Ok(Some(models[at].clone())),
-            Some(_) => typed_model(terminal),
-            None => Ok(None),
+            Some(at) if at < models.len() => Ok(EndpointModel::Picked(models[at].clone())),
+            Some(_) => typed_model(terminal).map(picked),
+            None => Ok(EndpointModel::Cancelled),
         };
     }
-    typed_model(terminal)
+    typed_model(terminal).map(picked)
 }
 
 fn typed_model(terminal: &mut Tui) -> Result<Option<String>> {

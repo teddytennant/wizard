@@ -4,7 +4,7 @@ A sovereign run (`wizard --mode sovereign -p "task"`, or any `-p` run without a 
 
 ## `text` (default)
 
-stdout is the model's answer, written once when the run ends, and nothing else: `answer=$(wizard -p "...")` and `wizard -p "..." > out.txt` hold what `claude -p` would hold. The answer is the text of the last model reply. Text the model said before a tool call is progress, not the answer.
+stdout is the model's answer, written once when the run ends, and nothing else: `answer=$(wizard -p "...")` and `wizard -p "..." > out.txt` hold what `claude -p` would hold. The answer is the text of the last model reply. Text the model said before a tool call is progress, not the answer, and so is a reply the run asked past: one that ended over a background command still running, one a `Stop` hook sent back, one that was cut off. Under `json`, `result` is that last reply and `text` is every reply, a blank line between them.
 
 A plain `wizard -p` writes nothing else to stderr unless something went wrong: errors, warnings and notices still show, as with `claude -p` and `pi -p`. Progress goes to stderr as it happens when you pass `--verbose`, and in a run nobody is watching (`--mode sovereign`, `--continuous`, `--loop`, `--max-hours`), so a log that captures both streams (`2>&1`, a service's journal) still shows a long run live:
 
@@ -13,18 +13,18 @@ wizard sovereign — model grok-4.7 @ https://api.x.ai/v1 — task: fix the buil
 Let me look at the failing test.
 → execute {"command":"cargo test"}
 ← execute [ok]
-[turn done: Completed]
-~ review: pass
-[run finished: Completed — 1200 prompt + 240 completion tokens]
+~ review: PASS — the review found the request satisfied
+All tests pass.
+[finished: 1200 prompt + 240 completion tokens]
 ```
 
-That is the banner, the model's text before each tool call, dimmed reasoning, `→ tool {args}` / `← tool [ok]` one-liners (`[error]` on a failure, `[denied]` when a permission rule or hook refused the call), notices such as the completion review's verdict, retries, a `[turn done: Completed]` line per turn, the trailer above, a busy spinner on terminals, and warnings such as project hooks or MCP servers that were skipped because the project is not trusted. ANSI codes appear only when stderr is a terminal and `NO_COLOR` is unset.
+That is the banner, the model's text before each tool call, dimmed reasoning, `→ tool {args}` / `← tool [ok]` one-liners (`[error]` on a failure, `[denied]` when a permission rule or hook refused the call), notices such as the completion review's verdict, retries, a `[finished]` line for each turn that another one follows, the trailer above, a busy spinner on terminals, and warnings such as project hooks or MCP servers that were skipped because the project is not trusted. ANSI codes appear only when stderr is a terminal and `NO_COLOR` is unset.
 
-When a run produces no answer (a failed call, a run stopped at a step limit after a tool call), stdout is empty and the exit code says why. A reply that a retry throws away is dropped, never printed. A reply cut short by a stop or a limit is still written, as far as it got. A run that ends in a hard error writes the reply it was holding to stderr instead. A closed stdout (`| head -1`) does not stop the run or change its exit code.
+When a run produces no answer (a failed call, a run stopped at a step limit after a tool call), stdout is empty and the exit code says why. A reply that a retry throws away is dropped, never printed. A reply cut short by a stop or a limit is still written, as far as it got. A run that ends in a hard error writes the reply it was holding to stderr instead. A closed stdout (`| head -1`) does not stop the run or change its exit code. Any other failure to write it (a full disk) is said on stderr and the exit code is 2.
 
 With `--loop` or `--continuous` the same rule holds: each turn's closing text is held until something else happens. A later turn (a rework after a review, the next cycle) moves it to stderr as progress, so stdout carries only the final turn's answer, at the end of the run.
 
-The reason in the trailer is the Rust variant name (`Completed`, `MaxSteps`, `TimeLimit`, `Stopped`, `CircuitBreaker`), not the snake_case spelling the structured formats use, and the token clause is dropped when both counters are zero.
+The trailer says in words how the run ended: `finished`, `stopped at the step limit (--max-turns)`, `stopped at the time limit (--max-hours)`, `stopped` or `gave up after repeated failures`. The structured formats spell the same things `completed`, `max_steps`, `time_limit`, `stopped` and `circuit_breaker`. The token clause is dropped when both counts are zero, and a run without `--verbose`, a loop or a deadline prints no trailer when it finishes.
 
 A subagent's tool calls print inline on stderr under the subagent's name (`→ researcher ▸ web_fetch {…}` / `← researcher ▸ web_fetch [ok]`); the TUI puts them on its [subagent rail](usage.md#the-subagent-rail) instead. The structured formats below label them the same way in their `name` fields.
 
@@ -34,7 +34,7 @@ Both structured formats follow Claude Code's headless shapes (captured from 2.1.
 
 ## `json`
 
-Silent until the run ends, then exactly one JSON object on stdout. It carries Claude Code's `result` keys (`type`, `subtype`, `is_error`, `num_turns`, `result`, `session_id`, `total_cost_usd`, `duration_ms`, `usage`, `modelUsage`, `permission_denials`, `terminal_reason`, `errors`) and these of Wizard's:
+Silent until the run ends, then exactly one JSON object on stdout. It carries Claude Code's `result` keys (`type`, `subtype`, `is_error`, `num_turns`, `result`, `session_id`, `total_cost_usd`, `duration_ms`, `usage`, `modelUsage`, `permission_denials`, `terminal_reason`, `errors`) and these of Wizard's. `modelUsage` has an entry for each model the run called, such as the small one the completion review runs on, and each is priced at its own rate:
 
 ```json
 {
@@ -119,7 +119,7 @@ The process exit code encodes why the run ended:
 |------|---------|
 | 0 | completed (or gracefully stopped via `.wizard/loop-control`) |
 | 1 | hard error (config, provider unreachable, ...) |
-| 2 | step budget exhausted: only when a positive `max_steps` caps the turn |
+| 2 | step budget exhausted (only when a positive `max_steps` caps the turn), or stdout could not be written |
 | 3 | circuit breaker |
 | 4 | `--max-hours` time limit |
 | 5 | a quality gate (`--gate`) was still failing when the run ended, whatever ended it (see [modes.md](modes.md#quality-gates)) |

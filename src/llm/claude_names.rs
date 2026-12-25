@@ -14,6 +14,18 @@ fn parts(id: &str) -> Option<(&str, String)> {
     (!version.is_empty()).then(|| (family, version.join(".")))
 }
 
+/// The model a bare alias stands for in the Claude Code release Wizard follows.
+/// A reply that names its model wins over this.
+pub fn full_id(alias: &str) -> Option<&'static str> {
+    match alias {
+        "sonnet" => Some("claude-sonnet-5-5"),
+        "opus" => Some("claude-opus-5-5"),
+        "haiku" => Some("claude-haiku-5-5"),
+        "fable" => Some("claude-fable-5-2"),
+        _ => None,
+    }
+}
+
 /// `Opus 5.5` for `claude-opus-5-5`, and `Opus 5.5 (opus)` for the alias
 /// `opus` when `listed` has a model it can mean. `None` for anything else.
 pub fn title(model: &str, listed: &[String]) -> Option<String> {

@@ -336,7 +336,7 @@ fn prompt_error_becomes_notice_and_error_turn_end() {
 }
 
 #[test]
-fn a_turn_error_that_repeats_what_was_said_is_only_the_label() {
+fn a_turn_error_that_repeats_what_was_said_adds_nothing() {
     let mut run = ready();
     drain(&mut run);
     run.request(Request::Prompt("hi".into()));
@@ -355,10 +355,7 @@ fn a_turn_error_that_repeats_what_was_said_is_only_the_label() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        notices,
-        ["401 bad key\nReplace it.", "Authentication required"]
-    );
+    assert_eq!(notices, ["401 bad key\nReplace it."]);
 }
 
 #[test]

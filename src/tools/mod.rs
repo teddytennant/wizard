@@ -199,6 +199,9 @@ pub struct ToolContext {
     /// fan-out (`spawn_subagent`, every `/ultra` candidate and judge) instead
     /// of reporting the main loop alone. `None` outside an agent.
     pub usage: Option<Arc<crate::llm::usage::UsageTracker>>,
+    /// What the agent's own calls are billed as, so a run it starts on another
+    /// model can be told apart. `None` outside an agent.
+    pub billing: Option<Arc<crate::llm::usage::Billing>>,
     /// The `TaskCreate` board (see [`compat::board`]).
     pub board: Arc<Mutex<compat::board::TaskBoard>>,
     /// Messages other agents have sent this one (`SendMessage`).
@@ -238,6 +241,7 @@ impl ToolContext {
             command_dispatch: CommandDispatch::None,
             vision: true,
             usage: None,
+            billing: None,
             board: Arc::default(),
             inbox: Arc::default(),
             parent_inbox: None,

@@ -59,7 +59,9 @@ use serde_json::{Value, json};
 use crate::agent::dispatch::{DispatchOutcome, Dispatcher};
 use crate::config::{Config, ProviderConfig, StepBudget};
 use crate::ext::hooks::HookEngine;
+use crate::llm::CacheTokens;
 use crate::llm::provider::LlmProvider;
+use crate::llm::usage::Billing;
 use crate::llm::{ChatMessage, Role, ToolCall, ToolSpec};
 use crate::tools::subagent_tasks::{CheckIn, SubagentRunResult};
 use crate::tools::{
@@ -462,6 +464,11 @@ pub struct SpawnOptions {
     /// Step check-ins to the parent's inbox. Set for a background run; a
     /// foreground run holds the parent's turn, so nobody could read them.
     pub check_in: Option<CheckIn>,
+    /// The provider the run was given, when it is not the parent's.
+    pub provider: Option<Arc<ProviderConfig>>,
+    /// Log the run's calls on lines of their own even when they are billed as
+    /// the parent's are: a review runs after the turn's line is written.
+    pub apart: bool,
 }
 
 impl Default for SpawnOptions {
@@ -479,6 +486,8 @@ impl Default for SpawnOptions {
             breaker: breaker::LlmBreaker::new(),
             inbox: None,
             check_in: None,
+            provider: None,
+            apart: false,
         }
     }
 }
@@ -780,9 +789,48 @@ struct SubRun<'a> {
     /// Set for a background run: who to tell, every [`CHECK_IN_EVERY`](crate::tools::subagent_tasks::CHECK_IN_EVERY)
     /// steps, that it is still going.
     check_in: Option<CheckIn>,
+    /// See [`SpawnOptions::provider`] and [`SpawnOptions::apart`].
+    provider: Option<Arc<ProviderConfig>>,
+    apart: bool,
 }
 
 impl SubRun<'_> {
+    /// Put one call on the parent's account and report it. A call billed as
+    /// the parent's own goes in the turn's line of the usage log; any other
+    /// waits for a line of its own.
+    async fn bill(
+        &self,
+        tokens: crate::llm::usage::TurnTokens,
+        cache: CacheTokens,
+        billed_ticks: Option<u64>,
+        reply: Option<&str>,
+        sink: &Sink,
+    ) {
+        let parent = self.ctx.billing.as_deref();
+        let billing = match &self.provider {
+            Some(provider) => Some(Billing::new(provider, &self.model)),
+            None => parent.map(|parent| parent.with_model(&self.model)),
+        };
+        let apart = self.apart || billing.as_ref().is_some_and(|b| parent != Some(b));
+        let billing = billing.map(|billing| billing.answered(reply));
+        if let Some(tracker) = &self.ctx.usage {
+            match &billing {
+                Some(billing) if apart => {
+                    tracker.record_apart(billing.clone(), tokens, billed_ticks);
+                }
+                _ => {
+                    tracker.record_delegated(tokens.prompt, tokens.completion);
+                    tracker.record_cache(cache);
+                    tracker.record_reasoning(tokens.reasoning);
+                    if let Some(ticks) = billed_ticks {
+                        tracker.record_billed(ticks);
+                    }
+                }
+            }
+        }
+        sink.usage(tokens, billing).await;
+    }
+
     /// Read the reading, tolerating a poisoned lock: a number describing how
     /// full a prompt was is not worth failing a run over.
     fn reading(&self) -> std::sync::MutexGuard<'_, Option<u64>> {
@@ -875,24 +923,21 @@ impl Host for SubRun<'_> {
     /// recorded as *delegated*: they belong on the totals and must never
     /// become the parent's `last_prompt`, which is what decides when the
     /// parent compacts. This run's own reading is kept here instead.
-    async fn record_usage(&self, usage: &StepUsage, sink: &Sink) {
+    async fn record_usage(&self, usage: &StepUsage, model: Option<String>, sink: &Sink) {
         if !usage.reported() {
             return;
-        }
-        let prompt = usage.prompt.unwrap_or(0);
-        let completion = usage.completion.unwrap_or(0);
-        if let Some(tracker) = &self.ctx.usage {
-            tracker.record_delegated(prompt, completion);
-            tracker.record_cache(usage.cache);
-            tracker.record_reasoning(usage.reasoning.unwrap_or(0));
-            if let Some(ticks) = usage.billed_ticks {
-                tracker.record_billed(ticks);
-            }
         }
         if usage.prompt.is_some() {
             *self.reading() = usage.prompt;
         }
-        sink.usage(usage.tokens()).await;
+        self.bill(
+            usage.tokens(),
+            usage.cache,
+            usage.billed_ticks,
+            model.as_deref(),
+            sink,
+        )
+        .await;
     }
 
     /// The same cut a turn makes, under [`context::Anchor::SubLoop`], a
@@ -941,15 +986,15 @@ impl Host for SubRun<'_> {
         // own, so this rides the parent turn's record rather than writing a
         // line the way `Agent::compact_now` does.
         if compacted.usage.reported() {
-            if let Some(tracker) = &self.ctx.usage {
-                tracker.record_delegated(compacted.usage.prompt, compacted.usage.completion);
-                tracker.record_cache(compacted.usage.cache());
-                tracker.record_reasoning(compacted.usage.reasoning);
-                if let Some(ticks) = compacted.usage.billed_ticks() {
-                    tracker.record_billed(ticks);
-                }
-            }
-            sink.usage(compacted.usage.tokens()).await;
+            let usage = &compacted.usage;
+            self.bill(
+                usage.tokens(),
+                usage.cache(),
+                usage.billed_ticks(),
+                None,
+                sink,
+            )
+            .await;
         }
         if compacted.outcome == context::CompactOutcome::Nothing {
             return;
@@ -1149,6 +1194,8 @@ async fn run_loop(
         backoff: (loaded.retry_base_secs, loaded.retry_max_secs),
         last_prompt: std::sync::Mutex::new(None),
         check_in: options.check_in.clone(),
+        provider: options.provider.clone(),
+        apart: options.apart,
     };
 
     let ran = match turn::run(&mut host, &policy, &sink).await {
@@ -1445,22 +1492,29 @@ impl SpawnSubagentTool {
     }
 
     /// The client and model a run asked for with `model`, or the parent's
-    /// own when it did not ask. The flag says whether the run left
-    /// the parent's provider, in which case it must not share its breaker.
+    /// own when it did not ask. The provider comes back when the
+    /// run leaves the parent's, in which case it must not share its breaker.
     async fn client_for(
         &self,
         spec: Option<&str>,
-    ) -> Result<(Arc<dyn LlmProvider>, Option<String>, bool), ToolError> {
+    ) -> Result<
+        (
+            Arc<dyn LlmProvider>,
+            Option<String>,
+            Option<Arc<ProviderConfig>>,
+        ),
+        ToolError,
+    > {
         let fail = |message: String| ToolError::InvalidArgs {
             tool: SPAWN_SUBAGENT_TOOL_NAME.to_string(),
             message,
         };
         let Some(spec) = spec.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Ok((Arc::clone(&self.client), self.active_model(), false));
+            return Ok((Arc::clone(&self.client), self.active_model(), None));
         };
         let loaded = Config::load().unwrap_or_default();
         match resolve_model_spec(spec, &loaded.providers) {
-            ModelTarget::Tag(tag) => Ok((Arc::clone(&self.client), Some(tag), false)),
+            ModelTarget::Tag(tag) => Ok((Arc::clone(&self.client), Some(tag), None)),
             ModelTarget::Provider(idx, tag) => {
                 let provider = &loaded.providers[idx];
                 if tag.is_empty() {
@@ -1476,7 +1530,7 @@ impl SpawnSubagentTool {
                 let client = provider
                     .build()
                     .map_err(|err| fail(format!("provider '{}': {err:#}", provider.name)))?;
-                Ok((client, Some(tag), true))
+                Ok((client, Some(tag), Some(Arc::new(provider.clone()))))
             }
         }
     }
@@ -1555,7 +1609,7 @@ impl Tool for SpawnSubagentTool {
         // through the subagent registry instead. Deciding here rather than in
         // `spawn` is what keeps that distinction visible at the place it is
         // actually made.
-        let (client, model, own_endpoint) = self.client_for(args.model.as_deref()).await?;
+        let (client, model, provider) = self.client_for(args.model.as_deref()).await?;
         let options = SpawnOptions {
             model: model.clone(),
             scope: if args.plan_mode {
@@ -1573,11 +1627,12 @@ impl Tool for SpawnSubagentTool {
             // from the endpoint, and an outage is an outage whoever noticed.
             // A run on another provider gets its own: that endpoint's outage
             // is not the parent's.
-            breaker: if own_endpoint {
+            breaker: if provider.is_some() {
                 Default::default()
             } else {
                 self.binding.breaker().unwrap_or_default()
             },
+            provider,
             ..Default::default()
         };
 

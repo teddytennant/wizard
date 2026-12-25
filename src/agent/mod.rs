@@ -151,6 +151,21 @@ pub struct ForkContext {
     pub read_only: bool,
 }
 
+/// Write the lines of the calls that were not billed as a turn is.
+fn write_apart(tracker: &crate::llm::usage::UsageTracker, path: &Path, project: &Path, mode: Mode) {
+    for line in tracker.take_apart() {
+        crate::llm::usage::log(
+            path,
+            project,
+            mode,
+            &line.billing,
+            line.tokens,
+            line.billed_usd(),
+            None,
+        );
+    }
+}
+
 /// Everything [`Agent::critique_goal`] needs to run an independent critic
 /// without borrowing the agent, so a surface can spawn one off the main loop
 /// (the same mid-turn pattern as [`ForkContext`] and [`SideQuestionContext`]).
@@ -170,6 +185,8 @@ pub struct CritiqueContext {
     cancel: Option<CancelHandle>,
     /// [`critic::run_record`] of the run, for the completion review.
     record: String,
+    /// Where to log what judging cost.
+    usage_log: Option<(PathBuf, Mode)>,
 }
 
 impl CritiqueContext {
@@ -177,6 +194,21 @@ impl CritiqueContext {
     /// `claim`. See [`Agent::critique_goal`] for the semantics; this is the
     /// snapshot form for callers that are out of the agent's slot.
     pub async fn critique(&self, claim: critic::Claim<'_>) -> Result<critic::GoalVerdict> {
+        let verdict = self.judge(claim).await;
+        self.log_usage();
+        verdict
+    }
+
+    /// The judges run when no turn's line is being written, so their tokens
+    /// are logged as soon as they are done.
+    fn log_usage(&self) {
+        let (Some((path, mode)), Some(tracker)) = (&self.usage_log, &self.ctx.usage) else {
+            return;
+        };
+        write_apart(tracker, path, &self.ctx.cwd, *mode);
+    }
+
+    async fn judge(&self, claim: critic::Claim<'_>) -> Result<critic::GoalVerdict> {
         let (config, task) = critic::critic_run(claim, &self.ctx.cwd);
         let output = self
             .run(&self.model, config, task, subagent::RunScope::Inspect, None)
@@ -201,6 +233,16 @@ impl CritiqueContext {
     /// reply is `Unclear`, never a pass and never a rework: a reviewer that
     /// names no gap gives the agent nothing to fix.
     pub async fn review(
+        &self,
+        claim: critic::Claim<'_>,
+        budget: Option<Duration>,
+    ) -> Result<critic::ReviewVerdict> {
+        let verdict = self.reviewed(claim, budget).await;
+        self.log_usage();
+        verdict
+    }
+
+    async fn reviewed(
         &self,
         claim: critic::Claim<'_>,
         budget: Option<Duration>,
@@ -267,6 +309,7 @@ impl CritiqueContext {
             cancel: self.cancel.clone(),
             breaker: self.breaker.clone(),
             deadline: Some(budget.map_or(default, |left| left.min(default))),
+            apart: true,
             ..Default::default()
         };
         let result = subagent::spawn(
@@ -968,6 +1011,10 @@ pub struct Agent {
     model: String,
     /// The model that last answered in place of `model`, if one did.
     served_by: Option<String>,
+    /// What the turn's latest call was billed as, which is what its line in
+    /// the usage log says.
+    /// Behind a lock: the retry ladder bills an attempt through `&Agent`.
+    turn_billing: std::sync::Mutex<Option<crate::llm::usage::Billing>>,
     /// Tool-call pipeline; owns the registry and the failure breakers.
     dispatcher: Dispatcher,
     /// Lifecycle hooks; the dispatcher and the subagent spawner share it.
@@ -1316,6 +1363,7 @@ impl Agent {
             llm_breaker: breaker::LlmBreaker::new(),
             model,
             served_by: None,
+            turn_billing: std::sync::Mutex::new(None),
             dispatcher: Dispatcher::new(
                 registry,
                 config.mode,
@@ -1999,7 +2047,10 @@ impl Agent {
             messages: self.history.clone(),
             registry: self.dispatcher.registry().snapshot(),
             hooks: Arc::clone(&self.hooks),
-            ctx: self.ctx.clone(),
+            ctx: ToolContext {
+                billing: Some(Arc::new(self.billing())),
+                ..self.ctx.clone()
+            },
             read_only: self.plan_mode(),
         }
     }
@@ -2082,6 +2133,7 @@ impl Agent {
     pub fn critique_context(&self, events: Option<mpsc::Sender<AgentEvent>>) -> CritiqueContext {
         let mut ctx = self.ctx.clone();
         ctx.events = events;
+        ctx.billing = Some(Arc::new(self.billing()));
         let registry = self.dispatcher.registry();
         let review_model = self.config.review_model.clone();
         let review_model = review_model.or_else(|| self.client.small_model(&self.model));
@@ -2097,6 +2149,7 @@ impl Agent {
             ctx,
             breaker: self.llm_breaker.clone(),
             cancel: Some(self.cancel.clone()),
+            usage_log: self.usage_log.clone().map(|path| (path, self.mode)),
         }
     }
 
@@ -2493,12 +2546,26 @@ impl Agent {
         self.history.retain(|message| !ultra::is_guidance(message));
     }
 
+    fn turn_billing(&self) -> std::sync::MutexGuard<'_, Option<crate::llm::usage::Billing>> {
+        self.turn_billing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// What a call of this agent's own is billed as.
+    fn billing(&self) -> crate::llm::usage::Billing {
+        crate::llm::usage::Billing::new(&self.config.active(), &self.model)
+    }
+
     /// Append this turn's token usage to the JSONL log. Compaction is not
     /// part of it: it bills itself through
     /// [`record_compaction_usage`](Self::record_compaction_usage).
     fn record_turn_usage(&self) {
         let (prompt_tokens, completion_tokens) = self.usage.turn_totals();
         let cache = self.usage.turn_cache_totals();
+        if let Some(path) = &self.usage_log {
+            write_apart(&self.usage, path, &self.ctx.cwd, self.mode);
+        }
         self.append_usage_record(
             crate::llm::usage::TurnTokens {
                 prompt: prompt_tokens,
@@ -2509,6 +2576,9 @@ impl Agent {
                 reasoning: self.usage.turn_reasoning_tokens(),
             },
             self.usage.turn_billed_usd(),
+            self.turn_billing()
+                .clone()
+                .unwrap_or_else(|| self.billing()),
             self.turn_routing.clone(),
         );
     }
@@ -2539,6 +2609,7 @@ impl Agent {
             usage
                 .billed_ticks()
                 .map(|ticks| ticks as f64 * crate::llm::USD_PER_TICK),
+            self.billing(),
             None,
         );
     }
@@ -2551,72 +2622,21 @@ impl Agent {
         &self,
         tokens: crate::llm::usage::TurnTokens,
         billed_usd: Option<f64>,
+        billing: crate::llm::usage::Billing,
         routing: Option<String>,
     ) {
-        if tokens.prompt == 0 && tokens.completion == 0 {
-            return;
-        }
         let Some(path) = &self.usage_log else {
             return;
         };
-        let crate::llm::usage::TurnTokens {
-            prompt: prompt_tokens,
-            completion: completion_tokens,
-            cache_read: cache_read_tokens,
-            cache_write: cache_write_tokens,
-            cache_write_1h: cache_write_1h_tokens,
-            reasoning: reasoning_tokens,
-        } = tokens;
-        let provider = self.config.active();
-        // Cost is settled here, at write time, because this is the only place
-        // that holds all three inputs at once: the counts, the model that
-        // produced them, and the provider's configured rates. Whoever reads
-        // usage.jsonl months from now has the counts and neither of the
-        // others, and by then the config may name a different model entirely.
-        let priced = crate::llm::usage::estimate_cost(
-            crate::llm::usage::TurnTokens {
-                prompt: prompt_tokens,
-                completion: completion_tokens,
-                cache_read: cache_read_tokens,
-                cache_write: cache_write_tokens,
-                cache_write_1h: cache_write_1h_tokens,
-                reasoning: reasoning_tokens,
-            },
-            &crate::llm::usage::PriceInputs {
-                model: &self.model,
-                // The seller, for the open-weight ids several hosts serve at
-                // different prices: `gpt-oss-120b` costs one thing on Groq
-                // and more than twice that on Cerebras, and the model id
-                // alone cannot tell them apart.
-                endpoint: &provider.base_url,
-                usd_per_mtok_in: provider.usd_per_mtok_in,
-                usd_per_mtok_out: provider.usd_per_mtok_out,
-                self_hosted: crate::llm::usage::self_hosted(&provider.kind),
-            },
-        );
-        let priced = billed_usd.map_or(priced, |usd| crate::llm::usage::PricedTurn {
-            usd,
-            source: crate::llm::usage::PriceSource::Billed,
-        });
-        let record = crate::llm::usage::UsageRecord {
-            ts: crate::llm::usage::unix_now(),
-            project: self.ctx.cwd.display().to_string(),
-            model: self.model.clone(),
-            provider: provider.name,
-            prompt_tokens,
-            completion_tokens,
-            cache_read_tokens,
-            cache_write_tokens,
-            cache_write_1h_tokens,
-            reasoning_tokens,
-            cost_usd: Some(priced.usd),
-            price_source: priced.source,
-            mode: self.mode.to_string(),
+        crate::llm::usage::log(
+            path,
+            &self.ctx.cwd,
+            self.mode,
+            &billing,
+            tokens,
+            billed_usd,
             routing,
-        };
-        if let Err(err) = crate::llm::usage::append(path, &record) {
-            tracing::warn!("could not append usage record: {err:#}");
-        }
+        );
     }
 
     /// Compact the conversation unconditionally, the `/compact` command's

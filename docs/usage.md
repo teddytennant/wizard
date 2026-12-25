@@ -414,12 +414,15 @@ as a success.
 - **Status bar:** how many tokens the next call will put in context (`12.3k tok`): the last
   reported prompt size, or an estimate of the remaining history after `/clear` or `/compact`.
   It is not a session total.
-- **`/cost`:** the session's prompt and completion totals. With `usd_per_mtok_in` and
-  `usd_per_mtok_out` set on the active provider it prices them; otherwise it says how to set them.
+- **`/cost`:** the session's prompt and completion totals, and what they cost. The price comes
+  from `usd_per_mtok_in` and `usd_per_mtok_out` on the active provider, or from the list price when
+  neither is set; a model with no list price, or one you host, gets a line saying how to set the
+  rates instead. Calls made on another model are priced as that model's.
   When the session reasoned it names that too: `2100 completion tokens (2000 of them reasoning)`.
 - **Headless:** the last line on stderr has the run's prompt and completion tokens
   ([headless.md](headless.md)).
-- **Log:** every turn appends a line to `~/.wizard/usage.jsonl`:
+- **Log:** every turn appends a line to `~/.wizard/usage.jsonl`. The completion review, and a
+  subagent on another model or provider, get lines of their own under the model that was used:
 
   ```json
   {"ts":1760000000,"project":"/home/u/proj","model":"claude-fable-5","provider":"claude","prompt_tokens":100000,"completion_tokens":1000,"cache_read_tokens":90000,"cache_write_tokens":0,"cache_write_1h_tokens":0,"reasoning_tokens":700,"cost_usd":0.1263,"price_source":"table","mode":"genie"}

@@ -58,8 +58,8 @@ pub trait TokenSource: Send + Sync + std::fmt::Debug {
     }
 
     /// What the user should do about a persistent HTTP 401.
-    fn unauthorized_hint(&self) -> &str {
-        crate::llm::KEY_HINT
+    fn unauthorized_hint(&self) -> Option<&str> {
+        None
     }
 
     /// Extra context appended to HTTP 403 errors (e.g. plan-gating hints).
@@ -271,7 +271,7 @@ impl OpenAiProvider {
         let retry_after = crate::llm::retry_after_from_headers(response.headers());
         let body = response.text().await.unwrap_or_default();
         let hint = match status {
-            reqwest::StatusCode::UNAUTHORIZED => Some(self.auth.unauthorized_hint()),
+            reqwest::StatusCode::UNAUTHORIZED => self.auth.unauthorized_hint(),
             reqwest::StatusCode::FORBIDDEN => self.auth.forbidden_hint(),
             _ => None,
         };
@@ -761,6 +761,8 @@ fn newest_first(mut models: Vec<ModelEntry>) -> Vec<String> {
 #[derive(Debug, Deserialize)]
 struct StreamChunk {
     #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
     choices: Vec<StreamChoice>,
     #[serde(default)]
     usage: Option<Usage>,
@@ -1146,6 +1148,8 @@ struct SseState<S> {
     reasoning_tokens: Option<u64>,
     /// The provider's bill for the call. See [`ChatChunk::billed_ticks`].
     billed_ticks: Option<u64>,
+    /// The model the stream says is answering.
+    model: Option<String>,
     /// Last `finish_reason` seen ("stop", "length", "tool_calls", ...).
     done_reason: Option<String>,
     /// Saw `data: [DONE]` or EOF, drain the buffer, then emit the final chunk.
@@ -1224,6 +1228,7 @@ fn build_final<S>(state: &SseState<S>) -> ChatChunk {
         message,
         done: true,
         done_reason: state.done_reason.clone(),
+        model: state.model.clone(),
         eval_count: state.eval_count,
         prompt_eval_count: state.prompt_eval_count,
         cache: CacheTokens {
@@ -1267,6 +1272,7 @@ where
         cache_write_tokens: None,
         reasoning_tokens: None,
         billed_ticks: None,
+        model: None,
         done_reason: None,
         saw_done: false,
         terminated: false,
@@ -1308,6 +1314,9 @@ where
                     state.saw_done = true;
                     state.terminated = true;
                     continue;
+                }
+                if chunk.model.is_some() {
+                    state.model = chunk.model;
                 }
                 if let Some(usage) = chunk.usage {
                     if let Some(cached) = usage.cached_tokens() {

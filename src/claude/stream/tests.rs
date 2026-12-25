@@ -30,6 +30,7 @@ fn echo_run() -> Vec<AgentEvent> {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             cache_write_1h_tokens: 0,
+            billed_by: None,
         },
         AgentEvent::ToolStarted {
             name: "execute".into(),
@@ -48,6 +49,7 @@ fn echo_run() -> Vec<AgentEvent> {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             cache_write_1h_tokens: 0,
+            billed_by: None,
         },
         AgentEvent::StepCompleted { step: 2 },
         AgentEvent::Done {
@@ -206,6 +208,7 @@ fn cache_tokens_are_reported_beside_input_like_claude() {
         cache_read_tokens: 5_000,
         cache_write_tokens: 300,
         cache_write_1h_tokens: 100,
+        billed_by: None,
     };
     let out = frames(
         &mut run,
@@ -249,6 +252,7 @@ fn cache_tokens_are_reported_beside_input_like_claude() {
         cache_read_tokens: 0,
         cache_write_tokens: 0,
         cache_write_1h_tokens: 0,
+        billed_by: None,
     });
     assert!(run.cost_usd() < uncached.cost_usd());
 }
@@ -360,6 +364,7 @@ fn a_retried_stream_drops_the_partial_text() {
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
                 cache_write_1h_tokens: 0,
+                billed_by: None,
             },
             AgentEvent::StepCompleted { step: 1 },
         ],
@@ -382,6 +387,7 @@ fn thinking_becomes_a_thinking_block_before_the_text() {
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
                 cache_write_1h_tokens: 0,
+                billed_by: None,
             },
         ],
     );
@@ -404,6 +410,7 @@ fn the_budget_cancels_the_turn_once_the_estimate_passes_it() {
         cache_read_tokens: 0,
         cache_write_tokens: 0,
         cache_write_1h_tokens: 0,
+        billed_by: None,
     });
     assert!(!cancel.is_cancelled(), "$0.00003 is under the limit");
     run.on_event(&AgentEvent::Usage {
@@ -412,6 +419,7 @@ fn the_budget_cancels_the_turn_once_the_estimate_passes_it() {
         cache_read_tokens: 0,
         cache_write_tokens: 0,
         cache_write_1h_tokens: 0,
+        billed_by: None,
     });
     assert!(cancel.is_cancelled());
     let result = run.result("stopped", Map::new());
@@ -490,6 +498,7 @@ fn a_budget_reports_the_cost_it_counted() {
         cache_read_tokens: 0,
         cache_write_tokens: 0,
         cache_write_1h_tokens: 0,
+        billed_by: None,
     });
     assert!(run.over_budget());
     let result = run.result("stopped", Map::new());
@@ -504,10 +513,13 @@ fn a_long_haiku_prompt_is_priced_at_the_long_rate() {
     let cost = |prompts: &[u64]| {
         let mut meter = meter::Meter::new("claude-haiku-5-5", Price::default(), None);
         for &prompt in prompts {
-            meter.add(crate::llm::usage::TurnTokens {
-                prompt,
-                ..Default::default()
-            });
+            meter.add(
+                crate::llm::usage::TurnTokens {
+                    prompt,
+                    ..Default::default()
+                },
+                None,
+            );
         }
         meter.cost_usd()
     };
@@ -516,4 +528,44 @@ fn a_long_haiku_prompt_is_priced_at_the_long_rate() {
     assert!((cost(&[200_000]) - 0.1).abs() < 1e-12);
     assert!((cost(&[60_000, 60_000]) - 0.012).abs() < 1e-12);
     assert!((cost(&[200_000, 60_000]) - 0.106).abs() < 1e-12);
+}
+
+/// Each call is priced by the model it was made on, an alias as the model it
+/// stands for, and an event from before the model was recorded as the run's.
+#[test]
+fn each_model_is_priced_and_listed_apart() {
+    use crate::llm::usage::Billing;
+    let billed = |model: &str| AgentEvent::Usage {
+        prompt_tokens: 1_000_000,
+        completion_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
+        billed_by: Some(Box::new(
+            Billing {
+                usd_per_mtok_in: Some(0.0),
+                usd_per_mtok_out: Some(0.0),
+                ..Billing::default()
+            }
+            .with_model(model),
+        )),
+    };
+    let old: AgentEvent =
+        serde_json::from_str(r#"{"usage":{"prompt_tokens":1000000,"completion_tokens":0}}"#)
+            .expect("an event without a model");
+    let mut run = ClaudeRun::new(RunInfo {
+        model: "claude-sonnet-5-6".to_string(),
+        ..RunInfo::default()
+    });
+    run.on_event(&old);
+    run.on_event(&billed("claude-sonnet-5-6"));
+    run.on_event(&billed("haiku"));
+    let result = run.result("completed", Default::default());
+    let models = result["modelUsage"].as_object().expect("modelUsage");
+    assert_eq!(models.len(), 2, "{models:?}");
+    assert_eq!(models["claude-sonnet-5-6"]["inputTokens"], 2_000_000);
+    assert_eq!(models["claude-sonnet-5-6"]["costUSD"], 4.0);
+    // Haiku 5.5 over 100k prompt tokens: five times its $0.10.
+    assert_eq!(models["claude-haiku-5-5"]["costUSD"], 0.5);
+    assert_eq!(result["total_cost_usd"], 4.5);
 }

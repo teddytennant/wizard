@@ -933,8 +933,8 @@ impl TokenSource for XaiTokenSource {
         Ok(true)
     }
 
-    fn unauthorized_hint(&self) -> &str {
-        "run `wizard --login xai` to sign in again"
+    fn unauthorized_hint(&self) -> Option<&str> {
+        Some("run `wizard --login xai` to sign in again")
     }
 
     fn forbidden_hint(&self) -> Option<&str> {

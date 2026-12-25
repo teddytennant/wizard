@@ -1458,6 +1458,9 @@ struct ReplyCollector {
     /// Length of `reply` at the last completed step. Everything before it is
     /// committed: it is in the model's history and no retry takes it back.
     committed: usize,
+    /// Where the last complete reply stops. Text from there on starts a
+    /// paragraph of its own, again after a retry took it back.
+    reply_end: usize,
     /// Tools the turn ran, for the "(done; ran tools: …)" fallback when the
     /// model said nothing.
     tools: Vec<String>,
@@ -1468,7 +1471,16 @@ struct ReplyCollector {
 impl ReplyCollector {
     fn handle(&mut self, event: AgentEvent) {
         match event {
-            AgentEvent::TextDelta(delta) => self.reply.push_str(&delta),
+            AgentEvent::TextDelta(delta) => {
+                if self.reply_end > 0 && self.reply.len() == self.reply_end {
+                    self.reply.push_str("\n\n");
+                }
+                self.reply.push_str(&delta);
+            }
+            AgentEvent::ReplyEnded => {
+                self.committed = self.reply.len();
+                self.reply_end = self.reply.len();
+            }
             AgentEvent::ToolStarted { name, .. } => self.tools.push(name),
             AgentEvent::Error(message) => self.error = Some(message),
             AgentEvent::StepCompleted { .. } => self.committed = self.reply.len(),
@@ -2551,6 +2563,17 @@ mod tests {
     /// way out, and from the chat it looks exactly like a bot that died
     /// mid-sentence. The plan gate opposite it has the same shape and its own
     /// test.
+    #[test]
+    fn replies_stay_apart_and_a_retry_keeps_the_one_before() {
+        let mut collector = ReplyCollector::default();
+        collector.handle(AgentEvent::TextDelta("Started it.".to_string()));
+        collector.handle(AgentEvent::ReplyEnded);
+        collector.handle(AgentEvent::TextDelta("It fin".to_string()));
+        collector.handle(AgentEvent::StreamRetrying);
+        collector.handle(AgentEvent::TextDelta("It finished.".to_string()));
+        assert_eq!(collector.reply, "Started it.\n\nIt finished.");
+    }
+
     #[test]
     fn an_interview_is_declined_so_the_turn_cannot_park_forever() {
         let mut collector = ReplyCollector::default();

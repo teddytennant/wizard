@@ -1355,6 +1355,19 @@ fn an_instant_turn_is_summed_up_only_if_it_was_cut_short() {
     }
 }
 
+#[test]
+fn an_instant_error_that_was_explained_gets_no_summary() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::Notice {
+        level: agent_core::NoticeLevel::Warn,
+        text: "the provider refused the key".into(),
+    });
+    app.on_event(Event::TurnEnd(StopReason::Error));
+    assert!(app.payout.is_none());
+}
+
 /// The conversation as full screen shows it: what is committed, then what is still moving.
 fn shown(app: &mut App, past: &mut Vec<wizard_tui::piece::Piece>) -> Vec<String> {
     let (live, _, flow) = wizard_tui::live::build(app);

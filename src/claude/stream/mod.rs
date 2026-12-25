@@ -34,7 +34,7 @@ use meter::Meter;
 pub const CLAUDE_CODE_VERSION: &str = "2.1.314";
 
 /// How a run is priced, taken from the active provider.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Price {
     pub endpoint: String,
     pub usd_per_mtok_in: Option<f64>,
@@ -133,6 +133,8 @@ pub struct ClaudeRun {
     subagent_parent: HashMap<u64, Option<String>>,
     last_text: String,
     all_text: String,
+    /// The last text remembered ended its reply, so the next starts apart.
+    reply_break: bool,
     meter: Meter,
     pub steps: u64,
     pub turns: u64,
@@ -162,6 +164,7 @@ impl ClaudeRun {
             subagent_parent: HashMap::new(),
             last_text: String::new(),
             all_text: String::new(),
+            reply_break: false,
             steps: 0,
             turns: 0,
             calls: 0,
@@ -202,7 +205,12 @@ impl ClaudeRun {
 
     /// Everything the assistant said, step after step.
     pub fn all_text(&self) -> String {
-        format!("{}{}", self.all_text, self.text)
+        let apart = if self.reply_break && !self.text.is_empty() && !self.all_text.is_empty() {
+            "\n\n"
+        } else {
+            ""
+        };
+        format!("{}{apart}{}", self.all_text, self.text)
     }
 
     /// Estimated cost so far, in USD.
@@ -444,9 +452,9 @@ impl ClaudeRun {
                 self.block_index = 0;
             }
             AgentEvent::Usage { .. } => {
-                let tokens = meter::tokens(event).unwrap_or_default();
+                let (tokens, billed_by) = meter::usage(event).unwrap_or_default();
                 self.calls += 1;
-                self.meter.add(tokens);
+                self.meter.add(tokens, billed_by);
                 self.api_ms += self.step_started.elapsed().as_millis();
                 self.step_usage = tokens;
                 self.remember_text();
@@ -499,6 +507,10 @@ impl ClaudeRun {
                 self.steps += 1;
                 self.end_step(&mut frames, "end_turn");
             }
+            AgentEvent::ReplyEnded => {
+                self.end_step(&mut frames, "end_turn");
+                self.reply_break = true;
+            }
             AgentEvent::Done { .. } => {
                 self.turns += 1;
                 self.end_step(&mut frames, "end_turn");
@@ -529,6 +541,9 @@ impl ClaudeRun {
             return;
         }
         self.last_text = self.text.clone();
+        if std::mem::take(&mut self.reply_break) && !self.all_text.is_empty() {
+            self.all_text.push_str("\n\n");
+        }
         self.all_text.push_str(&self.text);
     }
 
@@ -623,6 +638,7 @@ impl ClaudeRun {
         self.calls = 0;
         self.last_text.clear();
         self.all_text.clear();
+        self.reply_break = false;
         self.errors.clear();
         self.denials.clear();
     }
@@ -650,22 +666,29 @@ impl ClaudeRun {
         let subtype = subtype_for(reason, self.meter.exceeded());
         let is_error = subtype != "success";
         let total = self.meter.total;
-        let model_usage = json!({
-            self.info.model.clone(): {
-                "inputTokens": meter::fresh_input(&total),
-                "outputTokens": total.completion,
-                "cacheReadInputTokens": total.cache_read,
-                "cacheCreationInputTokens": total.cache_write,
-                "webSearchRequests": 0,
-                "costUSD": self.reported_cost(),
-                "contextWindow": 0,
-                "maxOutputTokens": 0,
-                "thinkingTokens": 0,
-                "canonicalModel": self.info.model,
-                "provider": "wizard",
-                "costBasis": "estimate",
-            },
-        });
+        let model_usage = Value::Object(
+            self.meter
+                .by_model()
+                .into_iter()
+                .map(|used| {
+                    let entry = json!({
+                        "inputTokens": meter::fresh_input(&used.tokens),
+                        "outputTokens": used.tokens.completion,
+                        "cacheReadInputTokens": used.tokens.cache_read,
+                        "cacheCreationInputTokens": used.tokens.cache_write,
+                        "webSearchRequests": 0,
+                        "costUSD": used.cost_usd,
+                        "contextWindow": 0,
+                        "maxOutputTokens": 0,
+                        "thinkingTokens": 0,
+                        "canonicalModel": used.model,
+                        "provider": "wizard",
+                        "costBasis": "estimate",
+                    });
+                    (used.model, entry)
+                })
+                .collect(),
+        );
         let mut map = Map::new();
         map.insert("type".into(), json!("result"));
         map.insert("subtype".into(), json!(subtype));

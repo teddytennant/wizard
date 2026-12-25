@@ -20,8 +20,9 @@ use crate::agent::permissions::{Decision, Policy};
 use crate::agent::sample::{Ask, Kind, Sampler, Update};
 use crate::agent::{AgentEvent, CancelHandle, DoneReason};
 use crate::cli::{Cli, OutputFormat};
-use crate::config::Config;
+use crate::config::{Config, ProviderConfig};
 use crate::headless::output::{EventSink, JsonSink, StreamJsonSink, TextSink, eprint_line};
+use crate::llm::usage::Billing;
 use crate::llm::{ChatMessage, ContentBlock, ToolSpec};
 use crate::platform::process::{kill_group, reap_group_with};
 use crate::platform::secrets::write_atomic;
@@ -199,6 +200,7 @@ async fn start(config: Config, cli: Cli) -> Result<i32> {
     let stop = CancelHandle::default();
     let watcher = tokio::spawn(watch(path.join("stop"), stop.clone()));
     let mut run = Run {
+        provider: config.active(),
         id,
         dir,
         home,
@@ -408,6 +410,8 @@ type End = (String, Option<String>);
 
 /// One run: `Driver` in run.py.
 struct Run {
+    /// Whose rates the replies are billed at.
+    provider: ProviderConfig,
     id: String,
     dir: PathBuf,
     home: PathBuf,
@@ -602,6 +606,7 @@ impl Run {
             cache_read_tokens: reply.usage.cache_read,
             cache_write_tokens: reply.usage.cache_write,
             cache_write_1h_tokens: reply.usage.cache_write_1h,
+            billed_by: Some(Box::new(Billing::new(&self.provider, &reply.model))),
         });
         // Some providers number the calls of each reply from 0.
         for block in &mut reply.message.content {

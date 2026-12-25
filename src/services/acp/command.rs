@@ -707,6 +707,7 @@ fn snapshot_of(
         prompt_tokens,
         completion_tokens,
         cache_tokens: Some(view.usage.session_cache_totals()),
+        apart: view.usage.session_apart(),
         reasoning_tokens: Some(view.usage.session_reasoning_tokens()),
         context_tokens: Some(view.context_tokens),
         background_tasks: Some(view.running_tasks()),

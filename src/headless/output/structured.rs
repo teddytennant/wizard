@@ -179,8 +179,8 @@ impl<W: Write + Send> EventSink for JsonSink<W> {
         extra.insert("images".into(), json!(self.images));
         extra.extend(std::mem::take(&mut self.annotations));
         let summary = self.run.result(reason_str(reason), extra);
-        let _ = writeln!(self.out, "{summary}");
-        let _ = self.out.flush();
+        let written = writeln!(self.out, "{summary}");
+        crate::platform::stdio::note_stdout(written.and_then(|()| self.out.flush()));
         RESULT_WRITTEN.store(true, Ordering::Relaxed);
     }
 
@@ -239,8 +239,8 @@ impl<W: Write + Send> StreamJsonSink<W> {
     /// Write a line of the caller's own (a `control_response`, a replayed
     /// user message) between the run's.
     pub fn emit(&mut self, value: Value) {
-        let _ = writeln!(self.out, "{value}");
-        let _ = self.out.flush();
+        let written = writeln!(self.out, "{value}");
+        crate::platform::stdio::note_stdout(written.and_then(|()| self.out.flush()));
     }
 
     /// The `session_id` lines carry.

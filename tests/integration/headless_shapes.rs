@@ -53,9 +53,43 @@ fn respond(mut stream: TcpStream) {
     }
     let text = String::from_utf8_lossy(&body);
     let has_tool_result = text.contains("\"role\":\"tool\"");
+    let review = text.contains("claude-haiku-5-5");
     let wants_tool = text.contains("echo hi") && !has_tool_result;
     let mut sse = chunk(serde_json::json!({"role": "assistant"}), None);
-    if wants_tool {
+    if text.contains("write the note") && !review && !has_tool_result {
+        sse.push_str(&chunk(
+            serde_json::json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                "function": {"name": "write_file",
+                    "arguments": "{\"path\":\"note\",\"content\":\"hi\"}"}}]}),
+            None,
+        ));
+        sse.push_str(&chunk(serde_json::json!({}), Some("tool_calls")));
+    } else if text.contains("write the note") {
+        let said = if review { "VERDICT: PASS" } else { "Written." };
+        sse.push_str(&chunk(serde_json::json!({"content": said}), None));
+        sse.push_str(&chunk(serde_json::json!({}), Some("stop")));
+    } else if text.contains("serve in the background") {
+        // Start it, end the turn over it, end again to wait, then report.
+        if !has_tool_result {
+            sse.push_str(&chunk(
+                serde_json::json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                    "function": {"name": "execute",
+                        "arguments": "{\"command\":\"sleep 3\",\"run_in_background\":true}"}}]}),
+                None,
+            ));
+            sse.push_str(&chunk(serde_json::json!({}), Some("tool_calls")));
+        } else {
+            let said = if text.contains("[background task #1 finished") {
+                "It finished."
+            } else if text.contains("Still running in the background") {
+                "I will wait."
+            } else {
+                "Started it."
+            };
+            sse.push_str(&chunk(serde_json::json!({"content": said}), None));
+            sse.push_str(&chunk(serde_json::json!({}), Some("stop")));
+        }
+    } else if wants_tool {
         sse.push_str(&chunk(
             serde_json::json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
                 "function": {"name": "execute", "arguments": "{\"command\":\"echo hi\"}"}}]}),
@@ -569,4 +603,84 @@ fn a_flag_turns_permissions_on_and_every_settings_layer_applies() {
         "the deny rule applies once permissions are on: {text}"
     );
     assert!(text.contains("denied"), "{text}");
+}
+
+/// A reply the loop asks past (here: over a background command still running)
+/// is not the answer, and it does not run into the one that is.
+#[test]
+fn replies_before_the_last_one_are_not_part_of_the_answer() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let run =
+        |format: &str| home.run(&["-p", "serve in the background", "--output-format", format]);
+
+    let text = run("text");
+    assert_eq!(String::from_utf8_lossy(&text.stdout), "It finished.\n");
+
+    let json = lines(&run("json")).pop().expect("a result");
+    assert_eq!(json["result"], "It finished.");
+    assert_eq!(json["text"], "Started it.\n\nI will wait.\n\nIt finished.");
+
+    let stream = lines(&run("stream-json"));
+    let said: Vec<(&str, &Value)> = stream
+        .iter()
+        .filter(|v| v["message"]["content"][0]["type"] == "text")
+        .map(|v| {
+            (
+                v["message"]["content"][0]["text"].as_str().unwrap_or(""),
+                &v["message"]["id"],
+            )
+        })
+        .collect();
+    let words: Vec<&str> = said.iter().map(|(text, _)| *text).collect();
+    assert_eq!(words, ["Started it.", "I will wait.", "It finished."]);
+    assert!(
+        said[0].1 != said[1].1 && said[1].1 != said[2].1,
+        "each reply is a message of its own: {said:?}"
+    );
+    assert_eq!(stream.last().expect("result")["result"], "It finished.");
+}
+
+/// The completion review runs on another model. It is priced and listed as
+/// that model, and `wizard usage` counts it too.
+#[test]
+fn the_review_is_billed_as_the_model_it_ran_on() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let config = home.0.join(".wizard").join("config.toml");
+    let text = std::fs::read_to_string(&config)
+        .expect("config")
+        .replace("fake-model", "claude-sonnet-5-6")
+        .replace("usd_per_mtok_in = 1.0\nusd_per_mtok_out = 2.0\n", "");
+    std::fs::write(
+        &config,
+        format!("review_model = \"claude-haiku-5-5\"\n{text}"),
+    )
+    .expect("config");
+
+    let out = home.run(&["-p", "write the note", "--output-format", "json"]);
+    let result = lines(&out).pop().expect("a result");
+    // Two calls of 100 in and 10 out at $2 and $10, one at $0.10 and $0.50.
+    let (main, review) = (2.0 * 300e-6, 15e-6);
+    let models = &result["modelUsage"];
+    let near = |value: &Value, want: f64| (value.as_f64().unwrap_or(-1.0) - want).abs() < 1e-12;
+    assert!(
+        near(&models["claude-sonnet-5-6"]["costUSD"], main),
+        "{result}"
+    );
+    assert!(
+        near(&models["claude-haiku-5-5"]["costUSD"], review),
+        "{result}"
+    );
+    assert!(near(&result["total_cost_usd"], main + review), "{result}");
+
+    let log = std::fs::read_to_string(home.0.join(".wizard").join("usage.jsonl")).expect("log");
+    let records: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a record"))
+        .collect();
+    let models: Vec<&str> = records.iter().filter_map(|r| r["model"].as_str()).collect();
+    assert_eq!(models, ["claude-sonnet-5-6", "claude-haiku-5-5"]);
+    let logged: f64 = records.iter().filter_map(|r| r["cost_usd"].as_f64()).sum();
+    assert!((logged - main - review).abs() < 1e-12, "{log}");
 }

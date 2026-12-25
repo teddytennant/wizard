@@ -1015,15 +1015,26 @@ struct TurnText {
     text: String,
     /// Length of `text` at the last completed step: what a retry may not undo.
     committed: usize,
+    /// Where the last complete reply stops. Text from there on starts a
+    /// paragraph of its own, again after a retry took it back.
+    reply_end: usize,
 }
 
 impl TurnText {
     fn handle(&mut self, event: AgentEvent) {
         match event {
             AgentEvent::TextDelta(delta) => {
+                if self.reply_end > 0 && self.text.len() == self.reply_end {
+                    println!("\n");
+                    self.text.push_str("\n\n");
+                }
                 print!("{delta}");
                 let _ = std::io::Write::flush(&mut std::io::stdout());
                 self.text.push_str(&delta);
+            }
+            AgentEvent::ReplyEnded => {
+                self.committed = self.text.len();
+                self.reply_end = self.text.len();
             }
             AgentEvent::ToolStarted { name, .. } => println!("\n→ {name}"),
             AgentEvent::ToolFinished { name, output } => {

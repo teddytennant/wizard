@@ -76,6 +76,8 @@ pub struct Session {
     /// The model the child fell back to when safeguards flagged a request. It
     /// stays on it for as long as it lives.
     served_by: Option<String>,
+    /// The model the reply being read names.
+    model: Option<String>,
 }
 
 /// What a request adds to a live session.
@@ -315,6 +317,7 @@ impl Session {
             cache_creation: Value::Null,
             used: Instant::now(),
             served_by: None,
+            model: None,
         })
     }
 
@@ -417,6 +420,7 @@ impl Session {
                     // Only `message_start` says how long the cache writes are
                     // kept for.
                     if inner["type"] == "message_start" {
+                        self.model = super::message_model(inner);
                         if self.unread {
                             bail!(
                                 "Claude Code answered before it read what the user said; starting it again"
@@ -439,6 +443,7 @@ impl Session {
                             let message = ChatMessage::assistant_turn("", Vec::new(), calls);
                             return Ok(ChatChunk {
                                 served_by: self.served_by.clone(),
+                                model: self.model.clone(),
                                 ..final_chunk(&self.usage, Some("tool_use"), Some(message))
                             });
                         }
@@ -467,6 +472,7 @@ impl Session {
                     };
                     return Ok(ChatChunk {
                         served_by: self.served_by.clone(),
+                        model: self.model.clone(),
                         ..final_chunk(usage, event["stop_reason"].as_str(), None)
                     });
                 }

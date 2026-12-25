@@ -181,6 +181,17 @@ impl State {
             State::NotRunning => "not running",
         }
     }
+
+    /// [`label`](Self::label) as what follows a provider's name in a sentence.
+    fn after_name(self) -> &'static str {
+        match self {
+            State::Ready => "is ready",
+            State::NeedsKey => "needs a key",
+            State::NotInstalled => "is not installed",
+            State::SignedOut => "is signed out",
+            State::NotRunning => "is not running",
+        }
+    }
 }
 
 pub fn state(provider: &ProviderConfig) -> State {
@@ -347,7 +358,7 @@ impl Needs {
     /// The word for it in the answer to `/provider add`, which the looks read.
     pub fn word(self) -> &'static str {
         match self {
-            Needs::Nothing => "nothing",
+            Needs::Nothing => "no key needed",
             Needs::Key => "key",
             Needs::AccountAndKey => "account and key",
             Needs::Url => "url",
@@ -504,8 +515,8 @@ pub fn blocked(
     let state = state(provider);
     let fix = fix(provider, state)?;
     Some(format!(
-        "{current} is {}: {fix}\n\n{}",
-        state.label(),
+        "{current} {}: {fix}\n\n{}",
+        state.after_name(),
         listing()
     ))
 }
@@ -815,14 +826,19 @@ pub async fn check(add: &mut Add) -> Check {
 }
 
 /// What a server lists under `/models`: empty when it lists none or says nothing in
-/// [`CHECK_TIMEOUT`]. The first-run setup offers these, where [`check`] takes the first.
-pub async fn server_models(provider: &ProviderConfig) -> Vec<String> {
+/// [`CHECK_TIMEOUT`], an error when it refuses the key. The first-run setup offers
+/// these, where [`check`] takes the first.
+pub async fn server_models(provider: &ProviderConfig) -> Result<Vec<String>, String> {
     let Ok(client) = provider.build() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     match tokio::time::timeout(CHECK_TIMEOUT, client.list_models()).await {
-        Ok(Ok(models)) => models,
-        _ => Vec::new(),
+        Ok(Ok(models)) => Ok(models),
+        Ok(Err(err)) => match rejection(&url_host(&provider.base_url), &err) {
+            Check::Rejected(reason) => Err(reason),
+            Check::Ok | Check::Unreachable(_) => Ok(Vec::new()),
+        },
+        Err(_) => Ok(Vec::new()),
     }
 }
 
@@ -927,6 +943,35 @@ pub fn advice(err: &anyhow::Error) -> Option<&'static str> {
         }
         _ => None,
     }
+}
+
+/// [`advice`] for a run started from a shell, where `/provider` cannot be
+/// typed, put on the error so every way of printing it says it.
+pub fn advise_shell(err: anyhow::Error, provider: &ProviderConfig) -> anyhow::Error {
+    let Some(failed) = err.downcast_ref::<crate::llm::ProviderError>() else {
+        return err;
+    };
+    let other = "or pick another provider with --provider <name>.";
+    let advice = match failed.status {
+        Some(401 | 403) => match provider.credentials() {
+            Credentials::Account { login } => {
+                format!("Sign in again with `wizard --login {login}`, {other}")
+            }
+            Credentials::Local => return err,
+            Credentials::ApiKey { .. } => {
+                let place = match provider.key_env_name() {
+                    Some(var) => format!("in ${var}"),
+                    None => format!("under '{}' in credentials.toml", provider.name),
+                };
+                format!("The provider refused the key: check the key {place}, {other}")
+            }
+        },
+        None if advice(&err).is_some() => {
+            format!("Nothing answered. Check that the server is running, {other}")
+        }
+        _ => return err,
+    };
+    err.context(crate::llm::Advice(advice))
 }
 
 // The names these tests add are OpenAI's and Anthropic's.
@@ -1142,7 +1187,9 @@ mod tests {
         }
         let text = add_menu(&Config::default(), &env);
         assert!(
-            text.starts_with("providers to add:\n- groq · Groq · nothing · $GROQ_API_KEY is set\n"),
+            text.starts_with(
+                "providers to add:\n- groq · Groq · no key needed · $GROQ_API_KEY is set\n"
+            ),
             "{text}"
         );
         assert!(text.contains("\n- openai · OpenAI · key\n"), "{text}");
@@ -1241,6 +1288,17 @@ mod tests {
         );
         assert!(
             listing(&Config::default(), "local", &no_env).starts_with("no provider is set up."),
+        );
+    }
+
+    #[test]
+    fn a_provider_without_a_key_is_said_in_a_sentence() {
+        let mut config = config_with(&[("cloud", OPENAI_BASE_URL)]);
+        config.providers[0].name = "unit-test-no-such-key".to_string();
+        let why = blocked(&config, "unit-test-no-such-key", &no_env).expect("blocked");
+        assert!(
+            why.starts_with("unit-test-no-such-key needs a key: /provider add"),
+            "{why}"
         );
     }
 

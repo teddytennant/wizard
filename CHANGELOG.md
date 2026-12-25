@@ -16,6 +16,9 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - `wizard sample` lets another program use any provider Wizard is set up with, one JSON line per request ([docs/sample.md](docs/sample.md)).
 - `wizard -p --harness FILE` runs a harness from the lab in the binary itself. `wizard core` is its logic on stdin and stdout, which `wizard lab verify` holds to the Python byte for byte.
 - `bench/hard`: 15 tasks in Go, C, Rust, Python and shell with hidden checks, and `bench/tasks`: the 76 small Python repairs from the harness comparison, now as folders ([bench/README.md](bench/README.md)).
+- Wizard says when Claude's safeguards flag a request. On a Claude subscription, where Claude Code can answer with another model, a notice names both models and the reason, and the Wizard TUI's footer shows the model that took over (`claude-opus-4-8 (fallback from Fable 5.2)`) until the chosen one is back. With an Anthropic API key, where nothing takes over, the notice gives the reason, and the request is no longer sent three more times ([docs/getting-started.md](docs/getting-started.md#using-a-claude-subscription)).
+- The ChatGPT subscription is in `/provider add` as "ChatGPT subscription": picking it opens the browser sign-in, then adds the provider and switches to it. `/login chatgpt [force]` does the same, and a sign-in already on disk shows up as found ([docs/getting-started.md](docs/getting-started.md)).
+- Wizard keeps Claude Code current. With a `claude-code` provider configured it runs `claude update` in the background every 6 hours (`[update] claude_code_interval_hours`), at startup and through a long session, and refreshes the claude-code model list when the version changes, so a new Claude model reaches `/model` without updating `claude` by hand. `[update] claude_code = false` or `DISABLE_AUTOUPDATER=1` turns it off ([docs/getting-started.md](docs/getting-started.md#updating)).
 
 ### Changed
 
@@ -28,23 +31,25 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - `WIZARD_DESCRIPTIVE_PROMPT`, `WIZARD_MINIMAL_TOOLS` and `WIZARD_RESOURCE_METER`. A harness file does what they did.
 - `bench/better.py` and the scripts around it. `wizard lab bench` replaces them, and every recorded attempt stays.
 
-- Wizard says when Claude's safeguards flag a request. On a Claude subscription, where Claude Code can answer with another model, a notice names both models and the reason, and the Wizard TUI's footer shows the model that took over (`claude-opus-4-8 (fallback from Fable 5.2)`) until the chosen one is back. With an Anthropic API key, where nothing takes over, the notice gives the reason, and the request is no longer sent three more times ([docs/getting-started.md](docs/getting-started.md#using-a-claude-subscription)).
-
-- The ChatGPT subscription is in `/provider add` as "ChatGPT subscription": picking it opens the browser sign-in, then adds the provider and switches to it. `/login chatgpt [force]` does the same, and a sign-in already on disk shows up as found ([docs/getting-started.md](docs/getting-started.md)).
-
-- Wizard keeps Claude Code current. With a `claude-code` provider configured it runs `claude update` in the background every 6 hours (`[update] claude_code_interval_hours`), at startup and through a long session, and refreshes the claude-code model list when the version changes, so a new Claude model reaches `/model` without updating `claude` by hand. `[update] claude_code = false` or `DISABLE_AUTOUPDATER=1` turns it off ([docs/getting-started.md](docs/getting-started.md#updating)).
-
 ### Fixed
 
+- `/provider add` says `no key needed` beside a provider that needs nothing typed, where it said `nothing`.
+- A command that a killed run never finished is marked as failed when the session is resumed, where it had the mark of one that worked.
+- `wizard -p` that cannot write its answer (a full disk) says so and exits 2, in every output format, where it exited 0. A closed pipe is still quiet.
+- An invalid `--json-schema` is refused before anything is sent to the model, where it was reported after the run.
+- Tokens are priced by the model that used them. The completion review and subagents on another model were priced as the main one, so a short subscription run that edited a file reported about twice its cost, and `wizard usage` left the review out.
+- Replies no longer run together. When a turn goes on past a reply (a background command still running, a `Stop` hook), `-p` prints only the last one, and the Wizard TUI, editors, the chat gateway and json `text` set them apart.
 - On a Claude subscription, what you type after an interrupt or while a tool runs reaches the model as your message. It arrived inside the tool's result, where the model took it for output and ignored it, or ran the interrupted command again. The Cursor provider had the same fault.
 - The completion review is told how background commands ended. It never was, so it sent back work whose check had passed, and runs went on for several more minutes to prove it again.
 - On a Claude subscription, a command that ran longer than five minutes could lose its result: Claude Code stopped waiting, and the model went on as if the command had failed while Wizard was still running it. Wizard turns that limit off, and starts the child again if it ever answers a call by itself.
 - A retry that waits longer than the server asked says it is backing off.
+- A provider with no key is said as `xai needs a key`, where it was `xai is needs key`.
+- Setup no longer takes an empty key when its variable is not set, and a refused key for your own endpoint is said before the model is asked for.
 - When a `-p` run dies with half a reply, the reply comes first and the error last.
 - `-p` and `--max-budget-usd` price a Haiku 5.5 request with a prompt over 100k tokens at its higher rate. `/cost` and `wizard usage` still use the lower one.
 - `--max-budget-usd` stops a run on a subscription. It counted nothing there.
 - `/cost` estimates from the list price when a provider has no rates set, as `-p` does.
-- A mistyped `active_provider` is said on stderr by `-p` and as a notice in the Wizard TUI, with the providers there are. It only went to the log.
+- A mistyped `active_provider` is said on stderr by `-p` and as a warning in the Wizard TUI and in editors, before anything is sent, with the providers there are. It only went to the log.
 - A budget on a model with no known price says what rate it counts, and `total_cost_usd` reports that number instead of `null`.
 - `total_cost_usd`, `--max-budget-usd` and the token totals include the calls that compact a long conversation.
 - The Wizard TUI adds no `Spellcast for 0.0s` line under an instant answer or a call that was refused at once.
@@ -53,14 +58,14 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - A failed model call says it once, in words: a refused key shows the server's message instead of the response body, a dead server says `cannot reach <url>: Connection refused`, and the retry line in the Wizard TUI says what it is retrying.
 - `wizard -p --output-format json` and `stream-json` write a `result` with `is_error` when the run dies on the model or before it starts (a refused key, a dead server, a bad config), where they wrote nothing.
 - A run stopped by Ctrl-C, `timeout` or another signal no longer reports `success` in its `result`.
-- A refused API key shows what the server said and where the key comes from.
+- A refused API key shows what the server said and then what to do. Under `-p` that is something a shell can do, not a `/provider` command.
 - In a short terminal the selected setup row is no longer hidden behind `… 2 more`.
 - Esc on the first setup screen gives the terminal back. A refused key is asked for again on its own screen (a refused key for your own endpoint used to leave the cursor on xAI), and a key that could not be checked is said before it is saved.
 - The Wizard TUI shows a command's output without the labels written for the model, counts search matches, and keeps the end of a long project path in its header.
 - `wizard login` says `wizard auth login` instead of sending the words to the model, and a bad `--cwd` names the directory.
 - Sending a message while a command runs keeps that command's row in the Wizard TUI. It vanished, and the status said it was waiting for the model.
 - In the Wizard TUI, Enter on an empty composer sends the queued message at once, as its hint says, by moving the running command to the background. It waited for the command to finish.
-- `wizard -p` reads a pipe until it closes. A producer that took over 3 seconds, or one byte that was not UTF-8, lost the whole input without a word. A pipe that stays silent is left after 3 seconds and said, and more than 10 MB is refused.
+- `wizard -p` reads a pipe until it closes. A producer that took over 3 seconds, or one byte that was not UTF-8, lost the whole input without a word. With a prompt of its own as well, a pipe that stays silent is left after 3 seconds and said; with no other prompt it is waited for. More than 10 MB is refused.
 - When `wizard acp` dies under the Wizard TUI, it says how to go on and Ctrl-C quits. The next message waited for the model forever.
 - The Wizard TUI says when a background command ends and how, and its footer stops counting it.
 - `wizard --print` at a terminal no longer leaves the spinner line above the answer.

@@ -141,7 +141,7 @@ pub async fn run(config: Config) -> Result<()> {
         answer_unknown: std::sync::atomic::AtomicBool::new(false),
         subagent_rows: std::sync::atomic::AtomicBool::new(false),
         questions: std::sync::atomic::AtomicBool::new(false),
-        told_unknown_keys: std::sync::atomic::AtomicBool::new(false),
+        told_config_problems: std::sync::atomic::AtomicBool::new(false),
         task_news: std::sync::atomic::AtomicBool::new(false),
         prompting: std::sync::Mutex::new(None),
     });
@@ -263,7 +263,7 @@ pub async fn run(config: Config) -> Result<()> {
                     Ok(response) => {
                         let id = response.session_id.clone();
                         responder.respond(response)?;
-                        tell_unknown_keys(&new_session_state, &cx, &id)?;
+                        tell_config_problems(&new_session_state, &cx, &id)?;
                         advertise_commands(&cx, id, &cwd)
                     }
                     Err(err) => responder.respond_with_error(err),
@@ -296,6 +296,7 @@ pub async fn run(config: Config) -> Result<()> {
                 match load_session(&load_session_state, args, &cx).await {
                     Ok(response) => {
                         responder.respond(response)?;
+                        tell_config_problems(&load_session_state, &cx, &id)?;
                         advertise_commands(&cx, id, &cwd)
                     }
                     Err(err) => responder.respond_with_error(err),
@@ -495,8 +496,8 @@ struct State {
     answer_unknown: std::sync::atomic::AtomicBool,
     /// The client asked the same way (`wizard.subagents`) to be told about subagent runs.
     subagent_rows: std::sync::atomic::AtomicBool,
-    /// [`tell_unknown_keys`] has run.
-    told_unknown_keys: std::sync::atomic::AtomicBool,
+    /// [`tell_config_problems`] has run.
+    told_config_problems: std::sync::atomic::AtomicBool,
     /// The client asked (`wizard.tasks`) to be told when background commands start and end.
     task_news: std::sync::atomic::AtomicBool,
     /// The client asked (`wizard.questions`) to be put the `interview` tool's
@@ -764,15 +765,21 @@ fn send_rows(connection: &ConnectionTo<Client>, session: &SessionId, rows: Value
     }
 }
 
-/// Name the keys in `config.toml` that nothing reads, once, in the first new
-/// session.
-fn tell_unknown_keys(
+/// Say what is wrong with `config.toml` (a provider that does not exist, keys
+/// nothing reads), once, in the first session, before anything is sent.
+fn tell_config_problems(
     state: &State,
     connection: &ConnectionTo<Client>,
     id: &SessionId,
 ) -> Result<(), acp::Error> {
-    if state.told_unknown_keys.swap(true, Ordering::Relaxed) {
+    if state.told_config_problems.swap(true, Ordering::Relaxed) {
         return Ok(());
+    }
+    if let Some(warning) = state.config().active_provider_warning() {
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            wizard_chunk(&warning, "warning"),
+        ))?;
     }
     for key in Config::unknown_keys() {
         connection.send_notification(SessionNotification::new(
@@ -1225,10 +1232,12 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
                 }
                 (Role::Tool, llm::ContentBlock::ToolResult(result)) => {
                     // the stored flag; a record from before it existed falls back on the
-                    // prefix the turn gives a failed call's text
-                    let failed = result
-                        .is_error
-                        .unwrap_or_else(|| result.content.starts_with("Error: "));
+                    // prefix the turn gives a failed call's text, and a call that a
+                    // dead run never answered is marked the same way
+                    let failed = result.is_error.unwrap_or_else(|| {
+                        result.content.starts_with("Error: ")
+                            || result.content == crate::agent::session::INTERRUPTED_TOOL_RESULT
+                    });
                     let status = if failed {
                         ToolCallStatus::Failed
                     } else {
@@ -1400,6 +1409,7 @@ async fn run_prompt(
         ask: true,
         questions: state.questions.load(Ordering::Relaxed),
         asked: HashMap::new(),
+        reply_over: false,
     };
 
     // Pump session updates out while the turn runs, then respond. Closing the
@@ -2050,6 +2060,8 @@ struct Translator {
     /// Ids handed out to approval requests, per tool, for the `ToolStarted`
     /// that follows to reuse: the client sees one call, not two.
     asked: HashMap<String, VecDeque<String>>,
+    /// The last reply is complete: more text starts a paragraph of its own.
+    reply_over: bool,
 }
 
 impl Translator {
@@ -2152,7 +2164,13 @@ impl Translator {
 
     fn handle(&mut self, event: AgentEvent) {
         match event {
-            AgentEvent::TextDelta(text) => {
+            AgentEvent::ReplyEnded => self.reply_over = true,
+            AgentEvent::TextDelta(mut text) => {
+                // An editor appends chunks to one message until something
+                // else comes between, and nothing does between two replies.
+                if std::mem::take(&mut self.reply_over) {
+                    text.insert_str(0, "\n\n");
+                }
                 self.send(SessionUpdate::AgentMessageChunk(ContentChunk::new(
                     ContentBlock::from(text),
                 )));
@@ -2163,6 +2181,7 @@ impl Translator {
                 )));
             }
             AgentEvent::ToolStarted { name, args } => {
+                self.reply_over = false;
                 let id = match self.asked.get_mut(&name).and_then(VecDeque::pop_front) {
                     Some(id) => id,
                     None => self.alloc_call_id(),
@@ -2536,6 +2555,7 @@ mod tests {
             ask: true,
             questions: false,
             asked: HashMap::new(),
+            reply_over: false,
         };
         translator.handle(AgentEvent::StreamRetrying);
         let Ok(Outgoing::Update(notification)) = rx.try_recv() else {
@@ -2564,6 +2584,7 @@ mod tests {
             ask: true,
             questions: false,
             asked: HashMap::new(),
+            reply_over: false,
         };
         translator.handle(AgentEvent::ToolStarted {
             name: crate::tools::plan::EXIT_PLAN_TOOL_NAME.to_string(),
@@ -2609,6 +2630,7 @@ mod tests {
                 ask: true,
                 questions: asked,
                 asked: HashMap::new(),
+                reply_over: false,
             };
             let (gate, answers) = InterviewGate::open();
             let questions = vec![InterviewQuestion {
@@ -2660,6 +2682,7 @@ mod tests {
             ask: true,
             questions: false,
             asked: HashMap::new(),
+            reply_over: false,
         };
         let item = |content: &str, status, form: Option<&str>| TodoItem {
             content: content.to_string(),
@@ -2706,6 +2729,7 @@ mod tests {
             ask: true,
             questions: false,
             asked: HashMap::new(),
+            reply_over: false,
         };
         let mut texts = |output: crate::tools::ToolOutput| {
             translator.handle(AgentEvent::ToolStarted {
@@ -2748,6 +2772,7 @@ mod tests {
             ask: true,
             questions: false,
             asked: HashMap::new(),
+            reply_over: false,
         };
         translator.handle(AgentEvent::Notice("elided 2 results".into()));
         translator.handle(AgentEvent::Error("401 bad key".into()));
@@ -2886,6 +2911,23 @@ mod tests {
             panic!("expected the tool result: {:?}", updates[2]);
         };
         assert_eq!(update.fields.status, Some(ToolCallStatus::Completed));
+    }
+
+    /// The placeholder for a call a killed run never answered carries no flag.
+    #[test]
+    fn history_updates_mark_an_interrupted_call_failed() {
+        let mut call = llm::ToolCall::new("execute", json!({ "command": "sleep 600" }));
+        call.id = "toolu_4".to_string();
+        let mut history = vec![
+            ChatMessage::user("run it"),
+            ChatMessage::assistant_turn("", Vec::new(), vec![call]),
+        ];
+        crate::agent::session::repair_dangling_tool_calls(&mut history);
+        let updates = history_updates(&history);
+        let SessionUpdate::ToolCallUpdate(update) = &updates[2] else {
+            panic!("expected the tool result: {:?}", updates[2]);
+        };
+        assert_eq!(update.fields.status, Some(ToolCallStatus::Failed));
     }
 
     /// A call that failed replays as failed, not as one that worked.

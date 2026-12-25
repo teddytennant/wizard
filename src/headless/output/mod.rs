@@ -112,8 +112,8 @@ impl EventSink for BudgetSink {
     }
 
     fn event(&mut self, event: AgentEvent) {
-        if let Some(tokens) = crate::claude::stream::meter::tokens(&event) {
-            self.meter.add(tokens);
+        if let Some((tokens, billed_by)) = crate::claude::stream::meter::usage(&event) {
+            self.meter.add(tokens, billed_by);
         }
         self.inner.event(event);
     }
@@ -151,8 +151,8 @@ impl EventSink for BudgetSink {
 ///
 /// The answer is the text of the last model reply, held back until the run
 /// ends because nothing before that says it is the last. A reply followed by a
-/// tool call, by a review that sent the run back, or by the next cycle was
-/// narration, and is written to stderr at that point instead. A reply that a
+/// tool call or by another reply (the loop asked again, a review sent the run
+/// back, the next cycle) was narration, and is written to stderr at that point instead. A reply that a
 /// retry throws away is dropped, so it can neither be printed twice nor reach
 /// stdout half-finished.
 pub struct TextSink {
@@ -165,9 +165,9 @@ pub struct TextSink {
     subagents: HashMap<u64, String>,
     /// The model reply in flight, or the last one of a finished turn.
     reply: String,
-    /// The turn that produced `reply` has ended, so it is the answer unless
-    /// something new starts before the run does.
-    turn_over: bool,
+    /// `reply` is complete, so it is the answer unless something new starts
+    /// before the run ends.
+    reply_over: bool,
     /// How that turn ended. Said only if another follows it; the last one is
     /// said once, by `finish`.
     ended: Option<DoneReason>,
@@ -193,7 +193,7 @@ impl TextSink {
             completion_tokens: 0,
             subagents: HashMap::new(),
             reply: String::new(),
-            turn_over: false,
+            reply_over: false,
             ended: None,
             mid_line: false,
             denied: false,
@@ -218,10 +218,10 @@ impl TextSink {
             .unwrap_or("subagent")
     }
 
-    /// The model is about to say or do something new. A reply held over from
-    /// a turn that already ended was not the last word after all.
+    /// The model is about to say or do something new. A reply held over after
+    /// it was complete was not the last word after all.
     fn model_active(&mut self) {
-        if std::mem::take(&mut self.turn_over) {
+        if std::mem::take(&mut self.reply_over) {
             self.narrate();
         }
         if let Some(reason) = self.ended.take() {
@@ -271,6 +271,7 @@ impl EventSink for TextSink {
         if !matches!(
             event,
             AgentEvent::Done { .. }
+                | AgentEvent::ReplyEnded
                 | AgentEvent::Usage { .. }
                 | AgentEvent::ContextSize { .. }
                 | AgentEvent::ServedBy(_)
@@ -473,10 +474,11 @@ impl EventSink for TextSink {
             | AgentEvent::ConsoleWaiting { .. }
             | AgentEvent::ConsoleOutput { .. }
             | AgentEvent::ConsoleClosed { .. } => {}
+            AgentEvent::ReplyEnded => self.reply_over = true,
             AgentEvent::Done { reason } => {
                 self.spinner.hide();
                 self.ended = Some(reason);
-                self.turn_over = true;
+                self.reply_over = true;
             }
         }
     }
@@ -583,8 +585,8 @@ pub(crate) mod tests {
         // headless printer task, which drops the event receiver and stops the
         // run partway through. Reaching the end of this test is the assertion:
         // the writes are dropped, nothing unwinds.
-        write_chunk(&mut BrokenPipe, "a streamed delta", false);
-        write_chunk(&mut BrokenPipe, "[run finished: Completed]", true);
+        let _ = write_chunk(&mut BrokenPipe, "a streamed delta", false);
+        let _ = write_chunk(&mut BrokenPipe, "[run finished: Completed]", true);
 
         // The structured sinks write through the same kind of destination, and
         // must survive it far enough to run their own `finish`.
@@ -625,6 +627,7 @@ pub(crate) mod tests {
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
                 cache_write_1h_tokens: 0,
+                billed_by: None,
             },
             AgentEvent::TodoUpdated(vec![TodoItem {
                 content: "ship it".to_string(),
@@ -843,6 +846,7 @@ pub(crate) mod tests {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             cache_write_1h_tokens: 0,
+            billed_by: None,
         });
         sink.event(AgentEvent::Usage {
             prompt_tokens: 5,
@@ -850,6 +854,7 @@ pub(crate) mod tests {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             cache_write_1h_tokens: 0,
+            billed_by: None,
         });
         assert_eq!(sink.prompt_tokens, 12);
         assert_eq!(sink.completion_tokens, 4);

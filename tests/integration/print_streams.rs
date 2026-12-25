@@ -421,11 +421,102 @@ fn a_run_that_cannot_start_still_writes_a_result() {
             );
             let err = text(&out.stderr);
             assert!(err.contains(said), "{err}");
+            assert!(!err.contains("/provider"), "{err}");
             if port == refused {
                 assert!(err.contains("check the key"), "{err}");
+                assert!(err.contains("--provider <name>"), "{err}");
+                assert_eq!(err.matches("check the key").count(), 1, "{err}");
+                let said = result["result"].as_str().unwrap();
+                assert!(said.contains("check the key"), "{said}");
             }
         }
     }
+}
+
+#[test]
+fn a_bad_json_schema_is_refused_before_anything_is_sent() {
+    let mock = Mock::start(vec![Reply::Text("never asked for")]);
+    let home = Home::new(&mock);
+    for (schema, said) in [
+        ("{\"type\":", "is not JSON"),
+        ("[1]", "is not a schema"),
+        (
+            "{\"properties\":{\"n\":{\"type\":\"int\"}}}",
+            "unknown type at $.properties.n.type: \"int\"",
+        ),
+    ] {
+        let out = home.run(&["-p", "say hi", "--json-schema", schema]);
+        assert_eq!(out.status.code(), Some(1), "{schema}");
+        let err = text(&out.stderr);
+        assert!(err.contains(said), "{schema}: {err}");
+        assert_eq!(text(&out.stdout), "", "{schema}");
+    }
+    assert!(mock.requests.lock().unwrap().is_empty());
+}
+
+/// `wizard -p ... > answer.txt` on a full disk exited 0 with the answer gone.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_answer_that_cannot_be_written_is_said() {
+    for format in ["text", "json", "stream-json"] {
+        let mock = Mock::start(vec![Reply::Text("the answer")]);
+        let home = Home::new(&mock);
+        let full = std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .expect("/dev/full");
+        let out = home
+            .command(&["-p", "say hi", "--output-format", format])
+            .stdout(full)
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run");
+        assert_eq!(out.status.code(), Some(2), "{format}");
+        let err = text(&out.stderr);
+        assert!(err.contains("could not write to stdout"), "{format}: {err}");
+
+        // whoever stops reading (`| head`) is not an error
+        let mock = Mock::start(vec![Reply::Text("the answer")]);
+        let home = Home::new(&mock);
+        let mut child = home
+            .command(&["-p", "say hi", "--output-format", format])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        drop(child.stdout.take());
+        let out = child.wait_with_output().expect("exit");
+        assert_eq!(out.status.code(), Some(0), "{format}");
+        let err = text(&out.stderr);
+        assert!(!err.contains("stdout"), "{format}: {err}");
+    }
+}
+
+/// The reason goes into the mission file and the next cycle's prompt.
+#[test]
+fn a_critic_that_cannot_run_is_said_in_words() {
+    let mock = Mock::start(vec![Reply::Text("did some work"), Reply::Status(401)]);
+    let home = Home::new(&mock);
+    let mut run = home
+        .command(&["--continuous", "--no-completion-review", "-p", "tidy up"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn");
+    let path = home.0.join(".wizard").join("mission.toml");
+    let began = std::time::Instant::now();
+    let mut mission = String::new();
+    // the run then backs off for longer than a test should wait, so it is stopped
+    while !mission.contains("critic could not run") && began.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        mission = std::fs::read_to_string(&path).unwrap_or_default();
+    }
+    run.kill().expect("kill");
+    run.wait().expect("exit");
+    assert!(
+        mission.contains("the goal critic could not run"),
+        "{mission}"
+    );
 }
 
 #[test]
@@ -974,6 +1065,15 @@ fn a_silent_pipe_is_said_and_left_behind() {
     assert!(asked.contains("say hi"), "{asked}");
     let err = text(&out.stderr);
     assert!(err.contains("nothing on stdin after 3s"), "{err}");
+}
+
+#[test]
+fn a_late_pipe_is_waited_for_when_it_is_the_only_prompt() {
+    let (out, asked) = piped(&["-p"], &[(4500, b"say hi\n")]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(asked.contains("say hi"), "{asked}");
+    let err = text(&out.stderr);
+    assert!(err.contains("waiting for stdin to close"), "{err}");
 }
 
 #[test]

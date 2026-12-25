@@ -1169,14 +1169,8 @@ impl Core {
                     .strip_prefix(label)
                     .and_then(|data| data.strip_prefix(": "))
                     .is_some_and(|data| turn.said.iter().any(|said| said.contains(data)));
-                // a kind that says what to do (sign in) stays; "Internal error" adds nothing
-                let shown = match repeats {
-                    true if e.get("code").and_then(Value::as_i64) == Some(-32603) => None,
-                    true => Some(label.to_string()),
-                    false => Some(text),
-                };
-                if let Some(shown) = shown {
-                    self.notice(NoticeLevel::Error, shown);
+                if !repeats {
+                    self.notice(NoticeLevel::Error, text);
                 }
                 StopReason::Error
             }

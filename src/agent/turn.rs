@@ -247,13 +247,18 @@ impl Sink {
     /// Tokens this call was billed for. A run reports them on the same event a
     /// turn does, they bill the same parent, and the status bar has to add
     /// them up, rather than on a run-scoped one.
-    pub(super) async fn usage(&self, tokens: crate::llm::usage::TurnTokens) -> bool {
+    pub(super) async fn usage(
+        &self,
+        tokens: crate::llm::usage::TurnTokens,
+        billed_by: Option<crate::llm::usage::Billing>,
+    ) -> bool {
         self.emit(AgentEvent::Usage {
             prompt_tokens: tokens.prompt,
             completion_tokens: tokens.completion,
             cache_read_tokens: tokens.cache_read,
             cache_write_tokens: tokens.cache_write,
             cache_write_1h_tokens: tokens.cache_write_1h,
+            billed_by: billed_by.map(Box::new),
         })
         .await
     }
@@ -639,7 +644,8 @@ pub(super) trait Host: Send {
 
     /// Account for one model call. Takes `&self` because it is called from
     /// inside the retry ladder, which bills an attempt before judging it.
-    async fn record_usage(&self, usage: &StepUsage, sink: &Sink);
+    /// `model` is the one the reply names, when it does.
+    async fn record_usage(&self, usage: &StepUsage, model: Option<String>, sink: &Sink);
 
     /// Cut the history down, unconditionally, the loop has already decided
     /// that it is time. The anchor, the note, and who is told all belong to
@@ -1082,6 +1088,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         };
 
         if tool_calls.is_empty() {
+            sink.turn_event(AgentEvent::ReplyEnded).await;
             if policy.operator_control
                 && continuations < CONTINUE_LIMIT
                 && let Some(nudge) = unfinished_nudge(done_reason.as_deref())
@@ -1718,7 +1725,7 @@ pub(super) async fn completion(
         sink,
         policy.cancel.as_ref(),
         policy.native_tools,
-        |usage| async move { host.record_usage(&usage, sink).await },
+        |usage, model| async move { host.record_usage(&usage, model, sink).await },
     )
     .await
 }
@@ -1735,7 +1742,7 @@ pub(super) async fn climb<F, Fut>(
     billed: F,
 ) -> Result<retry::Climbed<Streamed>>
 where
-    F: Fn(StepUsage) -> Fut,
+    F: Fn(StepUsage, Option<String>) -> Fut,
     Fut: Future<Output = ()>,
 {
     ladder
@@ -1749,7 +1756,7 @@ where
             };
             // Bill the attempt before judging it: those tokens were spent
             // whatever the finish reason turns out to be.
-            billed(streamed.usage).await;
+            billed(streamed.usage, streamed.model.clone()).await;
             // A reply the provider cut off at its output-token ceiling while
             // the model was still writing a tool call is refused here: every
             // decoder turns half-written arguments into `{}` or a bare string,
@@ -1785,6 +1792,8 @@ pub(super) struct Streamed {
     pub done_reason: Option<String>,
     /// The model that answered in place of the one asked for, if one did.
     pub served_by: Option<String>,
+    /// The model the reply names.
+    pub model: Option<String>,
     pub usage: StepUsage,
 }
 
@@ -1869,6 +1878,9 @@ async fn stream(
         }
         if chunk.served_by.is_some() {
             streamed.served_by = chunk.served_by;
+        }
+        if chunk.model.is_some() {
+            streamed.model = chunk.model;
         }
         if let Some(notice) = chunk.notice {
             sink.notice(notice).await;
@@ -2278,7 +2290,7 @@ impl Host for TurnHost<'_> {
 
     /// The turn's own tokens: they move the context meter, which is what
     /// decides when this history compacts.
-    async fn record_usage(&self, usage: &StepUsage, sink: &Sink) {
+    async fn record_usage(&self, usage: &StepUsage, model: Option<String>, sink: &Sink) {
         if !usage.reported() {
             return;
         }
@@ -2297,7 +2309,9 @@ impl Host for TurnHost<'_> {
         if let Some(ticks) = usage.billed_ticks {
             self.agent.usage.record_billed(ticks);
         }
-        sink.usage(usage.tokens()).await;
+        let billing = self.agent.billing().answered(model.as_deref());
+        *self.agent.turn_billing() = Some(billing.clone());
+        sink.usage(usage.tokens(), Some(billing)).await;
     }
 
     async fn compact(&mut self, sink: &Sink, refused: Option<u64>) {
@@ -2305,7 +2319,7 @@ impl Host for TurnHost<'_> {
         // Before `ContextSize`: a meter reads a `Usage` prompt as the size of
         // the conversation, and this one was the summarizer's.
         if let Some(used) = used {
-            sink.usage(used).await;
+            sink.usage(used, Some(self.agent.billing())).await;
         }
         match &outcome {
             super::CompactOutcome::Nothing => return,
@@ -2456,6 +2470,8 @@ impl Agent {
         // first failing command.
         self.dispatcher.reset_failures();
         self.usage.begin_turn();
+        *self.turn_billing() = None;
+        self.ctx.billing = Some(Arc::new(self.billing()));
         self.turn_routing = None;
         // Republish to the plugin host bridge now that the turn's event
         // channel exists, so a plugin's `wizard.ui.notify` lands in *this*
@@ -2466,7 +2482,7 @@ impl Agent {
                 let _ = emit(&events, AgentEvent::Done { reason }).await;
                 Ok(reason)
             }
-            Err(err) => {
+            Err(mut err) => {
                 let detail = format!("{err:#}");
                 self.hooks
                     .stop_failure(
@@ -2476,10 +2492,13 @@ impl Agent {
                         Some(&events),
                     )
                     .await;
+                if self.print {
+                    err = crate::config::providers::advise_shell(err, &self.config.active());
+                }
                 let said = crate::llm::plain_error(&err);
                 let shown = match crate::config::providers::advice(&err) {
-                    Some(advice) => format!("{said}\n{advice}"),
-                    None => said,
+                    Some(advice) if !self.print => format!("{said}\n{advice}"),
+                    _ => said,
                 };
                 let _ = emit(&events, AgentEvent::Error(shown)).await;
                 let _ = emit(
@@ -2769,7 +2788,7 @@ impl Agent {
 
         let (outcome, used) = self.compact_with(&|_, _| {}, "auto", None).await;
         if let Some(used) = used {
-            sink.usage(used).await;
+            sink.usage(used, Some(self.billing())).await;
         }
         let pressure = self.context_pressure().await;
         let body = match &outcome {
