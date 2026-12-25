@@ -182,6 +182,58 @@ fn usage(c: &SlashCommand) -> String {
     }
 }
 
+/// Commands that run when typed out and are in no `/` menu: other names for ones that are,
+/// and those a look leaves off.
+const UNLISTED: &[&str] = &[
+    "dashboard",
+    "exit",
+    "keys",
+    "last",
+    "login",
+    "new",
+    "providers",
+    "q",
+    "resume-claude",
+    "sessions",
+    "settings",
+    "setup",
+    "ui",
+    "undo",
+];
+
+/// The word of a composer that holds only `/word`.
+pub fn bare_word(text: &str) -> Option<&str> {
+    let word = text.strip_prefix('/')?;
+    (!word.is_empty() && !word.contains(char::is_whitespace)).then_some(word)
+}
+
+/// What Enter does with a `/word` while the menu is open under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuEnter {
+    /// Run what was typed.
+    Typed,
+    /// Run the menu's selection.
+    Chosen,
+    /// Put the selection in the composer and run nothing: it is only a fuzzy match.
+    Complete,
+}
+
+/// `typed` is the word after the slash, `chosen` the selected row's name, `moved` whether the
+/// person moved to it, and `listed` whether `typed` is the name of a row.
+pub fn menu_enter(typed: &str, chosen: &str, moved: bool, listed: bool) -> MenuEnter {
+    let typed = typed.to_lowercase();
+    let chosen = chosen.to_lowercase();
+    if moved || typed == chosen {
+        MenuEnter::Chosen
+    } else if listed || UNLISTED.contains(&typed.as_str()) {
+        MenuEnter::Typed
+    } else if chosen.starts_with(&typed) {
+        MenuEnter::Chosen
+    } else {
+        MenuEnter::Complete
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,5 +343,20 @@ mod tests {
         let taken = take_messages(&advertised, &mut queue, |q| q);
         assert_eq!(taken, ["also this", "/etc/hosts is wrong"]);
         assert_eq!(queue, ["/compact"]);
+    }
+
+    #[test]
+    fn a_command_typed_in_full_is_not_traded_for_a_fuzzy_match() {
+        use MenuEnter::*;
+        assert_eq!(menu_enter("login", "reload-plugins", false, false), Typed);
+        assert_eq!(menu_enter("last", "release-notes", false, false), Typed);
+        assert_eq!(
+            menu_enter("settings", "privacy-settings", false, false),
+            Typed
+        );
+        assert_eq!(menu_enter("mode", "model", false, true), Typed);
+        assert_eq!(menu_enter("mod", "model", false, false), Chosen);
+        assert_eq!(menu_enter("rlod", "reload", false, false), Complete);
+        assert_eq!(menu_enter("rlod", "reload", true, false), Chosen);
     }
 }

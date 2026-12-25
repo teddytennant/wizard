@@ -74,8 +74,10 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 use crate::core::{Action, Core};
 
-/// Slash commands `wizard acp` refuses by name. The frontend handles these
-/// itself; they are never sent. Without the leading slash, like `SlashCommand::name`.
+/// Slash commands the frontend handles itself; `wizard acp` refuses them by
+/// name. `login` is the exception when the client is this one: a sign-in is
+/// sent on and the server asks back for it. Without the leading slash, like
+/// `SlashCommand::name`.
 pub const FRONTEND_ONLY: &[&str] = &[
     "clear",
     "resume",

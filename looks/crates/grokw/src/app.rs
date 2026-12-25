@@ -705,6 +705,7 @@ impl App {
                 self.flush_queue();
                 return;
             }
+            Event::SigningIn(_) => {}
             Event::Fatal(_) => {
                 self.reply.end();
                 self.asks.clear();

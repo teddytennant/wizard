@@ -395,6 +395,11 @@ pub(crate) fn says_context_overflow(text: &str) -> bool {
     .any(|needle| text.contains(needle))
 }
 
+/// The HTTP status the provider answered with, when the failure was an answer.
+pub fn error_status(err: &anyhow::Error) -> Option<u16> {
+    err.downcast_ref::<ProviderError>()?.status
+}
+
 /// Whether `err` is a provider refusing the prompt as too long
 /// ([`ProviderError::is_context_overflow`]).
 pub fn error_is_context_overflow(err: &anyhow::Error) -> bool {

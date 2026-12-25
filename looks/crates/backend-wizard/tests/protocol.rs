@@ -1183,3 +1183,24 @@ fn an_extensions_message_reaches_the_frontend_as_a_message() {
         .collect();
     assert_eq!(said, ["run the tests again"]);
 }
+
+#[test]
+fn a_sign_in_is_waited_on_until_cancel_ends_it() {
+    let mut run = ready();
+    let session = run.core.session_id().expect("a session").to_string();
+    run.line(&json!({"jsonrpc":"2.0","method":"_wizard/sign_in","params":
+        {"sessionId": session, "methodId": "chatgpt-oauth", "force": false}}));
+    let id = last_id(&run, "authenticate");
+    let asked = run.sent.last().expect("authenticate");
+    assert_eq!(asked["params"]["_meta"]["sessionId"], session.as_str());
+    assert_eq!(asked["params"]["_meta"]["force"], false);
+    assert!(drain(&mut run).contains(&Event::SigningIn(true)));
+
+    run.request(Request::Cancel);
+    let sent = run.sent.last().expect("a cancel");
+    assert_eq!(sent["method"], "_wizard/cancel_sign_in");
+    assert!(drain(&mut run).contains(&Event::SigningIn(false)));
+    // the answer to the wait that was given up says nothing
+    run.line(&json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"cancelled"}}));
+    assert!(drain(&mut run).is_empty());
+}

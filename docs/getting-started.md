@@ -169,7 +169,7 @@ The same steps as commands, for scripts and for the looks without the list:
 ```
 /provider add openai sk-...            a name and its key
 /provider add openai                   uses $OPENAI_API_KEY when it is exported
-/provider add claude sk-ant-... claude-haiku-4-5
+/provider add claude sk-ant-... claude-haiku-5-5
 /provider add ollama                   the Ollama on this machine ($OLLAMA_HOST)
 /provider add http://127.0.0.1:8080/v1 any OpenAI-compatible server, key optional
 /provider add cloudflare <token> <account id>
@@ -215,6 +215,8 @@ Wizard opens the browser, catches the callback on localhost, stores the tokens i
 ### Signing in with a ChatGPT account
 
 `wizard --login chatgpt` (or `/login chatgpt` in the TUI, or the "ChatGPT subscription" row of `/provider add`) signs in to OpenAI's Codex backend (not the public API), stores tokens in `~/.wizard/chatgpt_oauth.json` (mode 0600) and adds a `chatgptoauth` provider and switches to it. Once signed in, `/provider add` lists it as found. A 403 or a failed exchange usually means the plan isn't eligible.
+
+In the TUI the sign-in waits in the background: the URL is printed in case no browser opens, the session stays usable, and Esc or a second `/login` ends the wait. It gives up after five minutes. An editor that drives `wizard acp` cannot run it and is told to use `wizard --login chatgpt` in a shell. The same goes for xAI.
 
 ### Using a Claude subscription
 

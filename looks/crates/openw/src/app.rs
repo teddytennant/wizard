@@ -1060,6 +1060,7 @@ impl App {
                         .show(Toast::new(Variant::Error, text.clone()), Instant::now());
                 }
             },
+            Event::SigningIn(_) => {}
             Event::Fatal(text) => {
                 self.reply.end();
                 self.transcript.apply(&ev);

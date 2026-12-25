@@ -1037,6 +1037,29 @@ fn ac_key(app: &mut App, key: &KeyEvent) -> Option<PromptEvent> {
                 && !ctrl(key) =>
         {
             if n > 0 {
+                // what was typed wins over a row that only looks like it
+                let text = app.prompt.editor.text().to_string();
+                let word = agent_core::commands::bare_word(&text);
+                if let (AcKind::Slash, Some(word), AcValue::Command(name)) =
+                    (ac.kind, word, &ac.items[ac.selected].value)
+                {
+                    use agent_core::commands::{menu_enter, MenuEnter};
+                    let listed = app.menu.iter().any(|c| c.name.eq_ignore_ascii_case(word));
+                    match menu_enter(word, name, ac.selected != 0, listed) {
+                        MenuEnter::Chosen => {}
+                        MenuEnter::Typed => {
+                            app.prompt.ac = None;
+                            return None;
+                        }
+                        MenuEnter::Complete => {
+                            let with = format!("/{name} ");
+                            app.prompt.ac = None;
+                            splice(app, 0, text.len(), &with, with.len());
+                            refresh_ac(app);
+                            return Some(PromptEvent::None);
+                        }
+                    }
+                }
                 return Some(complete(app, true));
             }
             // a `/name` the menu does not list still goes to wizard, which says if it is unknown

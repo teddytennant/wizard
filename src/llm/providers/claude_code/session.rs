@@ -7,9 +7,11 @@
 //! same conversation only adds to it, either the results of the tool calls
 //! the child is waiting on or the user's next message.
 //!
-//! A call that does not continue a live session (the first one, or the one
-//! after a compaction rewrote the history) starts a new child from the
-//! transcript, exactly as a call without tools does.
+//! A call that does not continue a live session starts a new child from the
+//! transcript, exactly as a call without tools does. That is the first call,
+//! the one after the history was rewritten (a compaction, a reply that was
+//! interrupted) and the one after the child's fixed half changed: model,
+//! effort, system prompt or tools, as when `tool_search` loads one.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};

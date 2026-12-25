@@ -151,6 +151,11 @@ fn serve_connection(stream: TcpStream, chats: Chats) {
             // No `tools` capability: the agent falls back to the JSON tool
             // protocol and says so.
             "/api/show" => "{\"capabilities\":[]}".to_string(),
+            // An OpenAI-compatible endpoint's catalog.
+            "/v1/models" => {
+                "{\"object\":\"list\",\"data\":[{\"id\":\"grok-4.6\",\"object\":\"model\"}]}"
+                    .to_string()
+            }
             // A model turn: one line of text, then done.
             "/api/chat" => {
                 chats
@@ -1700,4 +1705,97 @@ fn acp_an_extensions_command_works_as_the_first_prompt() {
                 .is_some_and(|all| all.iter().any(|c| c["name"] == "crit"))
         });
     assert!(advertised, "{frames:?}");
+}
+
+/// `/login` over ACP: Wizard's own terminal is asked to run the wait, and another editor is
+/// told the shell command. The wait ends when the client says so.
+#[test]
+fn acp_login_asks_wizards_terminal_to_sign_in() {
+    let mut editor = AcpSession::start("login-editor");
+    let (_, updates) = editor.prompt("/login chatgpt");
+    assert!(
+        said(&updates).contains("wizard --login chatgpt"),
+        "{updates:?}"
+    );
+
+    let meta = serde_json::json!({"wizard": {"signIn": true}});
+    let mut acp = AcpSession::start_in("login", meta, |_, cmd| {
+        cmd.env("BROWSER", "true");
+    });
+    let session = acp.session_id.clone();
+    for (line, method, force) in [
+        ("/login chatgpt", "chatgpt-oauth", false),
+        ("/login xai force", "xai-oauth", true),
+        ("/provider add chatgpt", "chatgpt-oauth", false),
+    ] {
+        let (reply, notifications) = acp.call(
+            "session/prompt",
+            serde_json::json!({
+                "sessionId": session,
+                "prompt": [{"type": "text", "text": line}],
+            }),
+        );
+        assert!(reply.get("error").is_none(), "{reply}");
+        let asked = notifications
+            .iter()
+            .find(|frame| frame["method"] == "_wizard/sign_in")
+            .unwrap_or_else(|| panic!("{line}: {notifications:?}"));
+        assert_eq!(asked["params"]["methodId"], method);
+        assert_eq!(asked["params"]["force"], force);
+    }
+
+    let id = acp.next_id;
+    acp.next_id += 1;
+    let wait = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "authenticate",
+        "params": {"methodId": "chatgpt-oauth", "_meta": {"sessionId": session}}});
+    writeln!(acp.stdin, "{wait}").expect("write");
+    loop {
+        let frame = acp.next_frame("the sign-in URL");
+        if frame["method"] == "_wizard/auth_url" {
+            break;
+        }
+        assert!(frame.get("id").is_none(), "ended before a URL: {frame}");
+    }
+    // The session answers while the browser is waited for.
+    acp.prompt("/status");
+    let cancel = serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/cancel_sign_in"});
+    writeln!(acp.stdin, "{cancel}").expect("write");
+    loop {
+        let frame = acp.next_frame("the end of the wait");
+        if frame["id"] == id {
+            assert!(frame.get("error").is_some(), "{frame}");
+            break;
+        }
+    }
+}
+
+/// A sign-in made for a session moves that session to the provider it added.
+#[test]
+fn acp_a_sign_in_for_a_session_switches_it() {
+    let mut acp = AcpSession::start("auth-switch");
+    let port = spawn_fake_ollama();
+    let session = acp.session_id.clone();
+    let (reply, notifications) = acp.call(
+        "authenticate",
+        serde_json::json!({
+            "methodId": "api-key",
+            "_meta": {
+                "sessionId": session,
+                "provider": "openai",
+                "apiKey": "sk-itest-77",
+                "model": "grok-4.6",
+                "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+            },
+        }),
+    );
+    assert!(reply.get("error").is_none(), "{reply}");
+    let switched = notifications
+        .iter()
+        .map(|frame| &frame["params"]["update"])
+        .find(|update| update["sessionUpdate"] == "config_option_update")
+        .unwrap_or_else(|| panic!("no new options: {reply}"));
+    assert_eq!(
+        option(&switched["configOptions"], "model")["currentValue"],
+        "openai/grok-4.6"
+    );
 }

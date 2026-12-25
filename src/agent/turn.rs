@@ -834,6 +834,7 @@ pub(super) fn is_loop_text(text: &str) -> bool {
             TOOL_RESULT_PREFIX,
             TOOL_IMAGES_PREFIX,
             STILL_RUNNING_PREFIX,
+            super::session::INTERRUPTED_REPLY,
         ]
         .iter()
         .any(|prefix| text.starts_with(prefix))
@@ -967,9 +968,8 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         };
 
         let streamed = match completion {
-            // Cancelled mid-stream: the partial completion is discarded (it
-            // never entered history), so nothing dangles.
-            Ok(retry::Climbed::Cancelled) => {
+            Ok(retry::Climbed::Cancelled(partial)) => {
+                keep_interrupted(host, partial);
                 return Ok(Ran::ended(cancelled_reason(policy), steps_used, last_text));
             }
             Ok(retry::Climbed::Done(streamed)) => streamed,
@@ -985,8 +985,9 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                     Err(err) => return Err(err),
                 };
                 match recover_truncated(host, policy, sink, &truncated).await? {
-                    Some(retried) => retried,
-                    None => {
+                    retry::Climbed::Done(retried) => retried,
+                    retry::Climbed::Cancelled(partial) => {
+                        keep_interrupted(host, partial);
                         return Ok(Ran::ended(cancelled_reason(policy), steps_used, last_text));
                     }
                 }
@@ -1008,8 +1009,9 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         {
             empty_retries += 1;
             match nudge_once(host, policy, sink).await? {
-                Some(retried) => streamed = retried,
-                None => {
+                retry::Climbed::Done(retried) => streamed = retried,
+                retry::Climbed::Cancelled(partial) => {
+                    keep_interrupted(host, partial);
                     return Ok(Ran::ended(cancelled_reason(policy), steps_used, last_text));
                 }
             }
@@ -1513,14 +1515,40 @@ fn cancelled_reason(policy: &Policy) -> DoneReason {
     }
 }
 
+/// Keep what the model had said when an interrupt cut its reply off, with a
+/// note that it is unfinished. The user has read it, and may ask about it.
+///
+/// Calls go, since none of them will run, and so does reasoning the provider
+/// cannot take back for want of a signature. A reply with nothing to read in it
+/// leaves nothing.
+fn keep_interrupted(host: &mut impl Host, partial: Option<Streamed>) {
+    let Some(partial) = partial else {
+        return;
+    };
+    if partial.content.trim().is_empty() {
+        return;
+    }
+    let reasoning = partial
+        .reasoning
+        .into_iter()
+        .filter(|block| block.signature.is_some() || block.data.is_some())
+        .collect();
+    host.push(assistant_message(
+        partial.content,
+        Vec::new(),
+        Vec::new(),
+        reasoning,
+    ));
+    host.push(ChatMessage::user(super::session::INTERRUPTED_REPLY));
+}
+
 /// Re-ask after a completion came back with nothing in it, in memory only
-/// so neither the nudge nor the discarded reply reaches the record. `None` when
-/// the retry was cancelled.
+/// so neither the nudge nor the discarded reply reaches the record.
 async fn nudge_once(
     host: &mut impl Host,
     policy: &Policy,
     sink: &Sink,
-) -> Result<Option<Streamed>> {
+) -> Result<retry::Climbed<Streamed>> {
     timing::reasked();
     let reading = measure(host, policy).await;
     let notes = attach_notes(host, policy, &reading);
@@ -1529,14 +1557,11 @@ async fn nudge_once(
     let retried = completion(host, policy, sink).await;
     host.history_mut().pop();
     detach_notes(host, notes);
-    Ok(match retried? {
-        retry::Climbed::Done(streamed) => Some(streamed),
-        retry::Climbed::Cancelled => None,
-    })
+    retried
 }
 
 /// Recover once from a reply the provider cut off while the model was still
-/// writing a tool call. `None` when the retry was cancelled.
+/// writing a tool call.
 ///
 /// [`retry::Ladder`] is right not to retry this on its own: the provider
 /// answered, the answer was just unusable, and re-sending the identical request
@@ -1571,7 +1596,7 @@ async fn recover_truncated(
     policy: &Policy,
     sink: &Sink,
     truncated: &TruncatedToolCall,
-) -> Result<Option<Streamed>> {
+) -> Result<retry::Climbed<Streamed>> {
     timing::reasked();
     let overflowed = crate::llm::is_context_overflow(&truncated.reason);
     sink.error(format!(
@@ -1599,10 +1624,7 @@ async fn recover_truncated(
     let retried = completion(host, policy, sink).await;
     host.history_mut().pop();
     detach_notes(host, notes);
-    Ok(match retried? {
-        retry::Climbed::Done(streamed) => Some(streamed),
-        retry::Climbed::Cancelled => None,
-    })
+    retried
 }
 
 /// Times one step compacts and asks again after the provider refuses its
@@ -1674,6 +1696,7 @@ pub(super) fn request(
         let note = super::prompts::working_directory_note(cwd);
         first.content.insert(0, ContentBlock::text(note));
     }
+    join_interrupt_notes(&mut messages);
     ChatRequest {
         model: policy.model.clone(),
         messages,
@@ -1688,6 +1711,24 @@ pub(super) fn request(
             num_ctx: None,
             reasoning_effort: policy.reasoning_effort.clone(),
         }),
+    }
+}
+
+/// Send each [`INTERRUPTED_REPLY`](super::session::INTERRUPTED_REPLY) note at
+/// the head of what the user said next. Some chat templates refuse two user
+/// messages in a row.
+fn join_interrupt_notes(messages: &mut Vec<ChatMessage>) {
+    let mut at = 0;
+    while at + 1 < messages.len() {
+        if messages[at].role == Role::User
+            && messages[at + 1].role == Role::User
+            && messages[at].text() == super::session::INTERRUPTED_REPLY
+        {
+            let note = format!("{}\n\n", super::session::INTERRUPTED_REPLY);
+            messages.remove(at);
+            messages[at].content.insert(0, ContentBlock::text(note));
+        }
+        at += 1;
     }
 }
 
@@ -1747,12 +1788,12 @@ where
 {
     ladder
         .climb(|| async {
-            let Some(streamed) =
-                stream(client, request.clone(), sink, cancel, native_tools).await?
-            else {
-                // A cancelled completion is a user interrupt, not a provider
-                // outcome, and the ladder keeps it off the breaker.
-                return Ok(retry::Climbed::Cancelled);
+            // A cancelled completion is a user interrupt, not a provider
+            // outcome, and the ladder keeps it off the breaker.
+            let streamed = match stream(client, request.clone(), sink, cancel, native_tools).await?
+            {
+                retry::Climbed::Done(streamed) => streamed,
+                cut => return Ok(cut),
             };
             // Bill the attempt before judging it: those tokens were spent
             // whatever the finish reason turns out to be.
@@ -1817,16 +1858,17 @@ pub(super) fn assistant_message(
 }
 
 /// Stream one completion, reporting deltas on `sink` and collecting everything
-/// the reply carried. `None` when the run's interrupt landed mid-stream.
+/// the reply carried. When the run's interrupt lands mid-stream, what had
+/// arrived comes back as [`retry::Climbed::Cancelled`].
 async fn stream(
     client: &Arc<dyn LlmProvider>,
     request: ChatRequest,
     sink: &Sink,
     cancel: Option<&super::CancelHandle>,
     native_tools: bool,
-) -> Result<Option<Streamed>> {
+) -> Result<retry::Climbed<Streamed>> {
     if cancel.is_some_and(super::CancelHandle::is_cancelled) {
-        return Ok(None);
+        return Ok(retry::Climbed::Cancelled(None));
     }
     // Raced from the first byte of the request, not the first byte of the
     // reply: a provider that accepts the connection and then says nothing
@@ -1836,7 +1878,7 @@ async fn stream(
     let mut phase = timing::span(Kind::FirstByte, "");
     let mut stream = tokio::select! {
         biased;
-        () = super::cancelled(cancel) => return Ok(None),
+        () = super::cancelled(cancel) => return Ok(retry::Climbed::Cancelled(None)),
         started = client.chat_stream(request) => started.context("starting chat completion")?,
     };
     phase.advance(Kind::FirstToken, "");
@@ -1851,7 +1893,14 @@ async fn stream(
             // The deadline lands here too: it raises this same handle (see
             // [`Agent::turn_inner`]), so a reply still streaming when
             // `--max-hours` runs out is dropped rather than finished and acted on.
-            () = super::cancelled(cancel) => return Ok(None),
+            () = super::cancelled(cancel) => {
+                // What the gate holds was never shown, and may be a call.
+                if let Some(gate) = &gate {
+                    let shown = streamed.content.len().saturating_sub(gate.held.len());
+                    streamed.content.truncate(shown);
+                }
+                return Ok(retry::Climbed::Cancelled(Some(streamed)));
+            }
             chunk = next => match chunk {
                 // A stream that has gone silent is not a stream that ended:
                 // raise it as a transport failure so the ladder redials
@@ -1956,7 +2005,7 @@ async fn stream(
         sink.text_delta(gate.held).await;
     }
     phase.end(true);
-    Ok(Some(streamed))
+    Ok(retry::Climbed::Done(streamed))
 }
 
 /// Holds back the part of a JSON-protocol reply that may be a tool call, so a

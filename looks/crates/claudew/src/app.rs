@@ -1272,6 +1272,7 @@ impl App {
                     }
                 }
             }
+            Event::SigningIn(_) => {}
             // wizard is gone: nothing is running any more, and nothing typed can reach it
             Event::Fatal(e) => {
                 self.busy = None;
@@ -2060,6 +2061,7 @@ impl App {
     }
 
     fn enter(&mut self) {
+        use agent_core::commands::MenuEnter;
         if self.editor.text().ends_with('\\') && self.editor.cursor() == self.editor.text().len() {
             self.editor.backspace();
             self.editor.insert_newline();
@@ -2086,8 +2088,24 @@ impl App {
             return;
         }
         if let Menu::Slash { items, sel } = &self.menu {
-            if let Some(cmd) = items.get(*sel).and_then(|i| self.commands.get(*i)) {
-                let text = format!("/{}", cmd.name);
+            if let Some((idx, cmd)) = items
+                .get(*sel)
+                .and_then(|i| Some((*i, self.commands.get(*i)?)))
+            {
+                let mut text = format!("/{}", cmd.name);
+                if let Some(word) = &word {
+                    let alias = slash_alias(&self.commands, idx, word);
+                    let chosen = alias.as_deref().unwrap_or(&cmd.name);
+                    match agent_core::commands::menu_enter(word, chosen, *sel != 0, false) {
+                        MenuEnter::Chosen => {}
+                        MenuEnter::Typed => text = typed,
+                        MenuEnter::Complete => {
+                            self.editor.set_text(&format!("{text} "));
+                            self.menu = Menu::None;
+                            return;
+                        }
+                    }
+                }
                 self.editor.clear();
                 self.menu = Menu::None;
                 self.submit(text);

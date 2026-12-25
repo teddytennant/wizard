@@ -795,6 +795,10 @@ impl TranscriptModel {
         // A real prompt ends the previous turn's batch: nothing after it is
         // going to answer a call made before it.
         self.open.clear();
+        // Written for the model. The reply above it stops where it stopped.
+        if text == crate::agent::session::INTERRUPTED_REPLY {
+            return;
+        }
         // A `!` command comes back as it was shown: the command, and its card.
         if let Some((command, output)) = crate::agent::parse_bash_record(&text) {
             self.push_user(format!("!{command}"), images);

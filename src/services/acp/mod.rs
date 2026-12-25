@@ -139,6 +139,7 @@ pub async fn run(config: Config) -> Result<()> {
         catalog_ready,
         connection: std::sync::Mutex::new(None),
         answer_unknown: std::sync::atomic::AtomicBool::new(false),
+        signs_in: std::sync::atomic::AtomicBool::new(false),
         subagent_rows: std::sync::atomic::AtomicBool::new(false),
         questions: std::sync::atomic::AtomicBool::new(false),
         told_config_problems: std::sync::atomic::AtomicBool::new(false),
@@ -205,6 +206,9 @@ pub async fn run(config: Config) -> Result<()> {
                     .answer_unknown
                     .store(asked("unknownCommands"), Ordering::Relaxed);
                 init_state
+                    .signs_in
+                    .store(asked("signIn"), Ordering::Relaxed);
+                init_state
                     .subagent_rows
                     .store(asked("subagents"), Ordering::Relaxed);
                 init_state
@@ -245,7 +249,20 @@ pub async fn run(config: Config) -> Result<()> {
                 cx.spawn(async move {
                     let result = sign_in(&state, &args, &connection).await;
                     match result {
-                        Ok(()) => responder.respond(AuthenticateResponse::default()),
+                        Ok(()) => {
+                            // Signed in for a session: move it to the provider.
+                            let asking = args.meta.as_ref().and_then(|meta| meta.get("sessionId"));
+                            let mut response = AuthenticateResponse::default();
+                            if let Some(id) = asking.and_then(Value::as_str)
+                                && let Err(err) = switch_provider(&state, id, &connection).await
+                            {
+                                let why = err.data.unwrap_or_else(|| err.message.into());
+                                let error = serde_json::json!({ "switchError": why });
+                                response.meta =
+                                    Some(Meta::from_iter([("wizard".to_string(), error)]));
+                            }
+                            responder.respond(response)
+                        }
                         Err(err) => responder.respond_with_error(err),
                     }
                 })?;
@@ -365,6 +382,15 @@ pub async fn run(config: Config) -> Result<()> {
                     if let (Some(text), Some(inbox)) = (text, steer) {
                         inbox.push(FROM_USER, text);
                     }
+                } else if message.method == CANCEL_SIGN_IN_METHOD {
+                    let waiting = steer_state
+                        .sign_in
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take();
+                    if let Some(waiting) = waiting {
+                        waiting.cancel();
+                    }
                 } else if message.method == BACKGROUND_METHOD
                     && let Some(entry) = steer_state
                         .sessions
@@ -447,6 +473,32 @@ async fn sign_in(
     Ok(())
 }
 
+/// Move `session` to the provider a sign-in just made active, once no turn
+/// holds its agent.
+async fn switch_provider(
+    state: &State,
+    session: &str,
+    connection: &ConnectionTo<Client>,
+) -> Result<(), acp::Error> {
+    let agent = match state.sessions.lock().await.get(session) {
+        Some(entry) => Arc::clone(&entry.agent),
+        None => return Ok(()),
+    };
+    drop(agent.lock().await);
+    let active = state.config().active();
+    let session = SessionId::new(session.to_string());
+    let pick = SetSessionConfigOptionRequest::new(
+        session.clone(),
+        models::MODEL_OPTION,
+        format!("{}/{}", active.name, active.model).as_str(),
+    );
+    let response = set_config_option(state, pick).await?;
+    connection.send_notification(SessionNotification::new(
+        session,
+        SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(response.config_options)),
+    ))
+}
+
 /// List the models of `config`'s providers again, bounded like a first `session/new`, so a
 /// provider that was just added shows all of its models and not only the configured one.
 async fn refresh_catalog(state: &State, config: &Config) {
@@ -494,6 +546,9 @@ struct State {
     /// The client asked, in `initialize`'s `_meta` (`wizard.unknownCommands`), for a `/name`
     /// nothing runs to be answered as unknown. Other clients send it to the model as before.
     answer_unknown: std::sync::atomic::AtomicBool,
+    /// The client asked (`wizard.signIn`) to be the one that waits out a
+    /// browser sign-in a command starts; see [`SIGN_IN`].
+    signs_in: std::sync::atomic::AtomicBool,
     /// The client asked the same way (`wizard.subagents`) to be told about subagent runs.
     subagent_rows: std::sync::atomic::AtomicBool,
     /// [`tell_config_problems`] has run.
@@ -683,6 +738,11 @@ struct Busy {
 
 /// The notification a client sends with what the user typed while a turn runs.
 const STEER_METHOD: &str = "_wizard/steer";
+/// The extension notification that ends the sign-in wait in flight.
+const CANCEL_SIGN_IN_METHOD: &str = "_wizard/cancel_sign_in";
+/// The extension notification that asks the client to sign in:
+/// `{"sessionId": ..., "methodId": ..., "force": ...}`.
+const SIGN_IN: &str = "_wizard/sign_in";
 /// The notification (`{"sessionId"}`) for the user's Ctrl+B: every foreground command the turn is
 /// waiting on becomes a background task, and the turn goes on.
 const BACKGROUND_METHOD: &str = "_wizard/background";
@@ -1197,6 +1257,11 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
     let call_id = |id: &str| ToolCallId::new(format!("history-{id}"));
     let mut updates = Vec::new();
     for message in messages {
+        // Written for the model, not something the user typed.
+        if message.role == Role::User && message.text() == crate::agent::session::INTERRUPTED_REPLY
+        {
+            continue;
+        }
         // Only the summary of a compaction note: the rest repeats, for the
         // model, messages this replay has already sent.
         let shown = match crate::agent::note_summary(message) {
@@ -1632,9 +1697,14 @@ async fn slash_command(
                     pick: None,
                     base_change: None,
                     goal_turn: None,
+                    signs_in: state.signs_in.load(Ordering::Relaxed),
+                    sign_in: None,
                     out: String::new(),
                 };
                 crate::commands::surface::dispatch(parsed, &mut surface).await;
+                if let Some((provider, force)) = surface.sign_in.take() {
+                    ask_to_sign_in(connection, session_id, &provider, force)?;
+                }
                 if let Some(config) = surface.base_change.take() {
                     *state.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(config);
                     providers_changed = true;
@@ -1725,6 +1795,26 @@ async fn slash_command(
         ))?;
     }
     Ok((PromptResponse::new(StopReason::EndTurn), goal_turn))
+}
+
+/// Have the client send `authenticate` for `provider`: the wait is its to
+/// show and to end.
+fn ask_to_sign_in(
+    connection: &ConnectionTo<Client>,
+    session_id: &SessionId,
+    provider: &str,
+    force: bool,
+) -> Result<(), acp::Error> {
+    let method = match provider {
+        "chatgpt" => auth::CHATGPT_OAUTH,
+        _ => auth::XAI_OAUTH,
+    };
+    let params = serde_json::json!({
+        "sessionId": session_id,
+        "methodId": method,
+        "force": force,
+    });
+    connection.send_notification(UntypedMessage::new(SIGN_IN, params)?)
 }
 
 /// A `/command` typed while a turn holds the agent. The table in [`crate::commands`] says which

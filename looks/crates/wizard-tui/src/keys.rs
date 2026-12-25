@@ -82,7 +82,7 @@ fn press(app: &mut App, mut key: KeyEvent) {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-    if !(ctrl && matches!(key.code, KeyCode::Char('c'))) {
+    if !(ctrl && matches!(key.code, KeyCode::Char('c' | 'd'))) {
         app.quit_armed = None;
     }
     if std::mem::take(&mut app.status) && key.code == KeyCode::Esc {
@@ -129,12 +129,20 @@ fn press(app: &mut App, mut key: KeyEvent) {
             return;
         }
         KeyCode::Char('d') if ctrl && app.editor.is_empty() => {
-            app.quit = true;
+            // with something to kill, it asks once, the way ctrl+c does
+            if app.usage.background_tasks > 0 && app.quit_armed.is_none() {
+                app.quit_armed = Some(Instant::now());
+            } else {
+                app.quit = true;
+            }
             return;
         }
         KeyCode::Esc => {
             if app.stoppable() {
                 app.interrupt();
+            } else if app.signing_in {
+                app.signing_in = false;
+                app.send(agent_core::Request::Cancel);
             } else if app
                 .esc_at
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(600))
@@ -401,6 +409,25 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
                 // nothing matched: Enter means what it always means
                 return !enter || kind != Kind::Slash;
             };
+            if enter && kind == Kind::Slash {
+                use agent_core::commands::{menu_enter, MenuEnter};
+                let moved = m.sel != 0;
+                let typed = app.editor.text()[1..].to_string();
+                let listed = m.all.iter().any(|i| i.value.eq_ignore_ascii_case(&typed));
+                match menu_enter(&typed, &item.value, moved, listed) {
+                    MenuEnter::Chosen => {}
+                    MenuEnter::Typed => {
+                        app.menu = None;
+                        let text = app.take_draft();
+                        app.submit(text);
+                        return true;
+                    }
+                    MenuEnter::Complete => {
+                        choose(app, kind, item, false);
+                        return true;
+                    }
+                }
+            }
             choose(app, kind, item, enter);
             true
         }

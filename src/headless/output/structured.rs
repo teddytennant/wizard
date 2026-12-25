@@ -32,18 +32,21 @@ static RESULT_WRITTEN: AtomicBool = AtomicBool::new(false);
 /// Close a structured run that died before its sink could: a bad config, a
 /// provider that refuses the key or is not there. Nothing when the run
 /// already has its `result`.
-pub fn write_failure(format: OutputFormat, error: &str) {
+pub fn write_failure(format: OutputFormat, error: &str, status: Option<u16>) {
     if RESULT_WRITTEN.load(Ordering::Relaxed) {
         return;
     }
     match format {
         OutputFormat::Json => {
-            JsonSink::stdout().fail(error);
+            let mut sink = JsonSink::stdout();
+            sink.annotate("api_error_status", json!(status));
+            sink.fail(error);
         }
         OutputFormat::StreamJson => {
             let mut sink = StreamJsonSink::stdout();
             // No `init` line: there is no session to describe.
             sink.started = true;
+            sink.annotate("api_error_status", json!(status));
             sink.fail(error);
         }
         OutputFormat::Text => {}

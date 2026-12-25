@@ -106,8 +106,15 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     if app.status {
         over.extend(status_panel(app));
     }
+    // what the list cannot use: the composer, its rule, the footer and the blank row that
+    // opens the list
+    let under = match app.menu {
+        Some(_) => composer_rows(app).0.len() + app.statusline_rows().len() + 3,
+        None => 0,
+    };
     if let Some(m) = &app.menu {
-        over.extend(menu_rows(m, cols, feel::spinner(ms, reduced)));
+        let room = app.rows.saturating_sub(bottom.len() + over.len() + under);
+        over.extend(menu_rows(m, cols, feel::spinner(ms, reduced), room));
     }
     if !over.is_empty() {
         over.insert(0, Line::blank());
@@ -519,7 +526,10 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
     };
     l.push(span(face, st));
     l.push(plain(" "));
-    let took = if p.took < Duration::from_secs(10) {
+    // no time at all rather than `0.0s`
+    let took = if p.took < crate::app::TOO_QUICK_TO_TIME {
+        String::new()
+    } else if p.took < Duration::from_secs(10) {
         format!("{:.1}s", p.took.as_secs_f64())
     } else {
         feel::duration(p.took)
@@ -562,15 +572,26 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
     if let Some(c) = p.cost.filter(|c| *c >= 0.005) {
         facts.push(vec![span(format!("${c:.2}"), style::dim())]);
     }
+    let timed = !took.is_empty();
     let row = |with_word: bool, with_clock: bool| {
         let mut l = l.clone();
         if said_failing {
             l.push(span(lead.to_string(), style::err()));
-            l.push(span(format!(" after {took}"), lead_st));
+            if timed {
+                l.push(span(format!(" after {took}"), lead_st));
+            }
         } else if !word {
-            l.push(span(format!("{lead} {took}"), lead_st));
-        } else if with_word {
-            l.push(span(format!("{lead} for {took}"), lead_st));
+            let lead = match timed {
+                true => format!("{lead} {took}"),
+                false => lead.trim_end_matches(" after").to_string(),
+            };
+            l.push(span(lead, lead_st));
+        } else if with_word || !timed {
+            let lead = match timed {
+                true => format!("{lead} for {took}"),
+                false => lead.to_string(),
+            };
+            l.push(span(lead, lead_st));
         } else {
             l.push(span(took.clone(), lead_st));
         }
@@ -782,7 +803,7 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize), usize) {
     (rows, (crow - start, ccol + 2), start)
 }
 
-fn menu_rows(m: &menu::List, cols: usize, spinner: &'static str) -> Vec<Line> {
+fn menu_rows(m: &menu::List, cols: usize, spinner: &'static str, room: usize) -> Vec<Line> {
     let mut rows = Vec::new();
     if m.kind == Kind::Field {
         // what is asked for, the answer as it is typed (a key as dots), and the two keys
@@ -893,7 +914,9 @@ fn menu_rows(m: &menu::List, cols: usize, spinner: &'static str) -> Vec<Line> {
             span("▏", Style::default()),
         ]));
     }
-    let win = m.window();
+    // fewer rows than usual in a short window, so that the selected one stays on it, with
+    // one kept for the count under them
+    let win = m.window(room.saturating_sub(rows.len() + 1).clamp(1, menu::ROWS));
     let label_w = m.shown[win.clone()]
         .iter()
         .map(|(i, _)| text::width(&i.label))
@@ -1021,7 +1044,11 @@ fn footer(app: &App) -> Line {
             style::err(),
         )]
     } else if app.quit_armed.is_some() {
-        vec![span("ctrl+c again to quit", style::warn())]
+        let again = match app.usage.background_tasks {
+            0 => "ctrl+c again to quit".to_string(),
+            _ => format!("{} · ctrl+c again", app.kills_on_quit()),
+        };
+        vec![span(again, style::warn())]
     } else if let Some((f, _)) = &app.flash {
         vec![span(f.clone(), Style::default())]
     } else if app.plan_away() {
@@ -1041,8 +1068,10 @@ fn footer(app: &App) -> Line {
             "ctrl+c again to force it".to_string()
         } else if app.queue.is_empty() {
             esc.to_string()
-        } else {
+        } else if app.command_running() || app.writing() {
             format!("↵ send queued now · {esc}")
+        } else {
+            format!("↵ send queued at the next step · {esc}")
         };
         vec![span(hint, style::dim())]
     } else {

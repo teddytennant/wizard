@@ -391,6 +391,8 @@ pub struct App {
     /// A short message on the status line that goes away by itself.
     pub flash: Option<(String, Instant)>,
     pub quit_armed: Option<Instant>,
+    /// `/quit` has said what it would kill.
+    quit_warned: bool,
     pub focused: bool,
     pub quit: bool,
     /// Columns a row may use.
@@ -437,6 +439,8 @@ pub struct App {
     pub hold: Option<Hold>,
     /// When Esc was last pressed with nothing to stop, for Esc Esc.
     pub esc_at: Option<Instant>,
+    /// A browser sign-in is being waited for, which Esc ends.
+    pub signing_in: bool,
     /// The viewer in a Rex split, and the socket it is fed over.
     pub pop: Option<crate::pop::Pop>,
     pub pop_listener: Option<crate::pop::Listener>,
@@ -570,8 +574,11 @@ pub struct Rewind {
 
 pub const QUEUE_SHOWN: usize = 3;
 
+/// A turn shorter than this would be timed as `0.0s`.
+pub const TOO_QUICK_TO_TIME: Duration = Duration::from_millis(50);
 /// The flash ctrl+b leaves until the turn goes on or ends.
 const MOVING_TO_BACKGROUND: &str = "moving the running command to the background";
+const QUEUED: &str = "queued · the agent reads it at its next step";
 
 /// How many commands in a row keep a row of their own before the rest fold into one.
 const COMMAND_ROWS_KEPT: usize = 3;
@@ -607,6 +614,7 @@ impl App {
             finder: None,
             flash: None,
             quit_armed: None,
+            quit_warned: false,
             focused: true,
             quit: false,
             cols: 79,
@@ -637,6 +645,7 @@ impl App {
             rewinding: None,
             hold: None,
             esc_at: None,
+            signing_in: false,
             pop: None,
             pop_listener: None,
             log: Vec::new(),
@@ -1003,10 +1012,24 @@ impl App {
             Event::Notice { level, text } => self.on_notice(level, text),
             // drawn above the composer, not in the transcript
             Event::Subagents(runs) => self.subagents = runs,
-            Event::Steered { text, read } => self.on_notice(
-                NoticeLevel::Info,
-                agent_core::subagents::steer_note(&text, read),
-            ),
+            Event::SigningIn(on) => {
+                self.signing_in = on;
+                if on {
+                    self.on_notice(
+                        NoticeLevel::Info,
+                        "Esc stops waiting for the sign-in.".into(),
+                    );
+                }
+            }
+            // the message is in the transcript already: nothing more goes there
+            Event::Steered { read, .. } => {
+                let waiting = self.flash.as_ref().is_some_and(|(f, _)| f == QUEUED);
+                if !read && self.flash.is_none() {
+                    self.flash(QUEUED);
+                } else if read && waiting {
+                    self.flash = None;
+                }
+            }
             Event::Fatal(e) => {
                 self.flush_text(true);
                 self.gap(Block::Notice);
@@ -1818,9 +1841,7 @@ impl App {
         let text = text.trim_end().to_string();
         if text.trim().is_empty() {
             // an empty Enter while something is queued sends it now, cutting in
-            if self.turn.is_some() && self.steer_queue() {
-                self.background();
-            }
+            self.cut_in();
             return;
         }
         self.remember(&text);
@@ -1883,17 +1904,52 @@ impl App {
         if !text.trim().is_empty() {
             self.submit(text);
         }
-        if self.turn.is_none() {
+        self.cut_in();
+    }
+
+    /// The queued messages go to the running turn as soon as they can. A command the turn
+    /// waits on moves to the background. A reply that is only being written is stopped, and
+    /// they go next. Anything else finishes first.
+    fn cut_in(&mut self) {
+        if self.turn.is_none() || !self.queue.iter().any(|q| !is_command(q)) {
             return;
         }
-        self.steer_queue();
-        self.background();
+        if self.command_running() {
+            self.steer_queue();
+            self.background();
+        } else if self.writing() {
+            self.interrupt();
+        } else {
+            self.steer_queue();
+            self.flash(QUEUED);
+        }
+    }
+
+    pub fn command_running(&self) -> bool {
+        self.turn.as_ref().is_some_and(|t| {
+            t.running
+                .iter()
+                .filter_map(|id| self.calls.get(id))
+                .any(|c| c.kind == ToolKind::Execute)
+        })
+    }
+
+    /// The model is writing its reply and nothing is running: stopping loses only what it
+    /// had not said yet.
+    pub fn writing(&self) -> bool {
+        self.turn
+            .as_ref()
+            .is_some_and(|t| !t.command && t.running.is_empty() && !t.text.trim().is_empty())
     }
 
     /// ctrl+b: the command the turn waits on keeps running as a background task.
     pub fn background(&mut self) {
+        // sent either way: a call may have begun that has no row yet
         self.send(Request::Background);
-        self.flash(MOVING_TO_BACKGROUND);
+        self.flash(match self.command_running() {
+            true => MOVING_TO_BACKGROUND,
+            false => "no command is running to move to the background",
+        });
     }
 
     /// The queued messages reach the running turn at its next step; queued commands stay.
@@ -1949,7 +2005,16 @@ impl App {
         self.spoken = true;
     }
 
+    /// What leaving now would end, said before it does.
+    pub fn kills_on_quit(&self) -> String {
+        match self.usage.background_tasks {
+            1 => "quitting kills the background command that is still running".into(),
+            n => format!("quitting kills the {n} background commands that are still running"),
+        }
+    }
+
     pub fn start_prompt(&mut self, text: String) {
+        self.quit_warned = false;
         self.land_payout();
         self.echo_user(&text);
         // `!cmd` runs in wizard, under its permission rules, and stays in the conversation
@@ -1975,7 +2040,15 @@ impl App {
         let arg = it.next().unwrap_or("").trim();
         match name {
             "quit" | "exit" | "q" => {
-                self.quit = true;
+                if self.usage.background_tasks == 0 || self.quit_warned {
+                    self.quit = true;
+                } else {
+                    self.quit_warned = true;
+                    self.on_notice(
+                        NoticeLevel::Warn,
+                        format!("{}. /quit again to quit.", self.kills_on_quit()),
+                    );
+                }
                 true
             }
             "clear" | "new" => {

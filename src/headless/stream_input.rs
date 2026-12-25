@@ -7,6 +7,8 @@
 //! model, and anything else is refused by name. The input ends the run.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -18,6 +20,24 @@ use crate::agent::{Agent, AgentEvent, DoneReason};
 use crate::cli::Cli;
 use crate::config::Config;
 use crate::headless::output::{EventSink, OutputFormat, StreamJsonSink};
+
+/// What stderr says about an input line that is not JSON.
+fn rejection(number: usize, line: &str, err: &serde_json::Error) -> String {
+    const SHOWN: usize = 80;
+    let line = line.trim();
+    let mut shown: String = line.chars().take(SHOWN).collect();
+    if shown.len() < line.len() {
+        shown.push_str("...");
+    }
+    format!(
+        "Skipped input line {number}, which is not JSON ({} at column {}): {shown}",
+        match err.classify() {
+            serde_json::error::Category::Eof => "it ends early",
+            _ => "syntax error",
+        },
+        err.column()
+    )
+}
 
 /// The text of a `{"type":"user"}` line: a string, or its text blocks.
 fn user_text(message: &Value) -> Option<String> {
@@ -111,9 +131,12 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     let mut sink = Some(StreamJsonSink::stdout().with_info(info, Some(agent.cancel_handle())));
 
     let (inbox_tx, mut inbox) = mpsc::unbounded_channel::<Value>();
+    let rejected = Arc::new(AtomicBool::new(false));
+    let rejects = Arc::clone(&rejected);
     tokio::spawn(async move {
         let mut stdin = BufReader::new(tokio::io::stdin());
         let mut line = Vec::new();
+        let mut number = 0;
         while stdin
             .read_until(b'\n', &mut line)
             .await
@@ -121,8 +144,16 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         {
             // Lossy, so one stray byte does not end the conversation.
             let text = String::from_utf8_lossy(&std::mem::take(&mut line)).into_owned();
-            if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                let _ = inbox_tx.send(value);
+            number += 1;
+            match serde_json::from_str::<Value>(&text) {
+                Ok(value) => {
+                    let _ = inbox_tx.send(value);
+                }
+                Err(_) if text.trim().is_empty() => {}
+                Err(err) => {
+                    rejects.store(true, Ordering::Relaxed);
+                    eprintln!("{}", rejection(number, &text, &err));
+                }
             }
         }
     });
@@ -136,6 +167,7 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     let trip = support::Trip::new(cancel.clone());
     let mut queue: VecDeque<Value> = VecDeque::new();
     let mut exit = 0;
+    let mut ran = false;
     loop {
         let message = match queue.pop_front() {
             Some(message) => message,
@@ -158,6 +190,7 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         let Some(text) = user_text(&message) else {
             continue;
         };
+        ran = true;
         let prepared = crate::commands::preprocess(&text, &custom, &project_root);
 
         let mut turn_sink = sink.take().context("the output sink went missing")?;
@@ -222,6 +255,9 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         let reason = match outcome {
             Ok(reason) => reason,
             Err(err) => {
+                if let Some(status) = crate::llm::error_status(&err) {
+                    returned.annotate("api_error_status", json!(status));
+                }
                 returned.event(AgentEvent::Error(format!("{err:#}")));
                 exit = 1;
                 DoneReason::CircuitBreaker
@@ -255,5 +291,11 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     }
     agent.fire_session_end(None).await;
     support::discard_session(&agent);
+    // A bad line among good ones is skipped. Input that gave nothing to run
+    // because of one is a failure.
+    if !ran && rejected.load(Ordering::Relaxed) {
+        eprintln!("Nothing to run: no line was a {{\"type\":\"user\"}} message.");
+        exit = 1;
+    }
     Ok(exit)
 }

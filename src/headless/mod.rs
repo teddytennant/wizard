@@ -2111,6 +2111,9 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         // The turn has usually said it already, and saying it twice reads as
         // two failures. A structured consumer still gets its `result`.
         let said = crate::llm::plain_error(&err);
+        if let (Some(sink), Some(status)) = (sink.as_mut(), crate::llm::error_status(&err)) {
+            sink.annotate("api_error_status", serde_json::json!(status));
+        }
         if sink.as_mut().is_some_and(|sink| sink.fail(&said)) {
             return Ok(1);
         }

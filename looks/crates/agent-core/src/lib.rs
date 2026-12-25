@@ -403,6 +403,9 @@ pub enum Event {
     },
     /// Backend process died or the protocol broke. The frontend should say so and offer restart.
     Fatal(String),
+    /// A browser sign-in is being waited for, or no longer is. A [`Request::Cancel`] with no
+    /// turn running ends the wait.
+    SigningIn(bool),
     /// A tool wants to run and needs a decision; see [`PermissionRequest`].
     Permission(PermissionRequest),
     /// Answer to [`Request::RewindPreview`].

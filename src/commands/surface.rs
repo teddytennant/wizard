@@ -757,11 +757,10 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
 
         SlashCommand::Server(action) => surface.server(action).await,
 
-        // The one supported sign-in, checked here so both surfaces refuse an
-        // unknown one in the same words.
-        SlashCommand::Login { provider, .. } if provider != "xai" => {
+        // Checked here so every surface refuses an unknown one in the same words.
+        SlashCommand::Login { provider, .. } if !matches!(provider.as_str(), "xai" | "chatgpt") => {
             surface.error(format!(
-                "unknown login provider '{provider}' (supported: xai)"
+                "unknown login provider '{provider}' (supported: xai, chatgpt)"
             ));
         }
         SlashCommand::Login { provider, force } => surface.login(provider, force).await,
@@ -885,9 +884,6 @@ fn unavailable(name: &str, surface: Surface) -> String {
                                                            skills and prompts on this machine; \
                                                            run it in the terminal, or use the \
                                                            Plugins page in Wizard GUI"
-            .to_string(),
-        (Surface::Acp, "login") => "'/login' waits for a browser sign-in on this machine; run it \
-                                    in the terminal"
             .to_string(),
         (Surface::Acp, "vim" | "view" | "dashboard" | "settings") => {
             format!("'/{name}' is part of the terminal UI; the client draws this session")

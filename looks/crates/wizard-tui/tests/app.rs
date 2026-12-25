@@ -699,6 +699,8 @@ fn a_stopped_command_is_not_a_failure() {
     call.status = agent_core::ToolStatus::Failed;
     call.output = Some("terminated by signal".into());
     app.on_event(Event::Tool(call));
+    // long enough to be timed
+    app.turn.as_mut().unwrap().started -= std::time::Duration::from_secs(3);
     app.on_event(Event::TurnEnd(StopReason::Cancelled));
     let sb = scrollback(&mut app);
     assert!(
@@ -1175,6 +1177,8 @@ fn landed(calls: &[(&str, serde_json::Value, bool)]) -> (wizard_tui::feel::Landi
             ..Default::default()
         }));
     }
+    // long enough to be timed
+    app.turn.as_mut().unwrap().started -= std::time::Duration::from_secs(3);
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
     let p = app.payout.as_mut().unwrap();
     assert!(p.at.ends_with('M'), "a turn says when it ended: {:?}", p.at);
@@ -1221,6 +1225,12 @@ fn the_footer_counts_background_shells_and_ctrl_b_leaves_no_note_behind() {
     typed(&mut app, "hang");
     key(&mut app, KeyCode::Enter);
     sent(&mut rx);
+    app.on_event(run_call(
+        "1",
+        "sleep 60",
+        agent_core::ToolStatus::Running,
+        None,
+    ));
     app.background();
     assert!(footer(&mut app, &mut screen).contains("moving the running command"));
     app.on_event(Event::Usage(agent_core::Usage {
@@ -3581,6 +3591,12 @@ fn enter_on_an_empty_composer_sends_the_queue_now() {
     typed(&mut app, "first");
     key(&mut app, KeyCode::Enter);
     app.on_event(Event::TurnStart);
+    app.on_event(run_call(
+        "1",
+        "sleep 60",
+        agent_core::ToolStatus::Running,
+        None,
+    ));
     // nothing queued: Enter leaves the command alone
     key(&mut app, KeyCode::Enter);
     assert!(!sent(&mut rx).contains(&Request::Background));
@@ -3618,4 +3634,172 @@ fn after_wizard_dies_nothing_waits_and_ctrl_c_quits() {
         );
     }
     assert!(app.quit);
+}
+
+#[test]
+fn a_command_typed_in_full_runs_as_typed_whatever_the_list_shows() {
+    let commands = |names: &[&str]| {
+        Event::Commands(
+            names
+                .iter()
+                .map(|name| agent_core::SlashCommand {
+                    name: name.to_string(),
+                    description: String::new(),
+                    input_hint: String::new(),
+                    during_turn: Default::default(),
+                })
+                .collect(),
+        )
+    };
+    let (mut app, mut rx) = app();
+    app.on_event(commands(&[
+        "reload-plugins",
+        "release-notes",
+        "privacy-settings",
+    ]));
+    typed(&mut app, "/settings");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&mut rx), [Request::Prompt("/settings".into())]);
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+
+    // opens the whole session, the TUI's own `/view`
+    typed(&mut app, "/last");
+    key(&mut app, KeyCode::Enter);
+    assert!(!sent(&mut rx).contains(&Request::Prompt("/release-notes".into())));
+    app.view = None;
+
+    typed(&mut app, "/login");
+    key(&mut app, KeyCode::Enter);
+    assert!(!sent(&mut rx).contains(&Request::Prompt("/reload-plugins".into())));
+}
+
+#[test]
+fn a_fuzzy_match_is_completed_and_not_run() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::Commands(vec![agent_core::SlashCommand {
+        name: "release-notes".into(),
+        description: String::new(),
+        input_hint: String::new(),
+        during_turn: Default::default(),
+    }]));
+    typed(&mut app, "/rnotes");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.editor.text(), "/release-notes ");
+    assert!(sent(&mut rx).is_empty());
+}
+
+#[test]
+fn esc_ends_the_wait_for_a_sign_in() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::SigningIn(true));
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(sent(&mut rx), [Request::Cancel]);
+}
+
+#[test]
+fn enter_on_an_empty_line_stops_a_reply_to_send_what_is_queued() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TextDelta("1. one".into()));
+    typed(&mut app, "second");
+    key(&mut app, KeyCode::Enter);
+    sent(&mut rx);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&mut rx), [Request::Cancel]);
+    app.on_event(Event::TurnEnd(StopReason::Cancelled));
+    assert!(sent(&mut rx).contains(&Request::Prompt("second".into())));
+
+    // with a command running, that moves to the background and the message is read next
+    app.on_event(run_call(
+        "1",
+        "sleep 60",
+        agent_core::ToolStatus::Running,
+        None,
+    ));
+    typed(&mut app, "third");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        sent(&mut rx),
+        [Request::Steer("third".into()), Request::Background]
+    );
+}
+
+#[test]
+fn a_queued_message_leaves_no_notes_about_itself() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    scrollback(&mut app);
+    for read in [false, true] {
+        app.on_event(Event::Steered {
+            text: "and this".into(),
+            read,
+        });
+    }
+    let said = scrollback(&mut app);
+    assert!(
+        !said.contains("Queued") && !said.contains("Read:"),
+        "{said}"
+    );
+}
+
+#[test]
+fn quitting_over_a_background_command_asks_once() {
+    let ctrl = |app: &mut App, c| {
+        keys::on_key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    };
+    let running = Event::Usage(agent_core::Usage {
+        background_tasks: 1,
+        ..Default::default()
+    });
+    let (mut first, _rx) = app();
+    first.on_event(running.clone());
+    first.submit("/quit".into());
+    assert!(!first.quit);
+    assert!(scrollback(&mut first).contains("background command"));
+    first.submit("/quit".into());
+    assert!(first.quit);
+
+    let (mut app, _rx) = app();
+    app.on_event(running);
+    ctrl(&mut app, 'd');
+    assert!(!app.quit);
+    ctrl(&mut app, 'd');
+    assert!(app.quit);
+}
+
+#[test]
+fn the_selected_row_of_the_list_stays_on_a_short_screen() {
+    let (mut app, _rx) = app();
+    ready_in(&mut app, "short");
+    for height in [6, 7, 8] {
+        let mut screen = Screen::new(&mut app, 80, height);
+        app.editor.clear();
+        app.menu = None;
+        typed(&mut app, "/");
+        for _ in 0..3 {
+            let rows = screen.rows(&mut app).join("\n");
+            assert!(rows.contains('▸'), "{height} rows:\n{rows}");
+            key(&mut app, KeyCode::Down);
+        }
+    }
+}
+
+#[test]
+fn a_turn_too_quick_to_time_shows_no_time() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(run_call(
+        "1",
+        "true",
+        agent_core::ToolStatus::Completed,
+        None,
+    ));
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    app.land_payout();
+    let said = scrollback(&mut app);
+    assert!(!said.contains("0.0s"), "{said}");
 }

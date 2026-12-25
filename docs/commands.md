@@ -43,7 +43,8 @@ tool ([below](#what-the-agent-may-run)).
 | `/ultra [config]` | Toggle mixture of agents, or configure the roster ([ultra.md](ultra.md)) | bare toggle |
 | `/provider` | Add, remove or switch providers; no argument opens the menu. `/providers` works too | no |
 | `/login [provider] [key] [model]` | Add a provider, same as `/provider add`. Bare `/login` opens the add list | no |
-| `/login xai [force]` | xAI OAuth sign-in. A live session is kept unless you pass `force`. ChatGPT, Claude and Cursor sign in from the shell with `wizard auth login <provider>` | no |
+| `/login xai [force]` | xAI OAuth sign-in. A live session is kept unless you pass `force`. Claude and Cursor sign in from the shell with `wizard auth login <provider>` | no |
+| `/login chatgpt [force]` | ChatGPT sign-in, the same way: the browser opens (the URL is printed too), then the provider is added and switched to. Esc stops the wait. An editor other than Wizard's own terminal is told to run `wizard --login chatgpt` | no |
 | `/server [status\|start\|stop]` | Manage a model server running on this machine | no |
 
 A provider, model or effort you pick becomes your default: it is written to
@@ -210,7 +211,7 @@ The full looks (`/ui opencode` and the rest) have Wizard's commands plus a few o
 ## What the agent may run
 
 The agent runs commands with its `run_command` tool, passing the line as you would type it
-(`/effort high`, `/model claude-sonnet-5`, `/reload`). A command it queues runs when the current
+(`/effort high`, `/model claude-sonnet-5-6`, `/reload`). A command it queues runs when the current
 turn ends, so a model, mode or effort change applies from the next turn on. For context pressure
 the agent has the `compact` tool, which works mid-turn on every surface; a queued `/compact` waits
 for the turn to end ([usage.md](usage.md#agent-managed-context)).

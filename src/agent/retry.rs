@@ -217,10 +217,28 @@ fn brief(err: &anyhow::Error) -> String {
         None => err.root_cause().to_string(),
     };
     let line = text.lines().next().unwrap_or_default();
-    match line.char_indices().nth(MAX) {
-        Some((cut, _)) => format!("{}…", &line[..cut]),
-        None => line.to_string(),
+    let fits = |text: &str| text.chars().count() <= MAX;
+    if fits(line) {
+        return line.to_string();
     }
+    // Cut where a reader would: after the first clause, then without an aside
+    // in brackets, then between words.
+    let mut short = line.split("; ").next().unwrap_or(line).to_string();
+    if !fits(&short)
+        && let Some(open) = short.find(" (")
+        && let Some(close) = short[open..].find(')')
+    {
+        short.replace_range(open..=open + close, "");
+    }
+    if fits(&short) {
+        return short;
+    }
+    let cut = short
+        .char_indices()
+        .nth(MAX)
+        .map_or(short.len(), |(at, _)| at);
+    let words = short[..cut].rfind(' ').unwrap_or(cut);
+    format!("{}…", &short[..words])
 }
 
 /// Sleep out a retry delay, timed as waiting rather than as loop overhead.
@@ -239,8 +257,8 @@ pub(super) enum Climbed<T> {
     /// The user interrupted, either during the call or during a wait. Not an
     /// error and not a provider outcome: it must never reach the breaker, or
     /// a user who interrupts often enough takes the endpoint down for
-    /// themselves.
-    Cancelled,
+    /// themselves. A reply that was streaming comes along as far as it got.
+    Cancelled(Option<T>),
 }
 
 impl Ladder<'_> {
@@ -309,13 +327,13 @@ impl Ladder<'_> {
                 waited += open.retry_after;
                 tokio::select! {
                     biased;
-                    () = cancelled(self.cancel) => return Ok(Climbed::Cancelled),
+                    () = cancelled(self.cancel) => return Ok(Climbed::Cancelled(None)),
                     () = backoff(open.retry_after) => {}
                 }
                 continue;
             }
             match call().await {
-                Ok(Climbed::Cancelled) => return Ok(Climbed::Cancelled),
+                Ok(cut @ Climbed::Cancelled(_)) => return Ok(cut),
                 Ok(done) => {
                     self.breaker.record(breaker::Outcome::Success);
                     return Ok(done);
@@ -392,7 +410,7 @@ impl Ladder<'_> {
                     waited += delay;
                     tokio::select! {
                         biased;
-                        () = cancelled(self.cancel) => return Ok(Climbed::Cancelled),
+                        () = cancelled(self.cancel) => return Ok(Climbed::Cancelled(None)),
                         () = backoff(delay) => {}
                     }
                     // Saturating because a run that waits out a long outage
@@ -632,7 +650,7 @@ mod tests {
             .climb(|| async { Ok(Climbed::<()>::Done(())) })
             .await
             .expect("cancellation is not an error");
-        assert!(matches!(outcome, Climbed::Cancelled));
+        assert!(matches!(outcome, Climbed::Cancelled(None)));
     }
 
     /// Patience is not infinite, and it must not be.
@@ -858,10 +876,10 @@ mod tests {
         let breaker = breaker::LlmBreaker::new();
         let sink = sink();
         let outcome = ladder(&breaker, Some(6), &sink)
-            .climb(|| async { Ok(Climbed::<()>::Cancelled) })
+            .climb(|| async { Ok(Climbed::<()>::Cancelled(None)) })
             .await
             .expect("cancellation is not an error");
-        assert!(matches!(outcome, Climbed::Cancelled));
+        assert!(matches!(outcome, Climbed::Cancelled(None)));
         assert_eq!(breaker.state(), breaker::BreakerState::Closed);
     }
 
@@ -883,5 +901,23 @@ mod tests {
         assert!(format!("{err:#}").contains("nope"));
         assert_eq!(*calls.lock().unwrap(), 1, "a 401 is never retried");
         assert_eq!(breaker.state(), breaker::BreakerState::Closed);
+    }
+
+    #[test]
+    fn a_long_reason_is_cut_between_clauses_and_not_inside_one() {
+        let cut = |what: &str| brief(&crate::llm::stream_ended_early(what));
+        assert_eq!(
+            cut("the xAI response stream"),
+            "the xAI response stream ended before the model finished (no completion marker)"
+        );
+        assert_eq!(
+            cut("the ChatGPT Responses stream"),
+            "the ChatGPT Responses stream ended before the model finished"
+        );
+        let words = brief(&anyhow::anyhow!("{}", "several words ".repeat(20)));
+        assert!(
+            words.ends_with("words…") || words.ends_with("several…"),
+            "{words}"
+        );
     }
 }

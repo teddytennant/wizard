@@ -596,6 +596,10 @@ pub enum Anchor {
 impl Anchor {
     /// Whether the kept tail may start at `message`.
     fn may_begin_tail(self, message: &ChatMessage) -> bool {
+        // It says the message before it is unfinished, so the two stay together.
+        if message.role == Role::User && message.text() == super::session::INTERRUPTED_REPLY {
+            return false;
+        }
         match self {
             // Not a tool result: that would orphan it from the assistant
             // message that asked for it. System notes are skipped so a
