@@ -42,7 +42,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - Sending a queued message while a command runs no longer tells the model you pressed ctrl+b.
 - A denied command read as one that ran: `Ran 1 shell command` in the claude look, a plain `Run` in the grok look. Both say it was denied.
 - A reason typed with a denial (Tab) reached the model but was never in the transcript. It is under the denied call now, live and after a resume.
-- `duration_api_ms` in a `-p` result counts only the time spent waiting for model replies. It added up the time since each step began, so tools, gates and reviews were counted and it could be longer than the run.
+- `duration_api_ms` in a `-p` result counts only the time spent waiting for model replies. It added up the time since each step began, so tools, gates and reviews were counted and it could be longer than the run. A reply you interrupt counts too, where it read 0.
 - `deny` and `ask` rules in a Claude Code settings file do nothing until permissions are on, and nothing said so. Wizard now names the file and how to turn them on, once, and in `wizard doctor` and `/permissions`.
 - With rules set and no permission mode named, calls no rule matches run without asking, but the footer said `ask` (`manual mode on` in the claude look) and `/permissions` disagreed. The looks, `/permissions`, hooks and the `-p` init event now say `bypassPermissions`, and Shift+Tab from there asks first. The init event, hooks and `/permissions` say it with no rules set too.
 - `deny` and `ask` rules such as `Bash(rm:*)` now match `/bin/rm`, `bash -c 'rm x'` and `eval rm x`.

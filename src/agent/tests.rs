@@ -5448,3 +5448,57 @@ mod cut_in;
 mod interrupts;
 mod routing;
 mod served_by;
+
+/// Says a word and then nothing more, with no usage report.
+struct Trailing;
+
+#[async_trait::async_trait]
+impl LlmProvider for Trailing {
+    async fn health(&self) -> Result<()> {
+        Ok(())
+    }
+    async fn supports_native_tools(&self, _model: &str) -> Result<bool> {
+        Ok(true)
+    }
+    async fn list_models(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    async fn chat_stream(&self, _request: ChatRequest) -> Result<ChatStream> {
+        let word = ChatChunk {
+            message: Some(ChatMessage::assistant("half")),
+            ..Default::default()
+        };
+        Ok(futures_util::StreamExt::boxed(futures_util::StreamExt::chain(
+            stream::iter([Ok(word)]),
+            stream::pending(),
+        )))
+    }
+    async fn context_window(&self, _model: &str) -> Option<u32> {
+        None
+    }
+    fn label(&self) -> String {
+        "trailing:test".to_string()
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_reply_counts_the_time_it_was_waited_for() {
+    let tmp = TempDir::new();
+    let mut agent = agent_with(&tmp, Arc::new(Trailing), Config::default());
+    let cancel = agent.cancel_handle();
+    let (tx, mut rx) = mpsc::channel(64);
+    let turn = tokio::spawn(async move { agent.run_turn("hello", tx).await });
+    let mut waited = None;
+    while let Some(event) = rx.recv().await {
+        match event {
+            AgentEvent::TextDelta(_) => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                cancel.cancel();
+            }
+            AgentEvent::Usage { api_ms, .. } => waited = Some(api_ms),
+            _ => {}
+        }
+    }
+    turn.await.unwrap().unwrap();
+    assert!(waited.is_some_and(|ms| ms >= 20), "{waited:?}");
+}

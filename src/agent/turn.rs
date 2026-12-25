@@ -1864,9 +1864,9 @@ where
                     retry::Climbed::Done(streamed) => streamed,
                     cut => {
                         // The prompt of an interrupted reply was read all the same.
-                        if let retry::Climbed::Cancelled(Some(partial)) = &cut
-                            && partial.usage.reported()
-                        {
+                        // So was the time spent on it, whether or not the
+                        // backend had said what it cost yet.
+                        if let retry::Climbed::Cancelled(Some(partial)) = &cut {
                             let mut usage = partial.usage;
                             usage.waited_ms = since(began);
                             billed(usage, partial.model.clone()).await;
@@ -2440,6 +2440,8 @@ impl Host for TurnHost<'_> {
     /// decides when this history compacts.
     async fn record_usage(&self, usage: &StepUsage, model: Option<String>, sink: &Sink) {
         if !usage.reported() {
+            // nothing to bill, but the reply was still waited for
+            sink.usage(Default::default(), None, usage.waited_ms).await;
             return;
         }
         let billing = self.agent.billing().answered(model.as_deref());
