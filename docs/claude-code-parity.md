@@ -133,7 +133,7 @@ removed from the command line with a warning on stderr, so a script written for 
 | Flag | What Wizard does |
 | :- | :- |
 | `-p`, `--print` | `--print` runs headless whatever the saved mode is. A bare `-p` (end of line, or another flag next) means `--print`; `-p "task"` is the task (in a terminal it opens the TUI with it). The prompt comes from `-p`, the words after the flags, and stdin; a piped stdin plus a prompt is both, stdin first. A lone word close to a subcommand name (`wizard doctr`) stops with a suggestion instead of starting a run. |
-| `[prompt]` | The words after the flags are the task. |
+| `[prompt]` | The words after the flags are the task. It opens the TUI with it; without a terminal on stdin and stdout it runs as with `--print`. |
 | `--output-format text\|json\|stream-json` | `json` is Claude Code's `result` object plus Wizard's keys. `stream-json` is Claude Code's lines with Wizard's own event lines between them. See [Headless output](#headless-output). |
 | `--input-format text\|stream-json` | `stream-json` is a conversation: each `{"type":"user"}` line is a turn, answered with its own `init` and `result`; `control_request` lines (`initialize`, `interrupt`, `set_model`) get a `control_response`. Needs `--output-format stream-json`. |
 | `--include-partial-messages`, `--include-hook-events`, `--replay-user-messages` | `stream_event` lines for each content block, `hook_started` and `hook_response` lines, and each `stream-json` input message echoed back with `isReplay: true`. |

@@ -1119,3 +1119,19 @@ fn a_reply_served_in_fast_mode_is_priced_as_fast() {
         assert_eq!(logged["cost_usd"], usd, "{speed}: {log}");
     }
 }
+
+#[test]
+fn a_task_in_plain_words_runs_without_a_terminal() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let config = home.0.join(".wizard/config.toml");
+    let text = std::fs::read_to_string(&config).expect("config");
+    std::fs::write(&config, text.replace("mode = \"sovereign\"\n", "")).expect("config");
+    let out = home.run(&["say", "something"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "done");
+}

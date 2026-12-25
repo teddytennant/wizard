@@ -30,8 +30,8 @@ pub enum InputFormat {
 
 #[derive(Debug, Clone, Default, Args)]
 pub struct ClaudeFlags {
-    /// The task, as plain words: `wizard fix the failing test`. Same as
-    /// `-p "..."` but without the quotes' being required.
+    /// The task, as plain words: `wizard fix the failing test`. It opens the
+    /// terminal UI on the task, and without a terminal is the same as `-p`.
     #[arg(value_name = "PROMPT")]
     pub task: Vec<String>,
 
@@ -990,6 +990,12 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
             }
         }
         cli.prompt = Some(task);
+        // with no terminal there is nothing to open, so the words are a `-p`
+        if cli.command.is_none()
+            && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
+        {
+            cli.claude.print = true;
+        }
     }
     // `-p "$TASK"` with the variable unset: not a task, unless stdin has one.
     let blank = cli
