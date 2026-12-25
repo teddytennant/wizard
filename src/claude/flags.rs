@@ -1027,6 +1027,11 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
         );
         std::process::exit(2);
     };
+    if cli.claude.input_format == Some(InputFormat::StreamJson)
+        && cli.output_format != crate::cli::OutputFormat::StreamJson
+    {
+        usage("--input-format=stream-json requires output-format=stream-json.".to_string());
+    }
     if cli.claude.print {
         // `--input-format stream-json` is a conversation: the headless runner
         // reads stdin itself, one turn per user message.

@@ -611,7 +611,8 @@ fn stream_json_input_needs_stream_json_output() {
         .expect("spawn");
     drop(child.stdin.take());
     let out = child.wait_with_output().expect("exit");
-    assert_eq!(out.status.code(), Some(1));
+    // a bad flag, like any other
+    assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("requires output-format=stream-json"));
 }
 

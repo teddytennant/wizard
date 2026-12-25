@@ -20,7 +20,7 @@ use crate::agent::gates::GateDecision;
 use crate::agent::{Agent, AgentEvent, DoneReason};
 use crate::cli::Cli;
 use crate::config::Config;
-use crate::headless::output::{EventSink, OutputFormat, StreamJsonSink};
+use crate::headless::output::{EventSink, StreamJsonSink};
 
 /// What stderr says about an input line that is not JSON.
 fn rejection(number: usize, line: &str, err: &serde_json::Error) -> String {
@@ -113,10 +113,6 @@ async fn answer_control(
 }
 
 pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
-    anyhow::ensure!(
-        cli.output_format == OutputFormat::StreamJson,
-        "--input-format=stream-json requires output-format=stream-json."
-    );
     let project_root = std::env::current_dir().context("determining project root")?;
     let custom = crate::commands::load(&project_root);
     let (mut agent, mut fallbacks) = support::open_agent(&mut config, &project_root, &cli).await?;
