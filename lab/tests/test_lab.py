@@ -2593,6 +2593,12 @@ class Protocol(Lab):
         self.assertEqual(self.info("show", "r1")["status"], "done")
         self.patch(mock.patch.dict(os.environ, self.env))
         run = store.Run("r1", self.root / "home")
+    def test_parameters_of_the_wrong_kind(self):
+        self.open()
+        text = lambda text: {"sessionId": self.session, "prompt": [{"type": "text", "text": text}]}
+        for method, given in (("session/new", {"cwd": 5, "mcpServers": []}), ("session/load", {"sessionId": 5}), ("session/prompt", {**text("x"), "sessionId": ["r1"]}), ("session/prompt", text(5))):
+            self.assertEqual(self.ask(method, **given)[0]["error"]["code"], -32602, method)
+
         self.assertIn("mine", files.Files(run).git("ls-tree", "--name-only", run.head["final"]["tree"], work=None).decode())
 
     def test_a_prompt_that_is_none(self):

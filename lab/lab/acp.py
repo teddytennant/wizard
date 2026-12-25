@@ -211,7 +211,10 @@ class Server:
         session = self.session(params)
         if not isinstance(params["prompt"], list) or not all(isinstance(block, dict) for block in params["prompt"]):
             raise Missing("prompt to be a list of objects")
-        words = "\n".join(b.get("text") or b.get("uri", "") for b in params["prompt"]).strip()
+        parts = [b.get("text") or b.get("uri", "") for b in params["prompt"]]
+        if not all(isinstance(part, str) for part in parts):
+            raise Missing("every text in the prompt to be text")
+        words = "\n".join(parts).strip()
         if not words:
             raise RpcError("the message is empty")
         if not session.turn.acquire(blocking=False):
@@ -239,6 +242,8 @@ class Server:
                 given = message.get("params") or {}
                 if not isinstance(given, dict):
                     raise Missing("params to be an object")
+                if wrong := next((key for key in ("sessionId", "cwd", "text", "configId", "value") if not isinstance(given.get(key, ""), str)), None):
+                    raise Missing(f"{wrong} to be text")
                 reply = {"result": call(self, Params(given))}
             else:
                 reply = {"error": {"code": -32601, "message": f"no method {message.get('method')}"}}
