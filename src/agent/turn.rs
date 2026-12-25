@@ -817,6 +817,31 @@ async fn background_news(ctx: &ToolContext) {
     }
 }
 
+/// What the model reads for a call never started, and what the screen says.
+const INTERRUPTED_SKIP: [&str; 2] = [
+    "(not executed — interrupted by user)",
+    "not run: interrupted",
+];
+const ENDED_SKIP: [&str; 2] = [
+    "(not executed — turn ended early)",
+    "not run: the turn ended",
+];
+const CUT_IN_SHOWN: &str = "not run: your message went first";
+
+/// A stored call result as it read while the turn ran, for a surface replaying
+/// the conversation.
+pub fn shown_result(content: &str, failed: bool) -> &str {
+    if !failed {
+        return content;
+    }
+    for [told, shown] in [INTERRUPTED_SKIP, ENDED_SKIP, [CUT_IN_RESULT, CUT_IN_SHOWN]] {
+        if content == told {
+            return shown;
+        }
+    }
+    content.strip_prefix("Error: ").unwrap_or(content)
+}
+
 /// The result of a call left unstarted because the user cut in.
 const CUT_IN_RESULT: &str = "(not executed: the user sent a message and asked for it to be read \
     now; call this again if it is still wanted)";
@@ -1208,12 +1233,9 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                 .as_ref()
                 .is_some_and(super::CancelHandle::is_cancelled)
             {
-                answer_skipped_calls(
-                    &mut results,
-                    &tool_calls[index..],
-                    "(not executed — interrupted by user)",
-                );
-                show_skipped_calls(sink, &tool_calls[index..], "not run: interrupted").await;
+                let [told, shown] = INTERRUPTED_SKIP;
+                answer_skipped_calls(&mut results, &tool_calls[index..], told);
+                show_skipped_calls(sink, &tool_calls[index..], shown).await;
                 ended = Some(cancelled_reason(policy));
                 break;
             }
@@ -1221,8 +1243,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             // nothing more is started in front of it.
             if host.ctx().inbox.urged() {
                 answer_skipped_calls(&mut results, &tool_calls[index..], CUT_IN_RESULT);
-                let shown = "not run: your message went first";
-                show_skipped_calls(sink, &tool_calls[index..], shown).await;
+                show_skipped_calls(sink, &tool_calls[index..], CUT_IN_SHOWN).await;
                 break;
             }
             let mut outcome = match host.intercept(call, sink).await {
@@ -1264,12 +1285,8 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             if let Some(reason) = outcome.done {
                 // The rest of the batch never ran, but it still has to be
                 // answered or the assistant message carries dangling tool_use.
-                answer_skipped_calls(
-                    &mut results,
-                    &tool_calls[index + 1..],
-                    "(not executed — turn ended early)",
-                );
-                let shown = "not run: the turn ended";
+                let [told, shown] = ENDED_SKIP;
+                answer_skipped_calls(&mut results, &tool_calls[index + 1..], told);
                 show_skipped_calls(sink, &tool_calls[index + 1..], shown).await;
                 ended = Some(reason);
                 break;

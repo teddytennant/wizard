@@ -3997,3 +3997,38 @@ fn a_queued_message_shows_one_hint_for_sending_it_now() {
     app.cols = 30;
     assert_eq!(hints(&mut app), (1, 0));
 }
+
+#[test]
+fn a_loaded_session_says_why_a_call_did_not_run() {
+    let (mut app, _rx) = app();
+    let call = |id: &str, output: &str| {
+        agent_core::HistoryItem::Tool(agent_core::ToolCall {
+            id: id.into(),
+            name: "execute".into(),
+            kind: agent_core::ToolKind::Execute,
+            status: agent_core::ToolStatus::Failed,
+            input: serde_json::json!({ "command": format!("touch {id}") }),
+            output: Some(output.into()),
+            ..Default::default()
+        })
+    };
+    app.on_event(Event::History {
+        session_id: "s1".into(),
+        items: vec![
+            call(
+                "a",
+                "The user doesn't want to proceed with this tool use. STOP.",
+            ),
+            call("b", "not run: interrupted"),
+            call(
+                "c",
+                "interrupted by the user before it finished; it may have run partly",
+            ),
+        ],
+    });
+    let sb = scrollback(&mut app);
+    for word in ["  denied", "  not run", "  stopped"] {
+        assert!(sb.contains(word), "{word}: {sb}");
+    }
+    assert!(!sb.contains("want to proceed"), "{sb}");
+}

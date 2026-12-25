@@ -1349,8 +1349,9 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
                     } else {
                         ToolCallStatus::Completed
                     };
+                    let shown = crate::agent::shown_result(&result.content, failed);
                     let fields = ToolCallUpdateFields::new().status(status).content(vec![
-                        ToolCallContent::from(truncate(&result.content, TOOL_OUTPUT_CAP)),
+                        ToolCallContent::from(truncate(shown, TOOL_OUTPUT_CAP)),
                     ]);
                     SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
                         call_id(&result.tool_use_id),
