@@ -19,7 +19,14 @@ pub mod fusion;
 pub mod gates;
 pub mod images;
 pub mod instructions;
+// Written by lab/codegen for speed, not for reading.
+#[allow(warnings, clippy::all)]
 pub mod kernel;
+#[cfg(test)]
+#[path = "../../lab/codegen/replay.rs"]
+mod kernel_replay;
+#[cfg(test)]
+mod kernel_tests;
 pub mod memory;
 pub mod mission;
 pub mod permissions;

@@ -1,3 +1,5 @@
+//! Generated from lab/lab/core.py by lab/codegen. Do not edit: change core.py and generate it again.
+//!
 //! `lab/lab/core.py` in Rust: a log of events in, what to do next out. No IO,
 //! no clock, no async.
 //!
@@ -7,8 +9,9 @@
 //! Values are a [`Json`] of our own because Python keeps integers of any size
 //! and `serde_json` does not.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
@@ -111,7 +114,11 @@ impl Json {
     /// `json.loads`, `NaN` and `Infinity` included. A lone surrogate, which
     /// Python would keep and then fail to hash, is refused.
     pub fn parse(text: &str) -> Result<Json> {
-        let mut parser = Parser { text, at: 0 };
+        let mut parser = Parser {
+            text,
+            at: 0,
+            scratch: String::new(),
+        };
         let value = parser.value(0)?;
         parser.space();
         if parser.at < text.len() {
@@ -223,27 +230,109 @@ impl Json {
                 out.push(']');
             }
             Json::Map(map) => {
-                // UTF-8 byte order is code point order.
-                let mut entries: Vec<_> = map.0.iter().collect();
-                entries.sort_by(|a, b| a.0.cmp(&b.0));
                 out.push('{');
-                for (i, (key, value)) in entries.into_iter().enumerate() {
-                    if i > 0 {
+                let mut first = true;
+                in_order(map, |key, value| {
+                    if !first {
                         out.push(',');
                     }
+                    first = false;
                     quote(key, out);
                     out.push(':');
                     value.write(out);
-                }
+                });
                 out.push('}');
+            }
+        }
+    }
+
+    /// About how long `canonical` is, so it is written without growing.
+    fn size(&self) -> usize {
+        match self {
+            Json::Null | Json::Bool(_) => 6,
+            Json::Int(digits) => digits.len() + 1,
+            Json::Float(_) => 24,
+            Json::Str(s) => s.len() + s.len() / 8 + 8,
+            Json::List(list) => list.iter().map(Json::size).sum::<usize>() + 2,
+            Json::Map(map) => {
+                map.0
+                    .iter()
+                    .map(|(k, v)| k.len() + 4 + v.size())
+                    .sum::<usize>()
+                    + 2
             }
         }
     }
 }
 
+/// The entries of a map by key. UTF-8 byte order is code point order.
+fn in_order<'a>(map: &'a Map, mut each: impl FnMut(&'a str, &'a Json)) {
+    let entries = &map.0;
+    if entries.windows(2).all(|w| w[0].0 <= w[1].0) {
+        for (key, value) in entries {
+            each(key, value);
+        }
+    } else if entries.len() <= 24 {
+        let mut order = [0u8; 24];
+        for i in 0..entries.len() {
+            let mut at = i;
+            while at > 0 && entries[usize::from(order[at - 1])].0 > entries[i].0 {
+                order[at] = order[at - 1];
+                at -= 1;
+            }
+            order[at] = i as u8;
+        }
+        for &i in &order[..entries.len()] {
+            let (key, value) = &entries[usize::from(i)];
+            each(key, value);
+        }
+    } else {
+        let mut sorted: Vec<_> = entries.iter().collect();
+        sorted.sort_by(|a, b| a.0.cmp(&b.0));
+        for (key, value) in sorted {
+            each(key, value);
+        }
+    }
+}
+
+const ONES: u64 = 0x0101_0101_0101_0101;
+const HIGH: u64 = 0x8080_8080_8080_8080;
+
+/// The high bit of every byte that is a quote, a backslash or a control character.
+#[inline(always)]
+fn special(x: u64) -> u64 {
+    let quote = x ^ (ONES * b'"' as u64);
+    let slash = x ^ (ONES * b'\\' as u64);
+    !((((quote & !HIGH) + !HIGH) | quote)
+        & (((slash & !HIGH) + !HIGH) | slash)
+        & (((x & !HIGH) + ONES * 0x60) | x))
+        & HIGH
+}
+
+/// Where the next such byte is from `at` on, or the length.
+#[inline(always)]
+fn next_special(bytes: &[u8], mut at: usize) -> usize {
+    while let Some(chunk) = bytes.get(at..).and_then(<[u8]>::first_chunk::<8>) {
+        let mask = special(u64::from_le_bytes(*chunk));
+        if mask != 0 {
+            return at + (mask.trailing_zeros() / 8) as usize;
+        }
+        at += 8;
+    }
+    while at < bytes.len() {
+        let b = bytes[at];
+        if b < 0x20 || b == b'"' || b == b'\\' {
+            break;
+        }
+        at += 1;
+    }
+    at
+}
+
 struct Parser<'a> {
     text: &'a str,
     at: usize,
+    scratch: String,
 }
 
 impl Parser<'_> {
@@ -274,19 +363,7 @@ impl Parser<'_> {
             return self.bad("too deeply nested");
         }
         self.space();
-        for (word, value) in [
-            ("null", Json::Null),
-            ("true", Json::Bool(true)),
-            ("false", Json::Bool(false)),
-            ("NaN", Json::Float(f64::NAN)),
-            ("Infinity", Json::Float(f64::INFINITY)),
-            ("-Infinity", Json::Float(f64::NEG_INFINITY)),
-        ] {
-            if self.eat(word) {
-                return Ok(value);
-            }
-        }
-        match self.rest().first() {
+        match self.rest().first().copied() {
             Some(b'"') => Ok(Json::Str(self.string()?)),
             Some(b'[') => {
                 self.at += 1;
@@ -303,12 +380,12 @@ impl Parser<'_> {
             }
             Some(b'{') => {
                 self.at += 1;
-                let mut map = Map::default();
+                let mut entries: Vec<(String, Json)> = Vec::new();
                 // Where each key is, so a big object is not read in the square of its size.
-                let mut seen = std::collections::HashMap::new();
+                let mut seen: Option<HashMap<String, usize>> = None;
                 self.space();
                 while !self.eat("}") {
-                    if !map.0.is_empty() && !self.eat(",") {
+                    if !entries.is_empty() && !self.eat(",") {
                         return self.bad("expected ',' or '}'");
                     }
                     self.space();
@@ -321,20 +398,36 @@ impl Parser<'_> {
                         return self.bad("expected ':'");
                     }
                     let value = self.value(depth + 1)?;
-                    match seen.get(&key) {
-                        Some(&i) => {
-                            let entry: &mut (String, Json) = &mut map.0[i];
-                            entry.1 = value;
-                        }
+                    let found = match &seen {
+                        Some(seen) => seen.get(&key).copied(),
+                        None => entries.iter().position(|(k, _)| *k == key),
+                    };
+                    match found {
+                        Some(i) => entries[i].1 = value,
                         None => {
-                            seen.insert(key.clone(), map.0.len());
-                            map.0.push((key, value));
+                            if entries.len() == 16 {
+                                let keys = entries.iter().enumerate();
+                                seen = Some(keys.map(|(i, (k, _))| (k.clone(), i)).collect());
+                            }
+                            if let Some(seen) = &mut seen {
+                                seen.insert(key.clone(), entries.len());
+                            }
+                            if entries.capacity() == 0 {
+                                entries.reserve(4);
+                            }
+                            entries.push((key, value));
                         }
                     }
                     self.space();
                 }
-                Ok(Json::Map(map))
+                Ok(Json::Map(Map(entries)))
             }
+            Some(b'n') if self.eat("null") => Ok(Json::Null),
+            Some(b't') if self.eat("true") => Ok(Json::Bool(true)),
+            Some(b'f') if self.eat("false") => Ok(Json::Bool(false)),
+            Some(b'N') if self.eat("NaN") => Ok(Json::Float(f64::NAN)),
+            Some(b'I') if self.eat("Infinity") => Ok(Json::Float(f64::INFINITY)),
+            Some(b'-') if self.eat("-Infinity") => Ok(Json::Float(f64::NEG_INFINITY)),
             _ => self.number(),
         }
     }
@@ -386,49 +479,96 @@ impl Parser<'_> {
 
     fn string(&mut self) -> Result<String> {
         self.at += 1;
-        let mut out = String::new();
-        loop {
-            let plain = self
-                .rest()
-                .iter()
-                .position(|&b| b == b'"' || b == b'\\' || b < 0x20)
-                .context("a string with no end")?;
-            out.push_str(&self.text[self.at..self.at + plain]);
-            self.at += plain;
-            if self.eat("\"") {
-                return Ok(out);
-            }
-            if !self.eat("\\") {
-                return self.bad("a control character in a string");
-            }
-            let escape = *self.rest().first().context("a string with no end")?;
+        let text = self.text;
+        let bytes = text.as_bytes();
+        let start = self.at;
+        self.at = next_special(bytes, start);
+        if bytes.get(self.at) == Some(&b'"') {
             self.at += 1;
-            out.push(match escape {
-                b'"' => '"',
-                b'\\' => '\\',
-                b'/' => '/',
-                b'b' => '\u{8}',
-                b'f' => '\u{c}',
-                b'n' => '\n',
-                b'r' => '\r',
-                b't' => '\t',
-                b'u' => {
-                    let mut code = self.hex()?;
-                    if (0xD800..0xDC00).contains(&code) && self.eat("\\u") {
-                        let low = self.hex()?;
-                        if !(0xDC00..0xE000).contains(&low) {
-                            return self.bad("half a surrogate pair");
-                        }
-                        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-                    }
-                    match char::from_u32(code) {
-                        Some(c) => c,
-                        None => return self.bad("half a surrogate pair"),
-                    }
-                }
-                _ => return self.bad("unknown escape"),
-            });
+            return Ok(text[start..self.at - 1].to_owned());
         }
+        let mut out = std::mem::take(&mut self.scratch);
+        out.clear();
+        out.push_str(&text[start..self.at]);
+        let mut base = self.at;
+        while let Some(chunk) = bytes.get(base..).and_then(<[u8]>::first_chunk::<64>) {
+            let mut mask = mask64(chunk);
+            while mask != 0 {
+                let i = base + mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                // Part of the escape before.
+                if i < self.at {
+                    continue;
+                }
+                out.push_str(&text[self.at..i]);
+                self.at = i;
+                if bytes[i] == b'"' {
+                    self.at += 1;
+                    let owned = out.as_str().to_owned();
+                    self.scratch = out;
+                    return Ok(owned);
+                }
+                self.escape(&mut out)?;
+            }
+            base += 64;
+        }
+        let from = self.at.max(base);
+        let next = next_special(bytes, from);
+        out.push_str(&text[self.at..next]);
+        self.at = next;
+        loop {
+            match bytes.get(self.at) {
+                None => bail!("a string with no end"),
+                Some(b'"') => {
+                    self.at += 1;
+                    let owned = out.as_str().to_owned();
+                    self.scratch = out;
+                    return Ok(owned);
+                }
+                Some(_) => self.escape(&mut out)?,
+            }
+            let next = next_special(bytes, self.at);
+            out.push_str(&text[self.at..next]);
+            self.at = next;
+        }
+    }
+
+    /// The escape at `at`, or the control character that has no business there.
+    #[inline(always)]
+    fn escape(&mut self, out: &mut String) -> Result<()> {
+        let backslash = self.rest().first() == Some(&b'\\');
+        self.at += 1;
+        if !backslash {
+            return self.bad("a control character in a string");
+        }
+        let escape = *self.rest().first().context("a string with no end")?;
+        self.at += 1;
+        out.push(match escape {
+            b'n' => '\n',
+            b'"' => '"',
+            b'\\' => '\\',
+            b'/' => '/',
+            b'b' => '\u{8}',
+            b'f' => '\u{c}',
+            b'r' => '\r',
+            b't' => '\t',
+            b'u' => {
+                let mut code = self.hex()?;
+                if (0xD800..0xDC00).contains(&code) && self.eat("\\u") {
+                    let low = self.hex()?;
+                    if !(0xDC00..0xE000).contains(&low) {
+                        return self.bad("half a surrogate pair");
+                    }
+                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                }
+                match char::from_u32(code) {
+                    Some(c) => c,
+                    None => return self.bad("half a surrogate pair"),
+                }
+            }
+            _ => return self.bad("unknown escape"),
+        });
+        Ok(())
     }
 
     fn hex(&mut self) -> Result<u32> {
@@ -444,24 +584,137 @@ impl Parser<'_> {
 }
 
 /// A string as `json.dumps(..., ensure_ascii=False)` writes it.
-fn quote(s: &str, out: &mut String) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if c < ' ' => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
+/// The bits of the bytes that are a quote, a backslash or a control character.
+#[inline(always)]
+fn mask64(c: &[u8; 64]) -> u64 {
+    let mut flags = [0u8; 64];
+    for i in 0..64 {
+        flags[i] = u8::from((c[i] < 0x20) | (c[i] == b'"') | (c[i] == b'\\'));
+    }
+    let mut mask = 0u64;
+    for (k, word) in flags.as_chunks::<8>().0.iter().enumerate() {
+        mask |= (u64::from_le_bytes(*word).wrapping_mul(0x0102_0408_1020_4080) >> 56) << (8 * k);
+    }
+    mask
+}
+
+#[inline(always)]
+fn escape(b: u8, out: &mut String) {
+    match b {
+        b'\n' => out.push_str("\\n"),
+        b'"' => out.push_str("\\\""),
+        b'\\' => out.push_str("\\\\"),
+        b'\r' => out.push_str("\\r"),
+        b'\t' => out.push_str("\\t"),
+        8 => out.push_str("\\b"),
+        12 => out.push_str("\\f"),
+        c => {
+            let _ = write!(out, "\\u{:04x}", c);
         }
     }
+}
+
+fn escaped(s: &str, out: &mut String) {
+    let bytes = s.as_bytes();
+    // Keys and names: short, and nothing in them to escape.
+    if bytes.len() < 24 && bytes.iter().all(|&b| b >= 0x20 && b != b'"' && b != b'\\') {
+        return out.push_str(s);
+    }
+    let (mut done, mut at) = (0, 0);
+    while let Some(chunk) = bytes.get(at..).and_then(<[u8]>::first_chunk::<64>) {
+        let mut mask = mask64(chunk);
+        while mask != 0 {
+            let i = at + mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            out.push_str(&s[done..i]);
+            done = i + 1;
+            escape(bytes[i], out);
+        }
+        at += 64;
+    }
+    while at < bytes.len() {
+        let (mut mask, step) = match bytes[at..].first_chunk::<8>() {
+            Some(chunk) => (special(u64::from_le_bytes(*chunk)), 8),
+            None => {
+                let mut last = [b' '; 8];
+                last[..bytes.len() - at].copy_from_slice(&bytes[at..]);
+                (special(u64::from_le_bytes(last)), bytes.len() - at)
+            }
+        };
+        while mask != 0 {
+            let i = at + (mask.trailing_zeros() / 8) as usize;
+            mask &= mask - 1;
+            out.push_str(&s[done..i]);
+            done = i + 1;
+            escape(bytes[i], out);
+        }
+        at += step;
+    }
+    out.push_str(&s[done..]);
+}
+
+/// The long strings escaped last: a run writes an event down and then adds it, and the second
+/// time is a comparison and a copy. What comes out is the same with or without.
+static RECENT: Mutex<Recent> = Mutex::new(Recent {
+    next: 0,
+    slots: [const { (String::new(), String::new()) }; 4],
+});
+
+struct Recent {
+    next: usize,
+    slots: [(String, String); 4],
+}
+
+const LONG: usize = 160;
+const TOO_LONG: usize = 1 << 18;
+
+/// A string as `json.dumps(..., ensure_ascii=False)` writes it.
+fn quote(s: &str, out: &mut String) {
     out.push('"');
+    if s.len() < LONG || s.len() > TOO_LONG {
+        escaped(s, out);
+    } else if let Ok(mut recent) = RECENT.try_lock() {
+        match recent.slots.iter().find(|slot| slot.0 == s) {
+            Some(slot) => out.push_str(&slot.1),
+            None => {
+                let start = out.len();
+                escaped(s, out);
+                let next = recent.next;
+                recent.next = (next + 1) % recent.slots.len();
+                let slot = &mut recent.slots[next];
+                slot.0.clear();
+                slot.0.push_str(s);
+                slot.1.clear();
+                slot.1.push_str(&out[start..]);
+            }
+        }
+    } else {
+        escaped(s, out);
+    }
+    out.push('"');
+}
+
+/// A float being spelled, on the stack.
+#[derive(Default)]
+struct Small {
+    bytes: [u8; 32],
+    len: usize,
+}
+
+impl Small {
+    fn text(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Write for Small {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.len + s.len();
+        let into = self.bytes.get_mut(self.len..end).ok_or(std::fmt::Error)?;
+        into.copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
 }
 
 /// `repr(float)`: the shortest digits that read back, with an exponent below
@@ -476,13 +729,19 @@ fn float_repr(f: f64, out: &mut String) {
     if f.is_infinite() {
         return out.push_str("Infinity");
     }
-    let mut short = format!("{:e}", f.abs());
+    let mut first = Small::default();
+    let _ = write!(first, "{:e}", f.abs());
+    let mut short = first.text();
     // Halfway between two shortest spellings (2**-25 is), Rust rounds up and
-    // Python to even. Formatting to that many digits rounds to even too.
+    // Python to even. Formatting to that many digits rounds to even too. It
+    // takes 15 digits for two spellings of one length to both read back.
     let digits = short.find('e').expect("`{:e}` writes an e");
-    let exact = format!("{:.*e}", digits.saturating_sub(2), f.abs());
-    if exact.parse() == Ok(f.abs()) {
-        short = exact;
+    let mut second = Small::default();
+    if digits > 14 {
+        let _ = write!(second, "{:.*e}", digits.saturating_sub(2), f.abs());
+        if second.text().parse() == Ok(f.abs()) {
+            short = second.text();
+        }
     }
     let (mantissa, exponent) = short.split_once('e').expect("`{:e}` writes an e");
     let exponent: i32 = exponent.parse().expect("`{:e}` writes a number");
@@ -491,11 +750,15 @@ fn float_repr(f: f64, out: &mut String) {
         let _ = write!(out, "{mantissa}e{sign}{:02}", exponent.abs());
         return;
     }
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let mut joined = Small::default();
+    for part in mantissa.split('.') {
+        let _ = joined.write_str(part);
+    }
+    let digits = joined.text();
     if exponent < 0 {
         out.push_str("0.");
         out.extend(std::iter::repeat_n('0', (-exponent - 1) as usize));
-        out.push_str(&digits);
+        out.push_str(digits);
     } else {
         let whole = exponent as usize + 1;
         out.push_str(&digits[..whole.min(digits.len())]);
@@ -507,7 +770,13 @@ fn float_repr(f: f64, out: &mut String) {
 
 /// Code points, which is what `len` counts.
 fn len(s: &str) -> usize {
-    s.chars().count()
+    let (chunks, rest) = s.as_bytes().as_chunks::<128>();
+    let more = |b: &u8| u8::from((*b as i8) < -0x40);
+    let mut not = rest.iter().map(|b| usize::from(more(b))).sum::<usize>();
+    for chunk in chunks {
+        not += usize::from(chunk.iter().map(more).fold(0u8, u8::wrapping_add));
+    }
+    s.len() - not
 }
 
 /// `str.strip()`, whose whitespace also has the four ASCII separators.
@@ -673,16 +942,22 @@ fn words_of(key: &str) -> &'static str {
 
 /// One spelling per value: sorted keys, no spaces, UTF-8 left alone.
 pub fn canonical(value: &Json) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(value.size());
     value.write(&mut out);
     out
 }
 
 pub fn sha(value: &Json) -> String {
-    Sha256::digest(canonical(value).as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex(Sha256::digest(canonical(value).as_bytes()).as_slice())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
+        out.push(char::from(b"0123456789abcdef"[usize::from(byte & 15)]));
+    }
+    out
 }
 
 /// What each pattern of `models` that matches says, the longest last and then
@@ -830,17 +1105,18 @@ pub fn tools(harness: &Map) -> Result<Vec<Json>> {
     Ok(out)
 }
 
-pub fn text(message: &Json) -> Result<String> {
-    let mut out = String::new();
-    for block in message.list_at("content")? {
-        if block.str_at("type")? == "text" {
-            out.push_str(block.str_at("text")?);
+/// Whether the text blocks of a message strip to nothing; `None` if one has no text.
+fn blank(message: &Json) -> Option<bool> {
+    let mut blank = true;
+    for block in message.list_at("content").ok()? {
+        if block.str_at("type").ok()? == "text" {
+            blank &= strip(block.str_at("text").ok()?).is_empty();
         }
     }
-    Ok(out)
+    Some(blank)
 }
 
-pub fn calls(message: &Json) -> Result<Vec<Json>> {
+fn calls(message: &Json) -> Result<Vec<Json>> {
     let mut out = Vec::new();
     for block in message.list_at("content")? {
         if block.str_at("type")? == "tool_use" {
@@ -850,34 +1126,91 @@ pub fn calls(message: &Json) -> Result<Vec<Json>> {
     Ok(out)
 }
 
-pub fn said(words: impl Into<Json>) -> Json {
-    let block = Json::from([("type", "text".into()), ("text", words.into())]);
-    Json::from([("role", "user".into()), ("content", vec![block].into())])
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Role {
+    Assistant,
+    Tool,
+    Other,
+    /// No role, or one that is not text.
+    Missing,
+}
+
+/// One block of one message, as it sits in `buf`.
+#[derive(Debug, Clone)]
+struct Block {
+    start: usize,
+    end: usize,
+    /// Code points of its `canonical`.
+    chars: usize,
+    /// Code points of the `canonical` of all blocks before it.
+    before: usize,
+}
+
+/// A block with a `tool_use_id`.
+#[derive(Debug, Clone)]
+struct ToolBlock {
+    block: usize,
+    id: String,
+    /// Code points of its content, if that is text.
+    content: Option<usize>,
 }
 
 /// Where the result of a call sits, so a rewrite can reach it.
 #[derive(Debug, Clone)]
 struct Place {
     id: String,
-    message: usize,
     block: usize,
+    tool: usize,
+    /// Where the content ends, from the start of the block.
+    content_end: usize,
     step: i128,
+    /// Code points of the content, if it is long enough to drop and was not.
+    big: Option<usize>,
 }
+
+/// The parts of a request around its messages, and what they were made of.
+#[derive(Debug, Clone)]
+struct Frame {
+    effort: Json,
+    tools: Option<Json>,
+    timeout: Option<Json>,
+    max_timeout: Option<Json>,
+    head: String,
+    tail: String,
+}
+
+const CONTENT: &str = "{\"content\":";
 
 /// What the log adds up to.
 #[derive(Debug, Clone)]
 pub struct State {
     pub harness: Map,
-    model: Json,
-    pub messages: Vec<Json>,
+    /// `canonical` of the model.
+    model: String,
+    /// `canonical` of the messages, up to the end of the last block of the last one.
+    buf: String,
+    /// What the last message has after its blocks.
+    suffix: String,
+    /// `buf` has the suffix and the closing bracket on it, from here.
+    closed: Option<usize>,
+    /// The last message's role, how many blocks it has, and whether it says nothing.
+    role: Role,
+    count: usize,
+    blank: Option<bool>,
+    blocks: Vec<Block>,
+    tool_blocks: Vec<ToolBlock>,
+    /// Code points of all blocks.
+    size: usize,
+    /// Some id is on two blocks, or on one that is no result.
+    odd: bool,
     /// Model calls so far; the reply to call n is step n.
     pub step: i128,
     /// Model calls since the user last spoke.
-    pub turn: i128,
+    turn: i128,
     /// Calls of the last reply with no result yet.
     pub pending: Vec<Json>,
-    /// Why the last reply ended.
-    stop: Json,
+    /// Why the last reply ended was for length.
+    cut: bool,
     /// The `finish` text was said this turn.
     finished: bool,
     nudges: i128,
@@ -885,21 +1218,51 @@ pub struct State {
     pub tokens: i128,
     /// Call id to result block and step, in the order first answered.
     places: Vec<Place>,
+    by_id: HashMap<String, usize>,
+    frame: Option<Frame>,
+    /// Hashes of the request's head and of `buf` up to each offset.
+    hashes: Vec<(usize, Sha256)>,
+    text: String,
 }
 
-fn dropped(state: &State, place: &Place) -> Option<String> {
-    let content = state.messages[place.message]
-        .list_at("content")
-        .ok()?
-        .get(place.block)?
-        .str_at("content")
-        .ok()?;
-    let small = DATA.int_at("small").expect("small in default.json");
-    (len(content) as i128 > small && !content.starts_with("[dropped")).then(|| {
-        words_of("dropped")
-            .replace("{size}", &len(content).to_string())
-            .replace("{step}", &place.step.to_string())
-    })
+static SMALL: LazyLock<i128> =
+    LazyLock::new(|| DATA.int_at("small").expect("small in default.json"));
+static NUDGES: LazyLock<i128> =
+    LazyLock::new(|| DATA.int_at("nudges").expect("nudges in default.json"));
+static DROPPED: LazyLock<&str> = LazyLock::new(|| words_of("dropped"));
+/// Code points of the `dropped` words without their numbers, and how often each number is in them.
+static DROPPED_LEN: LazyLock<(usize, usize, usize)> = LazyLock::new(|| {
+    let words = *DROPPED;
+    (
+        len(&words.replace("{size}", "").replace("{step}", "")),
+        words.matches("{size}").count(),
+        words.matches("{step}").count(),
+    )
+});
+
+fn digits(n: i128) -> usize {
+    let mut left = n.unsigned_abs();
+    let mut count = 1 + usize::from(n < 0);
+    while left >= 10 {
+        left /= 10;
+        count += 1;
+    }
+    count
+}
+
+fn big(content: &Json) -> Option<usize> {
+    let content = content.as_str()?;
+    if content.len() as i128 <= *SMALL {
+        return None;
+    }
+    let chars = len(content);
+    (chars as i128 > *SMALL && !content.starts_with("[dropped")).then_some(chars)
+}
+
+fn dropped(size: usize, step: i128) -> String {
+    DROPPED
+        .replace("{size}", &size.to_string())
+        .replace("{step}", &step.to_string())
 }
 
 impl State {
@@ -909,37 +1272,153 @@ impl State {
             .and_then(Json::as_str)
             .context("no 'system' in the harness")?
             .replace("{dir}", head.str_at("dir")?);
-        let block = Json::from([("type", "text".into()), ("text", system.into())]);
+        let model = canonical(head.at("model")?);
         let mut state = State {
             harness,
-            model: head.at("model")?.clone(),
-            messages: vec![Json::from([
-                ("role", "system".into()),
-                ("content", vec![block].into()),
-            ])],
+            model,
+            buf: String::with_capacity(16 * 1024),
+            suffix: String::new(),
+            closed: None,
+            role: Role::Missing,
+            count: 0,
+            blank: None,
+            blocks: Vec::new(),
+            tool_blocks: Vec::new(),
+            size: 0,
+            odd: false,
             step: 0,
             turn: 0,
             pending: Vec::new(),
-            stop: "".into(),
+            cut: false,
             finished: false,
             nudges: 0,
             tokens: 0,
             places: Vec::new(),
+            by_id: HashMap::new(),
+            frame: None,
+            hashes: Vec::new(),
+            text: String::new(),
         };
+        state.buf.push('[');
+        state.plain_message("system", &Json::Str(system));
         for event in log {
             state.add(event)?;
         }
         Ok(state)
     }
 
+    /// Takes the closing off `buf` before it grows.
+    fn open(&mut self) {
+        if let Some(at) = self.closed.take() {
+            self.buf.truncate(at);
+        }
+    }
+
+    /// Ends the last message, if there is one.
+    fn end_message(&mut self) {
+        if self.buf.len() > 1 {
+            self.buf.push_str(&self.suffix);
+            self.buf.push(',');
+        }
+        self.suffix.clear();
+        self.count = 0;
+    }
+
+    /// Notes the block written from `start` to the end of `buf`.
+    fn block(&mut self, start: usize) {
+        let chars = len(&self.buf[start..]);
+        self.blocks.push(Block {
+            start,
+            end: self.buf.len(),
+            chars,
+            before: self.size,
+        });
+        self.size += chars;
+        self.count += 1;
+    }
+
+    /// A message of one text block.
+    fn plain_message(&mut self, role: &str, words: &Json) {
+        self.end_message();
+        self.buf.push_str("{\"content\":[");
+        let start = self.buf.len();
+        self.buf.push_str("{\"text\":");
+        words.write(&mut self.buf);
+        self.buf.push_str(",\"type\":\"text\"}");
+        self.block(start);
+        let _ = write!(self.suffix, "],\"role\":\"{role}\"}}");
+        self.role = Role::Other;
+        self.blank = None;
+    }
+
+    /// The message of a reply, whose `content` is a list.
+    fn reply(&mut self, message: &Json) -> Result<()> {
+        let map = message.as_map().context("a message should be an object")?;
+        self.end_message();
+        self.buf.push('{');
+        // Everything up to the blocks goes to `buf`, everything after them to `suffix`.
+        let mut entries: Vec<(&str, &Json)> = Vec::with_capacity(map.0.len());
+        in_order(map, |key, value| entries.push((key, value)));
+        let mut after = false;
+        let mut suffix = std::mem::take(&mut self.suffix);
+        for (i, &(key, value)) in entries.iter().enumerate() {
+            let out = if after { &mut suffix } else { &mut self.buf };
+            if i > 0 {
+                out.push(',');
+            }
+            quote(key, out);
+            out.push(':');
+            match value {
+                Json::List(content) if key == "content" && !after => {
+                    out.push('[');
+                    for block in content {
+                        if self.count > 0 {
+                            self.buf.push(',');
+                        }
+                        let start = self.buf.len();
+                        block.write(&mut self.buf);
+                        if let Some(map) = block.as_map()
+                            && let Some(id) = map.get("tool_use_id").and_then(Json::as_str)
+                        {
+                            self.odd = true;
+                            self.tool_blocks.push(ToolBlock {
+                                block: self.blocks.len(),
+                                id: id.to_string(),
+                                content: map.get("content").and_then(Json::as_str).map(len),
+                            });
+                        }
+                        self.block(start);
+                    }
+                    suffix.push(']');
+                    after = true;
+                }
+                _ => value.write(out),
+            }
+        }
+        suffix.push('}');
+        self.suffix = suffix;
+        self.role = match map.get("role").and_then(Json::as_str) {
+            Some("assistant") => Role::Assistant,
+            Some("tool") => Role::Tool,
+            Some(_) => Role::Other,
+            None => Role::Missing,
+        };
+        self.blank = blank(message);
+        Ok(())
+    }
+
     pub fn add(&mut self, e: &Json) -> Result<()> {
         match e.str_at("kind")? {
             "user" => {
-                self.messages.push(said(e.at("text")?.clone()));
+                let words = e.at("text")?;
+                self.open();
+                self.plain_message("user", words);
                 (self.turn, self.finished, self.nudges) = (0, false, 0);
             }
             "note" => {
-                self.messages.push(said(e.at("text")?.clone()));
+                let words = e.at("text")?;
+                self.open();
+                self.plain_message("user", words);
                 if e.at("why")?.as_str() == Some("finish") {
                     self.finished = true;
                 } else {
@@ -949,87 +1428,142 @@ impl State {
             "reply" => {
                 self.step += 1;
                 self.turn += 1;
-                self.stop = e.at("stop")?.clone();
+                self.cut = matches!(e.at("stop")?.as_str(), Some("length" | "max_tokens"));
                 let usage = e.at("usage")?;
                 self.tokens = usage
                     .int_at("prompt")?
                     .saturating_add(usage.int_at("output")?);
                 let message = e.at("message")?;
                 self.pending = calls(message)?;
-                self.messages.push(message.clone());
+                self.open();
+                self.reply(message)?;
             }
-            "result" => {
-                let id = e.str_at("id")?;
-                let at = self
-                    .pending
-                    .iter()
-                    .position(|c| c.str_at("id").ok() == Some(id))
-                    .with_context(|| {
-                        format!("a result for '{id}', which no call is waiting for")
-                    })?;
-                let call = self.pending.remove(at);
-                let block = Json::from([
-                    ("type", "tool_result".into()),
-                    ("tool_use_id", id.into()),
-                    ("name", call.at("function")?.at("name")?.clone()),
-                    ("content", e.at("text")?.clone()),
-                ]);
-                if self
-                    .messages
-                    .last()
-                    .context("no messages")?
-                    .str_at("role")?
-                    != "tool"
-                {
-                    self.messages.push(Json::from([
-                        ("role", "tool".into()),
-                        ("content", Vec::new().into()),
-                    ]));
-                }
-                let message = self.messages.len() - 1;
-                let Some(Json::List(content)) = self.messages[message].content_mut() else {
-                    bail!("a tool message with no content list");
-                };
-                content.push(block);
-                let place = Place {
-                    id: id.to_string(),
-                    message,
-                    block: content.len() - 1,
-                    step: self.step,
-                };
-                match self.places.iter_mut().find(|p| p.id == id) {
-                    Some(old) => *old = place,
-                    None => self.places.push(place),
-                }
-            }
-            "rewrite" => {
-                let results = e.at("results")?.as_map().context("'results'")?;
-                for (id, words) in &results.0 {
-                    let place = self
-                        .places
-                        .iter()
-                        .find(|p| p.id == *id)
-                        .with_context(|| format!("a rewrite of '{id}', which has no result"))?;
-                    let (message, block) = (place.message, place.block);
-                    if let Some(Json::List(content)) = self.messages[message].content_mut()
-                        && let Some(Json::Map(block)) = content.get_mut(block)
-                    {
-                        block.insert("content", words.clone());
-                    }
-                }
-            }
+            "result" => self.result(e)?,
+            "rewrite" => self.apply(e)?,
             _ => {}
         }
         Ok(())
     }
 
-    pub fn request(&self) -> Result<Json> {
-        Ok(Json::from([
-            ("model", self.model.clone()),
-            ("effort", self.option("effort")?.clone()),
-            ("tools", tools(&self.harness)?.into()),
-            ("messages", self.messages.clone().into()),
-        ]))
+    fn result(&mut self, e: &Json) -> Result<()> {
+        let id = e.str_at("id")?;
+        let at = self
+            .pending
+            .iter()
+            .position(|c| c.str_at("id").ok() == Some(id))
+            .with_context(|| format!("a result for '{id}', which no call is waiting for"))?;
+        let call = self.pending.remove(at);
+        let name = call.at("function")?.at("name")?;
+        let content = e.at("text")?;
+        if self.role == Role::Missing {
+            bail!("no 'role' in the last message");
+        }
+        self.open();
+        if self.role != Role::Tool {
+            self.end_message();
+            self.buf.push_str("{\"content\":[");
+            self.suffix.push_str("],\"role\":\"tool\"}");
+            self.role = Role::Tool;
+        }
+        if self.count > 0 {
+            self.buf.push(',');
+        }
+        let start = self.buf.len();
+        self.buf.push_str(CONTENT);
+        content.write(&mut self.buf);
+        let content_end = self.buf.len() - start;
+        self.buf.push_str(",\"name\":");
+        name.write(&mut self.buf);
+        self.buf.push_str(",\"tool_use_id\":");
+        quote(id, &mut self.buf);
+        self.buf.push_str(",\"type\":\"tool_result\"}");
+        let place = Place {
+            id: id.to_string(),
+            block: self.blocks.len(),
+            tool: self.tool_blocks.len(),
+            content_end,
+            step: self.step,
+            big: big(content),
+        };
+        self.tool_blocks.push(ToolBlock {
+            block: self.blocks.len(),
+            id: id.to_string(),
+            content: content.as_str().map(len),
+        });
+        self.block(start);
+        match self.by_id.get(id) {
+            Some(&old) => {
+                self.odd = true;
+                self.places[old] = place;
+            }
+            None => {
+                self.by_id.insert(id.to_string(), self.places.len());
+                self.places.push(place);
+            }
+        }
+        Ok(())
+    }
+
+    /// A `rewrite` event: what is before the first block it changes stays as it is.
+    fn apply(&mut self, e: &Json) -> Result<()> {
+        let results = e.at("results")?.as_map().context("'results'")?;
+        let mut changes = Vec::with_capacity(results.0.len());
+        for (id, words) in &results.0 {
+            let &place = self
+                .by_id
+                .get(id.as_str())
+                .with_context(|| format!("a rewrite of '{id}', which has no result"))?;
+            changes.push((self.places[place].block, place, words));
+        }
+        if changes.is_empty() {
+            return Ok(());
+        }
+        changes.sort_unstable_by_key(|c| c.0);
+        self.open();
+        let first = changes[0].0;
+        let from = self.blocks[first].start;
+        let old = self.buf[from..].to_string();
+        self.buf.truncate(from);
+        while self.hashes.last().is_some_and(|h| h.0 > from) {
+            self.hashes.pop();
+        }
+        let mut changes = changes.into_iter().peekable();
+        let mut size = self.blocks[first].before;
+        let mut copied = from;
+        for index in first..self.blocks.len() {
+            let Block {
+                start,
+                end,
+                mut chars,
+                ..
+            } = self.blocks[index];
+            self.buf.push_str(&old[copied - from..start - from]);
+            copied = end;
+            let new_start = self.buf.len();
+            if let Some((_, at, words)) = changes.next_if(|c| c.0 == index) {
+                let place = &mut self.places[at];
+                let rest = start + place.content_end;
+                self.buf.push_str(CONTENT);
+                words.write(&mut self.buf);
+                place.content_end = self.buf.len() - new_start;
+                place.big = big(words);
+                self.tool_blocks[place.tool].content = words.as_str().map(len);
+                self.buf.push_str(&old[rest - from..end - from]);
+                chars = len(&self.buf[new_start..]);
+            } else {
+                self.buf.push_str(&old[start - from..end - from]);
+            }
+            self.blocks[index] = Block {
+                start: new_start,
+                end: self.buf.len(),
+                chars,
+                before: size,
+            };
+            size += chars;
+        }
+        self.buf.push_str(&old[copied - from..]);
+        self.size = size;
+        Ok(())
     }
 
     fn option(&self, key: &str) -> Result<&Json> {
@@ -1046,21 +1580,25 @@ impl State {
 
     /// Whether a call with this id has had its result.
     pub fn answered(&self, id: &str) -> bool {
-        self.places.iter().any(|place| place.id == id)
+        self.by_id.contains_key(id)
     }
 
     /// Results that can be dropped, call id to what to say instead. `steps`
     /// picks them, else all but the newest.
     pub fn droppable(&self, steps: Option<&[i128]>) -> Result<Map> {
         let keep = self.number("shrink_keep")?;
+        let newest = self.step.saturating_sub(keep);
         let mut out = Map::default();
         for place in &self.places {
             let old = match steps {
                 Some(steps) => steps.contains(&place.step),
-                None => place.step <= self.step.saturating_sub(keep),
+                None => place.step <= newest,
             };
-            if let Some(words) = old.then(|| dropped(self, place)).flatten() {
-                out.0.push((place.id.clone(), words.into()));
+            if let Some(size) = place.big
+                && old
+            {
+                out.0
+                    .push((place.id.clone(), Json::Str(dropped(size, place.step))));
             }
         }
         Ok(out)
@@ -1069,21 +1607,28 @@ impl State {
     /// The event that replaces `results`, with the tokens the next request can
     /// no longer read from cache.
     pub fn rewrite(&self, results: Map, why: &str) -> Result<Json> {
-        let (mut size, mut before, mut saved) = (0i128, None, 0i128);
-        for message in &self.messages {
-            for block in message.list_at("content")? {
-                let id = block
-                    .as_map()
-                    .and_then(|b| b.get("tool_use_id"))
-                    .and_then(Json::as_str);
-                if let Some(words) = id.and_then(|id| results.get(id)) {
-                    before.get_or_insert(size);
-                    let words = words.as_str().context("a rewrite's words should be text")?;
-                    saved += len(block.str_at("content")?) as i128 - len(words) as i128;
-                }
-                size += len(&canonical(block)) as i128;
+        let (mut before, mut saved) = (None, 0i128);
+        let many: Option<HashMap<&str, &Json>> = (results.0.len() > 8).then(|| {
+            results
+                .0
+                .iter()
+                .rev()
+                .map(|(k, v)| (k.as_str(), v))
+                .collect()
+        });
+        for tool in &self.tool_blocks {
+            let words = match &many {
+                Some(many) => many.get(tool.id.as_str()).copied(),
+                None => results.get(&tool.id),
+            };
+            if let Some(words) = words {
+                before.get_or_insert(self.blocks[tool.block].before as i128);
+                let words = words.as_str().context("a rewrite's words should be text")?;
+                let content = tool.content.context("'content' should be text")?;
+                saved += content as i128 - len(words) as i128;
             }
         }
+        let size = self.size as i128;
         let per = self.tokens as f64 / size.max(1) as f64;
         let uncached = size - before.unwrap_or(0) - saved;
         Ok(Json::from([
@@ -1095,9 +1640,122 @@ impl State {
         ]))
     }
 
-    /// What to do now: exec, note, rewrite, sample or end.
-    pub fn next(&self) -> Result<Json> {
-        let cut = matches!(self.stop.as_str(), Some("length" | "max_tokens"));
+    /// Whether dropping the old results frees a quarter of the tokens, told without making the event.
+    fn worth(&self) -> Result<bool> {
+        let newest = self.step.saturating_sub(self.number("shrink_keep")?);
+        let (words, sizes, steps) = *DROPPED_LEN;
+        let mut saved = 0i128;
+        for place in &self.places {
+            if let Some(size) = place.big
+                && place.step <= newest
+            {
+                let new = words + sizes * digits(size as i128) + steps * digits(place.step);
+                saved += size as i128 - new as i128;
+            }
+        }
+        let per = self.tokens as f64 / (self.size as i128).max(1) as f64;
+        Ok(((saved as f64 * per) as i128).saturating_mul(4) >= self.tokens)
+    }
+
+    /// Brings the parts of the request around the messages up to the harness.
+    fn frame(&mut self) -> Result<()> {
+        let effort = self
+            .harness
+            .get("effort")
+            .context("no 'effort' in the harness")?;
+        let (names, timeout, max_timeout) = (
+            self.harness.get("tools"),
+            self.harness.get("timeout"),
+            self.harness.get("max_timeout"),
+        );
+        if let Some(frame) = &self.frame
+            && frame.effort == *effort
+            && frame.tools.as_ref() == names
+            && frame.timeout.as_ref() == timeout
+            && frame.max_timeout.as_ref() == max_timeout
+        {
+            return Ok(());
+        }
+        let tools = canonical(&Json::List(tools(&self.harness)?));
+        let head = format!("{{\"effort\":{},\"messages\":", canonical(effort));
+        let tail = format!(",\"model\":{},\"tools\":{tools}}}", self.model);
+        if self.frame.as_ref().is_none_or(|f| f.head != head) {
+            self.hashes.clear();
+        }
+        self.frame = Some(Frame {
+            effort: effort.clone(),
+            tools: names.cloned(),
+            timeout: timeout.cloned(),
+            max_timeout: max_timeout.cloned(),
+            head,
+            tail,
+        });
+        Ok(())
+    }
+
+    /// `canonical` of what to do now, a `sample` with its whole request.
+    pub fn action_text(&mut self) -> Result<&str> {
+        let action = self.decide()?;
+        if action.get_do() != Some("sample") {
+            self.text = canonical(&action);
+            return Ok(&self.text);
+        }
+        self.frame()?;
+        self.close();
+        let frame = self.frame.as_ref().context("no frame")?;
+        self.text = [
+            "{\"do\":\"sample\",\"request\":",
+            &frame.head,
+            &self.buf,
+            &frame.tail,
+            "}",
+        ]
+        .concat();
+        Ok(&self.text)
+    }
+
+    /// `sha` of the request a `sample` sends.
+    pub fn request_sha(&mut self) -> Result<String> {
+        self.frame()?;
+        let frame = self.frame.as_ref().context("no frame")?;
+        let stable = self.closed.unwrap_or(self.buf.len());
+        let (done, mut hash) = match self.hashes.last() {
+            Some((done, hash)) => (*done, hash.clone()),
+            None => {
+                let mut hash = Sha256::new();
+                hash.update(frame.head.as_bytes());
+                (0, hash)
+            }
+        };
+        if done < stable {
+            hash.update(&self.buf.as_bytes()[done..stable]);
+            self.hashes.push((stable, hash.clone()));
+        }
+        self.text.clear();
+        self.text.push_str(&self.suffix);
+        self.text.push(']');
+        self.text.push_str(&frame.tail);
+        hash.update(self.text.as_bytes());
+        Ok(hex(hash.finalize().as_slice()))
+    }
+
+    fn close(&mut self) {
+        if self.closed.is_none() {
+            self.closed = Some(self.buf.len());
+            self.buf.push_str(&self.suffix);
+            self.buf.push(']');
+        }
+    }
+
+    /// `canonical` of the request's messages.
+    pub fn messages_text(&mut self) -> Result<&str> {
+        self.close();
+        Ok(&self.buf)
+    }
+
+    /// What to do now: exec, note, rewrite, sample or end. A `sample` comes without its request.
+    pub fn decide(&mut self) -> Result<Json> {
+        let cut = self.cut;
         if !self.pending.is_empty() {
             let calls = Json::List(self.pending.clone());
             return Ok(if cut {
@@ -1114,16 +1772,18 @@ impl State {
             Json::from([("do", "note".into()), ("why", why.into()), ("text", words)])
         };
         let end = |status: &str| Json::from([("do", "end".into()), ("status", status.into())]);
-        let last = self.messages.last().context("no messages")?;
-        if last.str_at("role")? == "assistant" {
+        if self.role == Role::Missing {
+            bail!("no 'role' in the last message");
+        }
+        if self.role == Role::Assistant {
             let nudge = if cut {
                 words_of("cut")
-            } else if strip(&text(last)?).is_empty() {
+            } else if self.blank.context("a text block with no text")? {
                 words_of("empty")
             } else {
                 ""
             };
-            if !nudge.is_empty() && self.nudges < DATA.int_at("nudges")? {
+            if !nudge.is_empty() && self.nudges < *NUDGES {
                 return Ok(note("nudge", nudge.into()));
             }
             let finish = self.option("finish")?;
@@ -1137,139 +1797,20 @@ impl State {
             return Ok(end("out of steps"));
         }
         let shrink_at = self.number("shrink_at")?;
-        if shrink_at != 0 && self.tokens >= shrink_at {
+        // With an id on two blocks the short way does not add up: then the event is made and read.
+        if shrink_at != 0 && self.tokens >= shrink_at && (self.odd || self.worth()?) {
             let event = self.rewrite(self.droppable(None)?, "shrink")?;
             // Dropping a little saves nothing: the cache behind it is lost either way.
             if event.int_at("saved")?.saturating_mul(4) >= self.tokens {
                 return Ok(Json::from([("do", "rewrite".into()), ("event", event)]));
             }
         }
-        Ok(Json::from([
-            ("do", "sample".into()),
-            ("request", self.request()?),
-        ]))
+        Ok(Json::from([("do", "sample".into())]))
     }
 }
 
 impl Json {
-    fn content_mut(&mut self) -> Option<&mut Json> {
-        match self {
-            Json::Map(message) => message.get_mut("content"),
-            _ => None,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The cases `lab/tests/kernel_fixture.py` wrote with core.py: the same
-    /// harness and the same next action, byte for byte, after every event.
-    ///
-    /// After changing core.py, default.json or system.md, write them again with
-    /// `python3 lab/tests/kernel_fixture.py`.
-    #[test]
-    fn agrees_with_core_py_on_the_recorded_cases() {
-        let cases = include_str!("../../tests/fixtures/kernel.jsonl");
-        assert!(cases.lines().count() > 20);
-        for line in cases.lines() {
-            let case = Json::parse(line).unwrap();
-            let name = case.str_at("name").unwrap();
-            let model = case.str_at("model").unwrap();
-            let harness = lower(case.at("spec").unwrap(), model);
-            if case.at("refused").is_ok() {
-                assert!(harness.is_err(), "{name} is not refused");
-                continue;
-            }
-            let harness = harness.unwrap();
-            assert_eq!(
-                sha(&Json::Map(harness.clone())),
-                case.str_at("harness").unwrap(),
-                "{name}: the compiled harness differs"
-            );
-            let mut state = State::new(harness, &case, &[]).unwrap();
-            let mut got = vec![sha(&state.next().unwrap())];
-            for event in case.list_at("log").unwrap() {
-                state.add(event).unwrap();
-                got.push(sha(&state.next().unwrap()));
-            }
-            for (n, want) in case.list_at("next").unwrap().iter().enumerate() {
-                assert_eq!(
-                    got.get(n).map(String::as_str),
-                    want.as_str(),
-                    "{name}: after event {n}"
-                );
-            }
-            assert_eq!(got.len(), case.list_at("next").unwrap().len(), "{name}");
-        }
-    }
-
-    /// Spellings Python gives that Rust's own formatting does not.
-    #[test]
-    fn writes_values_as_json_dumps_does() {
-        for (read, written) in [
-            ("1e-7", "1e-07"),
-            ("2.9802322387695312e-08", "2.9802322387695312e-08"),
-            ("1E16", "1e+16"),
-            ("1e15", "1000000000000000.0"),
-            ("0.0001", "0.0001"),
-            ("0.00001", "1e-05"),
-            ("1.0", "1.0"),
-            ("-0.0", "-0.0"),
-            ("-0", "0"),
-            ("5e-324", "5e-324"),
-            ("1.7976931348623157e308", "1.7976931348623157e+308"),
-            ("123456789.125", "123456789.125"),
-            (
-                "123456789012345678901234567890",
-                "123456789012345678901234567890",
-            ),
-            ("[NaN,-Infinity,1e999]", "[NaN,-Infinity,Infinity]"),
-            (
-                r#""\u0000\u001f\u007f\u2028\b\f\/""#,
-                "\"\\u0000\\u001f\u{7f}\u{2028}\\b\\f/\"",
-            ),
-            (
-                r#"{"\uffff":1,"\ud83d\ude00":2,"a":3,"a":4}"#,
-                "{\"a\":4,\"\u{ffff}\":1,\"\u{1f600}\":2}",
-            ),
-        ] {
-            assert_eq!(canonical(&Json::parse(read).unwrap()), written, "{read}");
-        }
-        for bad in ["", "01", "1.", "\"\\ud800\"", "{\"a\" 1}", "[1,]", "\"\n\""] {
-            assert!(Json::parse(bad).is_err(), "{bad:?}");
-        }
-        assert!(Json::parse(&"[".repeat(100_000)).is_err());
-    }
-
-    #[test]
-    fn matches_patterns_as_fnmatch_does() {
-        for (name, pattern, matches) in [
-            ("claude-sonnet-5", "*sonnet*", true),
-            ("claude", "c[l]aude*", true),
-            ("x", "[!a-c]*", true),
-            ("b", "[!a-c]*", false),
-            ("[", "[", true),
-            ("]", "[]a]", true),
-            ("a]b", "a]*", true),
-            ("a", "[z-a]", false),
-            ("q", "[!z-a]", true),
-            ("-", "[a-]", true),
-            ("x", "[z-a!x]", false),
-            ("y", "[z-a!x]", true),
-            ("^", "[^a]", true),
-            ("\\", "[\\]", true),
-            ("a\nb", "a?b", true),
-            ("abc", "a*b", false),
-        ] {
-            assert_eq!(fnmatchcase(name, pattern), matches, "{name:?} {pattern:?}");
-        }
-    }
-
-    #[test]
-    fn strips_what_python_strips() {
-        assert_eq!(strip("\u{1c}\u{1f}\u{85}\u{a0} a \u{3000}"), "a");
-        assert_eq!(strip("\u{200b}"), "\u{200b}");
+    fn get_do(&self) -> Option<&str> {
+        self.as_map()?.get("do")?.as_str()
     }
 }

@@ -5,8 +5,10 @@ The other side is a command that reads one JSON object a line, {spec, model, dir
 action has to come out as the same bytes. Recorded runs show it on real logs; made-up ones reach what those did not.
 """
 import json
+import math
 import random
 import shlex
+import struct
 import subprocess
 import sys
 
@@ -18,23 +20,42 @@ WORDS = ["ok", "", " ", "\n", "line one\nline two\n", "é", "日本語", "🙂",
 NUMBERS = [0, 1, -1, 1.0, 0.1, 1e-7, 1.5e-5, 0.0001, 123456789.125, 1e16, 1e22, 2**53, 2**63, -0.0, 5e-324, 1.7976931348623157e308]
 
 
+LETTERS = "abcdefgh 01\\\"\n\t\r\b\f/\x01\x1f\x7f\x80é\u2028\ud7ff\ue000\uffff日🙂"
+
+
 def words(rng) -> str:
+    if rng.random() < 0.2:  # what is special at any place, for code that looks at many bytes at once
+        plain = rng.choice([0, 5, 50])
+        return "".join(rng.choices("x" * plain + LETTERS, k=rng.randrange(200)))
     return "".join(rng.choices(WORDS, k=rng.randrange(4)))
+
+
+def number(rng):
+    kind = rng.randrange(5)
+    if kind == 0:
+        return rng.choice(NUMBERS)
+    if kind == 1:
+        return rng.randrange(-10**6, 10**6) / rng.choice([1, 7, 1000])
+    if kind == 2:
+        return round(rng.uniform(-10, 10) * 10 ** rng.randrange(-8, 20), rng.randrange(12))
+    if kind == 3:
+        return rng.randrange(-10 ** rng.randrange(1, 40), 10 ** rng.randrange(1, 40))
+    any = struct.unpack("d", rng.randbytes(8))[0]
+    return any if math.isfinite(any) else 0
 
 
 def value(rng, depth=0):
     kind = rng.randrange(7 if depth < 3 else 5)
     if kind < 2:
         return words(rng)
-    if kind == 2:
-        return rng.choice(NUMBERS)
-    if kind == 3:
-        return rng.choice([True, False, None])
+    if kind < 4:
+        return number(rng)
     if kind == 4:
-        return rng.randrange(-10**6, 10**6) / rng.choice([1, 7, 1000])
+        return rng.choice([True, False, None])
     if kind == 5:
         return [value(rng, depth + 1) for _ in range(rng.randrange(4))]
-    return {words(rng) + str(i): value(rng, depth + 1) for i in range(rng.randrange(4))}
+    many = depth == 0 and rng.random() < 0.05  # so that a few are big and most are quick
+    return {words(rng) + str(i): value(rng, 3 if many else depth + 1) for i in range(rng.randrange(60 if many else 4))}
 
 
 def made_up_spec(rng) -> dict:
@@ -54,9 +75,9 @@ BAD = [{"models": 5}, {"models": None}, {"models": {"nobody-*": 5}}, {"models": 
        {"timeout": 0}, {"timeout": 1.0}, {"timeout": True}, {"meter": 0}, {"system": None}, {"tools": {}}, {"tools": ["fly"]}, {"tools": [5]}, {"tools": "bash"}, {"effort": "ultra"}, {"effort": 1}]
 
 
-def made_up_log(rng, harness: dict) -> list:
+def made_up_log(rng, harness: dict, head: dict) -> list:
     """A log this core could have written, followed only as far as it allows."""
-    log, state, ids = [], core.State(harness, {"dir": "/work", "model": "m"}, []), 0
+    log, state, ids = [], core.State(harness, head, []), 0
 
     def add(event):
         log.append(event)
@@ -100,7 +121,8 @@ def cases(ids: list, fuzz: int, seed: int):
     for n in range(fuzz):
         rng = random.Random(seed * 1_000_003 + n)
         spec, model = made_up_spec(rng), rng.choice(["claude-sonnet-5-6", "gpt-6", "x", "[", "a]b"])
-        yield f"made up {n} (--seed {seed})", {"spec": spec, "model": model, "dir": "/work/{dir}", "log": made_up_log(rng, core.lower(spec, model))}
+        head = {"model": model, "dir": "/work/{dir}"}
+        yield f"made up {n} (--seed {seed})", {"spec": spec, **head, "log": made_up_log(rng, core.lower(spec, model), head)}
 
 
 def actions(harness: dict, case: dict):
@@ -150,7 +172,7 @@ def main(args) -> int:
     try:
         for name, case in cases(args.ids, args.fuzz, args.seed):
             try:
-                proc.stdin.write(json.dumps(case, ensure_ascii=False) + "\n")
+                proc.stdin.write(json.dumps(case, ensure_ascii=count % 2 == 1) + "\n")
                 proc.stdin.flush()
                 line = proc.stdout.readline()
             except BrokenPipeError:

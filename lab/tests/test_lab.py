@@ -2005,7 +2005,7 @@ class Core(unittest.TestCase):
             rng = random.Random(seed)
             harness = core.lower(verify.made_up_spec(rng), "claude-sonnet-5-6")
             state, last, rewritten = core.State(harness, {"dir": "/w", "model": "m"}, []), [], False
-            for event in verify.made_up_log(rng, harness):
+            for event in verify.made_up_log(rng, harness, {"dir": "/work", "model": "m"}):
                 rewritten |= event["kind"] == "rewrite"
                 if event["kind"] == "sample":
                     now = [core.canonical(b) for m in state.messages for b in m["content"]]
@@ -2019,7 +2019,7 @@ class Core(unittest.TestCase):
             rng = random.Random(seed)
             harness = core.lower(verify.made_up_spec(rng), "m")
             state = core.State(harness, {"dir": "/w", "model": "m"}, [])
-            for event in verify.made_up_log(rng, harness):
+            for event in verify.made_up_log(rng, harness, {"dir": "/work", "model": "m"}):
                 state.add(event)
                 todo = state.next()
                 if todo["do"] == "sample":
@@ -2031,7 +2031,7 @@ class Core(unittest.TestCase):
         for seed in range(200):
             rng = random.Random(seed)
             harness = core.lower(verify.made_up_spec(rng), "m")
-            log = verify.made_up_log(rng, harness)
+            log = verify.made_up_log(rng, harness, {"dir": "/work", "model": "m"})
             head = {"dir": "/w", "model": "m"}
             state = core.State(harness, head, [])
             for event in log:

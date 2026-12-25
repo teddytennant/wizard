@@ -51,10 +51,10 @@ fn answer(line: &str) -> Result<Json> {
     let case = Json::parse(line)?;
     let harness = kernel::lower(case.at("spec")?, case.str_at("model")?)?;
     let mut state = State::new(harness.clone(), &case, &[])?;
-    let mut next = vec![kernel::canonical(&state.next()?).into()];
+    let mut next = vec![state.action_text()?.into()];
     for event in case.list_at("log")? {
         state.add(event)?;
-        next.push(kernel::canonical(&state.next()?).into());
+        next.push(state.action_text()?.into());
     }
     Ok(Json::from([
         ("harness", Json::Map(harness)),
@@ -471,7 +471,7 @@ impl Run {
                 self.inbox()?;
                 self.deliver()?;
             }
-            let todo = self.state.next()?;
+            let todo = self.state.decide()?;
             match todo.str_at("do")? {
                 "end" => return end(todo.str_at("status")?),
                 "note" => {
@@ -501,7 +501,7 @@ impl Run {
                     if self.left().is_zero() {
                         return end("out of time");
                     }
-                    if let Some(why) = self.sample(sampler, model, todo.at("request")?).await? {
+                    if let Some(why) = self.sample(sampler, model).await? {
                         return Ok(why);
                     }
                 }
@@ -516,31 +516,32 @@ impl Run {
     }
 
     /// One model call. Gives how the run ends if the provider had no reply.
-    async fn sample(
-        &mut self,
-        sampler: &Sampler,
-        model: &str,
-        request: &Json,
-    ) -> Result<Option<End>> {
+    async fn sample(&mut self, sampler: &Sampler, model: &str) -> Result<Option<End>> {
+        let sha = self.state.request_sha()?;
         self.add(Json::from([
             ("kind", "sample".into()),
             ("step", (self.state.step + 1).into()),
-            ("sha", kernel::sha(request).into()),
+            ("sha", sha.into()),
             ("snap", Json::Null),
             ("at", round(now().as_secs_f64(), 1).into()),
         ]))?;
         let messages: Vec<ChatMessage> =
-            serde_json::from_str(&kernel::canonical(request.at("messages")?))
-                .context("the run's messages")?;
+            serde_json::from_str(self.state.messages_text()?).context("the run's messages")?;
         let mut tools = Vec::new();
-        for tool in request.list_at("tools")? {
+        for tool in kernel::tools(&self.state.harness)? {
             tools.push(ToolSpec::function(
                 tool.str_at("name")?,
                 tool.str_at("description")?,
                 serde_json::from_str(&kernel::canonical(tool.at("parameters")?))?,
             ));
         }
-        let effort = match request.str_at("effort")? {
+        let effort = match self
+            .state
+            .harness
+            .get("effort")
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+        {
             "" => None,
             effort => Some(
                 serde_json::from_value(effort.into())

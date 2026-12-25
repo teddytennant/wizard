@@ -254,6 +254,7 @@ jobs:
           python3 lab/tests/test_lab.py
           # The Rust kernel has to give the bytes the Python one gives.
           target/debug/wizard lab verify --core "$PWD/target/debug/wizard core" --fuzz 3000
+          python3 lab/codegen/check.py --fuzz 1000
 
   # The oldest Python it says it runs on, which the images no longer ship, and
   # repositories that keep their refs as Git 3.0 will by default.
