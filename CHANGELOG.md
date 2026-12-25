@@ -114,6 +114,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - In the Wizard TUI and the looks, a `--disallowedTools`, `--allowedTools`, `--tools` or other flag over 4096 characters was dropped without a word, so a command it refused ran. Flags are handed to the look whole, through a private file when they are long.
 - `sleep 60 | wizard -p "task"` went on without stdin, as it said, and then could hang until the pipe closed.
 - `wizard -p --input-format stream-json` panicked on a line that is not JSON when stderr was full or closed, and lost the messages after it. It goes on. Other notes a run makes on a stderr nobody can read, and the last error of a killed terminal, no longer panic either.
+- A deny or ask rule such as `Bash(rm:*)` missed `>/dev/null rm x`, `\rm x`, `"rm" x`, a `case` branch, and `rm` run by `setsid`, `stdbuf`, `xargs` or `sudo`. Allow rules match what they did before.
 
 ## [2026.12.12] - 2026-12-12
 
