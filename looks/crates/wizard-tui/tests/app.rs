@@ -4154,3 +4154,14 @@ fn why_a_tool_failed_is_not_cut_off_its_line() {
     let sb = scrollback(&mut app);
     assert!(sb.contains("model is gone"), "{sb}");
 }
+
+#[test]
+fn how_to_leave_a_stopped_wizard_is_said_once() {
+    let (mut app, _rx) = app();
+    app.on_event(Event::Fatal("No space left on device".into()));
+    typed(&mut app, "hello");
+    key(&mut app, KeyCode::Enter);
+    let sb = scrollback(&mut app);
+    assert_eq!(sb.matches("ctrl+c twice to quit").count(), 1, "{sb}");
+    assert_eq!(app.editor.text(), "hello");
+}

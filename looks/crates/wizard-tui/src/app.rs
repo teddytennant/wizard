@@ -1064,7 +1064,9 @@ impl App {
                 self.fatal = Some(e);
                 self.turn = None;
                 self.hold = None;
-                self.say_how_to_go_on();
+                self.gap(Block::Notice);
+                self.commits
+                    .push(Piece::Notice(NoticeLevel::Warn, self.how_to_go_on()));
                 // nothing will send what was queued: it goes back to be copied or kept
                 self.queue.splice(0..0, self.steering.drain(..));
                 if !self.queue.is_empty() {
@@ -1886,7 +1888,8 @@ impl App {
         if self.fatal.is_some() && !local {
             let draft = self.pastes.collapse(&text);
             self.editor.set_text(&draft);
-            self.say_how_to_go_on();
+            // the line is in the scrollback already
+            self.flash(self.how_to_go_on());
             return;
         }
         if is_command(&text) && self.hold.is_some() {
@@ -1910,16 +1913,12 @@ impl App {
     }
 
     /// Wizard is not running any more, and this TUI does not start another.
-    fn say_how_to_go_on(&mut self) {
+    fn how_to_go_on(&self) -> String {
         let resume = match self.session_id.as_str() {
             "" => "start `wizard` again".to_string(),
             id => format!("`wizard --resume {id}` goes on from here"),
         };
-        self.gap(Block::Notice);
-        self.commits.push(Piece::Notice(
-            NoticeLevel::Warn,
-            format!("ctrl+c twice to quit, then {resume}"),
-        ));
+        format!("ctrl+c twice to quit, then {resume}")
     }
 
     /// A message that is not a command: sent now, or queued behind the running turn.
