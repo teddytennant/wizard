@@ -715,11 +715,12 @@ impl Tool for TaskOutputTool {
             _ => None,
         }
         .map(crate::llm::warm::cap);
+        let mut stopped = false;
         if let Some(limit) = limit {
             tokio::select! {
                 () = ctx.tasks.wait(args.id) => {}
                 () = ctx.inbox.user_wrote() => {}
-                () = crate::agent::cancelled(ctx.cancel.as_ref()) => {}
+                () = crate::agent::cancelled(ctx.cancel.as_ref()) => stopped = true,
                 () = tokio::time::sleep(limit) => {}
             }
         }
@@ -742,6 +743,12 @@ impl Tool for TaskOutputTool {
         } else {
             content.push('\n');
             content.push_str(output.trim_end());
+        }
+        // the wait was stopped, not the task, and the call did not do what was asked of it
+        if stopped && !task.status.is_finished() {
+            // the line the interfaces know a stopped call by
+            content.push_str("\ninterrupted by the user before it finished");
+            return Ok(ToolOutput::error(content));
         }
         Ok(ToolOutput::ok(content))
     }
@@ -984,6 +991,29 @@ mod tests {
             .unwrap();
         assert!(waited.content.contains("[exit 0]"), "{}", waited.content);
         assert!(waited.content.contains("landed"), "{}", waited.content);
+    }
+
+    #[tokio::test]
+    async fn a_wait_the_user_stops_reads_as_stopped() {
+        let registry = Arc::new(TaskRegistry::new());
+        let id = registry.spawn("sleep", spawn_sh("sleep 30"));
+        let mut ctx = ctx_with(&registry);
+        let cancel = crate::agent::CancelHandle::default();
+        cancel.cancel();
+        ctx.cancel = Some(cancel);
+        let out = TaskOutputTool
+            .execute(json!({ "id": id, "wait": true }), &ctx)
+            .await
+            .unwrap();
+        assert!(out.is_error, "{}", out.content);
+        assert!(out.content.contains("[running]"), "{}", out.content);
+        assert!(
+            out.content
+                .ends_with("\ninterrupted by the user before it finished"),
+            "{}",
+            out.content
+        );
+        registry.kill_all();
     }
 
     /// `wait: true` is the same wait `subagent_status` has: block until the
