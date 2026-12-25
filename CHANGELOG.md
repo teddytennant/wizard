@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- The claude look counts the commands that failed in its folded summary, `Ran 2 shell commands (1 failed)`, where a command that exited 1 read like any other.
 - Setup wraps a hint that does not fit the screen, where 80 columns cut it off before the file or command it named.
 - `--input-format stream-json` without the matching output format exits 2, as other bad flags do, where it exited 1.
 - `wizard -c -p` says on stderr when there is no conversation here to continue and it starts a new one.

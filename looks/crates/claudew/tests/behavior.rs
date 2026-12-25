@@ -1517,3 +1517,33 @@ fn a_denied_command_is_said_to_be_denied() {
     assert!(screen.contains("keep the build"), "{screen}");
     assert!(!screen.contains("Ran 1 shell command"), "{screen}");
 }
+
+/// A command that exited 1 was folded into "Ran 1 shell command" like one that worked.
+#[test]
+fn a_failed_command_is_said_to_have_failed() {
+    let mut hn = harness();
+    for (id, status, output) in [
+        ("a", agent_core::ToolStatus::Completed, "ok"),
+        ("b", agent_core::ToolStatus::Failed, "exit code: 1"),
+    ] {
+        hn.event(Event::Tool(agent_core::ToolCall {
+            id: id.into(),
+            name: "execute".into(),
+            kind: agent_core::ToolKind::Execute,
+            title: "make".into(),
+            input: serde_json::json!({"command": "make"}),
+            status,
+            output: Some(output.into()),
+            ..Default::default()
+        }));
+    }
+    let screen = claudew::ui::transcript::rows(&hn.app, 100, false)
+        .iter()
+        .map(|row| row.0.iter().map(|s| s.0.as_str()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        screen.contains("Ran 2 shell commands (1 failed)"),
+        "{screen}"
+    );
+}

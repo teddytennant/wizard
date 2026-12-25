@@ -498,18 +498,23 @@ fn bucket(t: &ToolCall) -> (&'static str, &'static str, &'static str) {
 }
 
 /// `  Searched for 1 pattern, read 1 file`: one phrase per kind, in the order first used.
+/// Calls that failed are counted after their phrase, as `Ran 2 shell commands (1 failed)`.
 fn folded(th: &Theme, group: &[&ToolCall], w: usize) -> Vec<Row> {
-    let mut counts: Vec<((&str, &str, &str), usize)> = Vec::new();
+    let mut counts: Vec<((&str, &str, &str), usize, usize)> = Vec::new();
     for t in group {
         let b = bucket(t);
-        match counts.iter_mut().find(|(k, _)| *k == b) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((b, 1)),
+        let failed = usize::from(t.status == ToolStatus::Failed);
+        match counts.iter_mut().find(|(k, _, _)| *k == b) {
+            Some((_, n, f)) => {
+                *n += 1;
+                *f += failed;
+            }
+            None => counts.push((b, 1, failed)),
         }
     }
     let st = th.dim();
     let mut spans: Vec<Span> = Vec::new();
-    for (i, ((verb, one, many), n)) in counts.iter().enumerate() {
+    for (i, ((verb, one, many), n, failed)) in counts.iter().enumerate() {
         let mut verb = verb.to_string();
         if i == 0 {
             verb[..1].make_ascii_uppercase();
@@ -519,6 +524,9 @@ fn folded(th: &Theme, group: &[&ToolCall], w: usize) -> Vec<Row> {
         spans.push((format!("{verb} "), st));
         spans.push((n.to_string(), st.add_modifier(Modifier::BOLD)));
         spans.push((format!(" {}", if *n == 1 { one } else { many }), st));
+        if *failed > 0 {
+            spans.push((format!(" ({failed} failed)"), th.fg(th.error)));
+        }
     }
     wrap(&spans, w.saturating_sub(4))
         .into_iter()
