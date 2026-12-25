@@ -168,6 +168,9 @@ pub struct TextSink {
     /// The turn that produced `reply` has ended, so it is the answer unless
     /// something new starts before the run does.
     turn_over: bool,
+    /// How that turn ended. Said only if another follows it; the last one is
+    /// said once, by `finish`.
+    ended: Option<DoneReason>,
     /// Reasoning was written to stderr and its last line is still open.
     mid_line: bool,
     /// The tool call in flight was refused by policy, not run.
@@ -191,6 +194,7 @@ impl TextSink {
             subagents: HashMap::new(),
             reply: String::new(),
             turn_over: false,
+            ended: None,
             mid_line: false,
             denied: false,
             last_error: None,
@@ -219,6 +223,9 @@ impl TextSink {
     fn model_active(&mut self) {
         if std::mem::take(&mut self.turn_over) {
             self.narrate();
+        }
+        if let Some(reason) = self.ended.take() {
+            self.note(&format!("[{}]", reason.ending()));
         }
     }
 
@@ -468,7 +475,7 @@ impl EventSink for TextSink {
             | AgentEvent::ConsoleClosed { .. } => {}
             AgentEvent::Done { reason } => {
                 self.spinner.hide();
-                self.note(&format!("[{}]", reason.ending()));
+                self.ended = Some(reason);
                 self.turn_over = true;
             }
         }

@@ -253,7 +253,7 @@ fn a_plain_answer_is_all_stdout_holds() {
     assert_eq!(
         text(&out.stderr),
         format!(
-            "{}[finished]\n[finished: 100 prompt + 10 completion tokens]\n",
+            "{}[finished: 100 prompt + 10 completion tokens]\n",
             banner(&mock, "say hi")
         )
     );
@@ -312,7 +312,6 @@ fn text_said_before_a_tool_call_is_progress_not_the_answer() {
         text(&out.stderr),
         format!(
             "{}hmm, a shell\nLet me look around.\n→ execute {{\"command\":\"echo hi\"}}\n← execute [ok]\n\
-             [finished]\n\
              [finished: 200 prompt + 20 completion tokens]\n",
             banner(&mock, "say bash")
         ),
