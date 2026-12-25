@@ -55,8 +55,9 @@ class Box:
     def run(self, command: str, timeout: float, out: str, limit: int) -> dict:
         """Run a command with its output going to the file `out`, a path in the box.
 
-        Gives exit, secs, killed (why, or ""), the size of the output in bytes, and its text: all of it as `start` if it has at
-        most `limit` characters, and then the file is removed, else as much from the `start` and the `end`.
+        Gives exit, secs, killed (why, or ""), whether something it left in the background still `writes`, the size of the output in
+        bytes, and its text: all of it as `start` if it has at most `limit` characters, else as much from the `start` and the `end`.
+        A file with no more than that, and nobody writing to it, is removed.
         """
         return self.ask({"command": command, "timeout": timeout, "out": out, "limit": limit})
 
@@ -69,6 +70,12 @@ class Box:
         done = self.ask({"reveal": folder, "at": at})
         if "error" in done:
             raise LabError(f"could not copy {folder} for the check: {done['error']}")
+
+    def bind(self, path: str):
+        """Put what is really at a path in /tmp into the run's /tmp."""
+        done = self.ask({"bind": path, "from": os.path.realpath(path)})  # a link would lead to the run's own /tmp in there
+        if "error" in done:
+            raise LabError(f"could not give the run {path}: {done['error']}")
 
     def close(self):
         try:
@@ -138,9 +145,9 @@ def overlay(target: str, lower: list, upper: str, work: str):
 
 
 def arrange(setup: dict) -> dict:
-    """Gives the folders it hid, still open, for `reveal`."""
+    """Gives the folders it hid, still open, for `reveal`, and the real /tmp for `bind`."""
     isolate()
-    hidden = {path: os.open(path, os.O_PATH) for path in setup["hide"] if os.path.isdir(path)}
+    hidden = {path: os.open(path, os.O_PATH) for path in ("/tmp", *setup["hide"]) if os.path.isdir(path)}
     # Folders the new /tmp would hide are held open and mounted back.
     home = os.environ["LAB_HOME"]
     keep = dict(sorted({**setup["mounts"], home: home, setup["top"]: setup["files"]}.items(), key=lambda item: len(item[0])))
@@ -182,6 +189,22 @@ def cover(path: str, but: str):
         os.makedirs(but)
         mount(f"/proc/self/fd/{kept}", but, None, BIND | REC)
         os.close(kept)
+
+
+def bind(ask: dict, hidden: dict) -> dict:
+    target, source = ask["bind"], ask["from"]
+    if source.startswith("/tmp/"):
+        source = f"/proc/self/fd/{hidden['/tmp']}/{source.removeprefix('/tmp/')}"
+    try:
+        if os.path.isdir(source):
+            os.makedirs(target, exist_ok=True)
+        else:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            open(target, "a").close()
+        mount(source, target, None, BIND | REC)
+        return {}
+    except OSError as error:
+        return {"error": str(error)}
 
 
 def reveal(ask: dict, hidden: dict) -> dict:
@@ -268,6 +291,7 @@ def execute(ask: dict, dir: str) -> dict:
         else:
             # The driver only writes again after we answer, so stdin being readable means it is gone.
             ready = select.select([sys.stdin, ENDED[0]], [], [], min(left, 1))[0]
+            tend()
             if ENDED[0] in ready:
                 os.read(ENDED[0], 4096)
             if sys.stdin not in ready:
@@ -277,10 +301,47 @@ def execute(ask: dict, dir: str) -> dict:
             raise EOFError
     # A shell killed by a signal is 128 + the signal, as in any shell.
     code = proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
-    return {"exit": code, "killed": killed, "secs": round(time.monotonic() - start, 3), **read(ask["out"], ask["limit"])}
+    if writes := bool(writers(ask["out"])):
+        LOOSE.append(ask["out"])
+    return {"exit": code, "killed": killed, "secs": round(time.monotonic() - start, 3), "writes": writes, **read(ask["out"], ask["limit"], writes)}
 
 
-def read(path: str, limit: int) -> dict:
+LOOSE = []  # the output of commands that left something behind which still writes to it
+
+
+def writers(path: str) -> list:
+    """The processes below this one that have a file open as their output."""
+    if not LINUX:
+        return []
+    out, found, below = os.stat(path), [], children(os.getpid())
+    for pid in below:
+        below += children(pid)  # the loop comes to them too
+        for fd in (1, 2):
+            try:
+                if os.path.samestat(os.stat(f"/proc/{pid}/fd/{fd}"), out):
+                    found.append(pid)
+                    break
+            except OSError:
+                pass  # it ended, or closed it
+    return found
+
+
+def tend():
+    """Hold what runs in the background to the same limit on what it prints."""
+    for path in LOOSE[:]:
+        try:
+            pids = writers(path)
+            for pid in pids if os.path.getsize(path) > MOST else ():
+                os.kill(pid, signal.SIGKILL)
+            if not pids:
+                LOOSE.remove(path)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            LOOSE.remove(path)  # the file was deleted
+
+
+def read(path: str, limit: int, keep=False) -> dict:
     with open(path, "rb") as file:
         start, end, size = file.read(4 * limit + 4), b"", os.fstat(file.fileno()).st_size  # a character has at most 4 bytes
         if size > len(start):
@@ -288,7 +349,8 @@ def read(path: str, limit: int) -> dict:
             end = file.read()
     text = start.decode(errors="replace")
     if not end and len(text) <= limit:
-        os.unlink(path)
+        if not keep:
+            os.unlink(path)
         return {"size": size, "start": text, "end": ""}
     return {"size": size, "start": text[:limit], "end": (text + end.decode(errors="replace"))[-limit:]}
 
@@ -385,9 +447,13 @@ def serve():
         reply = {"error": f"could not set up {setup['dir']} for this run: {error}"}
     try:
         print(json.dumps(reply), flush=True)
-        for line in iter(sys.stdin.readline, ""):
+        while True:
+            while LOOSE and not select.select([sys.stdin], [], [], 1)[0]:
+                tend()
+            if not (line := sys.stdin.readline()):
+                break
             ask = json.loads(line)
-            print(json.dumps(edit(ask) if "edit" in ask else reveal(ask, hidden) if "reveal" in ask else execute(ask, setup["dir"])), flush=True)
+            print(json.dumps(edit(ask) if "edit" in ask else reveal(ask, hidden) if "reveal" in ask else bind(ask, hidden) if "bind" in ask else execute(ask, setup["dir"])), flush=True)
     except EOFError:
         pass
     except BrokenPipeError:  # the driver is gone

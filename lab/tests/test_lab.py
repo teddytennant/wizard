@@ -306,6 +306,59 @@ class Running(Lab):
         self.assertIn("/tmp/.lab-output/1.1.txt", self.results("r1")[0])
         self.assertEqual(os.path.exists("/tmp/lab"), there)
 
+    @unittest.skipIf(NO_FORKS, NO_FORKS)
+    def test_a_path_in_tmp_named_later(self):
+        """Whoever names one and whenever, it is the real one from then on."""
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="labnamed") as shared:
+            spec, out, check = (Path(shared, name) for name in ("spec", "out", "check.sh"))
+            spec.write_text("from outside\n")
+            (Path(shared) / "link").symlink_to(spec)
+            check.write_text(f"test -s {out}\n")
+            self.lab("run", "$ echo mine > $T/mine\n= x")
+            self.lab("say", "r1", f"$ cat $T/mine {spec} {shared}/link; echo made > {out}\n= x")
+            self.assertEqual(self.results("r1")[-1].split("\n")[:3], ["mine", "from outside", "from outside"])
+            self.assertEqual(out.read_text(), "made\n")
+            out.unlink()
+            # A fork of a step before it was named, by what is said to it and by its check.
+            self.lab("fork", "r1", "--at", "1", "--say", f"$ cat {spec}; echo forked > {out}\n= x", "--check", f"bash {check}")
+            self.assertIn("from outside", self.results("r2")[-1])
+            self.assertFalse(out.exists())
+            self.lab("apply", "r2")
+            self.assertEqual(out.read_text(), "forked\n")
+            self.lab("run", "$ if [ $LAB_RUN = r3 ]; then rm a.txt; fi\n= x")
+            self.assertEqual(self.info("bisect", "r3", "-n", "1", "--check", f"test -e a.txt -a -s {out}")["lost"], 1)
+
+    @unittest.skipIf(NO_FORKS, NO_FORKS)
+    def test_a_path_in_tmp_named_while_it_runs(self):
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="labnamed") as shared:
+            Path(shared, "spec").write_text("from outside\n")
+            proc = self.start("run", "$ touch began; sleep 2\n= x")
+            self.until((self.work / "began").exists, "the first command")
+            self.lab("say", "r1", f"$ cat {shared}/spec\n= x")
+            proc.communicate(timeout=60)
+            self.assertIn("from outside", self.results("r1")[-1])
+
+    @unittest.skipUnless(sys.platform == "linux", "reads /proc")
+    def test_what_a_background_job_prints_is_kept(self):
+        self.lab("run", "$ (echo ready; sleep 1; echo served; exec sleep 63.5) & sleep 0.5\n$ sleep 1; cat $T/lab/1.1.txt\n$ sleep 0.1 & echo over; wait\n= x")
+        first, second, third = self.results("r1")
+        self.assertEqual(first.split("\n")[:2], ["ready", "[still running in the background; what it prints goes to /tmp/lab/1.1.txt]"])
+        self.assertEqual(second.split("\n")[:2], ["ready", "served"])
+        self.assertNotIn("background", third)
+
+    @unittest.skipUnless(sys.platform == "linux", "reads /proc")
+    def test_a_background_job_fills_no_disk(self):
+        self.patch(mock.patch.object(box, "MOST", 1000))
+        with open(self.root / "out", "w") as out, subprocess.Popen(["sleep", "64.5"], stdout=out) as job:
+            box.LOOSE.append(str(self.root / "out"))
+            box.tend()
+            self.assertIsNone(job.poll())
+            os.truncate(self.root / "out", 2000)
+            box.tend()
+            self.assertEqual(job.wait(10), -signal.SIGKILL)
+        box.tend()
+        self.assertEqual(box.LOOSE, [])
+
     def test_timeout_kills_the_whole_command(self):
         started = time.monotonic()
         self.lab("run", '$ {"command": "echo early; sleep 61.5 & sleep 61.5", "timeout": 1}\n= x')
@@ -839,6 +892,17 @@ class Forking(Lab):
             env={**os.environ, "GIT_DIR": ".", "GIT_OBJECT_DIRECTORY": str(self.work / ".wizard/lab/objects")}, check=True).stdout
         self.assertEqual(listed, "a.txt\n")
 
+    def test_a_home_whose_gitignore_takes_all_back(self):
+        """Its last word is the project's own, and that must not put the lab's store into the snapshots."""
+        self.git("init", "-q")
+        (self.work / ".gitignore").write_text("*\n!a.txt\n!.wizard\n!.wizard/**\n")
+        for id in ("r1", "r2"):
+            self.lab("run", "$ echo more >> a.txt\n= x", LAB_HOME=str(self.work / ".wizard/lab"))
+            files = self.work / f".wizard/lab/runs/{id}/files.git"
+            tree = json.loads((files.parent / "head.json").read_text())["final"]["tree"]
+            self.assertNotIn("lab", subprocess.run(["git", "ls-tree", "-r", "--name-only", tree], cwd=files, capture_output=True, text=True, check=True, env={
+                **os.environ, "GIT_DIR": ".", "GIT_OBJECT_DIRECTORY": str(self.work / ".wizard/lab/objects")}).stdout)
+
     def test_rm_older_than_now_is_everything(self):
         self.lab("run", "= x")
         time.sleep(1.1)
@@ -866,6 +930,22 @@ class Forking(Lab):
             self.lab("fork", id, "--at", "1", "--say", "= x")
         self.assertEqual(self.lab("show", "r1", "--diff").count("+three"), 1)
 
+    def test_rm_waits_an_hour_only_when_it_must(self):
+        """What was saved just now is kept only while another command may be about to write down that it needs it."""
+        size = lambda: sum(path.stat().st_size for path in (self.root / "home/objects").rglob("*") if path.is_file())
+        big = "$ head -c 3000000 /dev/urandom > big; rm big.old; ls\n= x"
+        for _ in range(2):
+            self.lab("run", big)
+        proc = self.start("run", "$ touch began; sleep 30\n= x")
+        self.until((self.work / "began").exists, "the command")
+        (self.work / "big").unlink()
+        self.assertIn("Another lab command is at work", self.lab("rm", "r2"))
+        self.assertGreater(size(), 5_000_000)
+        proc.send_signal(signal.SIGINT)
+        proc.communicate(timeout=60)
+        self.assertNotIn("Another", self.lab("rm", "r3", "r4"))
+        self.assertLess(size(), 1_000_000)
+
     def aged(self):
         """Everything stored so far was stored hours ago."""
         old = time.time() - 7200
@@ -892,17 +972,6 @@ class Forking(Lab):
         self.env["HOME"] = str(self.root)
         self.lab("fork", "r1", "--at", "2", "--say", "$ echo two > two\n= x")
         self.lab("run", "= x")
-    def test_a_home_whose_gitignore_takes_all_back(self):
-        """Its last word is the project's own, and that must not put the lab's store into the snapshots."""
-        self.git("init", "-q")
-        (self.work / ".gitignore").write_text("*\n!a.txt\n!.wizard\n!.wizard/**\n")
-        for id in ("r1", "r2"):
-            self.lab("run", "$ echo more >> a.txt\n= x", LAB_HOME=str(self.work / ".wizard/lab"))
-            files = self.work / f".wizard/lab/runs/{id}/files.git"
-            tree = json.loads((files.parent / "head.json").read_text())["final"]["tree"]
-            self.assertNotIn("lab", subprocess.run(["git", "ls-tree", "-r", "--name-only", tree], cwd=files, capture_output=True, text=True, check=True, env={
-                **os.environ, "GIT_DIR": ".", "GIT_OBJECT_DIRECTORY": str(self.work / ".wizard/lab/objects")}).stdout)
-
         self.aged()
         self.lab("rm", "r3")
         self.assertEqual(self.lab("apply", "r2"), "A two\n")
@@ -941,22 +1010,6 @@ class Applying(Lab):
         inner.mkdir()
         self.git("init", "-q", cwd=inner)
         (inner / "kept").write_text("committed")
-    def test_rm_waits_an_hour_only_when_it_must(self):
-        """What was saved just now is kept only while another command may be about to write down that it needs it."""
-        size = lambda: sum(path.stat().st_size for path in (self.root / "home/objects").rglob("*") if path.is_file())
-        big = "$ head -c 3000000 /dev/urandom > big; rm big.old; ls\n= x"
-        for _ in range(2):
-            self.lab("run", big)
-        proc = self.start("run", "$ touch began; sleep 30\n= x")
-        self.until((self.work / "began").exists, "the command")
-        (self.work / "big").unlink()
-        self.assertIn("Another lab command is at work", self.lab("rm", "r2"))
-        self.assertGreater(size(), 5_000_000)
-        proc.send_signal(signal.SIGINT)
-        proc.communicate(timeout=60)
-        self.assertNotIn("Another", self.lab("rm", "r3", "r4"))
-        self.assertLess(size(), 1_000_000)
-
         self.git("add", "-A", cwd=inner)
         self.git("commit", "-qm", "inner", cwd=inner)
         (inner / "loose").write_text("not committed")
@@ -1696,6 +1749,7 @@ class Applying(Lab):
         self.lab("apply", "r2", "--undo")
         self.git("commit", "--allow-empty", "-m", "x")
         self.assertEqual((hooks / "pre-push").read_text(), "#!/bin/sh\nexit 0\n")
+        self.assertFalse((self.work / ".git/lab-apply").exists())
         self.lab("fork", "r1", "--say", "$ echo exit 3 > .git/hooks/post-merge\n= x")
         self.lab("apply", "r3", "--force", code=2)
         self.assertIn(".git/hooks/post-merge (a link", self.err)
@@ -1708,6 +1762,8 @@ class Applying(Lab):
             place = files.Files(store.Run("r1"))
             place.stage(self.work, place.diff(fork.head["start"]["tree"], fork.head["final"]["tree"]), fork.head["final"]["tree"])
         self.assertTrue((self.work / ".lab-apply/new/two").exists())
+        (self.work / ".git/lab-apply").mkdir()
+        (self.work / ".git/lab-apply/pre-commit").write_text("half")
         self.assertEqual(self.git("status", "--short"), "")
         self.lab("apply", "r2")
         self.assertFalse((self.work / ".lab-apply").exists() or (self.work / ".git/lab-apply").exists())
@@ -1749,7 +1805,6 @@ class Applying(Lab):
         self.git("checkout", "-q", "main")
         (self.work / "b").write_text("main\n")
         self.git("commit", "-qam", "main")
-        self.assertFalse((self.work / ".git/lab-apply").exists())
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "rebase", "side"], cwd=self.work, capture_output=True)
         self.assertIn("rebas", self.git("status"))
         self.forked("$ echo both > b; git add b; GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue 2>&1")
@@ -1762,8 +1817,6 @@ class Applying(Lab):
         self.forked(script)
         self.lab("apply", "r2")
         self.assertEqual(len(self.git("stash", "list").splitlines()), 2)
-        (self.work / ".git/lab-apply").mkdir()
-        (self.work / ".git/lab-apply/pre-commit").write_text("half")
         self.assertIn("+1", self.git("stash", "show", "-p", "stash@{1}"))
         self.lab("apply", "r2", "--undo")
         self.assertEqual(self.git("stash", "list"), "")
@@ -2174,6 +2227,12 @@ class Measuring(Lab):
         down = search.outside(tasks / "t0", "m", """echo '{"subtype":"error_during_execution","is_error":true,"errors":["503"]}'; exit 1""")
         self.assertEqual((down["status"], down["passed"], down["error"]), ("model error", None, "['503']"))
 
+    def test_an_agent_out_of_its_own_time_has_failed(self):
+        tasks = self.make(1, "= x")
+        ended = """echo '{"subtype":"error_during_execution","terminal_reason":"time_limit","is_error":true}'; exit 1"""
+        out = self.lab("bench", "--tasks", tasks, "--harness", f"other=cmd:{ended}", "-n", "1")
+        self.assertIn("0/1 passed", out)
+
     def test_a_check_may_write_beside_itself(self):
         tasks = self.make(2, "$ echo good >> x\n= x")
         for n in range(2):
@@ -2257,12 +2316,6 @@ class Measuring(Lab):
 
         def trial(*_, **__):
             ran.append(1)
-    def test_an_agent_out_of_its_own_time_has_failed(self):
-        tasks = self.make(1, "= x")
-        ended = """echo '{"subtype":"error_during_execution","terminal_reason":"time_limit","is_error":true}'; exit 1"""
-        out = self.lab("bench", "--tasks", tasks, "--harness", f"other=cmd:{ended}", "-n", "1")
-        self.assertIn("0/1 passed", out)
-
             raise OSError(28, "No space left on device")
         with mock.patch.object(search, "trial", trial), self.assertRaises(OSError):
             search.bench(paths, {"default": {}}, "m", None, 1, 1, lambda info: None)
@@ -2459,6 +2512,20 @@ class Protocol(Lab):
         _, updates = self.ask("session/load", sessionId="r1", cwd=str(self.work))
         self.assertEqual([u["content"]["text"][:2] for u in updates if u["sessionUpdate"] == "user_message_chunk"], ["$ ", "= "])
         self.assertIn("result", self.prompt("= third")[0])
+
+    @unittest.skipIf(NO_FORKS, NO_FORKS)
+    def test_paths_in_tmp(self):
+        """They are the user's own, whichever message names them."""
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="labnamed") as shared:
+            self.open()
+            Path(shared, "spec").write_text("from outside\n")
+            self.prompt("= hello")
+            self.prompt(f"$ cat {shared}/spec\n= x")
+            self.assertIn("from outside", self.results("r1")[-1])
+            self.prompt(f"$ echo made > {shared}/made\n= x")
+            self.assertEqual(Path(shared, "made").read_text(), "made\n")
+            self.prompt(f"$ echo more >> {shared}/made\n= x")
+            self.assertEqual(Path(shared, "made").read_text(), "made\nmore\n")
 
     def test_a_command_of_the_users_own(self):
         """A turn like any other: over when it is done, and what it did is in the result."""

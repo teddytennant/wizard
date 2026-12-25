@@ -397,7 +397,7 @@ def cmd_fork(args) -> int:
 def cmd_say(args) -> int:
     run, words = Run(args.id), task_text(args.text)
     if not run.running():
-        run.update(named=sorted({*run.head["named"], *named(words), *named(args.check)}), **limits(args))
+        run.update(**limits(args))
         try:
             return one(args, run, words)
         except Busy:

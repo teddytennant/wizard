@@ -71,7 +71,8 @@ class Driver:
             scratch = ".lab-output" if any(Path(path).is_relative_to("/tmp/lab") for path in head["named"]) else "lab"  # the task's own, not ours
             self.scratch = f"/tmp/{scratch}" if head["private"] else str(self.run.path / "tmp" / scratch)
             (self.run.path / "tmp" / scratch).mkdir(exist_ok=True)
-            self.box = Box(head["dir"], head["top"], head["files"], self.run.path / "tmp", head.get("layers", ()), head["private"], {**head.get("lent", {}), **self.shared()}, head.get("hide", ()), {
+            self.real = self.shared()
+            self.box = Box(head["dir"], head["top"], head["files"], self.run.path / "tmp", head.get("layers", ()), head["private"], {**head.get("lent", {}), **self.real}, head.get("hide", ()), {
                 **({} if git_dirs(self.work) else {"GIT_CEILING_DIRECTORIES": os.path.dirname(head["top"])}),  # see `checkout`
                 "LAB_RUN": self.run.id, "LAB_HOME": str(home()), "LAB_DEPTH": str(int(os.environ.get("LAB_DEPTH", 0)) + 1),
                 "PATH": f"{home() / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}",
@@ -83,7 +84,7 @@ class Driver:
         return self
 
     def shared(self) -> dict:
-        """The paths in /tmp the task names that exist. The run works on the real ones, a fork on copies of the files and in the real folders."""
+        """The paths in /tmp the run was told of that exist. It works on the real ones, a fork on copies of the files and in the real folders."""
         if not self.run.head["private"]:
             return {}
         for path in self.run.head["named"]:  # a path in a folder that exists can be written to without making the folder first
@@ -98,13 +99,31 @@ class Driver:
                 paths[path] = path
         return paths
 
+    def name(self, text: str):
+        """Make the paths in /tmp a text mentions the real ones from here on, whoever says it and whenever: a task, a message, a check."""
+        found = [path for path in named(text) if not Path(path).is_relative_to(self.run.head["top"])]
+        if new := set(found) - set(self.run.head["named"]):
+            self.run.update(named=sorted({*self.run.head["named"], *new}))
+        if not found or not self.run.head["private"]:
+            return
+        if self.scratch == "/tmp/lab" and any(Path(path).is_relative_to(self.scratch) for path in found):
+            self.scratch = "/tmp/.lab-output"
+            (self.run.path / "tmp/.lab-output").mkdir(exist_ok=True)
+        self.bind({path: real for path, real in self.shared().items() if path in found and path not in self.real})
+
+    def bind(self, paths: dict):
+        for path in paths:
+            self.box.bind(path)
+        self.real.update(paths)
+
     def hand_over(self):
-        """What the run made at a path in /tmp its task names goes where whoever wrote the task will look for it."""
+        """What the run made at a path in /tmp it was told of goes where whoever named it will look for it, and it goes on with that one."""
         for path in self.run.head["named"] if self.run.head["private"] and not self.run.head.get("parent") else ():
             made = self.run.path / "tmp" / os.path.relpath(path, "/tmp")
             if made.exists() and not os.path.exists(path):
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 shutil.copytree(made, path, symlinks=True) if made.is_dir() else shutil.copy2(made, path)
+                self.bind({path: path})
 
     def __exit__(self, *_):
         self.watch.set()
@@ -128,6 +147,7 @@ class Driver:
     def say(self, words: str):
         """What the user says next. Calls a crash or an interrupt left open are answered first, or no provider takes the history."""
         self.settle("Interrupted. It may have run in part.")
+        self.name(words)
         self.add({"kind": "user", "text": clean(words)})
 
     def settle(self, why: str):
@@ -162,6 +182,7 @@ class Driver:
 
     def finish(self, check="") -> str:
         """Drive the run and check it, and go on if somebody spoke to it meanwhile."""
+        self.name(check)
         while True:
             status = self.drive()
             if check and status not in ("stopped", "model error"):
@@ -261,6 +282,7 @@ class Driver:
     def deliver(self):
         for path, event in list(self.queue.items()):
             if event["kind"] == "user":
+                self.name(event["text"])
                 self.add(event)
             else:
                 results = self.state.droppable(set(event["steps"]))
@@ -281,6 +303,8 @@ class Driver:
         limit = max(1, math.ceil(min(self.left(), limit)))
         done = self.box.run(command, limit, f"{self.scratch}/{name}.txt", self.run.harness["output"])
         words = clip(done, self.run.harness["output"], f"{self.scratch}/{name}.txt").rstrip("\n")
+        if done["writes"]:
+            words += f"\n[still running in the background; what it prints goes to {self.scratch}/{name}.txt]"
         if done["killed"]:
             words += f"\n[killed {done['killed']}]"
         elif done["exit"]:
@@ -384,10 +408,11 @@ def own_copies(run: Run):
     names, files = named_in(run.head), Files(run)
     parent = Run(run.head["parent"]).head
     if names and "named" not in start and not parent.get("parent"):  # one that isn't done has yet to hand over what it made
-        for name in names if "final" in parent else ():
-            if not os.path.lexists(TMP / name) and (mine / name).is_file() and not (mine / name).stat().st_size:
+        gone = {*named_in(parent)} if "final" in parent else ()  # it was told of these, so if one is not there now it was deleted
+        for name in names:
+            if name in gone and not os.path.lexists(TMP / name) and (mine / name).is_file() and not (mine / name).stat().st_size:
                 (mine / name).unlink()  # where one was mounted that has since been deleted
-        start = {**start, "named": files.pick(mine, [name for name in names if "final" in parent or os.path.lexists(TMP / name)])}
+        start = {**start, "named": files.pick(mine, [name for name in names if name in gone or os.path.lexists(TMP / name)])}
     shared = [name for name in names if (TMP / name).is_dir()]
     outside = [name for name in names if name not in had and ((TMP / name).is_file() or (TMP / name).is_symlink()) and name not in shared and not any(Path(name).is_relative_to(folder) for folder in shared)]
     new = [name for name in outside if not (mine / name).exists() or not (mine / name).stat().st_size]  # an empty one is where the original was mounted
@@ -424,6 +449,7 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
     if lost := missing(files, snap, now, parent.head.get("lent", {}).values()):
         raise LabError(f"{parent.id} can't be forked at step {at}: {lost}. This writes out the files of that step: {files.way_to(snap)}")
     head = {**{k: parent.head[k] for k in ("dir", "top", "provider", "private", "snapshots", "why_plain", "max_usd", "max_secs", "named", "copied", "hide", "check") if k in parent.head}, **limits}
+    head["named"] = sorted({*head["named"], *(path for path in named(f"{say}\n{answer}") if not Path(path).is_relative_to(head["top"]))})
     model = model or parent.head["model"]
     log = log[:cut]
     harness, first = core.lower({**parent.harness, **(changes or {})}, model), sum(e["kind"] == "sample" for e in log) + 1
