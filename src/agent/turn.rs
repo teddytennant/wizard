@@ -1213,6 +1213,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                     &tool_calls[index..],
                     "(not executed — interrupted by user)",
                 );
+                show_skipped_calls(sink, &tool_calls[index..], "not run: interrupted").await;
                 ended = Some(cancelled_reason(policy));
                 break;
             }
@@ -1220,6 +1221,8 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             // nothing more is started in front of it.
             if host.ctx().inbox.urged() {
                 answer_skipped_calls(&mut results, &tool_calls[index..], CUT_IN_RESULT);
+                let shown = "not run: your message went first";
+                show_skipped_calls(sink, &tool_calls[index..], shown).await;
                 break;
             }
             let mut outcome = match host.intercept(call, sink).await {
@@ -1266,6 +1269,8 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                     &tool_calls[index + 1..],
                     "(not executed — turn ended early)",
                 );
+                let shown = "not run: the turn ended";
+                show_skipped_calls(sink, &tool_calls[index + 1..], shown).await;
                 ended = Some(reason);
                 break;
             }
@@ -2286,6 +2291,17 @@ pub(super) fn answer_skipped_calls(
         content: note.to_string(),
         is_error: Some(true),
     }));
+}
+
+/// Put calls that were left out on the surface too, which otherwise never
+/// hears of them. `shown` is for a person; the model reads its own note.
+async fn show_skipped_calls(sink: &Sink, calls: &[ToolCall], shown: &str) {
+    for call in calls {
+        sink.tool_started(&call.function.name, &call.function.arguments)
+            .await;
+        sink.tool_finished(&call.function.name, &ToolOutput::error(shown))
+            .await;
+    }
 }
 
 /// The one message a batch's results feed back on: a `tool`-role message with

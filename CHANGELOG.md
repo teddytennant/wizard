@@ -118,6 +118,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - A command stopped with Esc is reported to the model as interrupted by the user, where it did not say who stopped it.
 - Setup says to change things later with `wizard setup`. It said `/setup`, which in the Wizard TUI only names other commands.
 - `/usage` and the ChatGPT sign-in errors name `/login`, which works in place, where they sent you to a shell.
+- Calls left unstarted because you sent a message, pressed Esc or the turn ended are shown as not run. They never appeared on screen.
 
 ## [2026.12.12] - 2026-12-12
 

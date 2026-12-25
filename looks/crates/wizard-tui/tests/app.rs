@@ -742,6 +742,31 @@ fn a_stopped_command_is_not_a_failure() {
     );
 }
 
+/// A message sent now leaves the step's other calls unstarted; wizard reports each.
+#[test]
+fn a_call_that_was_left_out_reads_as_not_run() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "run both");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::Tool(agent_core::ToolCall {
+        id: "1".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "cargo test".into(),
+        status: agent_core::ToolStatus::Failed,
+        output: Some("not run: your message went first".into()),
+        ..Default::default()
+    }));
+    end_turn(&mut app);
+    let sb = scrollback(&mut app);
+    assert!(sb.contains("◼ run") && sb.contains("not run"), "{sb}");
+    assert!(!sb.contains("✕ run"), "{sb}");
+    assert_eq!(
+        app.payout.as_ref().unwrap().landing,
+        wizard_tui::feel::Landing::Clean
+    );
+}
+
 #[test]
 fn a_denied_call_is_not_a_failure() {
     let (mut app, _rx) = app();
