@@ -670,6 +670,17 @@ pub fn fold_text(calls: &[ToolCall], now: bool, cwd: &Path) -> String {
     said.join(", ")
 }
 
+/// Whether output says, in one of the ways a long one is cut short on its way
+/// here, that it is not all of what was printed.
+fn was_cut(out: &str) -> bool {
+    out.ends_with("… (truncated)")
+        || out.lines().any(|line| {
+            line.starts_with("... [output truncated]")
+                || line.starts_with("(Omitted ") && line.contains(" bytes here.")
+                || line.starts_with('[') && line.ends_with(" bytes) hidden]")
+        })
+}
+
 /// The rows that hang under a finished call in the scrollback: a few lines of output, or the
 /// diff. `full` shows everything (for the pop-out).
 pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
@@ -720,7 +731,12 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
     let more = Line::new(vec![
         plain(" ".repeat(pad)),
         span(
-            format!("… +{}", count(hidden, "line", "lines")),
+            format!(
+                "… +{}{}",
+                count(hidden, "line", "lines"),
+                // the count is of what was kept
+                if was_cut(raw) { ", and more cut" } else { "" }
+            ),
             style::dim(),
         ),
     ]);
@@ -1287,6 +1303,31 @@ mod tests {
             "{rows:?}"
         );
         assert!(!rows.iter().any(|r| r.contains("(truncated)")), "{rows:?}");
+    }
+
+    #[test]
+    fn a_count_of_hidden_lines_says_when_there_were_more() {
+        let body = |output: String| {
+            let call = ToolCall {
+                kind: ToolKind::Execute,
+                status: ToolStatus::Completed,
+                output: Some(output),
+                ..Default::default()
+            };
+            let rows = tool_body(&call, 100, false);
+            rows.iter().map(Line::text).collect::<Vec<_>>().join("\n")
+        };
+        let lines = "1\n2\n3\n4\n5\n6\n7\n8\n";
+        let whole = body(lines.to_string());
+        assert!(whole.contains("lines") && !whole.contains("cut"), "{whole}");
+        for marker in [
+            "… (truncated)",
+            "... [output truncated] 900 bytes omitted from the middle; rerun ...\n9",
+            "(Omitted 105154 bytes here. The tool's full result is at /tmp/x.)",
+        ] {
+            let cut = body(format!("{lines}{marker}"));
+            assert!(cut.contains("lines, and more cut"), "{marker}: {cut}");
+        }
     }
 
     #[test]

@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- The count of hidden output lines under a command says when more was cut than it counts.
 - A `--session-id` that cannot name a session, such as `a/b`, exits 2 like other usage errors.
 - A resumed session and the `/resume` list show a `!` command as you typed it, with its output under it, not in `<bash-input>` tags.
 - A resumed session says `denied`, `stopped` and `not run` as the live one did, not the text written for the model.
