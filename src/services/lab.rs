@@ -49,11 +49,17 @@ const BIN_ENV: &str = "WIZARD_BIN";
 /// The model a run uses when the command names none.
 const MODEL_ENV: &str = "LAB_MODEL";
 
-/// Hand this process over to `python3 -m lab <args>`. Returns only when that
+/// `python3 -m lab`, from the directory that is the first argument and not
+/// from the working directory, which Python puts at the front unless it is
+/// told not to.
+const START: &str = "import sys; sys.path[:sys.path[0] == ''] = [sys.argv.pop(1)]; \
+                     import runpy; runpy.run_module('lab', run_name='__main__', alter_sys=True)";
+
+/// Hand this process over to the package's `lab <args>`. Returns only when that
 /// cannot start, or where there is no `exec`, with its exit code.
 pub fn run(args: &[OsString]) -> Result<i32> {
-    let version = match python_version() {
-        Ok(version) if version >= OLDEST => version,
+    match python_version() {
+        Ok(version) if version >= OLDEST => {}
         Ok((major, minor)) => {
             eprintln!("error: `wizard lab` needs Python 3.10 or newer; python3 is {major}.{minor}");
             return Ok(2);
@@ -62,7 +68,7 @@ pub fn run(args: &[OsString]) -> Result<i32> {
             eprintln!("error: `wizard lab` needs Python 3.10 or newer on PATH as python3 ({why})");
             return Ok(2);
         }
-    };
+    }
     let source = match std::env::var_os(SOURCE_ENV).filter(|dir| !dir.is_empty()) {
         Some(dir) => {
             let dir = PathBuf::from(dir);
@@ -76,21 +82,11 @@ pub fn run(args: &[OsString]) -> Result<i32> {
         None => unpack(&Config::wizard_dir()?.join("cache"))?,
     };
 
-    let mut path = source.into_os_string();
-    if let Some(theirs) = std::env::var_os("PYTHONPATH").filter(|path| !path.is_empty()) {
-        path.push(if cfg!(windows) { ";" } else { ":" });
-        path.push(theirs);
-    }
     let mut command = Command::new("python3");
-    // `-m` would look in the working directory first, so a project with its
-    // own `lab/` would be run in place of this one.
-    if version >= (3, 11) {
-        command.arg("-P");
-    }
-    command
-        .args(["-m", "lab"])
-        .args(args)
-        .env("PYTHONPATH", path);
+    // Named here and not in `PYTHONPATH`, which every command of a run would
+    // inherit: a project with a `lab` of its own would import this one. And
+    // `-m` would look in the working directory first.
+    command.args(["-c", START]).arg(source).args(args);
     if std::env::var_os(BIN_ENV).is_none_or(|bin| bin.is_empty()) {
         let bin = std::env::current_exe().context("finding the wizard binary")?;
         command.env(BIN_ENV, bin);

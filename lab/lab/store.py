@@ -17,7 +17,7 @@ from . import core
 def python(code: str) -> list:
     """A command that runs `code` with this package importable, and nothing from the directory it is started in: with `-m`, a
     project's own `lab` or `json.py` would come first."""
-    return [sys.executable, "-c", f"import sys; sys.path[0] = {str(Path(__file__).parent.parent)!r}; {code}"]
+    return [sys.executable, "-c", f"import sys; sys.path[:sys.path[0] == ''] = [{str(Path(__file__).parent.parent)!r}]; {code}"]
 
 
 class LabError(Exception):
@@ -217,7 +217,7 @@ class Run:
             elif kind == "check":
                 out["passed"] = e["exit"] == 0
         if self.running():
-            out["status"] = "open" if self.head.get("session") and log and log[-1]["kind"] == "end" else "running"  # an interface keeps it open between turns
+            out["status"] = "open" if self.head.get("session") and (not log or log[-1]["kind"] == "end") else "running"  # an interface keeps it open between turns
         elif self.half_made():
             out["status"], out["error"] = "died", "cut short while it was being made"
         # What a fork inherited was paid for once, by its parent.

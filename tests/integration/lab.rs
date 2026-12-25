@@ -123,6 +123,20 @@ fn another_source_directory_and_a_project_with_its_own_lab() {
     let out = succeeded(lab(home.path(), &["--help"]).output().unwrap());
     assert!(out.starts_with("usage: lab"), "{out}");
 
+    // Nor may Wizard's be found by the commands of a run, which inherit this.
+    let own = source(
+        home.path(),
+        "import os\nprint(os.environ.get('PYTHONPATH', 'unset'))",
+    );
+    for (theirs, want) in [(None, "unset\n"), (Some("/theirs"), "/theirs\n")] {
+        let mut command = lab(home.path(), &[]);
+        command.env("WIZARD_LAB_SRC", &own);
+        if let Some(theirs) = theirs {
+            command.env("PYTHONPATH", theirs);
+        }
+        assert_eq!(succeeded(command.output().unwrap()), want);
+    }
+
     let source = source(home.path(), "import os\nprint(os.environ['WIZARD_BIN'])");
     let out = succeeded(
         lab(home.path(), &[])
