@@ -313,8 +313,15 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             returned.annotate("is_error", json!(true));
             exit = 1;
         }
-        if let Some(line) = gates.as_ref().and_then(|gates| gates.summary(reason)) {
-            returned.event(AgentEvent::Notice(line));
+        if crate::agent::gates::exit_code(DoneReason::Completed, gates.as_ref()) != 0
+            && let Some(line) = gates.as_ref().and_then(|gates| gates.summary(reason))
+        {
+            returned.event(AgentEvent::Error(line));
+            if reason == DoneReason::Completed && !returned.budget_exceeded() {
+                returned.annotate("subtype", json!("error_during_execution"));
+                returned.annotate("is_error", json!(true));
+                returned.annotate("stop_reason", Value::Null);
+            }
         }
         returned.finish_turn(reason);
         let over_budget = returned.budget_exceeded();

@@ -1602,6 +1602,24 @@ impl Run {
     }
 }
 
+/// The line for work that did not pass its checks. A structured format gets it
+/// in the `result`'s `errors` (`stream-json` as an `error` line too), and on
+/// stderr beside the exit code.
+async fn say_unverified(tx: &mpsc::Sender<AgentEvent>, text_mode: bool, line: String) {
+    if text_mode {
+        let _ = tx.send(AgentEvent::Notice(line)).await;
+    } else {
+        crate::headless::output::eprint_line(&format!("wizard: {line}"));
+        let _ = tx.send(AgentEvent::Error(line)).await;
+    }
+}
+
+fn mark_unverified(sink: &mut dyn crate::headless::output::EventSink) {
+    sink.annotate("subtype", serde_json::json!("error_during_execution"));
+    sink.annotate("is_error", serde_json::json!(true));
+    sink.annotate("stop_reason", serde_json::Value::Null);
+}
+
 /// Sovereign-mode headless runner: builds an [`Agent`] and drives it in an
 /// outer loop. The goal comes from `cli.prompt`, or (on a self-evolve
 /// re-exec) from the persisted [`mission::Mission`]. With `--continuous` it
@@ -2055,10 +2073,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
 
     if let Some((_, why)) = &review_failed {
         let line = format!("review still failing after its rework round: {why}");
-        let _ = tx.send(AgentEvent::Notice(line.clone())).await;
-        if !text_mode {
-            crate::headless::output::eprint_line(&format!("wizard: {line}"));
-        }
+        say_unverified(&tx, text_mode, line).await;
     }
 
     // Last stamp of the run, so a mission file left behind says how it ended
@@ -2082,16 +2097,18 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     }
 
     // The gate verdict is the run's last word on whether the work is verified,
-    // and it has to be legible on every output format. The notice covers text
-    // and stream-json; the json sink keeps stdout to one summary object and
-    // drops notices, so its consumer gets the line on stderr next to the exit
-    // code it will actually branch on.
+    // and it has to be legible on every output format.
+    let gate_failing = crate::agent::gates::exit_code(DoneReason::Completed, gates.as_ref()) != 0;
     if let Some(gates) = gates.as_ref()
         && let Some(summary) = gates.summary(final_reason)
     {
-        let _ = tx.send(AgentEvent::Notice(summary.clone())).await;
-        if !text_mode {
-            crate::headless::output::eprint_line(&format!("wizard: {summary}"));
+        if gate_failing {
+            say_unverified(&tx, text_mode, summary).await;
+        } else {
+            let _ = tx.send(AgentEvent::Notice(summary.clone())).await;
+            if !text_mode {
+                crate::headless::output::eprint_line(&format!("wizard: {summary}"));
+            }
         }
     }
 
@@ -2221,6 +2238,15 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 serde_json::json!("error_max_structured_output_retries"),
             );
             sink.annotate("is_error", serde_json::json!(true));
+        }
+        // A limit has its own subtype; work that was not verified must not
+        // read as `success`.
+        if (gate_failing || review_failed.is_some())
+            && final_reason == DoneReason::Completed
+            && !schema_failed
+            && !sink.budget_exceeded()
+        {
+            mark_unverified(sink.as_mut());
         }
         sink.finish(final_reason);
         over_budget = sink.budget_exceeded();
