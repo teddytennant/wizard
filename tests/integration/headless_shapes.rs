@@ -1144,3 +1144,35 @@ fn doctor_shows_a_bad_config_once() {
     let said = String::from_utf8_lossy(&home.run(&["doctor"]).stdout).into_owned();
     assert_eq!(said.matches("TOML parse error").count(), 1, "{said}");
 }
+
+#[test]
+fn reasoning_tokens_are_in_the_result() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0u8; 65536];
+            let _ = stream.read(&mut request);
+            let done = chunk(serde_json::json!({"content": "done"}), Some("stop"));
+            let usage = serde_json::json!({"id": "x", "object": "chat.completion.chunk",
+                "created": 1, "model": "fake-model", "choices": [],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 30, "total_tokens": 130,
+                    "completion_tokens_details": {"reasoning_tokens": 24}}});
+            let sse = format!("{done}data: {usage}\n\ndata: [DONE]\n\n");
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+        }
+    });
+    let home = Home::new(&Mock { port });
+    let out = home.run(&["-p", "say done", "--output-format", "json"]);
+    let result = lines(&out).pop().expect("a result");
+    let used = &result["modelUsage"]["fake-model"];
+    assert_eq!(used["thinkingTokens"], 24, "{result}");
+    assert_eq!(
+        result["usage"]["output_tokens_details"]["thinking_tokens"],
+        24
+    );
+}

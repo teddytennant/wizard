@@ -2425,6 +2425,7 @@ impl Translator {
             | AgentEvent::HookFired { .. }
             | AgentEvent::OmakaseProceeding { .. }
             | AgentEvent::Usage { .. }
+            | AgentEvent::Reasoning { .. }
             | AgentEvent::ContextSize { .. }
             | AgentEvent::UltraGuidance { .. }
             | AgentEvent::TaskStarted { .. }

@@ -273,6 +273,7 @@ impl EventSink for TextSink {
             AgentEvent::Done { .. }
                 | AgentEvent::ReplyEnded
                 | AgentEvent::Usage { .. }
+                | AgentEvent::Reasoning { .. }
                 | AgentEvent::ContextSize { .. }
                 | AgentEvent::ServedBy(_)
         ) {
@@ -418,7 +419,7 @@ impl EventSink for TextSink {
                 self.completion_tokens += completion_tokens;
             }
             // Context-meter update (TUI only); headless has no live meter.
-            AgentEvent::ContextSize { .. } => {}
+            AgentEvent::ContextSize { .. } | AgentEvent::Reasoning { .. } => {}
             // The notice that came with it already said so.
             AgentEvent::ServedBy(_) => {}
             AgentEvent::TodoUpdated(items) => {

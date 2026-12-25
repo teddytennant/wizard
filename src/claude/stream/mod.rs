@@ -460,6 +460,9 @@ impl ClaudeRun {
                 self.remember_text();
                 self.flush_blocks(&mut frames);
             }
+            AgentEvent::Reasoning { tokens, billed_by } => {
+                self.meter.add_reasoning(*tokens, billed_by.as_deref());
+            }
             AgentEvent::ToolStarted { name, args } => {
                 self.remember_text();
                 self.flush_blocks(&mut frames);
@@ -680,7 +683,7 @@ impl ClaudeRun {
                         "costUSD": used.cost_usd,
                         "contextWindow": 0,
                         "maxOutputTokens": 0,
-                        "thinkingTokens": 0,
+                        "thinkingTokens": used.tokens.reasoning,
                         "canonicalModel": used.model,
                         "provider": "wizard",
                         "costBasis": "estimate",
@@ -725,7 +728,7 @@ impl ClaudeRun {
                 "cache_creation_input_tokens": total.cache_write,
                 "cache_read_input_tokens": total.cache_read,
                 "output_tokens": total.completion,
-                "output_tokens_details": {"thinking_tokens": 0},
+                "output_tokens_details": {"thinking_tokens": total.reasoning},
                 "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0},
                 "service_tier": "standard",
                 "cache_creation": {

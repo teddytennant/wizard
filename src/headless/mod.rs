@@ -666,7 +666,10 @@ async fn run_completion_review(
     let review = async move { agent.critique_context(Some(tx)).review(claim, budget).await };
     let meter = async {
         while let Some(event) = rx.recv().await {
-            if matches!(event, AgentEvent::Usage { .. }) {
+            if matches!(
+                event,
+                AgentEvent::Usage { .. } | AgentEvent::Reasoning { .. }
+            ) {
                 let _ = events.send(event).await;
             }
         }
@@ -2235,7 +2238,7 @@ mod tests {
         while let Ok(event) = rx.try_recv() {
             assert!(matches!(
                 event,
-                AgentEvent::Usage { .. } | AgentEvent::Notice(_)
+                AgentEvent::Usage { .. } | AgentEvent::Reasoning { .. } | AgentEvent::Notice(_)
             ));
             run.on_event(&event);
         }

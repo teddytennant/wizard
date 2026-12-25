@@ -1075,6 +1075,7 @@ impl TurnText {
             | AgentEvent::HookFired { .. }
             | AgentEvent::OmakaseProceeding { .. }
             | AgentEvent::Usage { .. }
+            | AgentEvent::Reasoning { .. }
             | AgentEvent::ServedBy(_)
             | AgentEvent::ContextSize { .. }
             | AgentEvent::UltraGuidance { .. }

@@ -4653,6 +4653,8 @@ impl App {
                 self.status.step = step;
             }
             AgentEvent::ServedBy(model) => self.status.served_by = model,
+            // only a run's result splits it out
+            AgentEvent::Reasoning { .. } => {}
             AgentEvent::PlanReady { plan, gate } => {
                 // Claim the verdict channel before anything else can: the modal
                 // below is what answers this gate, and the turn stays parked

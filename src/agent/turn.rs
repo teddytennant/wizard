@@ -252,15 +252,25 @@ impl Sink {
         tokens: crate::llm::usage::TurnTokens,
         billed_by: Option<crate::llm::usage::Billing>,
     ) -> bool {
-        self.emit(AgentEvent::Usage {
-            prompt_tokens: tokens.prompt,
-            completion_tokens: tokens.completion,
-            cache_read_tokens: tokens.cache_read,
-            cache_write_tokens: tokens.cache_write,
-            cache_write_1h_tokens: tokens.cache_write_1h,
-            billed_by: billed_by.map(Box::new),
-        })
-        .await
+        let billed_by = billed_by.map(Box::new);
+        let reasoning = (tokens.reasoning > 0).then(|| AgentEvent::Reasoning {
+            tokens: tokens.reasoning,
+            billed_by: billed_by.clone(),
+        });
+        let heard = self
+            .emit(AgentEvent::Usage {
+                prompt_tokens: tokens.prompt,
+                completion_tokens: tokens.completion,
+                cache_read_tokens: tokens.cache_read,
+                cache_write_tokens: tokens.cache_write,
+                cache_write_1h_tokens: tokens.cache_write_1h,
+                billed_by,
+            })
+            .await;
+        match reasoning {
+            Some(reasoning) => self.emit(reasoning).await,
+            None => heard,
+        }
     }
 
     /// Something worth telling the user, which for a run is a log line: the

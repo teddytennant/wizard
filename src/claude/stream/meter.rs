@@ -148,6 +148,16 @@ impl Meter {
         ))
     }
 
+    /// The reasoning part of a call already counted. It is inside that call's
+    /// completion tokens, so it changes no cost.
+    pub fn add_reasoning(&mut self, tokens: u64, billed_by: Option<&Billing>) {
+        let model = billed_by.map_or(self.model.as_str(), |billing| &billing.model);
+        if let Some(line) = self.lines.iter_mut().find(|line| line.model == model) {
+            line.tokens.reasoning += tokens;
+            self.total.reasoning += tokens;
+        }
+    }
+
     /// Count one model call. Returns true the moment the limit is crossed.
     pub fn add(&mut self, call: TurnTokens, billed_by: Option<&Billing>) -> bool {
         let (model, price) = match billed_by {
