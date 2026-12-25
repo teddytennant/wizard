@@ -871,6 +871,14 @@ fn tell_config_problems(
             wizard_chunk(&problem.to_string(), level),
         ))?;
     }
+    if let Some(dormant) =
+        crate::agent::permissions::dormant_rules_once(&state.config(), cwd, "session")
+    {
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            wizard_chunk(&dormant, "warning"),
+        ))?;
+    }
     for key in Config::unknown_keys() {
         connection.send_notification(SessionNotification::new(
             id.clone(),

@@ -360,7 +360,22 @@ use crate::claude::settings_problems::{self, Problem};
 /// could not be read or understood.
 pub fn problems(config: &crate::config::Config, root: &std::path::Path) -> Vec<Problem> {
     use crate::claude::settings;
-    let mut problems = settings::load(root, settings::Trust::Refused).problems;
+    let settings = settings::load(root, settings::Trust::Refused);
+    let mut problems = settings.problems.clone();
+    // A rule lost from a file whose rules have no effect anyway costs nothing.
+    // A file that does not parse at all never gets this far: its hooks would
+    // have run.
+    if !opted_in(config, &settings) {
+        for problem in &mut problems {
+            if settings
+                .unasked
+                .iter()
+                .any(|(path, _)| *path == problem.path)
+            {
+                problem.loses_rules = false;
+            }
+        }
+    }
     let own = &config.permissions;
     for (key, list) in [
         ("deny", &own.deny),
@@ -380,6 +395,76 @@ pub fn problems(config: &crate::config::Config, root: &std::path::Path) -> Vec<P
     problems
 }
 
+/// That Claude Code's settings files have `deny` or `ask` rules which are not
+/// in force here, and how to turn them on. `None` when there is nothing of the
+/// kind.
+pub fn dormant_rules(config: &crate::config::Config, root: &std::path::Path) -> Option<String> {
+    dormant(config, root).map(|(_, message)| message)
+}
+
+/// [`dormant_rules`] for the start of a run: said once for each file, and
+/// remembered in the state directory. Headless runs and sessions keep their
+/// own count, since a script's stderr is often read by nobody.
+pub fn dormant_rules_once(
+    config: &crate::config::Config,
+    root: &std::path::Path,
+    surface: &str,
+) -> Option<String> {
+    let (files, message) = dormant(config, root)?;
+    let record = crate::config::Config::wizard_dir()
+        .ok()?
+        .join("told-dormant-rules");
+    let mut told = std::fs::read_to_string(&record).unwrap_or_default();
+    let new: Vec<String> = files
+        .iter()
+        .map(|file| format!("{surface} {}", file.display()))
+        .filter(|line| !told.lines().any(|have| have == line))
+        .collect();
+    if new.is_empty() {
+        return None;
+    }
+    for line in new {
+        told.push_str(&line);
+        told.push('\n');
+    }
+    // Not being able to remember it only means saying it again.
+    if let Some(dir) = record.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&record, told);
+    Some(message)
+}
+
+fn dormant(
+    config: &crate::config::Config,
+    root: &std::path::Path,
+) -> Option<(Vec<PathBuf>, String)> {
+    use crate::claude::settings;
+    let settings = settings::load(root, settings::Trust::Refused);
+    if opted_in(config, &settings) {
+        return None;
+    }
+    let files: Vec<PathBuf> = settings
+        .unasked
+        .iter()
+        .filter(|(_, narrows)| *narrows)
+        .map(|(path, _)| path.clone())
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+    let own = crate::config::Config::wizard_dir()
+        .map(|dir| dir.join("settings.json").display().to_string())
+        .unwrap_or_else(|_| "~/.wizard/settings.json".to_string());
+    let message = format!(
+        "the deny and ask rules in {} are not in force. To turn them on, add \"permissions\": {{}} \
+         to {own} (see docs/permissions.md)",
+        names.join(" and ")
+    );
+    Some((files, message))
+}
+
 /// Before a run with nobody watching: refuse when the user's or an
 /// administrator's rules cannot be read, and hand back what else to say.
 pub fn check_unattended(
@@ -397,7 +482,9 @@ pub fn check_unattended(
             list.join("\n")
         );
     }
-    Ok(other.iter().map(Problem::to_string).collect())
+    let mut said: Vec<String> = other.iter().map(Problem::to_string).collect();
+    said.extend(dormant_rules_once(config, root, "headless"));
+    Ok(said)
 }
 
 /// The policy for a session: every settings layer, `[permissions]` in

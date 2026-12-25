@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- `deny` and `ask` rules in a Claude Code settings file do nothing until permissions are on, and nothing said so. Wizard now names the file and how to turn them on, once, and in `wizard doctor` and `/permissions`.
 - With rules set and no permission mode named, calls no rule matches run without asking, but the footer said `ask` (`manual mode on` in the claude look) and `/permissions` disagreed. The looks, `/permissions`, hooks and the `-p` init event now say `bypassPermissions`, and Shift+Tab from there asks first.
 - `deny` and `ask` rules such as `Bash(rm:*)` now match `/bin/rm`, `bash -c 'rm x'` and `eval rm x`.
 - The count of hidden output lines under a command says when more was cut than it counts.

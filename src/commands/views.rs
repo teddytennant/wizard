@@ -111,6 +111,12 @@ pub fn permissions(
     for warning in &warnings {
         out.push_str(&format!("warning: {warning}\n"));
     }
+    let config = Config::load().unwrap_or_default();
+    if policy.is_inert()
+        && let Some(dormant) = crate::agent::permissions::dormant_rules(&config, root)
+    {
+        out.push_str(&format!("warning: {dormant}\n"));
+    }
     out.push_str(
         "\n/permissions allow|ask|deny <rule> adds a rule to ~/.wizard/settings.json for the \
          next session; /permissions remove <rule> takes it out. Rules read like Claude Code's: \

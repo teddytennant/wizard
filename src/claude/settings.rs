@@ -151,6 +151,10 @@ pub struct ClaudeSettings {
     pub spinner_verbs: Option<(bool, Vec<String>)>,
     /// The allow, deny and scope keys; see [`policy`].
     pub policy: PolicyKeys,
+    /// Claude Code's own files with a `permissions` block, which does nothing
+    /// until something else turns permissions on, and whether the block has
+    /// `deny` or `ask` rules in it.
+    pub unasked: Vec<(PathBuf, bool)>,
     /// Files that were read, lowest precedence first.
     pub sources: Vec<PathBuf>,
     /// Things a user should hear about (a rule that did not parse, a layer
@@ -449,6 +453,14 @@ fn merge_layer(
     };
     if layer.asks_for_permissions() {
         out.permissions_opt_in = true;
+    } else {
+        let has = |key: &str| match perms.get(key) {
+            None | Some(Value::Null) => false,
+            Some(Value::Array(list)) => !list.is_empty(),
+            Some(_) => true,
+        };
+        let narrows = !perms.is_object() || has("deny") || has("ask");
+        out.unasked.push((layer.path.clone(), narrows));
     }
     let problem = |what: String, loses_rules: bool| Problem {
         path: layer.path.clone(),
