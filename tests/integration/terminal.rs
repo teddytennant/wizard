@@ -414,10 +414,13 @@ fn a_refused_endpoint_key_is_asked_for_again_for_that_endpoint() {
     type_line(&url);
     tty.wait_for("Endpoint");
     type_line("sk-wrong");
+    // Said on the key screen, before a model is asked for.
+    // A redraw writes only the cells that changed, so "rejected" is not whole.
+    tty.wait_for("(401)");
+    assert!(!tty.written().contains("lists it"), "{:?}", tty.written());
+    type_line("sk-right");
     tty.wait_for("lists");
     type_line("my-model");
-    tty.wait_for("rejected");
-    type_line("sk-right");
     let path = home.0.join(".wizard/config.toml");
     let began = Instant::now();
     while !path.exists() {
