@@ -709,9 +709,11 @@ impl Run {
             let function = call.at("function")?;
             let name = function.str_at("name")?;
             let args = function.at("arguments")?;
+            let shown: serde_json::Value =
+                serde_json::from_str(&kernel::canonical(args)).unwrap_or_default();
             self.sink.event(AgentEvent::ToolStarted {
                 name: name.to_string(),
-                args: serde_json::from_str(&kernel::canonical(args)).unwrap_or_default(),
+                args: shown.clone(),
             });
             let offered = self
                 .state
@@ -720,8 +722,14 @@ impl Run {
                 .and_then(Json::as_list)
                 .is_some_and(|tools| tools.iter().any(|tool| tool.as_str() == Some(name)));
             let number = format!("{}.{}", self.state.step, n + 1);
+            let mut failed = false;
             let done = match name {
                 "bash" | "edit" if let Some(why) = self.refused(name, args) => {
+                    failed = true;
+                    self.sink.event(AgentEvent::ToolDenied {
+                        name: name.to_string(),
+                        args: shown,
+                    });
                     Some((format!("Not run: {why}"), None, 0.0))
                 }
                 "bash" if offered => self.bash(args, &number).await?,
@@ -736,7 +744,7 @@ impl Run {
                 words = format!("{words}\n\n{}", self.meter());
             }
             self.result(call.str_at("id")?, &words, exit, secs)?;
-            let output = if exit.is_some_and(|code| code != 0) {
+            let output = if failed || exit.is_some_and(|code| code != 0) {
                 ToolOutput::error(words)
             } else {
                 ToolOutput::ok(words)

@@ -382,6 +382,17 @@ fn permission_rules_hold() {
         "{results:?}"
     );
     assert_eq!(results[1], ("[no output]", Some(0)));
+
+    let (url, _) = server(calls());
+    let home = Home::new(&url, json!({"meter": false}));
+    let out = home.print(&["--disallowedTools=Bash(rm:*)", "--output-format", "json"]);
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let refused = result["permission_denials"].as_array().unwrap();
+    assert_eq!(refused.len(), 1, "{result}");
+    assert_eq!(
+        refused[0]["tool_input"]["command"],
+        "touch made; rm -f kept"
+    );
 }
 
 #[test]
