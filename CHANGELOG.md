@@ -66,6 +66,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - `wizard --print` at a terminal no longer leaves the spinner line above the answer.
 - A server address typed without `http://` or `https://` gets one, and an address that cannot be used is not retried.
 - A reply that breaks off half way is no longer answered with "Nothing answered".
+- `wizard doctor` says why a provider failed once, in plain words.
 
 ## [2026.12.12] - 2026-12-12
 

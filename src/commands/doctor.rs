@@ -675,6 +675,25 @@ mod gateway_allow_list_tests {
     /// member of that group, now and later, and anyone in it who can add people
     /// grants that too. Given an allowed message runs a sovereign turn with
     /// `execute`, this is the only place that ever says so.
+    #[tokio::test]
+    async fn a_provider_that_cannot_be_reached_is_said_once() {
+        let provider = ProviderConfig {
+            name: "local".to_string(),
+            kind: crate::llm::registry::ProviderKind::OPENAI,
+            base_url: "http://127.0.0.1:1/v1".to_string(),
+            model: "m".to_string(),
+            ..ProviderConfig::default()
+        };
+        let check = check_provider(&provider).await;
+        assert_eq!(check.status, Status::Fail);
+        assert_eq!(
+            check.detail.matches("127.0.0.1:1").count(),
+            1,
+            "{}",
+            check.detail
+        );
+    }
+
     #[test]
     fn a_group_chat_id_is_called_out() {
         let mut config = Config::default();
@@ -771,7 +790,7 @@ async fn check_provider(provider: &ProviderConfig) -> Check {
             label,
             format!("{} ({}) reachable", client.label(), provider.model),
         ),
-        Ok(Err(err)) => Check::fail(label, format!("{err:#}")),
+        Ok(Err(err)) => Check::fail(label, crate::llm::plain_error(&err)),
         Err(_) => Check::fail(
             label,
             format!("no answer within {}s", PROBE_TIMEOUT.as_secs()),
