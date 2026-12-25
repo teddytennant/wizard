@@ -132,3 +132,5 @@
 {"name": "{\"tools\": [\"fly\"]}", "spec": {"tools": ["fly"]}, "model": "m", "refused": true}
 {"name": "{\"tools\": [5]}", "spec": {"tools": [5]}, "model": "m", "refused": true}
 {"name": "{\"tools\": \"bash\"}", "spec": {"tools": "bash"}, "model": "m", "refused": true}
+{"name": "{\"effort\": \"ultra\"}", "spec": {"effort": "ultra"}, "model": "m", "refused": true}
+{"name": "{\"effort\": 1}", "spec": {"effort": 1}, "model": "m", "refused": true}

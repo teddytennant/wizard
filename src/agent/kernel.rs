@@ -734,9 +734,25 @@ pub fn lower(spec: &Json, model: &str) -> Result<Map> {
                 value.kind()
             );
         }
-        let least = map_of("harness")
-            .get(key)
-            .and_then(Json::as_map)
+        let about = map_of("harness").get(key).and_then(Json::as_map);
+        if let (Some(options), Some(given)) = (
+            about
+                .and_then(|about| about.get("options"))
+                .and_then(Json::as_list),
+            value.as_str(),
+        ) && !options.iter().any(|option| option.as_str() == Some(given))
+        {
+            let have: Vec<_> = options
+                .iter()
+                .filter_map(Json::as_str)
+                .map(|option| if option.is_empty() { "nothing" } else { option })
+                .collect();
+            bail!(
+                "harness key '{key}' should be one of {}, not '{given}'",
+                have.join(", ")
+            );
+        }
+        let least = about
             .and_then(|about| about.get("least"))
             .and_then(Json::as_int);
         if let (Some(least), Some(given)) = (least, value.as_int())

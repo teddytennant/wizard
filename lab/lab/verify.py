@@ -51,7 +51,7 @@ def made_up_spec(rng) -> dict:
 
 
 BAD = [{"models": 5}, {"models": None}, {"models": {"nobody-*": 5}}, {"models": {"nobody": [], "*": {}}}, {"models": {"*": {"meter": 1}}}, {"nope": 1}, {"timeout": "1"},
-       {"timeout": 0}, {"timeout": 1.0}, {"timeout": True}, {"meter": 0}, {"system": None}, {"tools": {}}, {"tools": ["fly"]}, {"tools": [5]}, {"tools": "bash"}]
+       {"timeout": 0}, {"timeout": 1.0}, {"timeout": True}, {"meter": 0}, {"system": None}, {"tools": {}}, {"tools": ["fly"]}, {"tools": [5]}, {"tools": "bash"}, {"effort": "ultra"}, {"effort": 1}]
 
 
 def made_up_log(rng, harness: dict) -> list:

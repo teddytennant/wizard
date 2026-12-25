@@ -8,7 +8,14 @@
   },
   "effort": {
    "default": "",
-   "about": "reasoning effort, empty for the model's own default"
+   "options": [
+    "",
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ],
+   "about": "reasoning effort: low, medium, high or xhigh, empty for the model's own default"
   },
   "timeout": {
    "default": 120,

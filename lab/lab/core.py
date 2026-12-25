@@ -55,6 +55,9 @@ def lower(spec: dict, model: str) -> dict:
                 raise BadHarness(f"unknown harness key '{key}' (have: {', '.join(DEFAULT)})")
             if type(value) is not type(DEFAULT[key]):
                 raise BadHarness(f"harness key '{key}' should be {type(DEFAULT[key]).__name__}, not {type(value).__name__}")
+            options = DATA["harness"].get(key, {}).get("options")
+            if options and value not in options:
+                raise BadHarness(f"harness key '{key}' should be one of {', '.join(o or 'nothing' for o in options)}, not '{value}'")
             least = DATA["harness"].get(key, {}).get("least")
             if least is not None and value < least:
                 raise BadHarness(f"harness key '{key}' should be at least {least}, not {value}")
