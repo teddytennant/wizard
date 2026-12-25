@@ -342,6 +342,29 @@ fn a_key_that_cannot_be_checked_is_said_on_the_screen() {
     );
 }
 
+/// Enter on an empty key means "use the variable". With none set, the screen
+/// says so and stays.
+#[test]
+fn an_empty_key_with_no_variable_set_is_not_taken() {
+    let mock = Mock::start(Vec::new());
+    let home = Home::new(&mock);
+    let tty = Tty::spawn(first_run(&home));
+    tty.wait_for("How do you want to run Wizard?");
+    for keys in ["\x1b[B", "\x1b[B", "\x1b[B", "\r"] {
+        tty.press(keys);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    tty.wait_for("xAI (Grok)");
+    tty.press("\r");
+    tty.wait_for("credentials.toml");
+    tty.press("\r");
+    tty.wait_for("is not set");
+    assert!(
+        !home.0.join(".wizard/config.toml").exists(),
+        "nothing saved"
+    );
+}
+
 /// An OpenAI-compatible server that takes one key and lists no models.
 fn takes_only(key: &'static str) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");

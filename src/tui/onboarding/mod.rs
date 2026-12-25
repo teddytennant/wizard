@@ -836,11 +836,19 @@ fn key_for(
             row.key_env
         ),
     };
-    let subtitle = reason.map_or(subtitle, str::to_string);
+    let mut subtitle = reason.map_or(subtitle, str::to_string);
     let title = format!("{} API key", row.label);
-    let pasted = match secret_input(terminal, &title, &subtitle)? {
-        Some(value) => Some(value.trim().to_string()).filter(|key| !key.is_empty()),
-        None => return Ok(None),
+    let pasted = loop {
+        let Some(value) = secret_input(terminal, &title, &subtitle)? else {
+            return Ok(None);
+        };
+        let key = Some(value.trim().to_string()).filter(|key| !key.is_empty());
+        if key.is_some() || env_value.is_some() {
+            break key;
+        }
+        // Empty means the variable, and there is none: going on would open
+        // the app with no model.
+        subtitle = format!("${} is not set. Paste a key, or esc.", row.key_env);
     };
 
     Ok(Some(FirstRunPick {
