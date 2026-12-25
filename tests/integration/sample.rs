@@ -388,7 +388,11 @@ fn refusals_name_what_the_caller_can_do() {
         seen.iter().filter(|b| asked(b).contains(question)).count()
     };
     assert_eq!((sent("auth"), sent("overflow"), sent("empty")), (1, 1, 4));
-    sample.send(json!({"id": "p", "provider": "nope", "messages": []}));
+    sample.send(json!({
+        "id": "p",
+        "provider": "nope",
+        "messages": [{"role": "user", "content": "hi"}],
+    }));
     let line = sample.next();
     assert!(
         line["error"]["message"]
