@@ -1282,3 +1282,25 @@ fn a_running_command_shows_what_it_has_printed() {
     let live: Vec<String> = live.iter().map(|line| line.to_string()).collect();
     assert!(live.iter().any(|line| line.contains("two")), "{live:?}");
 }
+
+/// A failed subagent's report has lines, and they are drawn as lines.
+#[test]
+fn a_reason_keeps_its_lines() {
+    let cell = super::RefusedCell {
+        verb: "Failed",
+        what: "worker".into(),
+        reason: Some("the last thing it reported was:\nLet me do that".into()),
+    };
+    let lines: Vec<String> = super::HistoryCell::display_lines(&cell, 80)
+        .iter()
+        .map(|line| line.to_string())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "✗ Failed worker",
+            "  └ the last thing it reported was:",
+            "    Let me do that"
+        ]
+    );
+}

@@ -1002,9 +1002,15 @@ impl HistoryCell for RefusedCell {
         ])];
         if let Some(reason) = &self.reason {
             let opts = crate::wrap::WrapOpts::new((width as usize).saturating_sub(4).max(1));
-            let wrapped = crate::wrap::adaptive_wrap_line(&Line::from(reason.clone().dim()), &opts);
+            // a `Line` holds one line: a newline left in it is drawn as nothing
+            let wrapped = reason.lines().flat_map(|line| {
+                crate::wrap::adaptive_wrap_line(&Line::from(line.to_string().dim()), &opts)
+                    .into_iter()
+                    .map(|wrapped| crate::line_utils::line_to_static(&wrapped))
+                    .collect::<Vec<_>>()
+            });
             out.extend(crate::line_utils::prefix_lines(
-                wrapped,
+                wrapped.collect(),
                 "  └ ".dim(),
                 "    ".into(),
             ));
