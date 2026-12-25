@@ -54,9 +54,7 @@ impl App {
         let version = self.wizard_version();
         Session {
             session_id: &self.session_id,
-            transcript_path: home()
-                .join(".wizard/sessions")
-                .join(format!("{}.jsonl", self.session_id))
+            transcript_path: agent_core::home::session_in(&home(), &self.session_id)
                 .display()
                 .to_string(),
             cwd: &cwd,

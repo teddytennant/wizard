@@ -177,10 +177,7 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
             app.feel = wizard_tui::app::FeelState::load(d.join("feel.json"));
         }
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            let config = std::env::var_os("WIZARD_HOME")
-                .filter(|d| !d.is_empty())
-                .map_or_else(|| home.join(".wizard"), PathBuf::from)
-                .join("config.toml");
+            let config = agent_core::home::dir_in(&home).join("config.toml");
             let on = wizard_tui::modal::starts_on(&config, &home, &o.cwd);
             app.vim.set_enabled(on);
             app.vim_config = Some(config);

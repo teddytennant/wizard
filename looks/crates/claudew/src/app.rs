@@ -59,9 +59,9 @@ pub const PLACEHOLDERS: [&str; 4] = [
     "Try \"write a test for <filepath>\"",
 ];
 /// How long a footer hint stays up, and how quickly a second press must follow to count.
-/// What to do when wizard cannot start a session or has gone away.
+/// What to do when wizard cannot start a session, below why.
 pub const SETUP_HINT: &str =
-    "Run `wizard setup` to choose a provider and model, then start this look again.";
+    "Fix that and start `wizard` again. `wizard setup` chooses another provider or model.";
 /// Prompt history entries kept on disk and loaded.
 const HISTORY_KEEP: usize = 1000;
 /// Past this size the history file is cut back to its last entries.
@@ -563,10 +563,9 @@ impl App {
     /// tab and the menu has them before wizard says.
     fn load_home(&mut self) {
         self.load_history();
-        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        let Some(wizard) = agent_core::home::dir() else {
             return;
         };
-        let wizard = home.join(".wizard");
         let mut files = read_dir_sorted(&wizard.join("commands"), "md");
         for (name, text) in read_dir_sorted(&self.opts.cwd.join(".wizard/commands"), "md") {
             files.retain(|(n, _)| *n != name);
@@ -798,8 +797,8 @@ impl App {
 
     /// A top-level setting from wizard's config, for when no session came up to say it.
     fn configured(&self, key: &str) -> String {
-        std::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join(".wizard/config.toml"))
+        agent_core::home::dir()
+            .map(|d| d.join("config.toml"))
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|t| toml_str(&t, key))
             .unwrap_or_default()
@@ -1285,7 +1284,10 @@ impl App {
                 });
                 self.blocks.push(Block::Notice {
                     level: NoticeLevel::Info,
-                    text: SETUP_HINT.into(),
+                    text: match self.session_id.as_str() {
+                        "" => SETUP_HINT.into(),
+                        id => agent_core::how_to_go_on("ctrl+c twice", id),
+                    },
                 });
                 self.fatal = Some(e);
             }
@@ -2890,14 +2892,8 @@ impl App {
         let Some(text) = targets.get(nth).cloned() else {
             return;
         };
-        let markers = std::env::var_os("HOME")
-            .map(|h| {
-                rewind_markers(
-                    &PathBuf::from(h)
-                        .join(".wizard/sessions")
-                        .join(format!("{}.jsonl", self.session_id)),
-                )
-            })
+        let markers = agent_core::home::dir()
+            .map(|d| rewind_markers(&d.join(format!("sessions/{}.jsonl", self.session_id))))
             .unwrap_or_default();
         let first = |s: &str| s.lines().next().unwrap_or("").trim().to_string();
         let earlier = targets[..nth]

@@ -471,11 +471,7 @@ fn session_meta(now: i64, s: &agent_core::SessionInfo) -> String {
     let branch = tuikit::git::head(std::path::Path::new(&s.cwd))
         .map_or_else(|| "HEAD".into(), |h| h.short());
     out.push_str(&format!(" · {branch}"));
-    let file = std::env::var_os("HOME").map(|h| {
-        std::path::PathBuf::from(h)
-            .join(".wizard/sessions")
-            .join(format!("{}.jsonl", s.id))
-    });
+    let file = agent_core::home::dir().map(|d| d.join(format!("sessions/{}.jsonl", s.id)));
     if let Some(len) = file
         .and_then(|f| std::fs::metadata(f).ok())
         .map(|m| m.len())

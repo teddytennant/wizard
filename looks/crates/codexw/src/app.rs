@@ -790,11 +790,8 @@ impl<W: Write> App<W> {
     }
 
     fn how_to_go_on(&self) -> String {
-        let resume = match self.session_id.as_str() {
-            "" => "start `wizard` again".to_string(),
-            id => format!("`wizard --resume {id}` goes on from here"),
-        };
-        format!("wizard is not running: ctrl+c to quit, then {resume}")
+        let how = agent_core::how_to_go_on("ctrl+c", &self.session_id);
+        format!("wizard is not running: {how}")
     }
 
     // ---- images -------------------------------------------------------------------------------
@@ -1696,9 +1693,7 @@ impl<W: Write> App<W> {
             return None;
         }
         let home = self.home.as_deref()?;
-        let path = PathBuf::from(home)
-            .join(".wizard/sessions")
-            .join(format!("{}.jsonl", self.session_id));
+        let path = agent_core::home::session_in(std::path::Path::new(home), &self.session_id);
         let meta = std::fs::metadata(path).ok()?;
         (meta.is_file() && meta.len() > 0).then(|| {
             let name = crate::ui::pickers::names::get(home, &self.session_id);

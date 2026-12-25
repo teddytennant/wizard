@@ -1,13 +1,32 @@
-//! Wizard's own files, named in a message: `~/.wizard/config.toml`, or wherever
-//! `WIZARD_HOME` put it.
+//! Wizard's own files: in `~/.wizard`, or wherever `WIZARD_HOME` put them.
 
 use std::path::{Path, PathBuf};
+
+fn moved() -> Option<PathBuf> {
+    std::env::var_os("WIZARD_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Wizard's folder, for a user whose home is `home`.
+pub fn dir_in(home: &Path) -> PathBuf {
+    moved().unwrap_or_else(|| home.join(".wizard"))
+}
+
+/// Wizard's folder.
+pub fn dir() -> Option<PathBuf> {
+    moved().or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".wizard")))
+}
+
+/// The file of the session `id`, for a user whose home is `home`.
+pub fn session_in(home: &Path, id: &str) -> PathBuf {
+    dir_in(home).join("sessions").join(format!("{id}.jsonl"))
+}
 
 /// The state file `name` as a message should name it.
 pub fn shown(name: &str) -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let moved = std::env::var_os("WIZARD_HOME").filter(|d| !d.is_empty());
-    shown_in(moved.as_deref().map(Path::new), home.as_deref(), name)
+    shown_in(moved().as_deref(), home.as_deref(), name)
 }
 
 fn shown_in(moved: Option<&Path>, home: Option<&Path>, name: &str) -> String {

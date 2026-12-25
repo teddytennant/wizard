@@ -72,7 +72,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> 
         o.wizard_dir = match std::env::var_os("OPENW_WIZARD_DIR") {
             Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
             _ if o.mock => None,
-            _ => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".wizard")),
+            _ => agent_core::home::dir(),
         };
         o.seed = std::env::var("OPENW_SEED")
             .ok()

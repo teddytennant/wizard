@@ -475,7 +475,7 @@ fn after_a_fatal_error_nothing_looks_busy_and_the_exits_work() {
         })
         .collect();
     assert!(
-        notices.iter().any(|t| t.contains("wizard setup")),
+        notices.iter().any(|t| t.contains("wizard --resume")),
         "{notices:?}"
     );
     hn.type_str("again");

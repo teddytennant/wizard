@@ -17,7 +17,7 @@ pub struct Skill {
 pub fn load(home: Option<&str>, cwd: &Path) -> Vec<Skill> {
     let mut roots = Vec::new();
     if let Some(h) = home.filter(|h| !h.is_empty()) {
-        roots.push(Path::new(h).join(".wizard/skills"));
+        roots.push(agent_core::home::dir_in(Path::new(h)).join("skills"));
     }
     roots.push(cwd.join(".wizard/skills"));
     let mut out: Vec<Skill> = Vec::new();

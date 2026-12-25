@@ -125,11 +125,7 @@ fn now_ms() -> u64 {
 }
 
 fn root() -> Option<PathBuf> {
-    let base = match std::env::var_os("WIZARD_HOME").filter(|d| !d.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(std::env::var_os("HOME")?).join(".wizard"),
-    };
-    Some(base.join("workflows").join("runs"))
+    Some(agent_core::home::dir()?.join("workflows").join("runs"))
 }
 
 fn alive(pid: u64) -> bool {

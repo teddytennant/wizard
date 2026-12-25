@@ -87,8 +87,7 @@ pub fn stage_bytes(bytes: &[u8], ext: &str) -> Option<PathBuf> {
 }
 
 fn attachments_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    let dir = PathBuf::from(home).join(".wizard").join("attachments");
+    let dir = agent_core::home::dir()?.join("attachments");
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
 }

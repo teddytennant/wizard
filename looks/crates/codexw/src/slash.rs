@@ -42,11 +42,10 @@ impl<W: Write> App<W> {
             .as_deref()
             .filter(|_| !self.session_id.is_empty())
             .map(|h| {
-                crate::rewind::markers(
-                    &std::path::PathBuf::from(h)
-                        .join(".wizard/sessions")
-                        .join(format!("{}.jsonl", self.session_id)),
-                )
+                crate::rewind::markers(&agent_core::home::session_in(
+                    std::path::Path::new(h),
+                    &self.session_id,
+                ))
             })
             .unwrap_or_default();
         let turn = crate::rewind::turns_for(&prompts, &markers)

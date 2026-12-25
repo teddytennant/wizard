@@ -44,8 +44,8 @@ impl App {
     fn statusline_payload(&self) -> serde_json::Value {
         let cwd = self.cwd.to_string_lossy().into_owned();
         let transcript = self.status_home.as_deref().map_or(String::new(), |home| {
-            let file = format!(".wizard/sessions/{}.jsonl", self.session_id);
-            home.join(file).display().to_string()
+            let file = agent_core::home::session_in(home, &self.session_id);
+            file.display().to_string()
         });
         Session {
             session_id: &self.session_id,

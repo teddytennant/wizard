@@ -875,6 +875,11 @@ impl App {
         self.dirty = true;
     }
 
+    fn refuse_as_dead(&mut self) {
+        let how = agent_core::how_to_go_on("ctrl+c", &self.transcript.session_id);
+        self.toast(Variant::Error, format!("wizard is not running: {how}"));
+    }
+
     pub fn send(&mut self, r: Request) {
         if self.tx.send(r).is_err() && !self.backend_dead {
             self.backend_dead = true;
@@ -1151,7 +1156,7 @@ impl App {
             return;
         };
         if self.backend_dead {
-            self.toast(Variant::Error, "wizard is not running; restart openw");
+            self.refuse_as_dead();
             return;
         }
         let busy = self.transcript.busy;
@@ -1849,7 +1854,7 @@ impl App {
         }
         if self.backend_dead {
             // the draft stays in the box instead of vanishing with nothing shown
-            self.toast(Variant::Error, "wizard is not running; restart openw");
+            self.refuse_as_dead();
             return;
         }
         let out = self.prompt.outgoing();
@@ -1871,7 +1876,7 @@ impl App {
     /// is sent: `[Image 1]` on screen, `@/path/to.png` on the wire.
     pub fn send_prompt_with(&mut self, shown: String, sent: String, mut meta: MsgMeta) {
         if self.backend_dead {
-            self.toast(Variant::Error, "wizard is not running; restart openw");
+            self.refuse_as_dead();
             return;
         }
         // a command wizard runs beside the turn is answered on its own, as a notice: it has no
@@ -2465,7 +2470,7 @@ impl App {
             return;
         }
         if self.backend_dead {
-            self.toast(Variant::Error, "wizard is not running; restart openw");
+            self.refuse_as_dead();
             return;
         }
         self.send(Request::NewSession);

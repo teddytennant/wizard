@@ -864,11 +864,8 @@ impl App {
     }
 
     pub fn how_to_go_on(&self) -> String {
-        let resume = match self.tr.session_id.as_str() {
-            "" => "start `wizard` again".to_string(),
-            id => format!("`wizard --resume {id}` goes on from here"),
-        };
-        format!("wizard is not running: ctrl+c twice to quit, then {resume}")
+        let how = agent_core::how_to_go_on("ctrl+c twice", &self.tr.session_id);
+        format!("wizard is not running: {how}")
     }
 
     /// Says why nothing more goes to wizard. False while it runs.

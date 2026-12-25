@@ -1929,11 +1929,7 @@ impl App {
 
     /// Wizard is not running any more, and this TUI does not start another.
     fn how_to_go_on(&self) -> String {
-        let resume = match self.session_id.as_str() {
-            "" => "start `wizard` again".to_string(),
-            id => format!("`wizard --resume {id}` goes on from here"),
-        };
-        format!("ctrl+c twice to quit, then {resume}")
+        agent_core::how_to_go_on("ctrl+c twice", &self.session_id)
     }
 
     /// A message that is not a command: sent now, or queued behind the running turn.

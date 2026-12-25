@@ -402,6 +402,16 @@ pub fn switched_look(text: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+/// How to go on once wizard is not running: a look does not start another. `quit` is the key
+/// that leaves the look.
+pub fn how_to_go_on(quit: &str, session: &str) -> String {
+    let resume = match session {
+        "" => "start `wizard` again".to_string(),
+        id => format!("`wizard --resume {id}` goes on from here"),
+    };
+    format!("{quit} to quit, then {resume}")
+}
+
 /// What puts wizard back in the plan state the look `/ui` left was in: `/omakase` or `/plan`,
 /// from the `WIZARD_HANDOFF` wizard starts this look with. `None` when it was not planning.
 pub fn handed_plan() -> Option<&'static str> {

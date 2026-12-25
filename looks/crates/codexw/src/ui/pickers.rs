@@ -256,7 +256,7 @@ impl<W: Write> App<W> {
             now: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs() as i64),
-            sessions_dir: home.map(|h| h.join(".wizard/sessions")),
+            sessions_dir: home.map(|h| agent_core::home::dir_in(&h).join("sessions")),
             density,
             names: self.home.as_deref().map(names::load).unwrap_or_default(),
             config_path,
