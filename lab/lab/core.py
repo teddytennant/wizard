@@ -65,6 +65,8 @@ def lower(spec: dict, model: str) -> dict:
     for tool in flat["tools"]:
         if not isinstance(tool, str) or tool not in TOOLS:
             raise BadHarness(f"unknown tool '{tool}' (have: {', '.join(TOOLS)})")
+    if not flat["meter"]:
+        flat["system"] = flat["system"].replace(DATA["metered"], "")
     return flat
 
 

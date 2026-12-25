@@ -2124,9 +2124,15 @@ class Core(unittest.TestCase):
     def test_what_was_found_for_a_model_comes_before_the_spec(self):
         found = core.DATA["models"]["claude-sonnet-5-6"]
         plain, tuned = core.lower({}, "other"), core.lower({}, "claude-sonnet-5-6")
-        self.assertEqual({k: tuned[k] for k in tuned if tuned[k] != plain[k]}, {k: v for k, v in found.items() if k != "evidence"})
+        self.assertEqual({k: tuned[k] for k in tuned if tuned[k] != plain[k] and k != "system"}, {k: v for k, v in found.items() if k != "evidence"})
         self.assertEqual(core.lower({"meter": True, "models": {"claude-*": {"effort": "high"}}}, "claude-sonnet-5-6"),
-                         {**tuned, "meter": True, "effort": "high"})
+                         {**tuned, "meter": True, "effort": "high", "system": plain["system"]})
+
+    def test_a_model_is_told_of_the_meter_only_if_there_is_one(self):
+        for meter in (True, False):
+            for harness in (core.lower({"meter": meter}, "m"), core.plain(core.lower({"meter": meter}, "m"))):
+                self.assertEqual("After each step you see" in harness["system"], meter)
+                self.assertNotRegex(harness["system"], "  | \n")
 
     def test_lowering(self):
         spec = {"timeout": 5, "space": {"timeout": [1]}, "models": {"claude-*": {"timeout": 6}, "claude-sonnet-*": {"timeout": 7, "evidence": {}}}}

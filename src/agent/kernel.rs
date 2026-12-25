@@ -1,17 +1,12 @@
 //! Generated from lab/lab/core.py by lab/codegen. Do not edit: change core.py and generate it again.
 //!
-//! `lab/lab/core.py` in Rust: a log of events in, what to do next out. No IO,
-//! no clock, no async.
-//!
-//! Read the two side by side; names and order are the same. They have to give
-//! the same bytes, which `lab verify --core "wizard core"` checks on recorded
-//! and made-up logs, and `tests/fixtures/kernel.jsonl` checks on `cargo test`.
-//! Values are a [`Json`] of our own because Python keeps integers of any size
-//! and `serde_json` does not.
+//! A log of events in, what to do next out, with no IO, clock or async. Every action is the same bytes as
+//! core.py's; how it gets there is its own affair. `lab/codegen/check.py` holds it to that, and `cargo test`
+//! does on the cases in tests/fixtures/kernel.jsonl.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
@@ -117,7 +112,9 @@ impl Json {
         let mut parser = Parser {
             text,
             at: 0,
-            scratch: String::new(),
+            scratch: Vec::new(),
+            items: Vec::with_capacity(64),
+            entries: Vec::with_capacity(64),
         };
         let value = parser.value(0)?;
         parser.space();
@@ -237,8 +234,7 @@ impl Json {
                         out.push(',');
                     }
                     first = false;
-                    quote(key, out);
-                    out.push(':');
+                    write_key(key, out);
                     value.write(out);
                 });
                 out.push('}');
@@ -332,7 +328,10 @@ fn next_special(bytes: &[u8], mut at: usize) -> usize {
 struct Parser<'a> {
     text: &'a str,
     at: usize,
-    scratch: String,
+    scratch: Vec<u8>,
+    /// What the lists and maps still open have so far, so each is allocated once, at its size.
+    items: Vec<Json>,
+    entries: Vec<(String, Json)>,
 }
 
 impl Parser<'_> {
@@ -367,25 +366,26 @@ impl Parser<'_> {
             Some(b'"') => Ok(Json::Str(self.string()?)),
             Some(b'[') => {
                 self.at += 1;
-                let mut list = Vec::new();
+                let mark = self.items.len();
                 self.space();
                 while !self.eat("]") {
-                    if !list.is_empty() && !self.eat(",") {
+                    if self.items.len() > mark && !self.eat(",") {
                         return self.bad("expected ',' or ']'");
                     }
-                    list.push(self.value(depth + 1)?);
+                    let item = self.value(depth + 1)?;
+                    self.items.push(item);
                     self.space();
                 }
-                Ok(Json::List(list))
+                Ok(Json::List(self.items.split_off(mark)))
             }
             Some(b'{') => {
                 self.at += 1;
-                let mut entries: Vec<(String, Json)> = Vec::new();
+                let mark = self.entries.len();
                 // Where each key is, so a big object is not read in the square of its size.
                 let mut seen: Option<HashMap<String, usize>> = None;
                 self.space();
                 while !self.eat("}") {
-                    if !entries.is_empty() && !self.eat(",") {
+                    if self.entries.len() > mark && !self.eat(",") {
                         return self.bad("expected ',' or '}'");
                     }
                     self.space();
@@ -400,27 +400,25 @@ impl Parser<'_> {
                     let value = self.value(depth + 1)?;
                     let found = match &seen {
                         Some(seen) => seen.get(&key).copied(),
-                        None => entries.iter().position(|(k, _)| *k == key),
+                        None => self.entries[mark..].iter().position(|(k, _)| *k == key),
                     };
                     match found {
-                        Some(i) => entries[i].1 = value,
+                        Some(i) => self.entries[mark + i].1 = value,
                         None => {
-                            if entries.len() == 16 {
-                                let keys = entries.iter().enumerate();
+                            let count = self.entries.len() - mark;
+                            if count == 16 {
+                                let keys = self.entries[mark..].iter().enumerate();
                                 seen = Some(keys.map(|(i, (k, _))| (k.clone(), i)).collect());
                             }
                             if let Some(seen) = &mut seen {
-                                seen.insert(key.clone(), entries.len());
+                                seen.insert(key.clone(), count);
                             }
-                            if entries.capacity() == 0 {
-                                entries.reserve(4);
-                            }
-                            entries.push((key, value));
+                            self.entries.push((key, value));
                         }
                     }
                     self.space();
                 }
-                Ok(Json::Map(Map(entries)))
+                Ok(Json::Map(Map(self.entries.split_off(mark))))
             }
             Some(b'n') if self.eat("null") => Ok(Json::Null),
             Some(b't') if self.eat("true") => Ok(Json::Bool(true)),
@@ -487,55 +485,98 @@ impl Parser<'_> {
             self.at += 1;
             return Ok(text[start..self.at - 1].to_owned());
         }
+        self.unescape(start)
+    }
+
+    /// The rest of a string that has escapes, from the first one at `at`. It is put together in
+    /// `scratch` with copies of a fixed width, and looked over once at the end.
+    fn unescape(&mut self, start: usize) -> Result<String> {
+        let text = self.text;
+        let bytes = text.as_bytes();
         let mut out = std::mem::take(&mut self.scratch);
-        out.clear();
-        out.push_str(&text[start..self.at]);
-        let mut base = self.at;
-        while let Some(chunk) = bytes.get(base..).and_then(<[u8]>::first_chunk::<64>) {
-            let mut mask = mask64(chunk);
-            while mask != 0 {
-                let i = base + mask.trailing_zeros() as usize;
-                mask &= mask - 1;
-                // Part of the escape before.
-                if i < self.at {
-                    continue;
-                }
-                out.push_str(&text[self.at..i]);
-                self.at = i;
-                if bytes[i] == b'"' {
-                    self.at += 1;
-                    let owned = out.as_str().to_owned();
-                    self.scratch = out;
-                    return Ok(owned);
-                }
-                self.escape(&mut out)?;
-            }
-            base += 64;
+        let mut n = self.at - start;
+        if out.len() < n + 256 {
+            out.resize((n + 256).next_power_of_two(), 0);
         }
-        let from = self.at.max(base);
-        let next = next_special(bytes, from);
-        out.push_str(&text[self.at..next]);
-        self.at = next;
+        out[..n].copy_from_slice(&bytes[start..self.at]);
+        // The next chunk of the input, and how much of it the escape before has taken.
+        let mut base = self.at;
+        let mut skip = 0;
         loop {
-            match bytes.get(self.at) {
-                None => bail!("a string with no end"),
-                Some(b'"') => {
-                    self.at += 1;
-                    let owned = out.as_str().to_owned();
-                    self.scratch = out;
-                    return Ok(owned);
+            let padded;
+            let window: &[u8; 128] = match bytes.get(base..).and_then(<[u8]>::first_chunk::<128>) {
+                Some(window) => window,
+                None => {
+                    let rest = bytes.get(base..).unwrap_or_default();
+                    let mut filled = [0u8; 128];
+                    filled[..rest.len()].copy_from_slice(rest);
+                    padded = filled;
+                    &padded
                 }
-                Some(_) => self.escape(&mut out)?,
+            };
+            let chunk: &[u8; 64] = window.first_chunk().context("a chunk")?;
+            if out.len() < n + 256 {
+                out.resize(out.len() * 2, 0);
             }
-            let next = next_special(bytes, self.at);
-            out.push_str(&text[self.at..next]);
-            self.at = next;
+            let room: &mut [u8; 192] = out
+                .get_mut(n..)
+                .and_then(<[u8]>::first_chunk_mut)
+                .context("room")?;
+            let mut mask = mask64(chunk) & (u64::MAX << skip);
+            put64(room, 0, window, skip);
+            // What byte 0 of the chunk would be at in `room`, were it copied: it only goes down.
+            let mut shift = skip;
+            let mut taken = 64;
+            let mut slow = None;
+            while mask != 0 {
+                let i = mask.trailing_zeros() as usize & 63;
+                mask &= mask - 1;
+                let simple = UNSPELT[usize::from(window[(i + 1) & 127])];
+                if window[i] != b'\\' || simple == 0 {
+                    slow = Some(i);
+                    break;
+                }
+                let d = (i - shift) & 127;
+                room[d] = simple;
+                put64(room, d + 1, window, i + 2);
+                shift += 1;
+                // The second byte of the pair is not another one.
+                mask &= !(2u64 << i);
+                if i == 63 {
+                    taken = 65;
+                }
+            }
+            match slow {
+                None => {
+                    n += taken - shift;
+                    skip = taken - 64;
+                    base += 64;
+                }
+                Some(i) => {
+                    n += i - shift;
+                    self.at = base + i;
+                    match bytes.get(self.at) {
+                        None => bail!("a string with no end"),
+                        Some(b'"') => {
+                            self.at += 1;
+                            let owned = std::str::from_utf8(&out[..n]).map(str::to_owned);
+                            self.scratch = out;
+                            return Ok(owned?);
+                        }
+                        Some(_) => {
+                            let c = self.escape()?;
+                            n += c.encode_utf8(&mut out[n..n + 4]).len();
+                        }
+                    }
+                    base = self.at;
+                    skip = 0;
+                }
+            }
         }
     }
 
     /// The escape at `at`, or the control character that has no business there.
-    #[inline(always)]
-    fn escape(&mut self, out: &mut String) -> Result<()> {
+    fn escape(&mut self) -> Result<char> {
         let backslash = self.rest().first() == Some(&b'\\');
         self.at += 1;
         if !backslash {
@@ -543,7 +584,7 @@ impl Parser<'_> {
         }
         let escape = *self.rest().first().context("a string with no end")?;
         self.at += 1;
-        out.push(match escape {
+        Ok(match escape {
             b'n' => '\n',
             b'"' => '"',
             b'\\' => '\\',
@@ -567,8 +608,7 @@ impl Parser<'_> {
                 }
             }
             _ => return self.bad("unknown escape"),
-        });
-        Ok(())
+        })
     }
 
     fn hex(&mut self) -> Result<u32> {
@@ -583,7 +623,41 @@ impl Parser<'_> {
     }
 }
 
-/// A string as `json.dumps(..., ensure_ascii=False)` writes it.
+/// Sixty-four bytes of `from` to `to`, what is past the run wanted being written over later.
+/// The places are in bounds; they are masked so that nothing has to be checked.
+#[inline(always)]
+fn put64<const N: usize>(to: &mut [u8; N], at: usize, from: &[u8; 128], start: usize) {
+    let start = start.min(64);
+    let at = at.min(N - 64);
+    if let (Some(into), Some(chunk)) = (
+        to[at..].first_chunk_mut::<64>(),
+        from[start..].first_chunk::<64>(),
+    ) {
+        *into = *chunk;
+    }
+}
+
+/// The byte a two-byte escape stands for, by its second; 0 if it is not one.
+const UNSPELT: [u8; 256] = {
+    let mut table = [0u8; 256];
+    let pairs = [
+        (b'n', b'\n'),
+        (b'"', b'"'),
+        (b'\\', b'\\'),
+        (b'/', b'/'),
+        (b'b', 8),
+        (b'f', 12),
+        (b'r', b'\r'),
+        (b't', b'\t'),
+    ];
+    let mut i = 0;
+    while i < pairs.len() {
+        table[pairs[i].0 as usize] = pairs[i].1;
+        i += 1;
+    }
+    table
+};
+
 /// The bits of the bytes that are a quote, a backslash or a control character.
 #[inline(always)]
 fn mask64(c: &[u8; 64]) -> u64 {
@@ -597,6 +671,32 @@ fn mask64(c: &[u8; 64]) -> u64 {
     }
     mask
 }
+
+/// What is written for each byte below 128 that needs an escape, and how long it is.
+const SPELT: [([u8; 8], u8); 128] = {
+    let mut table = [([0u8; 8], 0u8); 128];
+    let hex = b"0123456789abcdef";
+    let mut c = 0;
+    while c < 32 {
+        table[c] = ([b'\\', b'u', b'0', b'0', hex[c >> 4], hex[c & 15], 0, 0], 6);
+        c += 1;
+    }
+    let short = [
+        (b'\n', b'n'),
+        (b'"', b'"'),
+        (b'\\', b'\\'),
+        (b'\r', b'r'),
+        (b'\t', b't'),
+        (8, b'b'),
+        (12, b'f'),
+    ];
+    let mut i = 0;
+    while i < short.len() {
+        table[short[i].0 as usize] = ([b'\\', short[i].1, 0, 0, 0, 0, 0, 0], 2);
+        i += 1;
+    }
+    table
+};
 
 #[inline(always)]
 fn escape(b: u8, out: &mut String) {
@@ -614,24 +714,72 @@ fn escape(b: u8, out: &mut String) {
     }
 }
 
+/// How much of a long string is escaped at a time.
+const PIECE: usize = 1024;
+
+fn escaped_long(s: &str, out: &mut String) {
+    let bytes = s.as_bytes();
+    // Six bytes for one at the worst, and room to write past the end.
+    const ROOM: usize = 6 * PIECE + 128;
+    let mut buf = [0u8; ROOM];
+    let mut from = 0;
+    while from < bytes.len() {
+        let mut to = bytes.len().min(from + PIECE);
+        while !s.is_char_boundary(to) {
+            to -= 1;
+        }
+        let mut n = 0;
+        let mut at = from;
+        while at < to {
+            let left = to - at;
+            let padded;
+            let window: &[u8; 128] = match bytes[at..to].first_chunk::<128>() {
+                Some(window) => window,
+                None => {
+                    let mut filled = [b' '; 128];
+                    filled[..left].copy_from_slice(&bytes[at..to]);
+                    padded = filled;
+                    &padded
+                }
+            };
+            let Some(chunk) = window.first_chunk::<64>() else {
+                break;
+            };
+            let width = left.min(64);
+            let mut mask = mask64(chunk);
+            put64(&mut buf, n, window, 0);
+            // How much longer the output is than the input, in this chunk.
+            let mut more = 0;
+            while mask != 0 {
+                let i = mask.trailing_zeros() as usize & 63;
+                mask &= mask - 1;
+                let (word, len) = SPELT[usize::from(window[i] & 127)];
+                let d = (n + i + more).min(ROOM - 8);
+                if let Some(into) = buf[d..].first_chunk_mut::<8>() {
+                    *into = word;
+                }
+                put64(&mut buf, d + usize::from(len), window, i + 1);
+                more += usize::from(len) - 1;
+            }
+            n += width + more;
+            at += width;
+        }
+        // Whole characters of `s` and ASCII, so this cannot fail.
+        out.push_str(std::str::from_utf8(&buf[..n.min(ROOM)]).unwrap_or_default());
+        from = to;
+    }
+}
+
 fn escaped(s: &str, out: &mut String) {
     let bytes = s.as_bytes();
     // Keys and names: short, and nothing in them to escape.
     if bytes.len() < 24 && bytes.iter().all(|&b| b >= 0x20 && b != b'"' && b != b'\\') {
         return out.push_str(s);
     }
-    let (mut done, mut at) = (0, 0);
-    while let Some(chunk) = bytes.get(at..).and_then(<[u8]>::first_chunk::<64>) {
-        let mut mask = mask64(chunk);
-        while mask != 0 {
-            let i = at + mask.trailing_zeros() as usize;
-            mask &= mask - 1;
-            out.push_str(&s[done..i]);
-            done = i + 1;
-            escape(bytes[i], out);
-        }
-        at += 64;
+    if bytes.len() >= LONG {
+        return escaped_long(s, out);
     }
+    let (mut done, mut at) = (0, 0);
     while at < bytes.len() {
         let (mut mask, step) = match bytes[at..].first_chunk::<8>() {
             Some(chunk) => (special(u64::from_le_bytes(*chunk)), 8),
@@ -653,44 +801,25 @@ fn escaped(s: &str, out: &mut String) {
     out.push_str(&s[done..]);
 }
 
-/// The long strings escaped last: a run writes an event down and then adds it, and the second
-/// time is a comparison and a copy. What comes out is the same with or without.
-static RECENT: Mutex<Recent> = Mutex::new(Recent {
-    next: 0,
-    slots: [const { (String::new(), String::new()) }; 4],
-});
-
-struct Recent {
-    next: usize,
-    slots: [(String, String); 4],
+/// `"key":`, for the short plain keys a log is made of.
+#[inline]
+fn write_key(key: &str, out: &mut String) {
+    out.push('"');
+    if key.len() < 24 && key.bytes().all(|b| b >= 0x20 && b != b'"' && b != b'\\') {
+        out.push_str(key);
+        out.push_str("\":");
+    } else {
+        escaped(key, out);
+        out.push_str("\":");
+    }
 }
 
 const LONG: usize = 160;
-const TOO_LONG: usize = 1 << 18;
 
 /// A string as `json.dumps(..., ensure_ascii=False)` writes it.
 fn quote(s: &str, out: &mut String) {
     out.push('"');
-    if s.len() < LONG || s.len() > TOO_LONG {
-        escaped(s, out);
-    } else if let Ok(mut recent) = RECENT.try_lock() {
-        match recent.slots.iter().find(|slot| slot.0 == s) {
-            Some(slot) => out.push_str(&slot.1),
-            None => {
-                let start = out.len();
-                escaped(s, out);
-                let next = recent.next;
-                recent.next = (next + 1) % recent.slots.len();
-                let slot = &mut recent.slots[next];
-                slot.0.clear();
-                slot.0.push_str(s);
-                slot.1.clear();
-                slot.1.push_str(&out[start..]);
-            }
-        }
-    } else {
-        escaped(s, out);
-    }
+    escaped(s, out);
     out.push('"');
 }
 
@@ -729,6 +858,9 @@ fn float_repr(f: f64, out: &mut String) {
     if f.is_infinite() {
         return out.push_str("Infinity");
     }
+    if short_float(f.abs(), out) {
+        return;
+    }
     let mut first = Small::default();
     let _ = write!(first, "{:e}", f.abs());
     let mut short = first.text();
@@ -766,6 +898,43 @@ fn float_repr(f: f64, out: &mut String) {
         out.push('.');
         out.push_str(digits.get(whole..).filter(|d| !d.is_empty()).unwrap_or("0"));
     }
+}
+
+/// Times, costs and the like have few decimals, and are spelt without the general machinery:
+/// if `f` is a count of ten thousandths, and below 1e11 no other such count reads back as it,
+/// then those digits without their trailing zeros are the shortest that do.
+fn short_float(f: f64, out: &mut String) -> bool {
+    if !(1e-4..1e11).contains(&f) {
+        return false;
+    }
+    let count = (f * 1e4).round();
+    if count / 1e4 != f {
+        return false;
+    }
+    let count = count as u64;
+    let mut buf = [b'0'; 32];
+    let mut at = 27;
+    let mut fraction = count % 10_000;
+    for i in (0..4).rev() {
+        buf[28 + i] = b'0' + (fraction % 10) as u8;
+        fraction /= 10;
+    }
+    let mut end = 32;
+    while end > 29 && buf[end - 1] == b'0' {
+        end -= 1;
+    }
+    buf[at] = b'.';
+    let mut whole = count / 10_000;
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (whole % 10) as u8;
+        whole /= 10;
+        if whole == 0 {
+            break;
+        }
+    }
+    out.push_str(std::str::from_utf8(&buf[at..end]).unwrap_or_default());
+    true
 }
 
 /// Code points, which is what `len` counts.
@@ -1051,6 +1220,12 @@ pub fn lower(spec: &Json, model: &str) -> Result<Map> {
             bail!("unknown tool '{name}' (have: {})", have.join(", "));
         }
     }
+    if !flat.get("meter").is_some_and(Json::truthy) {
+        let system = flat.get("system").and_then(Json::as_str);
+        let system = system.context("a system prompt")?;
+        let system = system.replace(words_of("metered"), "");
+        flat.insert("system", system);
+    }
     Ok(flat)
 }
 
@@ -1250,12 +1425,9 @@ fn digits(n: i128) -> usize {
     count
 }
 
-fn big(content: &Json) -> Option<usize> {
+fn big(content: &Json, chars: Option<usize>) -> Option<usize> {
     let content = content.as_str()?;
-    if content.len() as i128 <= *SMALL {
-        return None;
-    }
-    let chars = len(content);
+    let chars = chars?;
     (chars as i128 > *SMALL && !content.starts_with("[dropped")).then_some(chars)
 }
 
@@ -1276,7 +1448,7 @@ impl State {
         let mut state = State {
             harness,
             model,
-            buf: String::with_capacity(16 * 1024),
+            buf: String::with_capacity(64 * 1024),
             suffix: String::new(),
             closed: None,
             role: Role::Missing,
@@ -1326,7 +1498,10 @@ impl State {
 
     /// Notes the block written from `start` to the end of `buf`.
     fn block(&mut self, start: usize) {
-        let chars = len(&self.buf[start..]);
+        self.counted(start, len(&self.buf[start..]));
+    }
+
+    fn counted(&mut self, start: usize, chars: usize) {
         self.blocks.push(Block {
             start,
             end: self.buf.len(),
@@ -1477,20 +1652,29 @@ impl State {
         self.buf.push_str(",\"tool_use_id\":");
         quote(id, &mut self.buf);
         self.buf.push_str(",\"type\":\"tool_result\"}");
+        let chars = content.as_str().map(len);
         let place = Place {
             id: id.to_string(),
             block: self.blocks.len(),
             tool: self.tool_blocks.len(),
             content_end,
             step: self.step,
-            big: big(content),
+            big: big(content, chars),
         };
         self.tool_blocks.push(ToolBlock {
             block: self.blocks.len(),
             id: id.to_string(),
-            content: content.as_str().map(len),
+            content: chars,
         });
-        self.block(start);
+        // Escapes are ASCII, so what is longer than its code points is what is longer in the
+        // strings themselves.
+        match (content.as_str(), chars, name.as_str()) {
+            (Some(content), Some(chars), Some(name)) => {
+                let extra = content.len() - chars + (name.len() - len(name)) + (id.len() - len(id));
+                self.counted(start, self.buf.len() - start - extra);
+            }
+            _ => self.block(start),
+        }
         match self.by_id.get(id) {
             Some(&old) => {
                 self.odd = true;
@@ -1546,8 +1730,9 @@ impl State {
                 self.buf.push_str(CONTENT);
                 words.write(&mut self.buf);
                 place.content_end = self.buf.len() - new_start;
-                place.big = big(words);
-                self.tool_blocks[place.tool].content = words.as_str().map(len);
+                let counted = words.as_str().map(len);
+                place.big = big(words, counted);
+                self.tool_blocks[place.tool].content = counted;
                 self.buf.push_str(&old[rest - from..end - from]);
                 chars = len(&self.buf[new_start..]);
             } else {
