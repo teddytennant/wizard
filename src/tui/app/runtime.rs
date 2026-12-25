@@ -350,7 +350,7 @@ pub async fn run_tui(
     if missing_key {
         let var = active.key_env_name().unwrap_or_default();
         app.provider_health_error = Some(format!(
-            "no API key for {}: export ${var}, or paste one with /setup",
+            "no API key for {}: export ${var}, or paste one in `wizard setup`",
             active.name
         ));
     } else if active_is_cloud {

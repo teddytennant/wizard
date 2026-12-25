@@ -116,6 +116,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - `wizard -p --input-format stream-json` panicked on a line that is not JSON when stderr was full or closed, and lost the messages after it. It goes on. Other notes a run makes on a stderr nobody can read, and the last error of a killed terminal, no longer panic either.
 - A deny or ask rule such as `Bash(rm:*)` missed `>/dev/null rm x`, `\rm x`, `"rm" x`, a `case` branch, and `rm` run by `setsid`, `stdbuf`, `xargs` or `sudo`. Allow rules match what they did before.
 - A command stopped with Esc is reported to the model as interrupted by the user, where it did not say who stopped it.
+- Setup says to change things later with `wizard setup`. It said `/setup`, which in the Wizard TUI only names other commands.
 
 ## [2026.12.12] - 2026-12-12
 

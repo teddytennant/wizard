@@ -536,6 +536,11 @@ fn local_plan() -> Option<LocalPlan> {
     .clone()
 }
 
+/// Under the first question. `/setup` is a menu in one TUI only, and the look
+/// that opens after it just names commands, so this names one that works
+/// from anywhere.
+const CHANGE_LATER: &str = "Change anything later with `wizard setup` in a shell.";
+
 fn collect_first_run(terminal: &mut Tui, retry: Option<Rejection>) -> Result<Option<FirstRunPick>> {
     let installed = crate::llm::registry::kinds();
     let choices = first_run_choices(
@@ -557,7 +562,7 @@ fn collect_first_run(terminal: &mut Tui, retry: Option<Rejection>) -> Result<Opt
         let index = match select(
             terminal,
             "How do you want to run Wizard?",
-            "Change anything later with /setup.",
+            CHANGE_LATER,
             &options,
             selected,
         )? {
@@ -1053,7 +1058,7 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
         Plan::Skip => {}
         Plan::NoKey(var) => {
             notice = Some(format!(
-                "no key for {name}: export {var} and start again, or paste one with /setup"
+                "no key for {name}: export {var} and start again, or paste one in `wizard setup`"
             ));
         }
         Plan::Check => {
