@@ -240,6 +240,65 @@ impl Capture {
     }
 }
 
+/// Bytes of recent output a watched command reports while it runs.
+const LIVE_TAIL_BYTES: usize = 4 * 1024;
+
+/// How long a command runs before its output is first reported, so that a quick one only ever
+/// shows its result, and how often it is reported after that.
+const LIVE_TAIL_AFTER: Duration = Duration::from_millis(500);
+const LIVE_TAIL_EVERY: Duration = Duration::from_millis(200);
+
+/// The newest output of both streams together, in the order it was read.
+#[derive(Debug, Default)]
+struct Recent {
+    bytes: VecDeque<u8>,
+    written: usize,
+}
+
+impl Recent {
+    fn append(&mut self, data: &[u8]) {
+        self.written += data.len();
+        self.bytes
+            .extend(&data[data.len().saturating_sub(LIVE_TAIL_BYTES)..]);
+        let excess = self.bytes.len().saturating_sub(LIVE_TAIL_BYTES);
+        self.bytes.drain(..excess);
+    }
+
+    /// What is kept, without the line the cut went through.
+    fn text(&self) -> String {
+        let mut bytes: Vec<u8> = self.bytes.iter().copied().collect();
+        if self.written > bytes.len()
+            && let Some(end) = bytes.iter().position(|b| *b == b'\n')
+            && end + 1 < bytes.len()
+        {
+            bytes.drain(..=end);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+/// Report what `recent` holds whenever it has grown. It never returns: the wait on the command
+/// ends it. A surface that is behind misses a report and the command is not held up.
+async fn report_tail(
+    recent: &Mutex<Recent>,
+    events: &mpsc::Sender<AgentEvent>,
+) -> std::convert::Infallible {
+    let mut reported = 0;
+    tokio::time::sleep(LIVE_TAIL_AFTER).await;
+    loop {
+        let news = {
+            let recent = recent.lock().unwrap();
+            (recent.written != reported).then(|| (recent.written, recent.text()))
+        };
+        if let Some((written, text)) = news
+            && events.try_send(AgentEvent::ToolOutputTail(text)).is_ok()
+        {
+            reported = written;
+        }
+        tokio::time::sleep(LIVE_TAIL_EVERY).await;
+    }
+}
+
 /// One piped output stream read incrementally into a shared sink, so a
 /// timeout can still report what the command produced before it was killed,
 /// or hand the rest of it to a background task.
@@ -249,7 +308,10 @@ struct Pipe {
 }
 
 impl Pipe {
-    fn new(stream: Option<impl tokio::io::AsyncRead + Unpin + Send + 'static>) -> Self {
+    fn new(
+        stream: Option<impl tokio::io::AsyncRead + Unpin + Send + 'static>,
+        recent: Option<Arc<Mutex<Recent>>>,
+    ) -> Self {
         let sink = Arc::new(Mutex::new(Capture::Local(CappedBuffer::default())));
         let task = tokio::spawn({
             let sink = Arc::clone(&sink);
@@ -259,7 +321,12 @@ impl Pipe {
                 loop {
                     match stream.read(&mut chunk).await {
                         Ok(0) | Err(_) => break,
-                        Ok(n) => sink.lock().unwrap().append(&chunk[..n]),
+                        Ok(n) => {
+                            sink.lock().unwrap().append(&chunk[..n]);
+                            if let Some(recent) = &recent {
+                                recent.lock().unwrap().append(&chunk[..n]);
+                            }
+                        }
                     }
                 }
             }
@@ -375,19 +442,21 @@ pub(crate) async fn run_command(
     command: Command,
     timeout: Duration,
 ) -> Result<CommandResult, ToolError> {
-    run_capturing(tool, command, timeout, OnTimeout::Kill, None).await
+    run_capturing(tool, command, timeout, OnTimeout::Kill, None, None).await
 }
 
 /// [`run_command`] with an explicit policy for outliving the budget, ended
-/// early by `cancel` (see [`run_command_cancellable`]).
+/// early by `cancel` (see [`run_command_cancellable`]). `live` is told the newest output while
+/// the command runs ([`AgentEvent::ToolOutputTail`]).
 pub(crate) async fn run_command_with(
     tool: &str,
     command: Command,
     timeout: Duration,
     on_timeout: OnTimeout<'_>,
     cancel: Option<&crate::agent::CancelHandle>,
+    live: Option<&mpsc::Sender<AgentEvent>>,
 ) -> Result<CommandResult, ToolError> {
-    run_capturing(tool, command, timeout, on_timeout, cancel).await
+    run_capturing(tool, command, timeout, on_timeout, cancel, live).await
 }
 
 /// [`run_command`], additionally ended by the turn's cancel handle.
@@ -407,7 +476,7 @@ pub(crate) async fn run_command_cancellable(
     timeout: Duration,
     cancel: Option<&crate::agent::CancelHandle>,
 ) -> Result<CommandResult, ToolError> {
-    run_capturing(tool, command, timeout, OnTimeout::Kill, cancel).await
+    run_capturing(tool, command, timeout, OnTimeout::Kill, cancel, None).await
 }
 
 /// The one capture body behind the three entry points above.
@@ -417,6 +486,7 @@ async fn run_capturing(
     timeout: Duration,
     on_timeout: OnTimeout<'_>,
     cancel: Option<&crate::agent::CancelHandle>,
+    live: Option<&mpsc::Sender<AgentEvent>>,
 ) -> Result<CommandResult, ToolError> {
     command
         .stdin(Stdio::null())
@@ -433,8 +503,15 @@ async fn run_capturing(
     })?;
 
     let mut guard = TreeGuard(child.id());
-    let stdout = Pipe::new(child.stdout.take());
-    let stderr = Pipe::new(child.stderr.take());
+    let recent = live.map(|_| Arc::new(Mutex::new(Recent::default())));
+    let stdout = Pipe::new(child.stdout.take(), recent.clone());
+    let stderr = Pipe::new(child.stderr.take(), recent.clone());
+    let report = async {
+        match (recent.as_deref(), live) {
+            (Some(recent), Some(events)) => report_tail(recent, events).await,
+            _ => std::future::pending().await,
+        }
+    };
 
     let started = Instant::now();
     // Only a command that may become a task hears the user's Ctrl+B.
@@ -473,6 +550,7 @@ async fn run_capturing(
             }
             Err(_) => None,
         },
+        never = report => match never {},
     };
     // Past the wait, every path below settles the child itself: it exited,
     // it is handed to the task registry, or it is killed by name.
@@ -1274,6 +1352,7 @@ impl Tool for ExecuteTool {
                     timeout,
                     on_timeout,
                     ctx.cancel.as_ref(),
+                    ctx.events.as_ref(),
                 )
                 .await?
             }
@@ -2501,6 +2580,56 @@ mod tests {
         ctx.tasks.kill(1);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_running_command_reports_its_newest_output() {
+        let tmp = TempDir::new();
+        let (events, mut seen) = mpsc::channel(64);
+        let ctx = tmp.ctx().with_events(events);
+        let out = ExecuteTool
+            .execute(
+                json!({ "command": "echo one; sleep 1.5; echo two >&2" }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let Ok(AgentEvent::ToolOutputTail(tail)) = seen.try_recv() else {
+            panic!("nothing was reported while the command ran");
+        };
+        assert_eq!(tail, "one\n");
+        assert!(seen.try_recv().is_err(), "nothing new, nothing sent");
+    }
+
+    /// Nobody reads the channel and the command prints far more than is kept: it still ends.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_flood_of_output_does_not_wait_for_the_surface() {
+        let tmp = TempDir::new();
+        let (events, mut seen) = mpsc::channel(1);
+        let ctx = tmp.ctx().with_events(events);
+        let started = Instant::now();
+        let out = ExecuteTool
+            .execute(json!({ "command": "seq 1000000; sleep 1" }), &ctx)
+            .await
+            .unwrap();
+        assert!(!out.is_error);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let Ok(AgentEvent::ToolOutputTail(tail)) = seen.try_recv() else {
+            panic!("nothing was reported while the command ran");
+        };
+        assert!(tail.len() <= LIVE_TAIL_BYTES, "{}", tail.len());
+        assert!(tail.ends_with("\n1000000\n"), "{tail:.40}");
+        assert!(
+            tail.lines()
+                .next()
+                .unwrap()
+                .parse::<u32>()
+                .is_ok_and(|n| n > 999_000),
+            "starts on a whole line"
+        );
+    }
+
     /// A command whose budget is a kill (the git tools, scripted tools) is not the user's to move.
     #[cfg(unix)]
     #[tokio::test]
@@ -2518,7 +2647,8 @@ mod tests {
                 command,
                 Duration::from_millis(600),
                 OnTimeout::Kill,
-                Some(&cancel)
+                Some(&cancel),
+                None,
             ),
             press
         );

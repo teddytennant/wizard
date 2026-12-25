@@ -1081,6 +1081,7 @@ impl TurnText {
             | AgentEvent::UltraGuidance { .. }
             | AgentEvent::TodoUpdated(_)
             | AgentEvent::UserMessageRead(_)
+            | AgentEvent::ToolOutputTail(_)
             | AgentEvent::TaskStarted { .. }
             | AgentEvent::TaskFinished { .. }
             | AgentEvent::SubagentStarted { .. }

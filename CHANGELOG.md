@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- A running command shows its last three lines under it in the default TUI.
 - A subagent you stop reads as stopped, not as failed.
 - Sending a queued message while a command runs no longer tells the model you pressed ctrl+b.
 - A denied command read as one that ran: `Ran 1 shell command` in the claude look, a plain `Run` in the grok look. Both say it was denied.

@@ -1886,6 +1886,47 @@ fn a_running_command_can_be_read_whole_on_screen_and_in_the_transcript() {
 }
 
 #[test]
+fn a_running_command_shows_its_last_lines_in_rows_that_stay() {
+    let (mut app, _rx) = app();
+    (app.cols, app.rows) = (60, 30);
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    let mut call = running("1", agent_core::ToolKind::Execute, "execute", "make");
+    call.input = serde_json::json!({ "command": "make" });
+    app.on_event(Event::Tool(call.clone()));
+    let under = |app: &mut App| -> Vec<String> {
+        let rows = shown(app, &mut Vec::new());
+        let at = row_of(&rows, "make");
+        rows[at + 1..]
+            .iter()
+            .take_while(|r| r.starts_with("     "))
+            .map(|r| r[5..].to_string())
+            .collect()
+    };
+    assert!(under(&mut app).is_empty(), "it has said nothing yet");
+    call.output = Some("first\n".into());
+    app.on_event(Event::Tool(call.clone()));
+    assert_eq!(under(&mut app), ["first", "", ""]);
+    let long = "x".repeat(200);
+    call.output = Some(format!(
+        "old\n\u{1b}[32mgreen\u{1b}[0m\u{7}\n\n{long}\n 10%\r 90%\r"
+    ));
+    app.on_event(Event::Tool(call.clone()));
+    let tail = under(&mut app);
+    assert_eq!(tail.len(), 3, "{tail:#?}");
+    assert_eq!((tail[0].as_str(), tail[2].as_str()), ("green", " 90%"));
+    assert!(
+        tail[1].starts_with("xxx") && tail[1].chars().count() <= 55,
+        "{tail:#?}"
+    );
+    // once it ends the usual body says it, once
+    call.output = Some("first\nlast\n".into());
+    app.on_event(Event::Tool(finished(call)));
+    let rows = shown(&mut app, &mut Vec::new()).join("\n");
+    assert_eq!(rows.matches("last").count(), 1, "{rows}");
+}
+
+#[test]
 fn the_transcript_has_running_subagents_and_their_steps_and_holds_still() {
     let (mut app, _rx) = app();
     (app.cols, app.rows) = (80, 12);
@@ -2498,7 +2539,7 @@ fn one_thing_moves_and_one_clock_runs() {
     back(&mut app, 60, 0);
     let rows = shown(&mut app, &mut Vec::new());
     assert_eq!(
-        (clocked(&rows, "1m 20s"), clocked(&rows, " 20s · 1 line")),
+        (clocked(&rows, "1m 20s"), clocked(&rows, "make all  20s")),
         (1, 1),
         "{rows:#?}"
     );

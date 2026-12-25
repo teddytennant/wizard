@@ -425,7 +425,9 @@ impl EventSink for TextSink {
             AgentEvent::TodoUpdated(items) => {
                 self.note(&crate::tools::todo::summary_line(&items));
             }
-            AgentEvent::TaskStarted { .. } | AgentEvent::UserMessageRead(_) => {}
+            AgentEvent::TaskStarted { .. }
+            | AgentEvent::UserMessageRead(_)
+            | AgentEvent::ToolOutputTail(_) => {}
             AgentEvent::TaskFinished {
                 id,
                 command,
