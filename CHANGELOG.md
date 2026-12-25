@@ -73,6 +73,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - The setup menu shows the selected row in a terminal too short for its border.
 - The completion review takes a background command's ending only from `task_output`, so a printed line cannot fake one.
 - `-p --output-format json` keeps stdout to the result when Wizard finds or installs `claude` or `cursor-agent`.
+- Keys in `config.toml` that nothing reads are named by `wizard doctor` and once at start, with the nearest key.
 
 ## [2026.12.12] - 2026-12-12
 

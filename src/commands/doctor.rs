@@ -928,6 +928,12 @@ pub async fn run_checks(project_root: &Path) -> Vec<Check> {
     let config_path = Config::path().unwrap_or_else(|_| PathBuf::from("~/.wizard/config.toml"));
     checks.push(check_config_file(&config_path));
 
+    // Not a failure: an older or newer Wizard may have written them.
+    let unknown = Config::unknown_keys();
+    if !unknown.is_empty() {
+        checks.push(Check::skip("config keys", unknown.join("; ")));
+    }
+
     match Config::load() {
         Ok(config) => {
             checks.push(check_active_provider(&config));

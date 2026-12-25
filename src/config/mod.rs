@@ -15,6 +15,8 @@ pub mod fast;
 pub mod flag_env;
 mod permission_mode;
 pub mod providers;
+mod unknown;
+pub(crate) use unknown::edit_distance;
 pub mod usersettings;
 
 use crate::llm::provider::LlmProvider;
@@ -1670,6 +1672,16 @@ impl Config {
         }
 
         Ok(config)
+    }
+
+    /// What to say about keys in the config file that nothing reads; see
+    /// [`unknown`].
+    pub fn unknown_keys() -> Vec<String> {
+        Self::path()
+            .ok()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|raw| unknown::keys::<Self>(&raw))
+            .unwrap_or_default()
     }
 
     /// Parse a config file. Unknown keys are ignored; missing keys take the

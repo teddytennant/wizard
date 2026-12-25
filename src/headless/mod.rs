@@ -1542,6 +1542,9 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     if let Some(warning) = config.active_provider_warning() {
         crate::headless::output::eprint_line(&format!("wizard: {warning}"));
     }
+    for key in Config::unknown_keys() {
+        crate::headless::output::eprint_line(&format!("wizard: config.toml: {key}"));
+    }
 
     // `--input-format stream-json` is a conversation, not a goal.
     if cli.claude.print

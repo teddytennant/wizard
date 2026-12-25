@@ -881,27 +881,10 @@ pub fn did_you_mean(word: &str, subcommands: &[String]) -> Option<String> {
     }
     subcommands
         .iter()
-        .map(|name| (edit_distance(word, name), name))
+        .map(|name| (crate::config::edit_distance(word, name), name))
         .filter(|(distance, name)| *distance > 0 && *distance <= 2 && name.len() > 3)
         .min_by_key(|(distance, _)| *distance)
         .map(|(_, name)| name.clone())
-}
-
-fn edit_distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut prev = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            let next = (row[j] + 1).min(row[j + 1] + 1).min(prev + cost);
-            prev = row[j + 1];
-            row[j + 1] = next;
-        }
-    }
-    row[b.len()]
 }
 
 /// `wizard login`, `signin` and `logout [provider]` are what other programs call

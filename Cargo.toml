@@ -141,6 +141,7 @@ mlua = { version = "0.12", default-features = false, features = ["luajit", "vend
 # are module resolution and native-library loading, which is the sandbox.
 # `parallel` makes the runtime `Send`, `futures` makes host calls awaitable.
 rquickjs = { version = "0.12", default-features = false, features = ["std", "futures", "parallel", "classes", "properties", "array-buffer", "macro"] }
+serde_ignored = "0.1.14"
 
 # rquickjs-sys has no pre-generated bindings for Android; bindgen needs libclang
 # (`contrib/android/build.sh` points `LIBCLANG_PATH` at the NDK).

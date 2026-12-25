@@ -140,6 +140,7 @@ pub async fn run(config: Config) -> Result<()> {
         answer_unknown: std::sync::atomic::AtomicBool::new(false),
         subagent_rows: std::sync::atomic::AtomicBool::new(false),
         questions: std::sync::atomic::AtomicBool::new(false),
+        told_unknown_keys: std::sync::atomic::AtomicBool::new(false),
         task_news: std::sync::atomic::AtomicBool::new(false),
         prompting: std::sync::Mutex::new(None),
     });
@@ -261,6 +262,7 @@ pub async fn run(config: Config) -> Result<()> {
                     Ok(response) => {
                         let id = response.session_id.clone();
                         responder.respond(response)?;
+                        tell_unknown_keys(&new_session_state, &cx, &id)?;
                         advertise_commands(&cx, id, &cwd)
                     }
                     Err(err) => responder.respond_with_error(err),
@@ -492,6 +494,8 @@ struct State {
     answer_unknown: std::sync::atomic::AtomicBool,
     /// The client asked the same way (`wizard.subagents`) to be told about subagent runs.
     subagent_rows: std::sync::atomic::AtomicBool,
+    /// [`tell_unknown_keys`] has run.
+    told_unknown_keys: std::sync::atomic::AtomicBool,
     /// The client asked (`wizard.tasks`) to be told when background commands start and end.
     task_news: std::sync::atomic::AtomicBool,
     /// The client asked (`wizard.questions`) to be put the `interview` tool's
@@ -710,6 +714,25 @@ fn send_rows(connection: &ConnectionTo<Client>, session: &SessionId, rows: Value
     if let Err(err) = sent {
         tracing::warn!("acp: subagent update failed: {err}");
     }
+}
+
+/// Name the keys in `config.toml` that nothing reads, once, in the first new
+/// session.
+fn tell_unknown_keys(
+    state: &State,
+    connection: &ConnectionTo<Client>,
+    id: &SessionId,
+) -> Result<(), acp::Error> {
+    if state.told_unknown_keys.swap(true, Ordering::Relaxed) {
+        return Ok(());
+    }
+    for key in Config::unknown_keys() {
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            wizard_chunk(&format!("config.toml: {key}"), "info"),
+        ))?;
+    }
+    Ok(())
 }
 
 /// Tell the client which slash commands a session runs. Sent after the
