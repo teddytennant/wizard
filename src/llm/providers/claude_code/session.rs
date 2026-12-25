@@ -168,7 +168,16 @@ impl Fresh {
             self.keyless,
         )
         .await?;
-        session.send(&encode(messages, TOOL_PREFIX).1).await?;
+        // A child that has stopped reading has gone, and reading the reply
+        // says why in its own words. More than a pipe holds finds that out
+        // here first.
+        if let Err(err) = session.send(&encode(messages, TOOL_PREFIX).1).await
+            && !err
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+        {
+            return Err(err);
+        }
         session.expect_reply(messages);
         Ok(session)
     }
@@ -720,6 +729,24 @@ mod tests {
         let args = fake.read("args");
         assert!(args.lines().any(|arg| arg == "--mcp-config"), "{args}");
         assert!(args.lines().any(|arg| arg == "mcp__wizard"), "{args}");
+    }
+
+    #[tokio::test]
+    async fn a_child_that_exits_at_once_says_why_however_long_the_transcript() {
+        let _serial = SERIAL.lock().await;
+        let fake = FakeClaude::signed_in();
+        fake.write("refuses", "not allowed to run here");
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+        for size in [10, 400_000] {
+            let messages = vec![ChatMessage::user("x".repeat(size))];
+            let chunks: Vec<Result<ChatChunk>> = match chat(&cli, request(messages), false).await {
+                Ok(stream) => stream.collect().await,
+                Err(err) => vec![Err(err)],
+            };
+            let err = chunks.into_iter().find_map(Result::err).expect("an error");
+            let said = format!("{err:#}");
+            assert!(said.contains("not allowed to run here"), "{size}: {said}");
+        }
     }
 
     /// Killed while parked, or ending on the next line it reads: either way

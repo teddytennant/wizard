@@ -40,6 +40,8 @@ case "$1 $2" in
     # A session: stay up, answer each line. The first reply (every reply,
     # with call-every) calls a tool through the bridge the config names and
     # waits for its result.
+    # With refuses, say that and leave before reading anything.
+    [ -e "$here/refuses" ] && cat "$here/refuses" >&2 && exit 1
     url=$(sed 's/.*"url":"\([^"]*\)".*/\1/' "$mcp")
     auth=$(sed 's/.*"Authorization":"\([^"]*\)".*/\1/' "$mcp")
     echo started >>"$here/starts"
