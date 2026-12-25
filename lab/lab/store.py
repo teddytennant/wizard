@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import core
@@ -54,6 +55,19 @@ class Busy(LabError):
 
 class Damaged(LabError):
     pass
+
+
+@contextmanager
+def at_work(alone=False):
+    """Held by every command that may save files, so that `lab rm` knows whether one is under way that no log has yet. With `alone`, gives
+    whether nobody else holds it, and until the end nobody else can."""
+    home().mkdir(parents=True, exist_ok=True)
+    with open(home() / "work.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB if alone else fcntl.LOCK_SH)
+        except BlockingIOError:
+            alone = False
+        yield alone
 
 
 class Run:

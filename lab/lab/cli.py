@@ -18,6 +18,7 @@
 Exit code: 0 it worked, 1 the task failed (its check did, or it ran out of steps, time or money), 2 it could not be done.
 """
 import argparse
+import contextlib
 import difflib
 import errno
 import fcntl
@@ -36,8 +37,8 @@ from .apply import apply, halfway, instead, left, undo
 from .attempts import Attempts, attempt, bisect, depth_left
 from .files import Files, prune
 from .model import Wizard
-from .run import Driver, asked, count, create, fork, named, span, watch
-from .store import Busy, LabError, Run, home, number as number_of, runs, write
+from .run import Driver, asked, count, create, fork, span, watch
+from .store import Busy, LabError, Run, at_work, home, number as number_of, runs, write
 
 WORKED, FAILED, BROKE = 0, 1, 2
 
@@ -676,6 +677,11 @@ def cmd_apply(args) -> int:
 
 
 def cmd_rm(args) -> int:
+    with at_work(alone=True) as alone:
+        return remove(args, alone)
+
+
+def remove(args, alone: bool) -> int:
     every = runs()
     if args.older is not None:
         chosen = {r.id for r in every if r.head["created"] < time.time() - args.older * 86400 and not r.running() and not halfway(r)}
@@ -711,9 +717,10 @@ def cmd_rm(args) -> int:
                 shutil.rmtree(run.head["dir"], ignore_errors=True)  # a copy made for it
     kept = [run for run in every if run.id not in chosen]
     try:
-        freed += prune(kept)
+        freed += prune(kept, alone)
     finally:
-        print(f"removed {len(chosen)} run{'' if len(chosen) == 1 else 's'}, {freed / 1e6:.0f} MB")
+        print(f"removed {len(chosen)} run{'' if len(chosen) == 1 else 's'}, {freed / 1e6:.0f} MB" +
+              ("" if alone else ". Another lab command is at work, so files saved in the last hour stay until the next `lab rm`"))
     return WORKED
 
 
@@ -989,6 +996,9 @@ def parser() -> argparse.ArgumentParser:
     return top
 
 
+SAVES = (cmd_run, cmd_try, cmd_fork, cmd_say, cmd_bisect, cmd_diff, cmd_apply, cmd_bench, cmd_search, cmd_acp)
+
+
 def main(argv=None) -> int:
     for fd, (name, mode) in enumerate((("stdin", "r"), ("stdout", "w"), ("stderr", "w"))):
         try:
@@ -1010,7 +1020,8 @@ def main(argv=None) -> int:
     sys.stdout.reconfigure(errors="backslashreplace")  # a file's name can be any bytes
     sys.stderr.reconfigure(errors="backslashreplace")
     try:
-        code = args.func(args)
+        with at_work() if args.func in SAVES else contextlib.nullcontext():
+            code = args.func(args)
         sys.stdout.flush()
         return code
     except (LabError, core.BadHarness) as error:

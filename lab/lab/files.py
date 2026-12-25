@@ -106,8 +106,8 @@ def objects() -> Path:
     return path
 
 
-def prune(kept: list) -> int:
-    """Delete the objects the runs in `kept` don't need, but for the last hour's, which a run may not have written down yet.
+def prune(kept: list, alone: bool) -> int:
+    """Delete the objects the runs in `kept` don't need. Unless this is `alone`, the last hour's stay: a run may not have written them down yet.
 
     Gives the bytes freed.
     """
@@ -130,7 +130,7 @@ def prune(kept: list) -> int:
         if git("for-each-ref", "--format=%(objectname)").split() != ids:  # what it doesn't see it would delete
             raise LabError(f"could not clear {objects()}: git doesn't see all the snapshots to keep in {store}, so nothing was deleted")
         before = size()
-        git("prune", "--expire=1.hour.ago")
+        git("prune", f"--expire={'now' if alone else '1.hour.ago'}")
         return before - size()
 
 

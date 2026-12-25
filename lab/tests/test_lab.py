@@ -896,7 +896,7 @@ class Forking(Lab):
         self.lab("rm", "r3")
         self.assertEqual(self.lab("apply", "r2"), "A two\n")
         with mock.patch.dict(os.environ, self.env), mock.patch.object(files, "write"), self.assertRaisesRegex(store.LabError, "nothing was deleted"):
-            files.prune([store.Run("r1", self.root / "home")])
+            files.prune([store.Run("r1", self.root / "home")], False)
 
     def test_many_forks_at_once(self):
         out = self.lab("fork", "r1", "--at", "2", "-n", "8", "--check", "grep three a.txt")
@@ -930,6 +930,22 @@ class Applying(Lab):
         inner.mkdir()
         self.git("init", "-q", cwd=inner)
         (inner / "kept").write_text("committed")
+    def test_rm_waits_an_hour_only_when_it_must(self):
+        """What was saved just now is kept only while another command may be about to write down that it needs it."""
+        size = lambda: sum(path.stat().st_size for path in (self.root / "home/objects").rglob("*") if path.is_file())
+        big = "$ head -c 3000000 /dev/urandom > big; rm big.old; ls\n= x"
+        for _ in range(2):
+            self.lab("run", big)
+        proc = self.start("run", "$ touch began; sleep 30\n= x")
+        self.until((self.work / "began").exists, "the command")
+        (self.work / "big").unlink()
+        self.assertIn("Another lab command is at work", self.lab("rm", "r2"))
+        self.assertGreater(size(), 5_000_000)
+        proc.send_signal(signal.SIGINT)
+        proc.communicate(timeout=60)
+        self.assertNotIn("Another", self.lab("rm", "r3", "r4"))
+        self.assertLess(size(), 1_000_000)
+
         self.git("add", "-A", cwd=inner)
         self.git("commit", "-qm", "inner", cwd=inner)
         (inner / "loose").write_text("not committed")
