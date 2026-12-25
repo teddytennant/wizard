@@ -85,6 +85,9 @@ class Driver:
         """The paths in /tmp the task names that exist. The run works on the real ones, a fork on copies of the files and in the real folders."""
         if not self.run.head["private"]:
             return {}
+        for path in self.run.head["named"]:  # a path in a folder that exists can be written to without making the folder first
+            if os.path.isdir(os.path.dirname(path)):
+                (self.run.path / "tmp" / os.path.relpath(path, TMP)).parent.mkdir(parents=True, exist_ok=True)
         paths = {path: path for path in self.run.head["named"] if os.path.exists(path)}
         if self.run.head.get("parent"):
             own_copies(self.run)
@@ -96,7 +99,7 @@ class Driver:
 
     def hand_over(self):
         """What the run made at a path in /tmp its task names goes where whoever wrote the task will look for it."""
-        for path in self.run.head["named"]:
+        for path in self.run.head["named"] if self.run.head["private"] and not self.run.head.get("parent") else ():
             made = self.run.path / "tmp" / os.path.relpath(path, "/tmp")
             if made.exists() and not os.path.exists(path):
                 os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -146,12 +149,12 @@ class Driver:
         except Refused as error:
             status = "out of context" if error.kind == "context" else "model error"
             self.add({"kind": "end", "status": status, "why": str(error), "secs": self.lost()})
+            self.hand_over()
             if self.files:
                 self.run.update(final=self.files.save())
             return status
         self.add({"kind": "end", "status": status, **({"secs": lost} if lost else {})})
-        if self.run.head["private"] and not self.run.head.get("parent"):
-            self.hand_over()
+        self.hand_over()
         if self.files:
             self.run.update(final=self.files.save())
         return status
@@ -375,10 +378,14 @@ def create(task: str, dir: str, model: str, spec: dict, provider="", plain=False
 def own_copies(run: Run):
     """Give a fork its own copy of every file in /tmp that its task names. If its parent worked on the real ones, `start` says what those
     were, for `apply` to tell what the fork did to them."""
-    mine, start, had = run.path / "tmp", run.head["start"], run.head.get("copied", [])
+    mine, start, had = run.path / "tmp", run.head["start"], run.head.get("copied", [])  # looked at before, by this one or its parent: if it is not there now, it was deleted
     names, files = named_in(run.head), Files(run)
-    if names and "named" not in start and not Run(run.head["parent"]).head.get("parent"):
-        start = {**start, "named": files.pick(mine, [name for name in names if os.path.lexists(TMP / name)])}
+    parent = Run(run.head["parent"]).head
+    if names and "named" not in start and not parent.get("parent"):  # one that isn't done has yet to hand over what it made
+        for name in names if "final" in parent else ():
+            if not os.path.lexists(TMP / name) and (mine / name).is_file() and not (mine / name).stat().st_size:
+                (mine / name).unlink()  # where one was mounted that has since been deleted
+        start = {**start, "named": files.pick(mine, [name for name in names if "final" in parent or os.path.lexists(TMP / name)])}
     shared = [name for name in names if (TMP / name).is_dir()]
     outside = [name for name in names if name not in had and (TMP / name).is_file() and not any(Path(name).is_relative_to(folder) for folder in shared)]
     new = [name for name in outside if not (mine / name).exists() or not (mine / name).stat().st_size]  # an empty one is where the original was mounted
@@ -387,8 +394,8 @@ def own_copies(run: Run):
         shutil.copy2(TMP / name, mine / name)
     if "named" in start:
         start = {**start, "named": files.pick(mine, new, start["named"])}
-    if new or start != run.head["start"]:
-        run.update(start=start, copied=had + new)
+    if start != run.head["start"] or set(names) - set(had):
+        run.update(start=start, copied=sorted({*had, *names}))
 
 
 def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model: str = "", answer: str = "", **limits) -> Run:
@@ -408,7 +415,7 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
         cut, snap = next(((i, e["snap"]) for i, e in enumerate(log) if e["kind"] == "sample" and e["step"] == at), (None, None))
         if cut is None:
             raise LabError(f"{parent.id} has no step {at} (it has {sum(e['kind'] == 'sample' for e in log)})")
-    head = {**{k: parent.head[k] for k in ("dir", "top", "provider", "private", "snapshots", "why_plain", "max_usd", "max_secs", "named", "hide", "check") if k in parent.head}, **limits}
+    head = {**{k: parent.head[k] for k in ("dir", "top", "provider", "private", "snapshots", "why_plain", "max_usd", "max_secs", "named", "copied", "hide", "check") if k in parent.head}, **limits}
     model = model or parent.head["model"]
     log = log[:cut]
     harness, first = core.lower({**parent.harness, **(changes or {})}, model), sum(e["kind"] == "sample" for e in log) + 1

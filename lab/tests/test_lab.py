@@ -17,6 +17,7 @@ from unittest import mock
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent))
+import fuzz_fork  # noqa: E402
 from lab import apply, box, core, files, run, search, store, verify  # noqa: E402
 
 NO_FORKS = box.private_mounts()
@@ -649,6 +650,43 @@ class Forking(Lab):
         self.lab("fork", "r5", "--say", "$ rm .env\n= x")  # and deleting it is a change like any other
         self.assertIn("D .env", self.lab("apply", "r8"))
 
+    def test_a_folder_with_only_ignored_files_is_not_ignored(self):
+        self.git("init", "-q")
+        (self.work / ".gitignore").write_text("*.log\n__pycache__\n")
+        for path in ("logs/a.log", "logs/deep/b.log", "pkg/__pycache__/x"):
+            (self.work / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.work / path).write_text("kept\n")
+        self.lab("run", "= x")
+        self.lab("fork", "r2", "--say", "$ cat logs/a.log logs/deep/b.log pkg/__pycache__/x; echo new > logs/deep/new; echo new > pkg/mod.py\n= x")
+        self.assertEqual(self.results("r3")[0].split("\n")[:3], ["kept"] * 3)
+        self.assertEqual([layer["path"] for layer in store.Run("r3", self.root / "home").head["layers"]][0], "pkg/__pycache__")
+        self.lab("apply", "r3")
+        self.assertEqual([(self.work / path).read_text() for path in ("logs/deep/new", "pkg/mod.py", "logs/a.log")], ["new\n", "new\n", "kept\n"])
+
+    def test_undo_leaves_an_ignored_file_that_was_there(self):
+        """The fork stops ignoring it, so `apply` seems to bring it."""
+        self.git("init", "-q")
+        (self.work / ".gitignore").write_text("data\n")
+        (self.work / "data").write_text("mine\n")
+        self.lab("run", "= x")
+        self.lab("fork", "r2", "--say", "$ rm .gitignore; echo v > v; echo v > .gitignore\n= x")
+        self.assertNotIn("data", self.lab("apply", "r3"))
+        self.lab("apply", "r3", "--undo")
+        self.assertEqual(((self.work / "data").read_text(), (self.work / ".gitignore").read_text()), ("mine\n", "data\n"))
+
+    def test_undo_takes_back_a_file_that_is_ignored_by_then(self):
+        self.git("init", "-q")
+        self.lab("run", "= x")
+        self.lab("fork", "r2", "--say", "$ echo v > v\n$ echo v > .gitignore\n= x")
+        self.assertIn("A v", self.lab("apply", "r3"))
+        self.lab("apply", "r3", "--undo")
+        self.assertEqual(sorted(path.name for path in self.work.iterdir()), [".git", "a.txt"])
+
+    def test_like_running_it_in_place(self):
+        """The first of the many trials fuzz_fork.py can make up."""
+        for seed in range(12):
+            fuzz_fork.trial(seed)
+
     def test_all_of_tmp_goes_with_a_fork(self):
         """What a .gitignore there hides, repositories, empty folders."""
         make = ("$ mkdir -p $T/ve/bin $T/empty $T/repo $T/had; echo '*' > $T/ve/.gitignore; echo tool > $T/ve/bin/tool; echo f > $T/repo/f; echo h > $T/had/h; "
@@ -691,6 +729,15 @@ class Forking(Lab):
             self.assertEqual((old.read_text(), Path(shared, "third").read_text()), ("again\nmore\n", "third\n"))
             self.lab("apply", last, "--undo")
             self.assertEqual((old.read_text(), new.exists(), Path(shared, "third").exists()), ("old\n", False, False))
+
+    def test_a_named_file_in_a_folder_that_exists(self):
+        """The folder is there in the run too, or a plain redirect to the file would fail."""
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="labnamed") as shared:
+            self.lab("run", f"$ echo out > {shared}/out\n= x")
+            self.assertEqual(Path(shared, "out").read_text(), "out\n")
+            Path(shared, "out").unlink()
+            self.lab("fork", "r2", "--say", f"$ cat {shared}/out; rm {shared}/out\n= x")
+            self.assertIn("nothing to change", self.lab("apply", "r3"))
 
     def test_a_copy_made_in_a_run_hands_over_what_the_task_names(self):
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="labnamed") as shared:

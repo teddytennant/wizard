@@ -410,9 +410,18 @@ class Files:
                 self.git("update-index", "-z", "--force-remove", "--stdin", work=root, index=index, input="\0".join([*paths, ""]).encode(errors="surrogateescape"))
 
     def ignored(self, part="tree") -> list:
-        """Ignored paths in the live directory or /tmp, whole folders where everything in one is ignored."""
-        out = self.git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", **self.whose(part))
-        return [p for p in out.decode(errors="surrogateescape").split("\0") if p and not p.startswith(".git/")]
+        """Ignored paths in the live directory or /tmp, whole folders where one is ignored itself."""
+        names, whose = lambda out: out.decode(errors="surrogateescape").split("\0")[:-1], self.whose(part)
+        found = [p for p in names(self.git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", **whose)) if not p.startswith(".git/")]
+        out, folders = [p for p in found if not p.endswith("/")], [p for p in found if p.endswith("/")]
+        while folders:  # git also gives a folder with nothing in it but ignored files, and what a fork adds to that is not ignored
+            whole = set(names(self.git("check-ignore", "-z", "--stdin", "--no-index", **whose, input=entries(folders), ok=(0, 1))))
+            out += whole
+            inside = [(f"{p}{entry.name}", entry.is_dir(follow_symlinks=False)) for p in folders if p not in whole for entry in os.scandir(whose["work"] / p)]
+            files = [path for path, is_folder in inside if not is_folder]
+            out += names(self.git("check-ignore", "-z", "--stdin", "--no-index", **whose, input=entries(files), ok=(0, 1))) if files else []
+            folders = [f"{path}/" for path, is_folder in inside if is_folder]
+        return out
 
     def whose(self, part: str) -> dict:
         return {"work": self.work, "index": "index"} if part == "tree" else {"work": self.tmp, "index": "index-tmp"}
@@ -467,9 +476,10 @@ class Files:
         others = self.git("ls-files", "-z", "--others", "--exclude-standard").decode(errors="surrogateescape").split("\0")[:-1]
         return sorted({path for path in others if not path.endswith("/")} | self.unsaved("tree"))
 
-    def in_the_way(self, root: Path, todo: dict) -> list:
-        """What writing `todo` would destroy that no snapshot has: ignored files, and folders or files where the other should go."""
-        gone, out = {path for path, what in todo.items() if what[0] == "D"}, []
+    def in_the_way(self, root: Path, todo: dict) -> tuple:
+        """What writing `todo` would destroy that no snapshot has: ignored files, and folders or files where the other should go. And the
+        ignored files that are there already, just as `todo` would make them."""
+        gone, out, there = {path for path, what in todo.items() if what[0] == "D"}, [], []
         for path, (status, mode, id) in todo.items():
             if status == "D":
                 continue
@@ -483,12 +493,12 @@ class Files:
                         data = os.fsencode(os.readlink(target)) if target.is_symlink() else target.read_bytes()
                     except OSError:
                         data = None
-                    if data is None or hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != id:
-                        out.append(path)
+                    same = data is not None and target.is_symlink() == (mode == "120000") and hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == id
+                    (there if same else out).append(path)
             elif target.is_dir():
                 for folder, _, files in os.walk(target):
                     out += [p for p in (os.path.relpath(os.path.join(folder, f), root) for f in files) if p not in gone]
-        return sorted(set(out))
+        return sorted(set(out)), there
 
     def stage_of(self, root: Path) -> str:
         """The name of the folder in `root` where new files are prepared. The real /tmp is where others may have one too."""
@@ -522,13 +532,21 @@ class Files:
                 if was is not None:
                     os.chmod(place / path, like(was, todo[path][1] == "100755"))
 
+    def follow(self, part: str, todo: dict):
+        """Have the next snapshots of the directory look at what `todo` writes, though git may ignore it there. It is in the index before it is on the
+        disk, so a kill in between makes no difference."""
+        lines = [f"{mode} {id}\t{path}" for path, (status, mode, id) in todo.items() if status != "D"]
+        if lines and part != "named":
+            with self.saving():
+                self.git("update-index", "-z", "--index-info", **self.whose(part), input=entries(lines))
+
     def adopt(self, root: Path, todo: dict):
         """Put what `stage` prepared in place and delete what goes. Every file is the old one or the new one, whole, at any moment."""
         for path in [path for path, what in todo.items() if what[0] == "D"]:
             target = root / path
             target.unlink(missing_ok=True)
             for folder in target.parents:
-                if folder == root or not folder.is_dir() or any(folder.iterdir()):
+                if root == TMP or folder == root or not folder.is_dir() or any(folder.iterdir()):  # an empty folder in the real /tmp may be somebody's
                     break
                 folder.rmdir()
         for path in [path for path, what in todo.items() if what[0] != "D"]:

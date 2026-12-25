@@ -78,13 +78,16 @@ class Merge:
     has something else by now, `leave` leaves that as it is. `come` and `go` are whole folders, by path, that nobody else has: repositories,
     and what a fork made at a path in /tmp its task names. `come` are to be copied from the fork, `go` are to be deleted.
 
+    `there` are the files it need not write, since they are there: git ignored them, so no snapshot of the directory had them. `theirs` is what that
+    was for the apply that is taken back, which must not delete them.
+
     The files are in three parts: those of the directory, those of its run's own /tmp, and those the task names in the real /tmp, which only
     a run that is no fork works on.
     """
 
-    def __init__(self, files: Files, old: dict, new: dict, now: dict, within=None, force=False, leave=False, objects=(), names=()):
+    def __init__(self, files: Files, old: dict, new: dict, now: dict, within=None, force=False, leave=False, objects=(), names=(), theirs=None):
         self.files, self.new, self.clash, self.elsewhere, self.come, self.go = files, new, [], [], {}, {}
-        self.trees = {}
+        self.trees, self.there = {}, {}
         real = all("named" in state for state in (old, new, now))
         for part, name in (("tree", ""), ("tmp", "/tmp/"), *([("named", "/tmp/")] if real else [])):
             root = {"tree": files.work, "tmp": files.tmp, "named": TMP}[part]
@@ -101,7 +104,12 @@ class Merge:
                     want = {path: what for path, what in want.items() if path not in since}
                 if part != "tmp":  # in a /tmp nobody else sees, the last one to write is right
                     self.clash += [name + path for path in want if path in since]
-            lost = {*files.in_the_way(root, want), *(files.unsaved(part) & want.keys() if want else ())}
+            for path in (theirs or {}).get(part, ()):
+                want.pop(path, None)
+            lost, self.there[part] = files.in_the_way(root, want)
+            for path in self.there[part]:
+                del want[path]
+            lost = {*lost, *(files.unsaved(part) & want.keys() if want else ())}
             self.clash += [f"{name}{path} (not in any snapshot, so it would be lost)" for path in sorted(lost)]
             self.trees[part] = (root, want)
         self.repo = files.repo()
@@ -189,6 +197,7 @@ class Merge:
             bring(made, self.repo[1] / "objects")
         for part, (root, want) in self.trees.items():
             self.files.stage(root, want, self.new[part], lambda path, part=part: mode(part, path))
+            self.files.follow(part, want)
 
     def write(self, why: str):
         work = self.files.work
@@ -281,6 +290,11 @@ def made_in(run: Run) -> list:
     own = os.path.lexists(Path(run.head["files"], ".git")) and "git" not in run.head["start"]
     inner, _, became = Files(run).loose()
     return [path for path in (*inner, *became) if path not in there] + ([".git"] if own else [])
+
+
+def vacant(path: Path) -> bool:
+    """Whether a folder can be put there: nothing is, or an empty one."""
+    return not os.path.lexists(path) or path.is_dir() and not path.is_symlink() and not any(path.iterdir())
 
 
 def in_fork(run: Run, path: str) -> Path:
@@ -472,7 +486,7 @@ def apply(run: Run, force=False, final: dict = None) -> list:
         now = look(run, files)
         merge = Merge(files, old, final, now, force=force, objects=objects, names=named(run.head))
         mine = Path(run.head["files"])
-        merge.come = {path: content(mine / path) for path in made_in(run) if not os.path.lexists(files.work / path) and dot_of(mine / path).is_dir()}
+        merge.come = {path: content(mine / path) for path in made_in(run) if vacant(files.work / path) and dot_of(mine / path).is_dir()}
         merge.come.update({path: content(in_fork(run, path)) for path in new_folders(run)[0] if not os.path.lexists(path)})
         for path in [path for path in merge.trees.get("named", (0, {}))[1] if any((TMP / path).is_relative_to(folder) for folder in merge.come)]:
             del merge.trees["named"][1][path]  # it comes with the folder
@@ -488,7 +502,7 @@ def apply(run: Run, force=False, final: dict = None) -> list:
             bring(theirs / "objects", dirs[1] / "objects")
             git(dirs[0], "update-ref", f"refs/lab/{run.id}", id)
         if not merge.empty():
-            applied = {"before": now, "old": old, "final": final, "force": force, "prior": prior, "private": merge.private(), "repos": merge.come}
+            applied = {"before": now, "old": old, "final": final, "force": force, "prior": prior, "private": merge.private(), "repos": merge.come, "there": merge.there}
             merge.prepare(made, lambda part, path: mode_of((mine if part == "tree" else run.path / "tmp") / path), run)
             run.update(applied={**applied, "under_way": True})  # first: an apply cut short can be undone as well
             try:
@@ -532,7 +546,8 @@ def take_back(run: Run, parent: Run, files: Files, made: Path, objects: list, le
     """Put back what the last apply changed."""
     applied = run.head["applied"]
     final, before = applied["final"], applied["before"]
-    merge = Merge(files, final, before, look(run, files), within=(before if applied["force"] else applied["old"], final), leave=leave, objects=objects, names=named(run.head))
+    merge = Merge(files, final, before, look(run, files), within=(before if applied["force"] else applied["old"], final), leave=leave, objects=objects, names=named(run.head),
+                  theirs=applied.get("there"))
     for path, was in applied.get("repos", {}).items():
         if os.path.lexists(files.work / path):
             if content(files.work / path) == was:
