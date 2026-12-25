@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- Editing a file on a full disk no longer cuts it short: `edit_file`, `write_file` and `apply_patch` leave it as it was and say why. When there was no room for a second copy, they used to write over the only one.
 - A running command shows its last three lines under it in the default TUI.
 - A subagent you stop reads as stopped, not as failed.
 - Sending a queued message while a command runs no longer tells the model you pressed ctrl+b.

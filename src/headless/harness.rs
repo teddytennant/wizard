@@ -26,6 +26,7 @@ use crate::llm::usage::Billing;
 use crate::llm::{ChatMessage, ContentBlock, ToolSpec};
 use crate::platform::process::{kill_group, reap_group_with};
 use crate::platform::secrets::write_atomic;
+use crate::tools::file::write_whole;
 use crate::tools::{ToolAccess, ToolOutput};
 
 /// Bytes a command may print before it is killed: `yes` fills a disk in a minute.
@@ -1054,7 +1055,7 @@ fn edit(path: &Path, old: &str, new: &str) -> Result<bool, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(why)?;
         }
-        std::fs::write(path, new).map_err(why)?;
+        write_whole(path, new.as_bytes()).map_err(why)?;
         return Ok(true);
     }
     let data = String::from_utf8(std::fs::read(path).map_err(why)?)
@@ -1079,7 +1080,7 @@ fn edit(path: &Path, old: &str, new: &str) -> Result<bool, String> {
             "`old` appears {found} times in it, not once. {hint}"
         ));
     }
-    std::fs::write(path, data.replace(&old, &new)).map_err(why)?;
+    write_whole(path, data.replace(&old, &new).as_bytes()).map_err(why)?;
     Ok(false)
 }
 

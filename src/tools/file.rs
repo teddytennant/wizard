@@ -1,6 +1,7 @@
 //! Native file tools: `read_file`, `write_file`, `edit_file`, `list_files`,
 //! `search_files`.
 
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -27,25 +28,61 @@ const MAX_LIST_ENTRIES: usize = 500;
 /// A plain `fs::write` truncates first, so a kill or a full disk mid-write
 /// loses what the user had. An existing regular file is instead replaced by a
 /// scratch file in the same directory and a rename, keeping its mode and
-/// following a symlink to the file it points at. Read-only files, new files
-/// and directories that will not take a scratch file go through plain
-/// `fs::write`, so their behavior is unchanged.
+/// following a symlink to the file it points at. Where the directory takes no
+/// scratch file, or the file is mounted by itself, it is written in place, and
+/// there too a full disk leaves it as it was. A new file that could not be
+/// written to the end is removed again.
 pub(crate) async fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Ok(target) = tokio::fs::canonicalize(path).await
-        && let Ok(meta) = tokio::fs::metadata(&target).await
-        && meta.is_file()
-        && !meta.permissions().readonly()
-    {
-        let data = bytes.to_vec();
-        let replaced = tokio::task::spawn_blocking(move || {
-            crate::platform::secrets::write_atomic_as(&target, &data, meta.permissions())
-        })
-        .await;
-        if matches!(replaced, Ok(Ok(()))) {
-            return Ok(());
+    let (path, bytes) = (path.to_path_buf(), bytes.to_vec());
+    tokio::task::spawn_blocking(move || write_whole(&path, &bytes))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+/// [`write_file_atomic`] for code that is not async.
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let Ok(target) = std::fs::canonicalize(path) else {
+        let made = std::fs::File::create_new(path);
+        if made.is_err() {
+            return std::fs::write(path, bytes); // a link to nowhere, or no such folder
         }
+        return made?
+            .write_all(bytes)
+            .inspect_err(|_| drop(std::fs::remove_file(path)));
+    };
+    let meta = std::fs::metadata(&target)?;
+    if !meta.is_file() || meta.permissions().readonly() {
+        return std::fs::write(path, bytes);
     }
-    tokio::fs::write(path, bytes).await
+    let Err(err) = crate::platform::secrets::write_atomic_as(&target, bytes, meta.permissions())
+    else {
+        return Ok(());
+    };
+    match err.downcast::<std::io::Error>() {
+        Ok(err) if out_of_room(&err) => Err(err),
+        _ => write_in_place(&target, bytes),
+    }
+}
+
+fn out_of_room(err: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{FileTooLarge, QuotaExceeded, StorageFull};
+    matches!(err.kind(), StorageFull | QuotaExceeded | FileTooLarge)
+}
+
+/// Write over a file without a second one. What needs more room is written
+/// first, past the old text, so a full disk is found while that is still there.
+fn write_in_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+    let old = file.metadata()?.len();
+    let (over, past) = bytes.split_at(bytes.len().min(usize::try_from(old).unwrap_or(usize::MAX)));
+    file.seek(SeekFrom::Start(old))?;
+    if let Err(err) = file.write_all(past) {
+        file.set_len(old)?;
+        return Err(err);
+    }
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(over)?;
+    file.set_len(bytes.len() as u64)
 }
 
 /// Cap on directory entries visited during a manual `list_files` walk, so a
@@ -1094,6 +1131,18 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["link.sh", "real.sh"]);
+    }
+
+    /// What is left where a directory takes no second file.
+    #[test]
+    fn writing_in_place_makes_the_file_exactly_the_new_text() {
+        let tmp = TempDir::new();
+        let path = tmp.0.join("f");
+        std::fs::write(&path, "0123456789").unwrap();
+        for text in ["0123456789 and more", "short", "", "again"] {
+            write_in_place(&path, text.as_bytes()).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
     }
 
     /// The answer for an edit that cannot apply is known without running it,

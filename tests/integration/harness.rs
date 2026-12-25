@@ -50,6 +50,13 @@ fn server(script: Vec<Turn>) -> (String, Seen) {
             }
             let mut body = vec![0; length];
             let _ = reader.read_exact(&mut body);
+            if first.contains("/models ") {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{{\"data\":[]}}"
+                );
+                continue;
+            }
             if !first.contains("/chat/completions") {
                 let _ = write!(
                     stream,
@@ -515,4 +522,69 @@ fn what_is_said_during_a_command_is_answered_after_it() {
             .to_string()
             .contains("look at b too")
     );
+}
+
+/// A second copy of the file doesn't fit on the disk, and the file must not be
+/// cut short to make room for one.
+#[test]
+fn an_edit_on_a_full_disk_leaves_the_file_as_it_was() {
+    let mounted = Command::new("unshare").args(["-Urm", "true"]).status();
+    if !mounted.is_ok_and(|status| status.success()) {
+        eprintln!("skipped: no user namespaces here");
+        return;
+    }
+    let old = "\n7\n";
+    let new = format!("\n7{}\n", "x".repeat(9000));
+    for (tool, args, extra) in [
+        (
+            "edit",
+            json!({"path": "f", "old": old, "new": new}),
+            &["--harness", "../h.json"][..],
+        ),
+        (
+            "edit_file",
+            json!({"path": "f", "old_string": old, "new_string": new}),
+            &[],
+        ),
+    ] {
+        let (url, seen) = server(vec![Turn::Calls(vec![(tool, args)]), Turn::Says("done")]);
+        let home = Home::new(&url, json!({"tools": ["bash", "edit"]}));
+        let script = "mount -t tmpfs -o size=1m none . && cd \"$PWD\" && seq 99999 > f && cp f ../before \
+                      && { head -c 2000000 /dev/zero > fill 2> /dev/null; \"$@\"; cp f ../after; }";
+        let mut wizard = home.wizard(&[]);
+        let mut command = Command::new("unshare");
+        command.args([
+            "-Urm",
+            "bash",
+            "-c",
+            script,
+            "bash",
+            env!("CARGO_BIN_EXE_wizard"),
+            "-p",
+        ]);
+        command.args(extra).arg("do the task");
+        for (key, value) in wizard.stdin(Stdio::null()).get_envs() {
+            match value {
+                Some(value) => command.env(key, value),
+                None => command.env_remove(key),
+            };
+        }
+        let out = command
+            .current_dir(home.path().join("work"))
+            .stdin(Stdio::null())
+            .output()
+            .expect("wizard");
+        assert_eq!(
+            home.file("after"),
+            home.file("before"),
+            "{tool}: {}",
+            text(&out.stderr)
+        );
+        let told = json!(*seen.lock().expect("seen")).to_string();
+        assert!(
+            told.contains("No space left"),
+            "{tool}: {told}\n{}",
+            text(&out.stderr)
+        );
+    }
 }
