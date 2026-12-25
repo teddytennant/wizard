@@ -116,7 +116,8 @@ class Running(Lab):
         for args, says in {("show", "r9"): "no run r9", ("show", "x"): "not a run id", ("run", " "): "empty", ("run", "x", "--set", "nope=1"): "--set takes",
                            ("run", "x", "--max-usd", "nan"): "at least 0", ("run", "x", "--max-usd", "inf"): "at least 0",
                            ("run", "x", "--set", "timeout=abc"): "not JSON", ("run", "x", "--set", 'timeout="1"'): "should be int",
-                           ("run", "x", "--set", 'tools=["fly"]'): "unknown tool", ("run", "x", "--dir", "/nowhere"): "no directory",
+                           ("run", "x", "--set", 'tools=["fly"]'): "unknown tool", ("run", "x", "--set", "effort=ultra"): "should be one of nothing, low",
+                            ("run", "x", "--dir", "/nowhere"): "no directory",
                            ("run", "x", "-n", "2"): "needs --check", ("try",): "which run", ("forget", "1"): "inside a run", 
                            ("run", "x", "--harness", "/nowhere"): "can't read"}.items():
             self.assertEqual(self.lab(*args, code=2), "")
@@ -276,6 +277,11 @@ class Running(Lab):
     def test_output_that_is_not_text(self):
         self.lab("run", "$ head -c 300 /dev/urandom; printf '\\0\\xff'\n$ printf ''\n= x")
         self.assertIn("[no output]", self.results("r1")[1])
+
+    def test_which_paths_in_tmp_a_text_names(self):
+        said = "see /tmp/a. or '/tmp/b', cc -I/tmp/c --out=/tmp/d -o/tmp/e file:///tmp/f /tmp/a/../g curl -d @/tmp/h x"
+        self.assertEqual(run.named(said), [f"/tmp/{name}" for name in "abcdefgh"])
+        self.assertEqual(run.named("/var/tmp/x ./tmp/x ~/tmp/x a/tmp/x ../tmp/x ${HOME}/tmp/x $HOME/tmp/x --x/tmp/x /tmp/ /tmpx/y"), [])
 
     def test_tmp_is_private_but_for_what_the_task_names(self):
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="labshared") as shared:
@@ -880,6 +886,18 @@ class Forking(Lab):
         self.lab("rm", "r3")
         self.lab("fork", "r1", "--say", "= x")
 
+    def test_rm_whatever_the_user_told_git(self):
+        """Told to keep the refs of new repositories in another way, git saw none of the snapshots to keep, and deleted every one."""
+        (self.root / ".gitconfig").write_text("[init]\n\tdefaultRefFormat = reftable\n")
+        self.env["HOME"] = str(self.root)
+        self.lab("fork", "r1", "--at", "2", "--say", "$ echo two > two\n= x")
+        self.lab("run", "= x")
+        self.aged()
+        self.lab("rm", "r3")
+        self.assertEqual(self.lab("apply", "r2"), "A two\n")
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(files, "write"), self.assertRaisesRegex(store.LabError, "nothing was deleted"):
+            files.prune([store.Run("r1", self.root / "home")])
+
     def test_many_forks_at_once(self):
         out = self.lab("fork", "r1", "--at", "2", "-n", "8", "--check", "grep three a.txt")
         self.assertIn("8 of 8 passed", out)
@@ -1205,6 +1223,70 @@ class Applying(Lab):
             self.assertEqual(fork.returncode, 0, err)
         self.assertEqual([self.results(id)[0].split("\n")[0] for id in ("r2", "r3")], ["of the module"] * 2)
 
+    def test_a_run_in_a_submodule(self):
+        """Its .git says where its files are by a path from its place in the one above it, which from a fork's is some other folder."""
+        lib, own = self.root / "lib", self.root / "mod"  # what that path is from the fork's .git
+        lib.mkdir()
+        self.git("init", "-q", cwd=lib)
+        self.git("commit", "-qm", "of the module", "--allow-empty", cwd=lib)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "mod")
+        self.git("clone", "-q", str(lib), str(own))
+        (own / "mine").write_text("not committed\n")
+        mod, commit = self.work / "mod", "git -c user.name=t -c user.email=t@t commit -qm"
+        for sparse in (False, True):  # which moves that path to another file
+            if sparse:
+                self.git("sparse-checkout", "set", "--no-cone", "/*", cwd=mod)
+            settings = {name: (path.read_bytes() if path.exists() else None) for name in files.CONFIGS for path in [self.work / ".git/modules/mod" / name]}
+            first = self.info("run", "= x", "--dir", mod)["id"]
+            fork = self.info("fork", first, "--say", f"$ git status --short; git reset -q --hard; git clean -fdq; echo fix > fix{sparse}; git add -A; {commit} fix && git ls-files\n= x")["id"]
+            self.assertIn(f"fix{sparse}", self.results(fork)[0])
+            again = self.info("fork", fork, "--say", f"$ git config lab.who me{sparse}; git status --short; git log -1 --format=%s\n= x")["id"]
+            self.assertEqual(self.results(again)[-1].split("\n")[0], "fix")
+            self.assertEqual((own / "mine").read_text(), "not committed\n")
+            self.assertEqual(self.lab("apply", again), "M .git/config\n")  # to the fork, which goes on being one
+            self.lab("say", fork, "$ git status --short; git config lab.who\n= x")
+            self.assertEqual(self.results(fork)[-1].split("\n")[0], f"me{sparse}")
+            self.lab("apply", fork)
+            self.assertEqual((self.git("status", "--short", cwd=mod), self.git("config", "lab.who", cwd=mod)), ("", f"me{sparse}\n"))
+            self.lab("apply", fork, "--undo")
+            self.assertEqual({name: (path.read_bytes() if path.exists() else None) for name in files.CONFIGS for path in [self.work / ".git/modules/mod" / name]}, settings)
+
+    def test_a_worktree_of_a_bare_repository(self):
+        """What it borrows from the main one says that there are no files."""
+        self.git("clone", "-q", "--bare", ".", str(self.root / "bare"))
+        bare, tree = self.root / "bare", self.root / "tree"
+        self.git("worktree", "add", "-q", str(tree), "-b", "side", cwd=bare)
+        for moved in (False, True):
+            if moved:  # as `git sparse-checkout` does
+                self.git("config", "extensions.worktreeConfig", "true", cwd=bare)
+                self.git("config", "--unset", "core.bare", cwd=bare)
+                self.git("config", "--file", str(bare / "config.worktree"), "core.bare", "true", cwd=bare)
+            settings = (bare / "config").read_bytes()
+            first = self.info("run", "= x", "--dir", tree)["id"]
+            fork = self.info("fork", first, "--say", f"$ echo {moved} >> a.txt; git -c user.name=t -c user.email=t@t commit -qam two && git log --format=%s | wc -l\n= x")["id"]
+            self.assertNotIn("config", self.lab("apply", fork))
+            self.assertEqual(self.results(fork)[0].split("\n")[0], self.git("rev-list", "--count", "HEAD", cwd=tree).strip())
+            self.assertEqual((bare / "config").read_bytes(), settings)
+
+    def test_a_worktree_of_a_shallow_clone(self):
+        for n in range(3):
+            self.git("commit", "-qm", f"c{n}", "--allow-empty")
+        shallow, tree = self.root / "shallow", self.root / "tree"
+        self.git("clone", "-q", "--depth", "2", f"file://{self.work}", str(shallow))
+        self.git("worktree", "add", "-q", str(tree), "-b", "side", cwd=shallow)
+        self.lab("run", "= x", "--dir", tree)
+        self.lab("fork", "r1", "--say", "$ git log --format=%s\n= x")
+        self.assertEqual(self.results("r2")[0].split("\n")[:2], ["c2", "c1"])
+
+    def test_files_that_are_only_announced(self):
+        """`git add -N` puts a file in the index that is to all appearances an empty one."""
+        self.lab("run", "= x")
+        self.lab("fork", "r1", "--say", "$ echo new > n; echo new > $'odd\\nname'; : > empty; git add empty; git add -N n odd*\n= x")
+        self.lab("apply", "r2")
+        self.assertEqual(self.git("status", "--short", "-z"), "A  empty\0 A n\0 A odd\nname\0")
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(self.git("status", "--short"), "")
+
     def test_commits_in_a_submodule_come_along(self):
         """Or the branch would name a commit nobody has once the fork is deleted."""
         lib = self.root / "lib"
@@ -1350,6 +1432,11 @@ class Applying(Lab):
         """The project has them, and git deletes what nothing refers to. A fork without them would have a git that fails at everything."""
         self.git("config", "user.name", "t")
         self.git("config", "user.email", "t@t")
+        (self.work / "kept").mkdir()  # what `git archive` leaves out, or fills in, when it is asked for a release
+        (self.work / "kept/v").write_text("$Format:%H$\n")
+        (self.work / ".gitattributes").write_text("kept/ export-ignore\nv export-subst\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "kept")
         self.lab("run", "$ echo b2 > b; git add -A; git commit -qm second\n$ echo c2 > c; git add c; git stash -q\n$ true\n= x")
         self.lab("fork", "r1", "--at", "2", "--say", "$ git checkout -qb feature; git commit -q --allow-empty -m third\n= y")
         self.git("reset", "-q", "--hard", "HEAD~1")
@@ -1371,8 +1458,11 @@ class Applying(Lab):
         self.lab("fork", "r1", "--at", "2", "--no-run", code=2, cwd=self.root)
         self.assertIn("is gone", self.err)
         (self.root / "out").mkdir()
+        (self.root / "home/runs/r1/files.git/info/attributes").write_text("* -text\n")  # as a store made before had it
+        self.lab("fork", "r1", "--at", "2", "--no-run", code=2, cwd=self.root)
         subprocess.run(["bash", "-c", self.err.partition("the files it had: ")[2].replace("-C DIR", f"-C {self.root}/out")], check=True)
         self.assertEqual((self.root / "out/b").read_text(), "b2\n")
+        self.assertEqual((self.root / "out/kept/v").read_text(), "$Format:%H$\n")
 
     def test_git_works_in_the_files_of_a_fork(self):
         """Where `fork --no-run` says they are, however many forks deep: git gives up on repositories that borrow from each other at five."""
@@ -2333,6 +2423,27 @@ class Protocol(Lab):
         _, updates = self.ask("session/load", sessionId="r1", cwd=str(self.work))
         self.assertEqual([u["content"]["text"][:2] for u in updates if u["sessionUpdate"] == "user_message_chunk"], ["$ ", "= "])
         self.assertIn("result", self.prompt("= third")[0])
+
+    def test_a_command_of_the_users_own(self):
+        """A turn like any other: over when it is done, and what it did is in the result."""
+        self.open()
+        self.prompt("= x")
+        shell = {"_meta": {"wizard": {"shell": True}}}
+        self.assertEqual(self.prompt("echo hi | tee mine", **shell)[0]["result"], {"stopReason": "end_turn"})
+        self.assertEqual(self.info("show", "r1")["status"], "open")
+        self.lab("say", "r1", "hello", code=2)
+        self.assertIn("open in an interface", self.err)
+        self.proc.stdin.close()
+        self.proc.wait(20)
+        self.assertEqual(self.info("show", "r1")["status"], "done")
+        self.patch(mock.patch.dict(os.environ, self.env))
+        run = store.Run("r1", self.root / "home")
+        self.assertIn("mine", files.Files(run).git("ls-tree", "--name-only", run.head["final"]["tree"], work=None).decode())
+
+    def test_a_prompt_that_is_none(self):
+        self.open()
+        for prompt in ("words", ["words"], {"type": "text"}):
+            self.assertEqual(self.ask("session/prompt", sessionId=self.session, prompt=prompt)[0]["error"]["code"], -32602)
 
     def test_cancel_then_go_on(self):
         self.open()

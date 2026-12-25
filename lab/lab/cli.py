@@ -884,7 +884,7 @@ def parser() -> argparse.ArgumentParser:
     say = argparse.ArgumentParser(add_help=False)
     say.add_argument("--json", action="store_true", help="print the result as JSON, one object a line where there are several")
     drive = argparse.ArgumentParser(add_help=False, parents=[say])
-    drive.add_argument("--check", metavar="CMD", default="", help="a command that exits 0 if the work is right, run when the agent is done (for `say` and `fork`: the run's last one)")
+    drive.add_argument("--check", metavar="CMD", default="", help="a command that exits 0 if the work is right, run when the agent is done, for 30 minutes at most (for `say` and `fork`: the run's last one)")
     drive.add_argument("--max-usd", metavar="USD", type=number(float, 0.01), help="stop a run once it has spent this much; `say` starts a new count")
     drive.add_argument("--max-time", metavar="TIME", type=duration, help="stop a run after this long (90s, 10m, 2h)")
     drive.add_argument("-v", "--verbose", action="store_true", help="steps on stderr as they happen (the default on a terminal)")

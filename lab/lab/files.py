@@ -28,11 +28,16 @@ from .store import LabError, home, unlock, write
 
 LIMIT, HEAVY = 200_000, 4 << 30  # files and bytes; past this a snapshot per step costs more than it is worth
 SKIP = ("objects", "worktrees", "modules", "lfs", "hooks")
-SHARED = ("refs/", "hooks/", "logs/refs/", "packed-refs", "reftable/", "config", "info/", "description")  # in a worktree, the main repository's
-RAW = "* -text -filter -ident -working-tree-encoding\n"  # the bytes on disk, whatever the project's .gitattributes make of them
+SHARED = ("refs/", "hooks/", "logs/refs/", "packed-refs", "reftable/", "config", "info/", "description", "shallow", "rr-cache/")  # in a worktree, the main repository's
+OWN = ("config.worktree", "info/sparse-checkout")  # but these: the main repository's say nothing of its worktrees
+CONFIGS = ("config", "config.worktree")
+OURS = {"core.worktree": "..", "core.bare": "false"}  # what a fork's have to say, see `settle`
+RAW = "* -text -filter -ident -working-tree-encoding -export-ignore -export-subst\n"  # the bytes on disk, whatever the project's .gitattributes make of them
+PLAIN = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_DEFAULT_REF_FORMAT": "files", "GIT_DEFAULT_HASH": "sha1"}  # our own repositories are the same whoever's machine this is
 
 
 HOLDS = ContextVar("holds", default=())  # this thread's open locks. Its gits share them, so they last until git is done even if we are killed
+ITS_HEAD = "head-of-this-worktree"  # see `pack`
 STAGE = ".lab-apply"  # where `apply` prepares files, in the directory they are for
 
 
@@ -67,6 +72,17 @@ def git_dirs(work: Path):
     return None
 
 
+def git(own, *args, input=None, ok=(0,), objects=(), work=None) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_DIR=str(own), GIT_WORK_TREE=str(work or own), LC_ALL="C", GIT_ALTERNATE_OBJECT_DIRECTORIES=":".join(map(str, objects)))
+    ran = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", *args], cwd=work or own, env=env,
+                         input=input and input.encode(errors="surrogateescape"), capture_output=True, pass_fds=HOLDS.get(),
+                         start_new_session=True)  # what kills us and all we started lets it finish, or its lock on the repository would stay
+    if ran.returncode not in ok:
+        raise LabError(f"git {args[0]} failed on {own}: {ran.stderr.decode(errors='replace').strip()[-1000:]}")
+    return ran.stdout.decode(errors="surrogateescape")
+
+
 def checkout(work: Path) -> Path:
     """The top of the repository a directory is in. A run is one of the whole repository, or its commits would be of files no snapshot has.
     The directory itself if it is in none, or in one that ignores it, as a home directory kept in git does. The lab's own copies for trials are
@@ -77,6 +93,11 @@ def checkout(work: Path) -> Path:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k.startswith("GIT_CONFIG")}
     asked = subprocess.run(["git", "check-ignore", "-q", "--no-index", str(work)], cwd=top, env=env, capture_output=True)
     return work if asked.returncode == 0 else top
+
+
+def shared(name: str) -> bool:
+    """Whether a file of a worktree's .git is that of the main repository."""
+    return name.startswith(SHARED) and name not in OWN
 
 
 def objects() -> Path:
@@ -92,21 +113,25 @@ def prune(kept: list) -> int:
     """
     ids = sorted({id for run in kept for snap in (*run.snaps(), run.head["snapshots"] and Files(run).indexed()) if snap for id in snap.values()})
     store = home() / "prune.git"
-    env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_DIR": str(store), "GIT_OBJECT_DIRECTORY": str(objects())}
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, **PLAIN, "GIT_DIR": str(store), "GIT_OBJECT_DIRECTORY": str(objects())}
 
     def git(*args) -> str:
-        ran = subprocess.run(["git", *args], cwd="/", env=env, capture_output=True, text=True)
+        ran = subprocess.run(["git", *args], cwd="/", env=env, capture_output=True, text=True, pass_fds=HOLDS.get())
         if ran.returncode:
             raise LabError(f"could not clear {objects()}: git {args[0]} failed: {ran.stderr.strip()[-1000:]}")
         return ran.stdout
 
     def size() -> int:
         return sum(int(line.split()[1]) for line in git("count-objects", "-v").splitlines() if line.startswith("size")) * 1024
-    git("init", "-q", "--bare", str(store))
-    write(store / "packed-refs", "".join(f"{id} refs/keep/{n:07}\n" for n, id in enumerate(ids)))
-    before = size()
-    git("prune", "--expire=1.hour.ago")
-    return before - size()
+    with open(home() / "prune.lock", "w") as lock, hold(lock.fileno()):
+        shutil.rmtree(store, ignore_errors=True)
+        git("init", "-q", "--bare", str(store))
+        write(store / "packed-refs", "".join(f"{id} refs/keep/{n:07}\n" for n, id in enumerate(ids)))
+        if git("for-each-ref", "--format=%(objectname)").split() != ids:  # what it doesn't see it would delete
+            raise LabError(f"could not clear {objects()}: git doesn't see all the snapshots to keep in {store}, so nothing was deleted")
+        before = size()
+        git("prune", "--expire=1.hour.ago")
+        return before - size()
 
 
 def named(head: dict) -> list:
@@ -205,9 +230,13 @@ class Files:
     """The files of one run: its directory, its /tmp and its repository."""
 
     def __init__(self, run):
-        self.head, self.store, self.work, self.tmp = run.head, run.path / "files.git", Path(run.head["files"]), run.path / "tmp"
+        self.run, self.head, self.store, self.work, self.tmp = run, run.head, run.path / "files.git", Path(run.head["files"]), run.path / "tmp"
         self.everywhere = self.tracked = None  # see `ignore` and `forced`
-        if not (self.store / "info/attributes").exists():  # written last, so a store only half made is made again
+        try:
+            made = (self.store / "info/attributes").read_text() == RAW
+        except OSError:
+            made = False
+        if not made:  # written last, so a store only half made is made again
             self.git("init", "-q", "--bare", str(self.store), work=None)
             (self.store / "info").mkdir(exist_ok=True)
             write(self.store / "info/attributes", RAW)
@@ -218,8 +247,7 @@ class Files:
 
     def git(self, *args, work="work", index="index", input=None, ok=(0,)) -> bytes:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_DIR=str(self.store),
-                   GIT_OBJECT_DIRECTORY=str(objects()), GIT_INDEX_FILE=str(self.store / index), LC_ALL="C")
+        env.update(PLAIN, GIT_DIR=str(self.store), GIT_OBJECT_DIRECTORY=str(objects()), GIT_INDEX_FILE=str(self.store / index), LC_ALL="C")
         if work:
             env["GIT_WORK_TREE"] = str(self.work if work == "work" else work)
         run = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.quotePath=false", "-c", "gc.auto=0", "-c", f"core.excludesFile={self.excluded(index)}", *args],
@@ -374,24 +402,32 @@ class Files:
 
     def pack(self, own: Path, common: Path) -> bytes:
         """A repository without its objects, as a tar with nothing in it that varies between two equal ones."""
-        paths = {}
+        paths, head = {}, None
+        if own != common and (common / "reftable").is_dir():  # tables of refs can't be laid over each other as files can, so its HEAD goes in words
+            head = git(own, "symbolic-ref", "-q", "HEAD", ok=(0, 1)).strip() or git(own, "rev-parse", "HEAD").strip()
         for root in dict.fromkeys((common, own)):
             for folder, names, files in os.walk(root):
                 rel = os.path.relpath(folder, root)
-                names[:] = sorted(n for n in names if rel != "." or n not in SKIP)
+                names[:] = sorted(n for n in names if rel != "." or n not in SKIP and not (head and root == own and n == "reftable"))
                 for name in files:
                     path = os.path.normpath(os.path.join(rel, name))
                     # A merge the main checkout is in the middle of is not this worktree's.
-                    if not name.endswith(".lock") and name not in ("commondir", "gitdir") and (root == own or path.startswith(SHARED)):
+                    if not name.endswith(".lock") and name not in ("commondir", "gitdir") and (root == own or shared(path)):
                         paths[path] = os.path.join(folder, name)
         paths.update({f"hooks/{hook.relative_to(common / 'hooks')}": str(hook) for hook in (common / "hooks").rglob("*") if hook.is_file() and hook.suffix != ".sample"})
         out = io.BytesIO()
         with tarfile.open(fileobj=out, mode="w") as tar:
+            if head:
+                info = tarfile.TarInfo(ITS_HEAD)
+                info.size = len(head)
+                tar.addfile(info, io.BytesIO(head.encode()))
             for name in sorted(paths):
                 try:
                     data = Path(paths[name]).read_bytes()
                 except OSError:
                     continue  # git replaced it under us
+                if name in CONFIGS:
+                    data = self.original(name, data)
                 info = tarfile.TarInfo(name)
                 info.size = len(data)
                 if name.startswith("hooks/") and os.access(paths[name], os.X_OK):
@@ -408,6 +444,52 @@ class Files:
                 path.write_bytes(tar.extractfile(info).read())
                 if info.mode & 0o100:
                     path.chmod(path.stat().st_mode | 0o111)
+        if (into / ITS_HEAD).exists():
+            head = (into / ITS_HEAD).read_text()
+            (into / ITS_HEAD).unlink()
+            for folder in ("objects", "refs"):
+                (into / folder).mkdir(exist_ok=True)
+            git(into, *(("symbolic-ref", "HEAD", head) if head.startswith("refs/") else ("update-ref", "--no-deref", "HEAD", head)), objects=[self.repo()[1] / "objects"])
+
+    def settle(self, name: str, data: bytes) -> bytes:
+        """A file of settings for the .git of this fork, which has to be of the files beside it. A submodule's says where those are by a path from
+        its place in the .git above it, which from here is somebody else's folder, and a worktree's repository may be a bare one. What was
+        changed is written down for `original`, which undoes it."""
+        with self.config(data) as copy:
+            was = {key: found for key, value in OURS.items() if (found := self.setting(copy, key)) and found != value}
+            for key in was:
+                self.git("config", "--file", str(copy), key, OURS[key], work=None)  # in its place in the file, so that it can be put back there
+            made = copy.read_bytes()
+        if was:
+            write(self.store / f"was-{name}", data.decode(errors="surrogateescape"))
+        kept = {key: change for key, change in self.head.get("settled", {}).items() if key != name}
+        self.run.update(settled={**kept, **({name: {"sha": hashlib.sha256(made).hexdigest(), "was": was}} if was else {})})
+        return made
+
+    def original(self, name: str, data: bytes) -> bytes:
+        """A file of settings of this fork without what `settle` did to it, which is not a change that the fork made."""
+        change = self.head.get("settled", {}).get(name)
+        if not change:
+            return data
+        if hashlib.sha256(data).hexdigest() == change["sha"]:
+            return (self.store / f"was-{name}").read_bytes()
+        with self.config(data) as copy:
+            for key, value in change["was"].items():
+                if self.setting(copy, key) == OURS[key]:
+                    self.git("config", "--file", str(copy), key, value, work=None)
+            return copy.read_bytes()
+
+    @contextmanager
+    def config(self, data: bytes):
+        copy = self.store / f"config-{os.getpid()}-{threading.get_ident()}"
+        copy.write_bytes(data)
+        try:
+            yield copy
+        finally:
+            copy.unlink()
+
+    def setting(self, file: Path, key: str) -> str:
+        return self.git("config", "--file", str(file), "--get", key, work=None, ok=(0, 1)).decode(errors="surrogateescape").removesuffix("\n")
 
     def way_to(self, snap: dict) -> str:
         """A command that writes out the files of a snapshot, for when it can't be forked."""
@@ -437,8 +519,9 @@ class Files:
         self.unpack(snap, dot)
         (dot / "objects/info").mkdir(parents=True, exist_ok=True)
         (dot / "refs").mkdir(exist_ok=True)
-        if own != common:  # a worktree's copy is a repository by itself, and the main one may be bare
-            self.git("config", "--file", str(dot / "config"), "core.bare", "false", work=None)
+        for name in CONFIGS:
+            if (dot / name).is_file():
+                (dot / name).write_bytes(Files(dest).settle(name, (dot / name).read_bytes()))
         # The original's objects are mounted beside the fork: inside the box, their own path shows the fork's. Outside it is the other way
         # around. The oldest come first: git follows each to those it names in turn, and gives up at five deep, but not for one it has.
         (dest.path / "objects").mkdir()

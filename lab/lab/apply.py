@@ -15,12 +15,14 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from .files import HOLDS, SHARED, TMP, Changed, Files, exchange, git_dirs, hold, mode_of, named, sight, through
+from .files import CONFIGS, TMP, Changed, Files, exchange, git, git_dirs, hold, mode_of, named, shared, sight, through
 from .store import LabError, Run, runs
 
 PASSING = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "packed-refs", "gc.log", "gc.pid")  # handled below, or of no use to anyone else
 
 KEPT = ("index", "objects", "refs", "logs", "reftable", *PASSING[1:])  # of a .git: what git says better itself, or keeps only for its own use
+
+MEANT, EMPTY = "meant to be added", ("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813")  # see `meant`
 
 STASHES = ("log", "-g", "--format=%H %gs", "refs/stash", "--")  # the ones below the first are only in its log
 
@@ -46,6 +48,8 @@ class Git:
             for entry in git(place, "ls-files", "-s", "-z").split("\0")[:-1]:
                 what, _, path = entry.partition("\t")
                 self.index[path] = (*self.index.get(path, ()), what)
+            for path in meant(place) if any(what.split()[1].startswith(EMPTY) for all in self.index.values() for what in all) else ():
+                self.index[path] = (MEANT,)
             for path in Path(place).rglob("*"):
                 name = str(path.relative_to(place))
                 if name == "logs/refs/stash":
@@ -58,20 +62,24 @@ class Git:
                     self.rest[name] = path.read_bytes()
 
 
-def git(own, *args, input=None, ok=(0,), objects=()) -> str:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_DIR=str(own), GIT_WORK_TREE=str(own), LC_ALL="C", GIT_ALTERNATE_OBJECT_DIRECTORIES=":".join(map(str, objects)))
-    ran = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", *args], cwd=own, env=env,
-                         input=input and input.encode(errors="surrogateescape"), capture_output=True, pass_fds=HOLDS.get(),
-                         start_new_session=True)  # what kills us and all we started lets it finish, or its lock on the repository would stay
-    if ran.returncode not in ok:
-        raise LabError(f"git {args[0]} failed on {own}: {ran.stderr.decode(errors='replace').strip()[-1000:]}")
-    return ran.stdout.decode(errors="surrogateescape")
+def meant(own) -> list:
+    """The files that were only announced, with `git add -N`: to all but `--debug` they are empty ones that are staged."""
+    out, path = [], ""
+    for line in git(own, "ls-files", "--debug", "-z").replace("\0", "\0\n").split("\n"):  # a path that ends in NUL, and then lines about it
+        if line.endswith("\0"):
+            path = path + line[:-1]
+            continue
+        if found := re.fullmatch(r"  size: \d+\tflags: ([0-9a-f]+)", line):
+            out += [path] if int(found[1], 16) & 1 << 29 else []
+            path = ""
+        elif not re.fullmatch(r"  (ctime|mtime|dev|uid): .*", line):
+            path += line + "\n"  # of a name with a line break in it
+    return out
 
 
 def commits(git: Git) -> set:
     """The ids of everything a repository needs, but for what those lead to."""
-    staged = (what.split()[1] for all in git.index.values() for what in all if not what.startswith("160000"))
+    staged = (what.split()[1] for all in git.index.values() for what in all if what != MEANT and not what.startswith("160000"))
     stashed = (id for line in (git.stash or b"").splitlines() for id in re.match(rb"([0-9a-f]{40,}) ([0-9a-f]{40,} )?", line)[0].decode().split())
     return {id for id in (*git.refs.values(), *staged, *stashed) if not id.startswith("refs/") and id.strip("0")}
 
@@ -84,8 +92,11 @@ def missing(files: Files, snap: dict, now: dict, objects) -> str:
     if not dirs:
         return f"{files.work} was a git repository then, and is none now"
     objects = [str(dirs[1] / "objects"), *objects]
-    if has_all(dirs[0], *(Git(files, state, objects) for state in (snap, now)), objects):
-        return ""
+    try:
+        if has_all(dirs[0], *(Git(files, state, objects) for state in (snap, now)), objects):
+            return ""
+    except LabError:
+        pass  # git can't so much as list what was there then
     return f"git in {files.work} has since deleted commits or files that were in it then, as `git gc` does with what nothing refers to any more"
 
 
@@ -253,13 +264,17 @@ class Merge:
         if self.refs:
             self.write_refs(why)
         if self.index:
-            lines, some = [], next(iter({**self.live.index, **self.want.index}.values()))[0]
+            lines, none = [], "0" * len(git(self.repo[0], "hash-object", "--stdin", input="").strip())
             for path in sorted(self.index):
-                lines.append(f"0 {'0' * len(some.split()[1])}\t{path}\0")
-                lines += [f"{what}\t{path}\0" for what in self.want.index.get(path, ())]
+                lines.append(f"0 {none}\t{path}\0")
+                lines += [f"{what}\t{path}\0" for what in self.want.index.get(path, ()) if what != MEANT]
             git(self.repo[0], "update-index", "-z", "--index-info", input="".join(lines), objects=self.objects)
+            again = [path for path in sorted(self.index) if MEANT in self.want.index.get(path, ()) and os.path.lexists(work / path)]
+            if again:
+                git(self.repo[0], "--literal-pathspecs", "add", "-N", "-f", "--pathspec-from-file=-", "--pathspec-file-nul", input="".join(f"{path}\0" for path in again), work=work)
         for name in sorted(self.rest):
-            put(self.repo, name, self.want.rest.get(name))
+            what = self.want.rest.get(name)
+            put(self.repo, name, self.files.settle(name, what) if what and name in CONFIGS and self.files.head.get("parent") else what)
 
     def unmoved(self):
         """See that nobody has committed, staged or set anything since that this would write over."""
@@ -413,7 +428,9 @@ def inner_commits(run: Run, files: Files) -> list:
                 rel = dirs[1].relative_to(top)
                 read = lambda name: found.read_text().strip() if (found := through(layer, str(rel / name))) and found.is_file() else ""
                 id = read("HEAD")
-                if id.startswith("ref: "):
+                if tables := read("reftable/tables.list").split():  # its HEAD is only there to look like one
+                    id = tip_of(layer, rel, tables)
+                elif id.startswith("ref: "):
                     name = id.removeprefix("ref: ")
                     id = read(name) or next((line.split(" ")[0] for line in read("packed-refs").splitlines() if line.endswith(f" {name}")), "")
                 made = Path(layer["upper"], rel)
@@ -421,6 +438,17 @@ def inner_commits(run: Run, files: Files) -> list:
                     out.append((path, made, dirs, id))
                 break
     return out
+
+
+def tip_of(layer: dict, rel: Path, tables: list) -> str:
+    """The commit a repository in an overlay is at, if it keeps its refs in tables, which only git reads."""
+    with tempfile.TemporaryDirectory() as place:
+        for folder in ("objects", "refs", "reftable"):
+            Path(place, folder).mkdir()
+        for name in ("HEAD", "config", "reftable/tables.list", *(f"reftable/{table}" for table in tables)):
+            if found := through(layer, str(rel / name)):
+                shutil.copy(found, Path(place, name))
+        return git(place, "rev-parse", "-q", "--verify", "HEAD", ok=(0, 1)).strip()
 
 
 def held_for(run: Run, files: Files) -> dict:
@@ -445,7 +473,7 @@ def bring(made: Path, into: Path):
 
 
 def put(repo: tuple, name: str, content):
-    root = repo[1] if name.startswith(SHARED) else repo[0]
+    root = repo[1] if shared(name) else repo[0]
     target = root / name
     if content is None:
         target.unlink(missing_ok=True)

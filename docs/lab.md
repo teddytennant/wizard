@@ -18,7 +18,7 @@ curl -fsSL --create-dirs -o ~/.wizard/skills/lab/SKILL.md https://raw.githubuser
 
 ## A run
 
-A run is a directory, `~/.wizard/lab/runs/r12`: what it is (`head.json`), its harness (`harness.json`), everything that happened (`log.jsonl`), and a snapshot of the files before each model call. The log is only ever appended to, and the process that writes it holds a lock on it, so the status of a run is read off the disk and is never out of date. Kill the process at any point and `wizard lab say r12 'go on'` continues it. Only a fork killed while its files were still being copied can't go on, and says so. A run started with `--check` is held to it again after each `say`, and so are its forks.
+A run is a directory, `~/.wizard/lab/runs/r12`: what it is (`head.json`), its harness (`harness.json`), everything that happened (`log.jsonl`), and a snapshot of the files before each model call. The log is only ever appended to, and the process that writes it holds a lock on it, so the status of a run is read off the disk and is never out of date. Kill the process at any point and `wizard lab say r12 'go on'` continues it. Only a fork killed while its files were still being copied can't go on, and says so. A run started with `--check` is held to it again after each `say`, and so are its forks. A check that takes more than 30 minutes is stopped and counts as failed.
 
 The agent works in the directory itself. `/tmp` is private to the run, except for paths there that the task or the check names. That keeps runs out of each other's way and is not a security boundary: commands run as you, with your network and your home directory.
 
