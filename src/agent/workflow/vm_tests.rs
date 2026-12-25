@@ -333,7 +333,7 @@ async fn a_stop_ends_a_script_waiting_on_an_agent_and_one_that_spins() {
         .await
         .expect("stopped")
         .unwrap();
-    assert!(out.is_err());
+    assert_eq!(out.unwrap_err(), "Workflow aborted");
 }
 
 #[tokio::test]

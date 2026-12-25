@@ -203,6 +203,10 @@ async fn a_bounded_plugin_is_stopped_and_its_vm_survives() {
               },
             });
             ctx.tool({
+              name: "spin_in_then",
+              execute: () => Promise.resolve().then(() => { for (;;) {} }),
+            });
+            ctx.tool({
               name: "spin_in_try",
               execute() {
                 for (;;) {
@@ -224,7 +228,13 @@ async fn a_bounded_plugin_is_stopped_and_its_vm_survives() {
     .expect("loads");
 
     let tool_ctx = crate::tools::ToolContext::new(&dir.path);
-    for name in ["spin", "spin_after_await", "spin_in_try", "spin_in_finally"] {
+    for name in [
+        "spin",
+        "spin_after_await",
+        "spin_in_then",
+        "spin_in_try",
+        "spin_in_finally",
+    ] {
         let tool = kernel.tool(name).expect("registered");
         let started = std::time::Instant::now();
         let err = tool

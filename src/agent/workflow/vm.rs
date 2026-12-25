@@ -15,11 +15,14 @@ use serde_json::{Value, json};
 
 use super::engine::{AgentRequest, Engine, Pending};
 use crate::ext::kernel::js::convert::js_to_json;
+use crate::ext::kernel::js::host::job_threw;
 
 const PRELUDE: &str = include_str!("prelude.js");
 
 /// Memory a run's VM may hold. Agent results live in it until the script drops them.
 const MEMORY_LIMIT: usize = 512 * 1024 * 1024;
+
+const ABORTED: &str = "Workflow aborted";
 
 const NOT_PLAIN: &str = "Workflow scripts must be plain JavaScript \u{2014} common causes are TypeScript syntax (type annotations, interfaces, generics) and broken string quoting or escaping.";
 
@@ -195,7 +198,7 @@ pub async fn check_syntax(body: &str) -> Result<(), String> {
         .await
         .map_err(|e| format!("creating the QuickJS context: {e}"))?;
     let body = body.to_string();
-    context
+    let checked = context
         .async_with(async |js| {
             let outcome: rquickjs::Result<()> = (|| {
                 let factory: Function = js.eval(PRELUDE)?;
@@ -206,7 +209,11 @@ pub async fn check_syntax(body: &str) -> Result<(), String> {
             })();
             outcome.map_err(|err| plain_error(&thrown(&js, err)))
         })
-        .await
+        .await;
+    match checked {
+        Ok(answer) => answer,
+        Err(job) => Err(plain_error(&job_threw(&context, &job).await)),
+    }
 }
 
 /// Run `body` as the workflow and return what it returns, as JSON.
@@ -244,10 +251,16 @@ pub async fn run(
             .map_err(|err| thrown(&js, err))?;
         serde_json::from_str::<Value>(&text).map_err(|e| format!("the result is not JSON: {e}"))
     });
-    tokio::select! {
+    let outcome = tokio::select! {
         biased;
-        () = cancel.cancelled() => Err("Workflow aborted".to_string()),
+        () = cancel.cancelled() => return Err(ABORTED.to_string()),
         outcome = work => outcome,
+    };
+    match outcome {
+        // The interrupt that ends a spinning script is the stop, not a fault in it.
+        Ok(Err(_)) | Err(_) if cancel.is_cancelled() => Err(ABORTED.to_string()),
+        Ok(answer) => answer,
+        Err(job) => Err(job_threw(&context, &job).await),
     }
 }
 

@@ -140,13 +140,13 @@ mlua = { version = "0.12", default-features = false, features = ["luajit", "vend
 # Embedded QuickJS for `plugin.js` plugins. No `loader` or `dyn-load`: they
 # are module resolution and native-library loading, which is the sandbox.
 # `parallel` makes the runtime `Send`, `futures` makes host calls awaitable.
-rquickjs = { version = "0.12", default-features = false, features = ["std", "futures", "parallel", "classes", "properties", "array-buffer", "macro"] }
+rquickjs = { version = "0.15", default-features = false, features = ["std", "futures", "parallel", "classes", "properties", "array-buffer", "macro"] }
 serde_ignored = "0.1.14"
 
 # rquickjs-sys has no pre-generated bindings for Android; bindgen needs libclang
 # (`contrib/android/build.sh` points `LIBCLANG_PATH` at the NDK).
 [target.'cfg(target_os = "android")'.dependencies]
-rquickjs = { version = "0.12", default-features = false, features = ["bindgen"] }
+rquickjs = { version = "0.15", default-features = false, features = ["bindgen"] }
 
 # Process-group kill for background tasks (`task_kill`, timeouts)
 [target.'cfg(unix)'.dependencies]
