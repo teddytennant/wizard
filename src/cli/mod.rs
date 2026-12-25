@@ -1372,6 +1372,22 @@ mod tests {
         assert!(cli.gateway);
     }
 
+    #[test]
+    fn a_limit_that_could_never_hold_is_refused() {
+        for arg in [
+            "--max-budget-usd=nan",
+            "--max-budget-usd=inf",
+            "--max-budget-usd=-1",
+            "--max-budget-usd=0",
+            "--max-turns=0",
+        ] {
+            assert!(parse(&[arg]).is_err(), "{arg} must be refused");
+        }
+        let cli = parse(&["--max-budget-usd=0.5", "--max-turns=1"]).expect("real limits");
+        assert_eq!(cli.claude.max_budget_usd, Some(0.5));
+        assert_eq!(cli.claude.max_turns, Some(1));
+    }
+
     /// A time limit that cannot become a `Duration` is refused at the command
     /// line, not carried into the run.
     ///

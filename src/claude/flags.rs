@@ -82,7 +82,7 @@ pub struct ClaudeFlags {
     pub effort: Option<String>,
 
     /// Most agent steps (model calls with tool use) a turn may take.
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "N", value_parser = turns_flag)]
     pub max_turns: Option<u32>,
 
     /// Context size compaction counts for this run: `auto`, or a token count
@@ -203,7 +203,7 @@ pub struct ClaudeFlags {
 
     /// With `--print`: stop the run once its estimated cost passes this many
     /// dollars.
-    #[arg(long, value_name = "USD")]
+    #[arg(long, value_name = "USD", value_parser = budget_flag)]
     pub max_budget_usd: Option<f64>,
 
     /// Extra settings for this run: a Claude Code `settings.json` path or a
@@ -556,6 +556,23 @@ fn parse_window(raw: &str) -> Option<u32> {
         },
     };
     digits.parse::<u32>().ok()?.checked_mul(scale)
+}
+
+/// `--max-turns`. Nought is how the config says "no limit", which is not what a
+/// limit of nought asks for.
+fn turns_flag(raw: &str) -> Result<u32, String> {
+    match raw.parse() {
+        Ok(turns) if turns > 0 => Ok(turns),
+        _ => Err("expected a whole number from 1 up; leave the flag off for no limit".into()),
+    }
+}
+
+/// `--max-budget-usd`: a cost can never pass `nan` or `inf`.
+fn budget_flag(raw: &str) -> Result<f64, String> {
+    match raw.parse::<f64>() {
+        Ok(usd) if usd.is_finite() && usd > 0.0 => Ok(usd),
+        _ => Err("expected a number of dollars above 0".into()),
+    }
 }
 
 /// `--effort`, refused when it names no level. `auto` and `default` leave the
