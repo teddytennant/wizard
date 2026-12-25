@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,8 @@ use crate::llm::CacheTokens;
 pub struct UsageTracker {
     session_prompt: AtomicU64,
     session_completion: AtomicU64,
+    /// The session was resumed: what it used before is not in these counts.
+    resumed: AtomicBool,
     turn_prompt: AtomicU64,
     turn_completion: AtomicU64,
     /// Prompt size of the most recent model call that reported one, +1 so 0
@@ -350,10 +352,19 @@ impl UsageTracker {
         self.last_prompt.store(0, Ordering::Relaxed);
     }
 
+    pub fn set_resumed(&self) {
+        self.resumed.store(true, Ordering::Relaxed);
+    }
+
+    pub fn resumed(&self) -> bool {
+        self.resumed.load(Ordering::Relaxed)
+    }
+
     /// Add `from`'s session totals to this one's: an agent rebuilt for a model
     /// switch continues the session it took over.
     pub fn carry_session(&self, from: &UsageTracker) {
         lock(&self.session_apart).clone_from(&lock(&from.session_apart));
+        self.resumed.store(from.resumed(), Ordering::Relaxed);
         for (to, from) in [
             (&self.session_prompt, &from.session_prompt),
             (&self.session_completion, &from.session_completion),
@@ -372,6 +383,7 @@ impl UsageTracker {
     pub fn clear_session(&self) {
         lock(&self.session_apart).clear();
         lock(&self.apart).clear();
+        self.resumed.store(false, Ordering::Relaxed);
         self.session_prompt.store(0, Ordering::Relaxed);
         self.session_completion.store(0, Ordering::Relaxed);
         self.turn_prompt.store(0, Ordering::Relaxed);

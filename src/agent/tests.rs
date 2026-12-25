@@ -2494,6 +2494,31 @@ fn an_estimated_context_counts_the_tool_definitions() {
     );
 }
 
+#[test]
+fn an_agent_over_a_conversation_it_did_not_have_says_it_was_resumed() {
+    let tmp = TempDir::new();
+    let mut session = Session::create(&tmp.0).expect("session");
+    session.append(&ChatMessage::user("hi")).expect("append");
+    session
+        .append(&ChatMessage::assistant("hello"))
+        .expect("append");
+    let hooks = Arc::new(HookEngine::new(Vec::new(), tmp.0.clone(), session.id.clone()));
+    let agent = Agent::new(
+        ScriptedProvider::new(Vec::new()),
+        ToolRegistry::new(),
+        Config::default(),
+        Vec::new(),
+        tmp.0.clone(),
+        session,
+        true,
+        hooks,
+    )
+    .expect("build agent");
+    assert!(agent.usage().resumed());
+    let (fresh, _provider, _tmp) = test_agent(Vec::new());
+    assert!(!fresh.usage().resumed());
+}
+
 #[tokio::test]
 async fn context_pressure_bands_follow_window_fill() {
     let (agent, _provider, _tmp) = test_agent(vec![]);

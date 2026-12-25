@@ -1336,6 +1336,9 @@ impl Agent {
         // The agent's token counters, shared into the tool context so a
         // subagent's model calls bill the parent (see `ToolContext::usage`).
         let usage = Arc::new(crate::llm::usage::UsageTracker::new());
+        if prior.iter().any(|message| message.role == Role::Assistant) {
+            usage.set_resumed();
+        }
 
         // Images produced this session (by a tool or by the model) land under
         // `~/.wizard/images/<session>/`, so every surface has a real file to

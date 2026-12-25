@@ -271,6 +271,8 @@ pub struct SessionSnapshot {
     pub cache_tokens: Option<crate::llm::CacheTokens>,
     /// The part of those counts billed as something other than `model`.
     pub apart: Vec<(crate::llm::usage::Billing, crate::llm::usage::TurnTokens)>,
+    /// The counts start at a resume, not at the start of the session.
+    pub resumed: bool,
     /// Completion tokens the model spent reasoning, a subset of
     /// `completion_tokens`. `None` on the surfaces that cannot see it, for the
     /// same reason `cache_tokens` is; 0 on a backend that reports no split.
@@ -1027,8 +1029,14 @@ fn status_report(session: &SessionSnapshot) -> String {
 /// to configure rates when neither.
 fn cost_report(session: &SessionSnapshot) -> String {
     let mut text = format!(
-        "session usage: {} prompt + {} completion tokens",
-        session.prompt_tokens, session.completion_tokens
+        "session usage{}: {} prompt + {} completion tokens",
+        if session.resumed {
+            " since you resumed"
+        } else {
+            ""
+        },
+        session.prompt_tokens,
+        session.completion_tokens
     );
     // Only when there is one. Every provider without a reasoning mode would
     // otherwise get a "0 reasoning" that says nothing.
@@ -1326,6 +1334,7 @@ mod tests {
                 prompt_tokens: 0,
                 cache_tokens: None,
                 apart: Vec::new(),
+                resumed: false,
                 reasoning_tokens: None,
                 completion_tokens: 0,
                 context_tokens: None,
@@ -1854,6 +1863,15 @@ mod tests {
         });
         // $2 of Sonnet and $1 of Haiku.
         assert!(report.contains("est. $3.0000"), "{report}");
+
+        let resumed = cost_report(&SessionSnapshot {
+            resumed: true,
+            ..Recorder::default().snapshot()
+        });
+        assert!(
+            resumed.starts_with("session usage since you resumed: 0 prompt + 0 completion"),
+            "{resumed}"
+        );
     }
 
     /// `/cost` names the reasoning share when there is one. It is inside the

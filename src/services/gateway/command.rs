@@ -213,6 +213,7 @@ impl CommandSurface for GatewaySurface<'_, '_> {
             completion_tokens,
             cache_tokens: Some(self.agent.usage().session_cache_totals()),
             apart: self.agent.usage().session_apart(),
+            resumed: self.agent.usage().resumed(),
             reasoning_tokens: Some(self.agent.usage().session_reasoning_tokens()),
             context_tokens: Some(self.agent.context_tokens()),
             background_tasks: Some(self.agent.running_tasks()),

@@ -748,6 +748,7 @@ fn snapshot_of(
         completion_tokens,
         cache_tokens: Some(view.usage.session_cache_totals()),
         apart: view.usage.session_apart(),
+        resumed: view.usage.resumed(),
         reasoning_tokens: Some(view.usage.session_reasoning_tokens()),
         context_tokens: Some(view.context_tokens),
         background_tasks: Some(view.running_tasks()),

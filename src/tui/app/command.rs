@@ -1965,6 +1965,7 @@ impl CommandSurface for CommandContext<'_> {
             apart: agent
                 .map(|agent| agent.usage().session_apart())
                 .unwrap_or_default(),
+            resumed: agent.is_some_and(|agent| agent.usage().resumed()),
             reasoning_tokens: agent.map(|agent| agent.usage().session_reasoning_tokens()),
             context_tokens: agent.map(|agent| agent.context_tokens()),
             background_tasks: agent.map(|agent| agent.running_tasks()),
