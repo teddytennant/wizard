@@ -101,6 +101,8 @@ pub struct Turn {
     /// The backend is retrying: what to say about it, and its last full message.
     pub retry: Option<String>,
     pub retry_text: String,
+    /// A warning or an error was put in the transcript during this turn.
+    warned: bool,
 }
 
 impl Turn {
@@ -141,6 +143,7 @@ impl Turn {
             todos_written: false,
             retry: None,
             retry_text: String::new(),
+            warned: false,
         }
     }
 }
@@ -1127,6 +1130,11 @@ impl App {
     }
 
     fn on_notice(&mut self, level: NoticeLevel, text: String) {
+        if level != NoticeLevel::Info {
+            if let Some(turn) = self.turn.as_mut() {
+                turn.warned = true;
+            }
+        }
         let refused = !matches!(level, NoticeLevel::Info)
             && matches!(self.hold, Some(Hold::Switch | Hold::Rewind));
         if !matches!(level, NoticeLevel::Info) && self.turn.is_none() {
@@ -1595,8 +1603,9 @@ impl App {
             turn.tokens.step(true);
             self.turn_usage_before = Some(turn.usage_before.clone());
             // an instant answer, or a call refused at the door, has nothing to add up;
-            // a stop or an error is always said
-            let nothing = finished
+            // a stop or an error is always said, but an instant error that the transcript
+            // already explains needs no second line
+            let nothing = (finished || stop == StopReason::Error && turn.warned)
                 && turn.worked() < Duration::from_secs(1)
                 && turn.edits == 0
                 && turn.runs == 0;

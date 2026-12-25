@@ -220,8 +220,12 @@ pub fn plain_error(err: &anyhow::Error) -> String {
             unreachable_message(&provider.message, cause.map(String::as_str))
         }
     };
-    match gave_up {
+    let said = match gave_up {
         Some(gave_up) => format!("{gave_up}: {said}"),
+        None => said,
+    };
+    match err.downcast_ref::<Advice>() {
+        Some(advice) => format!("{said}\n{advice}"),
         None => said,
     }
 }
@@ -290,9 +294,16 @@ fn first_text(page: &str) -> String {
     rest.to_string()
 }
 
-/// What to do about a refused API key.
-pub const KEY_HINT: &str = "check the key: /provider replaces a saved one, api_key_env names the \
-     env var it is read from";
+/// What to do about a failure, carried as context so [`plain_error`] says it
+/// after what went wrong.
+#[derive(Debug)]
+pub struct Advice(pub String);
+
+impl std::fmt::Display for Advice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
 
 /// `... returned HTTP 401 Unauthorized: {"error": {"message": "bad key"}}` with
 /// the JSON replaced by its message.

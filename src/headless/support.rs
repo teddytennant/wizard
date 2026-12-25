@@ -59,7 +59,12 @@ pub(super) async fn open_agent(
                     );
                     crate::claude::flags::set_model(config, &model);
                 }
-                None => return Err(err),
+                None => {
+                    return Err(crate::config::providers::advise_shell(
+                        err,
+                        &config.active(),
+                    ));
+                }
             },
         }
     }

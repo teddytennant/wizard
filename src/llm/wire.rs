@@ -58,8 +58,8 @@ pub trait TokenSource: Send + Sync + std::fmt::Debug {
     }
 
     /// What the user should do about a persistent HTTP 401.
-    fn unauthorized_hint(&self) -> &str {
-        crate::llm::KEY_HINT
+    fn unauthorized_hint(&self) -> Option<&str> {
+        None
     }
 
     /// Extra context appended to HTTP 403 errors (e.g. plan-gating hints).
@@ -271,7 +271,7 @@ impl OpenAiProvider {
         let retry_after = crate::llm::retry_after_from_headers(response.headers());
         let body = response.text().await.unwrap_or_default();
         let hint = match status {
-            reqwest::StatusCode::UNAUTHORIZED => Some(self.auth.unauthorized_hint()),
+            reqwest::StatusCode::UNAUTHORIZED => self.auth.unauthorized_hint(),
             reqwest::StatusCode::FORBIDDEN => self.auth.forbidden_hint(),
             _ => None,
         };

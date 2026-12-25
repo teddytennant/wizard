@@ -945,6 +945,35 @@ pub fn advice(err: &anyhow::Error) -> Option<&'static str> {
     }
 }
 
+/// [`advice`] for a run started from a shell, where `/provider` cannot be
+/// typed, put on the error so every way of printing it says it.
+pub fn advise_shell(err: anyhow::Error, provider: &ProviderConfig) -> anyhow::Error {
+    let Some(failed) = err.downcast_ref::<crate::llm::ProviderError>() else {
+        return err;
+    };
+    let other = "or pick another provider with --provider <name>.";
+    let advice = match failed.status {
+        Some(401 | 403) => match provider.credentials() {
+            Credentials::Account { login } => {
+                format!("Sign in again with `wizard --login {login}`, {other}")
+            }
+            Credentials::Local => return err,
+            Credentials::ApiKey { .. } => {
+                let place = match provider.key_env_name() {
+                    Some(var) => format!("in ${var}"),
+                    None => format!("under '{}' in credentials.toml", provider.name),
+                };
+                format!("The provider refused the key: check the key {place}, {other}")
+            }
+        },
+        None if advice(&err).is_some() => {
+            format!("Nothing answered. Check that the server is running, {other}")
+        }
+        _ => return err,
+    };
+    err.context(crate::llm::Advice(advice))
+}
+
 // The names these tests add are OpenAI's and Anthropic's.
 #[cfg(test)]
 mod tests {

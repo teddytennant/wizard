@@ -421,8 +421,13 @@ fn a_run_that_cannot_start_still_writes_a_result() {
             );
             let err = text(&out.stderr);
             assert!(err.contains(said), "{err}");
+            assert!(!err.contains("/provider"), "{err}");
             if port == refused {
                 assert!(err.contains("check the key"), "{err}");
+                assert!(err.contains("--provider <name>"), "{err}");
+                assert_eq!(err.matches("check the key").count(), 1, "{err}");
+                let said = result["result"].as_str().unwrap();
+                assert!(said.contains("check the key"), "{said}");
             }
         }
     }

@@ -54,7 +54,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - A failed model call says it once, in words: a refused key shows the server's message instead of the response body, a dead server says `cannot reach <url>: Connection refused`, and the retry line in the Wizard TUI says what it is retrying.
 - `wizard -p --output-format json` and `stream-json` write a `result` with `is_error` when the run dies on the model or before it starts (a refused key, a dead server, a bad config), where they wrote nothing.
 - A run stopped by Ctrl-C, `timeout` or another signal no longer reports `success` in its `result`.
-- A refused API key shows what the server said and where the key comes from.
+- A refused API key shows what the server said and then what to do. Under `-p` that is something a shell can do, not a `/provider` command.
 - In a short terminal the selected setup row is no longer hidden behind `… 2 more`.
 - Esc on the first setup screen gives the terminal back. A refused key is asked for again on its own screen (a refused key for your own endpoint used to leave the cursor on xAI), and a key that could not be checked is said before it is saved.
 - The Wizard TUI shows a command's output without the labels written for the model, counts search matches, and keeps the end of a long project path in its header.

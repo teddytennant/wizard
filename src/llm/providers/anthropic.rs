@@ -147,13 +147,9 @@ impl AnthropicProvider {
         let status = response.status();
         let retry_after = crate::llm::retry_after_from_headers(response.headers());
         let body = response.text().await.unwrap_or_default();
-        let hint = match status {
-            reqwest::StatusCode::UNAUTHORIZED => format!(" ({})", crate::llm::KEY_HINT),
-            _ => String::new(),
-        };
         crate::llm::http_error_with_retry_after(
             status.as_u16(),
-            format!("{} returned HTTP {status}: {body}{hint}", self.base_url),
+            format!("{} returned HTTP {status}: {body}", self.base_url),
             retry_after,
         )
     }

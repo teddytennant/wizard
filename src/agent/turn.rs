@@ -2482,7 +2482,7 @@ impl Agent {
                 let _ = emit(&events, AgentEvent::Done { reason }).await;
                 Ok(reason)
             }
-            Err(err) => {
+            Err(mut err) => {
                 let detail = format!("{err:#}");
                 self.hooks
                     .stop_failure(
@@ -2492,10 +2492,13 @@ impl Agent {
                         Some(&events),
                     )
                     .await;
+                if self.print {
+                    err = crate::config::providers::advise_shell(err, &self.config.active());
+                }
                 let said = crate::llm::plain_error(&err);
                 let shown = match crate::config::providers::advice(&err) {
-                    Some(advice) => format!("{said}\n{advice}"),
-                    None => said,
+                    Some(advice) if !self.print => format!("{said}\n{advice}"),
+                    _ => said,
                 };
                 let _ = emit(&events, AgentEvent::Error(shown)).await;
                 let _ = emit(
