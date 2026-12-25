@@ -208,6 +208,9 @@ pub enum AgentEvent {
         /// meant.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         billed_by: Option<Box<crate::llm::usage::Billing>>,
+        /// How long the call was waited for, request to end of reply.
+        #[serde(default)]
+        api_ms: u64,
     },
     /// How much of the last [`Usage`](Self::Usage)'s completion the model spent
     /// reasoning. Sent only by backends that report the split.

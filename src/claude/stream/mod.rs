@@ -119,7 +119,6 @@ enum Block {
 pub struct ClaudeRun {
     info: RunInfo,
     started: Instant,
-    step_started: Instant,
     api_ms: u128,
     /// Message id shared by the blocks of the current step.
     message_id: String,
@@ -152,7 +151,6 @@ impl ClaudeRun {
             info,
             meter,
             started: now,
-            step_started: now,
             api_ms: 0,
             message_id: short_id("msg"),
             message_open: false,
@@ -417,7 +415,6 @@ impl ClaudeRun {
         self.close_message(frames, stop_reason);
         self.message_id = short_id("msg");
         self.step_usage = Default::default();
-        self.step_started = Instant::now();
     }
 
     /// Frames for one agent event, in output order.
@@ -451,11 +448,11 @@ impl ClaudeRun {
                 self.message_open = false;
                 self.block_index = 0;
             }
-            AgentEvent::Usage { .. } => {
+            AgentEvent::Usage { api_ms, .. } => {
                 let (tokens, billed_by) = meter::usage(event).unwrap_or_default();
                 self.calls += 1;
                 self.meter.add(tokens, billed_by);
-                self.api_ms += self.step_started.elapsed().as_millis();
+                self.api_ms += u128::from(*api_ms);
                 self.step_usage = tokens;
                 self.remember_text();
                 self.flush_blocks(&mut frames);
@@ -627,7 +624,6 @@ impl ClaudeRun {
             );
         }
         frames.push(self.envelope(map, parent.as_deref()));
-        self.step_started = Instant::now();
     }
 
     /// Forget the last turn's answer, step count and errors so the next
@@ -701,11 +697,13 @@ impl ClaudeRun {
         map.insert("subtype".into(), json!(subtype));
         map.insert("is_error".into(), json!(is_error));
         map.insert("api_error_status".into(), Value::Null);
+        let wall = self.started.elapsed().as_millis();
+        map.insert("duration_ms".into(), json!(wall as u64));
+        // Calls made side by side add up to more than the run took.
         map.insert(
-            "duration_ms".into(),
-            json!(self.started.elapsed().as_millis() as u64),
+            "duration_api_ms".into(),
+            json!(self.api_ms.min(wall) as u64),
         );
-        map.insert("duration_api_ms".into(), json!(self.api_ms as u64));
         map.insert(
             "num_turns".into(),
             json!(self.calls.max(self.steps).max(self.turns)),
