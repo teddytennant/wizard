@@ -191,7 +191,7 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
     failed, live = threading.Event(), set()
     others = len(kept.rows) - sum(key in kept.rows for *_, key in order)
     if others:
-        report({"note": f"{others} of the {len(kept.rows)} trials in {log} are of other tasks, harnesses, models or limits than these"})
+        report({"note": f"{others} of the {len(kept.rows)} trials in {log} are of other tasks, harnesses, models or limits than these", "others": others})
 
     def one(path, arm, k, key):
         if key in kept.rows:
@@ -213,7 +213,7 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
         return info
 
     try:
-        rows = [row for _, row in together([lambda job=job: one(*job) for job in order], jobs) if row]
+        rows = [row for _, row in together([lambda job=job: one(*job) for job in order], jobs)]
     except BaseException:
         failed.set()
         limit = time.monotonic() + 15
@@ -222,6 +222,9 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
                 driver.cancel()
             time.sleep(0.1)  # let each write down that it was stopped
         raise
+    if None in rows:
+        report({"note": f"${budget:g} is spent, so {rows.count(None)} of the {len(order)} trials were not run"})
+        rows = [row for row in rows if row]
     broken = [r for r in rows if r["status"] in BROKEN]
     if len(broken) * 10 > len(rows):
         raise LabError(f"{len(broken)} of {len(rows)} trials never got an answer, so there is no result. {broken[0]['id']}: {broken[0]['error']}")
@@ -327,7 +330,8 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
 
     def heard(info):
         if "note" in info:
-            say(info["note"])
+            if "others" not in info:  # those are its own, of another round
+                say(info["note"])
         else:
             paid.append(info["usd"] or 0)
             report(info)
@@ -337,7 +341,7 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
         turn += 1
         spent = sum(paid)
         rows += got
-        say(f"{len(got)} runs, ${spent:.2f} so far" + (", cut short by the budget" if budget and spent >= budget * 0.6 else ""))
+        say(f"{len(got)} runs, ${spent:.2f} so far")
         done = [set(by_task(rows, a, passed)) for a in arms]
         both = [row for row in rows if row["trial"] in set.intersection(*done)]  # a budget that ran out may have left some with the easier tasks
         if not both:

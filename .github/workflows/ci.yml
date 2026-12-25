@@ -252,6 +252,8 @@ jobs:
           set -eu
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           python3 lab/tests/test_lab.py
+          # The oldest one it says it runs on, from those the image ships.
+          "$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.10.*/x64/bin/python3 | head -1)" lab/tests/test_lab.py
           # The Rust kernel has to give the bytes the Python one gives.
           target/debug/wizard lab verify --core "$PWD/target/debug/wizard core" --fuzz 3000
 

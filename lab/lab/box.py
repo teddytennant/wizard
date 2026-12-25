@@ -242,7 +242,6 @@ def execute(ask: dict, dir: str) -> dict:
         proc = subprocess.Popen(["bash", "-c", ask["command"]], cwd=dir, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                                 start_new_session=True, env={**os.environ, "LAB_LIMIT": str(ask["timeout"])})
     killed = ""
-    done = os.pidfd_open(proc.pid) if LINUX else None
     while proc.poll() is None:
         left = ask["timeout"] - (time.monotonic() - start)
         if left <= 0:
@@ -251,14 +250,14 @@ def execute(ask: dict, dir: str) -> dict:
             killed = f"because it printed more than {MOST >> 30} GB"
         else:
             # The driver only writes again after we answer, so stdin being readable means it is gone.
-            ready = select.select([sys.stdin] + ([done] if LINUX else []), [], [], min(left, 1 if LINUX else 0.05))[0]
+            ready = select.select([sys.stdin, ENDED[0]], [], [], min(left, 1))[0]
+            if ENDED[0] in ready:
+                os.read(ENDED[0], 4096)
             if sys.stdin not in ready:
                 continue
         kill(proc)
         if not killed:
             raise EOFError
-    if LINUX:
-        os.close(done)
     # A shell killed by a signal is 128 + the signal, as in any shell.
     code = proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
     return {"exit": code, "killed": killed, "secs": round(time.monotonic() - start, 3), **read(ask["out"], ask["limit"])}
@@ -301,6 +300,7 @@ def edit(ask: dict) -> dict:
 
 
 LEAVING = []
+ENDED = []  # a pipe that gets a byte when a child ends. A pidfd would do, but the Pythons of uv can't open one
 
 
 def leave(*_):
@@ -313,6 +313,10 @@ def leave(*_):
 def serve():
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGTERM, leave)
+    ENDED.extend(os.pipe())
+    os.set_blocking(ENDED[1], False)
+    signal.set_wakeup_fd(ENDED[1], warn_on_full_buffer=False)
+    signal.signal(signal.SIGCHLD, lambda *_: None)
     line = sys.stdin.readline()
     if not line:  # the driver was killed before it could say
         return

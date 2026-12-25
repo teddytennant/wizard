@@ -5,13 +5,11 @@ has what is `old`, and if it has something else by now nothing is written at all
 """
 import filecmp
 import hashlib
-import io
 import os
 import shlex
 import shutil
 import stat
 import subprocess
-import tarfile
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -33,8 +31,8 @@ class Git:
         self.refs, self.index, self.rest, self.stash = {}, {}, {}, None
         if "git" not in snap:
             return
-        with tempfile.TemporaryDirectory() as place, tarfile.open(fileobj=io.BytesIO(files.git("cat-file", "blob", snap["git"], work=None))) as tar:
-            tar.extractall(place, filter="data")
+        with tempfile.TemporaryDirectory() as place:
+            files.unpack(snap, Path(place))
             for path in ("objects/info", "refs"):
                 Path(place, path).mkdir(parents=True, exist_ok=True)
             Path(place, "objects/info/alternates").write_text("".join(f"{path}\n" for path in objects))
@@ -508,7 +506,10 @@ def take_back(run: Run, parent: Run, files: Files, made: Path, objects: list, le
     modes = applied.get("private", {})
     merge.prepare(made, lambda part, path: modes.get(part, {}).get(path))
     run.update(applied={**applied, "under_way": True})
-    merge.write(f"lab apply --undo {run.id}")
+    try:
+        merge.write(f"lab apply --undo {run.id}")
+    except (LabError, OSError) as error:
+        raise LabError(f"{error}\n{files.work} is only partly put back: see to that, and `lab apply {run.id} --undo` goes on with it") from None
     files.unstage()
     grown(parent, files)
     run.update(applied=applied["prior"])

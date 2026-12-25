@@ -302,6 +302,16 @@ class Files:
                 tar.addfile(info, io.BytesIO(data))
         return out.getvalue()
 
+    def unpack(self, snap: dict, into: Path):
+        """What `pack` made: plain files and nothing else. Older Pythons have no `extractall` that is safe, and this is all of it that is needed."""
+        with tarfile.open(fileobj=io.BytesIO(self.git("cat-file", "blob", snap["git"], work=None))) as tar:
+            for info in tar:
+                path = into / info.name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(tar.extractfile(info).read())
+                if info.mode & 0o100:
+                    path.chmod(path.stat().st_mode | 0o111)
+
     def restore(self, snap: dict, now: dict, dest):
         """Write a snapshot of this run into the empty directories of another. `now` is a snapshot of this run as it is.
 
@@ -323,8 +333,7 @@ class Files:
             return
         own, common = self.repo()
         dot = work / ".git"
-        with tarfile.open(fileobj=io.BytesIO(self.git("cat-file", "blob", snap["git"], work=None))) as tar:
-            tar.extractall(dot, filter="data")
+        self.unpack(snap, dot)
         (dot / "objects/info").mkdir(parents=True, exist_ok=True)
         (dot / "refs").mkdir(exist_ok=True)
         if own != common:  # a worktree's copy is a repository by itself, and the main one may be bare

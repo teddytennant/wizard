@@ -61,10 +61,16 @@ pub async fn run(cli: cli::Cli) -> Result<i32> {
     // failure from before the run had a sink writes one here. The error still
     // goes to stderr and the exit code on the way out.
     let format = (cli.command.is_none() && !cli.gateway).then_some(cli.output_format);
+    let harness = cli.harness.is_some();
     let outcome = dispatch(cli).await;
     if let (Err(err), Some(format)) = (&outcome, format) {
         let status = llm::error_status(err);
         headless::output::write_failure(format, &llm::plain_error(err), status);
+    }
+    // 1 is a limit or a stop there
+    if harness && let Err(err) = &outcome {
+        platform::stdio::eprint_line(&format!("error: {}", llm::plain_error(err)));
+        return Ok(2);
     }
     outcome
 }

@@ -1221,6 +1221,20 @@ class Applying(Lab):
         self.lab("apply", "r2", "--undo")
         self.assertEqual(self.seen(), before)
 
+    @unittest.skipUnless(os.getuid(), "root may write anywhere")
+    def test_an_undo_that_fails_halfway_says_so(self):
+        (self.work / "sub").mkdir()
+        (self.work / "sub/f").write_text("f\n")
+        self.forked("$ echo b2 > b; echo f2 > sub/f")
+        before = self.seen()
+        self.lab("apply", "r2")
+        (self.work / "sub").chmod(0o500)
+        self.lab("apply", "r2", "--undo", code=2)
+        (self.work / "sub").chmod(0o700)
+        self.assertIn("only partly put back", self.err)
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(self.seen(), before)
+
     def test_hooks_come_along(self):
         hooks = self.work / ".git/hooks"
         (hooks / "pre-push").write_text("#!/bin/sh\nexit 0\n")
@@ -1877,6 +1891,11 @@ class Measuring(Lab):
         rows = [row for row in rows if row["trial"] == "t1" or row["arm"] == "base"]
         with mock.patch.object(search, "bench", lambda *_, **__: rows), self.assertRaisesRegex(store.LabError, r"\$3 is too little"):
             search.search(spec, "m", tasks, None, 2, 1, said.append, 3.0)
+
+    def test_a_spent_budget_is_told(self):
+        tasks = self.make(4, "$ echo good >> x\n= x")
+        self.assertIn("2/2 passed", self.lab("bench", "--tasks", tasks, "-n", "1", "-j", "1", "--budget", "0.03"))
+        self.assertIn("$0.03 is spent, so 2 of the 4 trials were not run", self.err)
 
     def test_edits_made_while_it_searches_are_kept(self):
         tasks = self.make(20, "$ true\n$ echo good >> x\n= x")
