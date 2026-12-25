@@ -221,6 +221,20 @@ fn brief(err: &anyhow::Error) -> String {
     if fits(line) {
         return line.to_string();
     }
+    // The reason is the part to keep, so a long address gives way first.
+    if let Some((url, reason)) = line
+        .strip_prefix("cannot reach ")
+        .and_then(|rest| rest.rsplit_once(": "))
+    {
+        let host = reqwest::Url::parse(url)
+            .ok()
+            .map(|url| url.origin().ascii_serialization());
+        let reason = reason.split(" (os error").next().unwrap_or(reason);
+        let short = host.map(|host| format!("cannot reach {host}: {reason}"));
+        return short
+            .filter(|short| fits(short))
+            .unwrap_or_else(|| format!("cannot reach the server: {reason}"));
+    }
     // Cut where a reader would: after the first clause, then without an aside
     // in brackets, then between words.
     let mut short = line.split("; ").next().unwrap_or(line).to_string();
@@ -901,6 +915,22 @@ mod tests {
         assert!(format!("{err:#}").contains("nope"));
         assert_eq!(*calls.lock().unwrap(), 1, "a 401 is never retried");
         assert_eq!(breaker.state(), breaker::BreakerState::Closed);
+    }
+
+    /// The reason is at the end, where the cut used to fall.
+    #[test]
+    fn a_long_address_gives_way_to_the_reason() {
+        let gone = |url: &str| {
+            let message = format!("cannot reach {url}: Connection refused (os error 111)");
+            brief(&anyhow::anyhow!("{message}"))
+        };
+        let path = "http://gpu.internal.example.com:8000/openai/deployments/large/v1/chat";
+        assert_eq!(
+            gone(path),
+            "cannot reach http://gpu.internal.example.com:8000: Connection refused"
+        );
+        let host = format!("http://{}.example.com/v1", "h".repeat(70));
+        assert_eq!(gone(&host), "cannot reach the server: Connection refused");
     }
 
     #[test]

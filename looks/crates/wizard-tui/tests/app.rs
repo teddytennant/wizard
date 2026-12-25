@@ -345,6 +345,32 @@ fn a_permission_is_a_number_or_enter_once_it_has_been_seen() {
     }
 }
 
+/// The reason sits at the end of the line, past the edge of a narrow window.
+#[test]
+fn a_retry_reason_wraps_instead_of_being_cut() {
+    let (mut app, _rx) = app();
+    (app.cols, app.rows) = (60, 24);
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::Notice {
+        level: agent_core::NoticeLevel::Error,
+        text: "LLM unavailable (cannot reach http://127.0.0.1:47124/v1/chat/completions: \
+               Connection refused); sleeping 5.0s then retrying (attempt 2)"
+            .into(),
+    });
+    let (rows, ..) = wizard_tui::live::build(&mut app);
+    let shown: Vec<String> = rows.iter().map(|row| row.text()).collect();
+    assert!(
+        shown.iter().all(|row| row.chars().count() <= 60),
+        "{shown:?}"
+    );
+    let all = shown.join(" ");
+    assert!(
+        all.contains("Connection") && all.contains("refused"),
+        "{shown:?}"
+    );
+}
+
 #[test]
 fn a_retry_says_why() {
     let why = retry_summary(
