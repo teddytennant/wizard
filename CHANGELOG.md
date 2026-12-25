@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- In the default TUI, a message ending in an `@word` that matches no file is sent with one Enter. It took two.
 - In the `text` field of a `-p` JSON result, what the model said before each tool call no longer runs into what it said next (`step 1.Let me do step 2.`).
 - `wizard setup` offers the ChatGPT subscription, as the first run does.
 - The completion review no longer fails finished work because the request said to read or search something first. Its record of the run left those calls out without saying so; it now names them.

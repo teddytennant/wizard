@@ -286,6 +286,10 @@ pub fn on_found(app: &mut App, found: crate::finder::Found) {
         if let Some(item) = m.selected().cloned() {
             app.menu = None;
             choose(app, Kind::Files, item, enter);
+        } else if enter {
+            // no such file: the Enter that was waiting sends the message
+            app.menu = None;
+            on_key(app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         }
     }
 }
@@ -418,7 +422,7 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
                 }
                 app.menu = None;
                 // nothing matched: Enter means what it always means
-                return !enter || kind != Kind::Slash;
+                return !enter || !matches!(kind, Kind::Slash | Kind::Files);
             };
             if enter && kind == Kind::Slash {
                 use agent_core::commands::{menu_enter, MenuEnter};
@@ -931,5 +935,48 @@ impl App {
                 self.land_payout();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::termcap::Caps;
+
+    /// `ping @nobody` with the file list open over `@nobody`.
+    fn asking() -> App {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Caps::from_lookup(&|_| None), std::env::temp_dir(), tx);
+        app.editor.set_text("ping @nobody");
+        let mut list = List::files(5);
+        list.query = "nobody".to_string();
+        app.menu = Some(list);
+        app
+    }
+
+    fn nothing() -> crate::finder::Found {
+        crate::finder::Found {
+            query: "nobody".to_string(),
+            complete: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn one_enter_sends_a_message_whose_at_word_matches_no_file() {
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        // the search is over
+        let mut app = asking();
+        on_found(&mut app, nothing());
+        on_key(&mut app, enter);
+        assert!(app.editor.is_empty(), "{}", app.editor.text());
+        assert!(app.menu.is_none());
+        // Enter comes first
+        let mut app = asking();
+        on_key(&mut app, enter);
+        assert_eq!(app.editor.text(), "ping @nobody");
+        on_found(&mut app, nothing());
+        assert!(app.editor.is_empty(), "{}", app.editor.text());
+        assert!(app.menu.is_none());
     }
 }
