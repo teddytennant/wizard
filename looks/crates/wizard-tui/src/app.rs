@@ -574,6 +574,7 @@ pub const QUEUE_SHOWN: usize = 3;
 
 /// The flash ctrl+b leaves until the turn goes on or ends.
 const MOVING_TO_BACKGROUND: &str = "moving the running command to the background";
+const QUEUED: &str = "queued · the agent reads it at its next step";
 
 /// How many commands in a row keep a row of their own before the rest fold into one.
 const COMMAND_ROWS_KEPT: usize = 3;
@@ -1830,9 +1831,7 @@ impl App {
         let text = text.trim_end().to_string();
         if text.trim().is_empty() {
             // an empty Enter while something is queued sends it now, cutting in
-            if self.turn.is_some() && self.steer_queue() {
-                self.background();
-            }
+            self.cut_in();
             return;
         }
         self.remember(&text);
@@ -1895,17 +1894,52 @@ impl App {
         if !text.trim().is_empty() {
             self.submit(text);
         }
-        if self.turn.is_none() {
+        self.cut_in();
+    }
+
+    /// The queued messages go to the running turn as soon as they can. A command the turn
+    /// waits on moves to the background. A reply that is only being written is stopped, and
+    /// they go next. Anything else finishes first.
+    fn cut_in(&mut self) {
+        if self.turn.is_none() || !self.queue.iter().any(|q| !is_command(q)) {
             return;
         }
-        self.steer_queue();
-        self.background();
+        if self.command_running() {
+            self.steer_queue();
+            self.background();
+        } else if self.writing() {
+            self.interrupt();
+        } else {
+            self.steer_queue();
+            self.flash(QUEUED);
+        }
+    }
+
+    pub fn command_running(&self) -> bool {
+        self.turn.as_ref().is_some_and(|t| {
+            t.running
+                .iter()
+                .filter_map(|id| self.calls.get(id))
+                .any(|c| c.kind == ToolKind::Execute)
+        })
+    }
+
+    /// The model is writing its reply and nothing is running: stopping loses only what it
+    /// had not said yet.
+    pub fn writing(&self) -> bool {
+        self.turn
+            .as_ref()
+            .is_some_and(|t| !t.command && t.running.is_empty() && !t.text.trim().is_empty())
     }
 
     /// ctrl+b: the command the turn waits on keeps running as a background task.
     pub fn background(&mut self) {
+        // sent either way: a call may have begun that has no row yet
         self.send(Request::Background);
-        self.flash(MOVING_TO_BACKGROUND);
+        self.flash(match self.command_running() {
+            true => MOVING_TO_BACKGROUND,
+            false => "no command is running to move to the background",
+        });
     }
 
     /// The queued messages reach the running turn at its next step; queued commands stay.

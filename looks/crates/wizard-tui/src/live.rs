@@ -1041,8 +1041,10 @@ fn footer(app: &App) -> Line {
             "ctrl+c again to force it".to_string()
         } else if app.queue.is_empty() {
             esc.to_string()
-        } else {
+        } else if app.command_running() || app.writing() {
             format!("↵ send queued now · {esc}")
+        } else {
+            format!("↵ send queued at the next step · {esc}")
         };
         vec![span(hint, style::dim())]
     } else {

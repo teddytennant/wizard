@@ -1221,6 +1221,12 @@ fn the_footer_counts_background_shells_and_ctrl_b_leaves_no_note_behind() {
     typed(&mut app, "hang");
     key(&mut app, KeyCode::Enter);
     sent(&mut rx);
+    app.on_event(run_call(
+        "1",
+        "sleep 60",
+        agent_core::ToolStatus::Running,
+        None,
+    ));
     app.background();
     assert!(footer(&mut app, &mut screen).contains("moving the running command"));
     app.on_event(Event::Usage(agent_core::Usage {
@@ -3581,6 +3587,12 @@ fn enter_on_an_empty_composer_sends_the_queue_now() {
     typed(&mut app, "first");
     key(&mut app, KeyCode::Enter);
     app.on_event(Event::TurnStart);
+    app.on_event(run_call(
+        "1",
+        "sleep 60",
+        agent_core::ToolStatus::Running,
+        None,
+    ));
     // nothing queued: Enter leaves the command alone
     key(&mut app, KeyCode::Enter);
     assert!(!sent(&mut rx).contains(&Request::Background));
@@ -3678,4 +3690,34 @@ fn esc_ends_the_wait_for_a_sign_in() {
     app.on_event(Event::SigningIn(true));
     key(&mut app, KeyCode::Esc);
     assert_eq!(sent(&mut rx), [Request::Cancel]);
+}
+
+#[test]
+fn enter_on_an_empty_line_stops_a_reply_to_send_what_is_queued() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TextDelta("1. one".into()));
+    typed(&mut app, "second");
+    key(&mut app, KeyCode::Enter);
+    sent(&mut rx);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&mut rx), [Request::Cancel]);
+    app.on_event(Event::TurnEnd(StopReason::Cancelled));
+    assert!(sent(&mut rx).contains(&Request::Prompt("second".into())));
+
+    // with a command running, that moves to the background and the message is read next
+    app.on_event(run_call(
+        "1",
+        "sleep 60",
+        agent_core::ToolStatus::Running,
+        None,
+    ));
+    typed(&mut app, "third");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        sent(&mut rx),
+        [Request::Steer("third".into()), Request::Background]
+    );
 }
