@@ -931,11 +931,11 @@ fn api_key_summary(stored: bool, env: Option<&str>, exported: bool) -> Vec<Strin
     }
 }
 
-/// Print a clean plaintext summary plus concrete next steps to stdout, after
-/// the alternate screen has been left.
 const CHANGE_SETTINGS: &str =
     "change settings: run `wizard setup`, or /provider and /model inside Wizard";
 
+/// Print a clean plaintext summary plus concrete next steps to stdout, after
+/// the alternate screen has been left.
 fn print_summary(config: &Config) {
     let provider = config.active();
     let path = Config::path()

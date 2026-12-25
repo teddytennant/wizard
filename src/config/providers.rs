@@ -471,11 +471,11 @@ pub fn listing(config: &Config, current: &str, env: &dyn Fn(&str) -> Option<Stri
     for provider in &config.providers {
         let state = state(provider);
         out.push_str(&format!(
-            "\n- {} ({}) {} @ {} · {}",
+            "\n- {} ({}) {}{} · {}",
             provider.name,
             provider.kind,
             provider.model,
-            provider.base_url,
+            ProviderConfig::at_url(&provider.base_url),
             state.label()
         ));
         if let Some(fix) = fix(provider, state) {
