@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- `--gate`, `gates` in config.toml and a trusted project's `.wizard/gates.toml` hold every headless run. A plain `wizard -p` dropped them without a word and exited 0; a failing gate now gets its rework turns and exits 5, as in sovereign mode.
 - On a Claude subscription, two messages sent one after the other ran together: `fix a.rs` and `go on` read `fix a.rsgo on`.
 - Ctrl-C or Esc stops a compaction at once, in the Wizard TUI, `-p` and editors, and `/compact` can be stopped the same way. The summary call ran to the end first. The conversation is left as it was.
 - Stopping a workflow ends its agents properly. Their panes stayed at "running" and their worktrees were left behind; unchanged worktrees are now removed, and the report says where changed ones are.

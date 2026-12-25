@@ -179,15 +179,15 @@ impl Mock {
     }
 
     /// How many model requests have come in.
-    fn calls(&self) -> usize {
+    pub(crate) fn calls(&self) -> usize {
         self.requests.lock().unwrap().len()
     }
 }
 
-struct Home(PathBuf);
+pub(crate) struct Home(pub(crate) PathBuf);
 
 impl Home {
-    fn new(mock: &Mock) -> Self {
+    pub(crate) fn new(mock: &Mock) -> Self {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("wizard-print-{}-{seq}", std::process::id()));
@@ -207,7 +207,7 @@ impl Home {
         Self(dir)
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    pub(crate) fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_wizard"));
         command
             .args(args)
@@ -221,7 +221,7 @@ impl Home {
         command
     }
 
-    fn run(&self, args: &[&str]) -> Output {
+    pub(crate) fn run(&self, args: &[&str]) -> Output {
         self.command(args).output().expect("binary runs")
     }
 }

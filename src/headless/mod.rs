@@ -1678,6 +1678,9 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // `.wizard/gates.toml`). `None` when none are configured, which is the
     // default and must cost nothing. See [`crate::agent::gates`] for why a run that
     // finishes is not the same thing as a run that succeeded.
+    if let Some(line) = crate::agent::gates::skipped_project_gates(&config, &project_root) {
+        crate::headless::output::eprint_line(&format!("wizard: {line}"));
+    }
     let gates = crate::agent::gates::Gates::for_run(
         &config,
         &cli.gate,
