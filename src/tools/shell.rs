@@ -453,7 +453,9 @@ async fn run_capturing(
             let _ = tokio::join!(stdout.finish(DRAIN_GRACE), stderr.finish(DRAIN_GRACE));
             return Err(ToolError::Execution {
                 tool: tool.to_string(),
-                source: anyhow::anyhow!("interrupted before it finished; it may have run partly"),
+                source: anyhow::anyhow!(
+                    "interrupted by the user before it finished; it may have run partly"
+                ),
             });
         }
         () = crate::agent::background_requested(backgroundable) => {
@@ -2409,7 +2411,7 @@ mod tests {
             interrupt,
         );
         let err = result.expect_err("an interrupted command has no result");
-        assert!(format!("{:#}", anyhow::Error::new(err)).contains("interrupted"));
+        assert!(format!("{:#}", anyhow::Error::new(err)).contains("interrupted by the user"));
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(gone(child).await, "the forked sleep outlived the interrupt");
     }

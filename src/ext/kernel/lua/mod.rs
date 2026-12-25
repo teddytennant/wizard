@@ -197,7 +197,7 @@ fn describe_failure(reason: StopReason, budget: Duration, err: mlua::Error) -> a
             "the plugin exceeded its {} MB memory budget",
             MEMORY_LIMIT / (1024 * 1024)
         ),
-        StopReason::Interrupted => anyhow::anyhow!("the plugin was interrupted"),
+        StopReason::Interrupted => anyhow::anyhow!("the plugin was interrupted by the user"),
         StopReason::Calls | StopReason::None => anyhow::anyhow!("{err}"),
     }
 }
