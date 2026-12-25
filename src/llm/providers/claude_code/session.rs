@@ -18,7 +18,7 @@ use std::hash::{Hash, Hasher};
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use futures_util::stream;
@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::bridge::{Bridge, SERVER, TOOL_PREFIX};
 use super::{
@@ -226,10 +227,7 @@ fn effort(request: &ChatRequest) -> Option<&str> {
 
 fn take(key: u64, messages: &[ChatMessage]) -> Option<(Session, Next)> {
     let mut idle = IDLE.lock().expect("session lock");
-    // A child waiting on tool results stays however long the tools take: a
-    // subagent or a build can run past the limit, and the child is still
-    // waiting on it with a warm cache.
-    idle.retain(|session| !session.pending.is_empty() || session.used.elapsed() < IDLE_LIMIT);
+    expire(&mut idle);
     let (index, next) = idle.iter().enumerate().find_map(|(index, session)| {
         (session.key == key)
             .then(|| session.continues(messages))
@@ -237,6 +235,13 @@ fn take(key: u64, messages: &[ChatMessage]) -> Option<(Session, Next)> {
             .map(|next| (index, next))
     })?;
     Some((idle.remove(index), next))
+}
+
+/// Kill the children that have sat past [`IDLE_LIMIT`]. A child waiting on
+/// tool results stays however long the tools take: a subagent or a build can
+/// run past the limit, and the child is still waiting on it with a warm cache.
+fn expire(idle: &mut Vec<Session>) {
+    idle.retain(|session| !session.pending.is_empty() || session.used.elapsed() < IDLE_LIMIT);
 }
 
 /// Kill every idle child, for when the conversations they kept are over. A
@@ -268,6 +273,15 @@ fn keep(mut session: Session) {
         let ended = idle.iter().position(|session| session.pending.is_empty());
         idle.remove(ended.unwrap_or(0));
     }
+    drop(idle);
+    // The next call may be days away, so the limit cannot wait for it. A call
+    // and this timer take turns at the list: the call gets a child that is
+    // still in it, or starts one.
+    let at = Instant::now() + IDLE_LIMIT;
+    tokio::spawn(async move {
+        tokio::time::sleep_until(at).await;
+        expire(&mut IDLE.lock().expect("session lock"));
+    });
 }
 
 impl Session {
@@ -1262,6 +1276,40 @@ mod tests {
             1,
             "the waiting child was dropped"
         );
+        close_idle();
+    }
+
+    /// The limit was only looked at on the next call, so a window left open
+    /// kept its child for days.
+    #[tokio::test]
+    async fn an_idle_child_ends_at_its_limit_with_nothing_asked_of_it() {
+        let _serial = SERIAL.lock().await;
+        close_idle();
+        let fake = FakeClaude::signed_in();
+        fake.write("call-events", "");
+        fake.write("call", "");
+        fake.write("events", EVENTS);
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+        let mut messages = vec![ChatMessage::user("Are you there?")];
+        reply(&cli, &messages).await;
+        assert_eq!(IDLE.lock().expect("session lock").len(), 1);
+
+        tokio::time::pause();
+        tokio::time::advance(IDLE_LIMIT + Duration::from_secs(1)).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            IDLE.lock().expect("session lock").is_empty(),
+            "the child is still there"
+        );
+        tokio::time::resume();
+
+        messages.push(ChatMessage::assistant("Plinth."));
+        messages.push(ChatMessage::user("Still there?"));
+        let (text, _) = reply(&cli, &messages).await;
+        assert_eq!(text, "Plinth.");
+        assert_eq!(fake.read("starts").lines().count(), 2);
         close_idle();
     }
 }
