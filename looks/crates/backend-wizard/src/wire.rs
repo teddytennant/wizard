@@ -495,9 +495,6 @@ pub fn parse_todo_lines(text: &str) -> Vec<Todo> {
 
 // ---- usage ----------------------------------------------------------------
 
-/// Parse `/status` or `/cost` text: `usage: 27821 prompt + 196 completion tokens`
-/// and `context: 9377 tokens`. ACP carries no usage notification, so this is
-/// the only per-session number the server will give.
 /// One turn wizard's bare `/rewind` offers to go back to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RewindCandidate {
@@ -673,6 +670,9 @@ pub fn rewind_report(said: &str, exists: impl Fn(&str) -> bool) -> Option<String
     Some(format!("rewind {}", parts.join(" and ")))
 }
 
+/// Parse `/status` or `/cost` text: `usage: 27821 prompt + 196 completion tokens`
+/// and `context: 9377 tokens`. ACP carries no usage notification, so this is
+/// the only per-session number the server will give.
 pub fn parse_usage(text: &str) -> Option<Usage> {
     let mut u = Usage::default();
     let mut found = false;

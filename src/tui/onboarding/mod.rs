@@ -1488,6 +1488,12 @@ fn collect_local_auto(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::providers::{ANTHROPIC_BASE_URL, ANTHROPIC_KEY_ENV, OPENAI_MODELS};
+    use crate::llm::registry::defaults::{
+        CLOUDFLARE_KEY_ENV, CLOUDFLARE_MODEL, OPENROUTER_BASE_URL, OPENROUTER_KEY_ENV,
+        OPENROUTER_MODEL,
+    };
+    use crate::llm::xai_oauth::DEFAULT_KEY_ENV as XAI_KEY_ENV;
 
     #[test]
     fn esc_behind_a_list_row_comes_back_to_the_list_on_that_row() {
@@ -1507,12 +1513,6 @@ mod tests {
         assert_eq!(answer, Some("a key"));
         assert_eq!(shown, [0, 2]);
     }
-    use crate::config::providers::{ANTHROPIC_BASE_URL, ANTHROPIC_KEY_ENV, OPENAI_MODELS};
-    use crate::llm::registry::defaults::{
-        CLOUDFLARE_KEY_ENV, CLOUDFLARE_MODEL, OPENROUTER_BASE_URL, OPENROUTER_KEY_ENV,
-        OPENROUTER_MODEL,
-    };
-    use crate::llm::xai_oauth::DEFAULT_KEY_ENV as XAI_KEY_ENV;
 
     pub(super) fn base_answers() -> Answers {
         Answers {

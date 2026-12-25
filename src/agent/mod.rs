@@ -1553,9 +1553,10 @@ impl Agent {
 
     /// Tokens that will load into the next model call: the backend's last
     /// reported prompt size when known, otherwise a char/4 estimate of the
-    /// current history and of the tools sent beside it (used right after `/clear` or compaction, when the
-    /// real count is stale). This is the number the TUI status bar shows,
-    /// *not* the session-lifetime sum of every past prompt.
+    /// current history and of the tools sent beside it (used right after
+    /// `/clear` or compaction, when the real count is stale). This is the
+    /// number the TUI status bar shows, *not* the session-lifetime sum of
+    /// every past prompt.
     pub fn context_tokens(&self) -> u64 {
         match self.usage.last_prompt_tokens() {
             Some(n) => n,
