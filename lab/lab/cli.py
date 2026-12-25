@@ -36,7 +36,7 @@ from .attempts import Attempts, attempt, bisect, depth_left
 from .files import Files, prune
 from .model import Wizard
 from .run import Driver, asked, count, create, fork, named, span, watch
-from .store import Busy, LabError, Run, home, runs, write
+from .store import Busy, LabError, Run, home, number as number_of, runs, write
 
 WORKED, FAILED, BROKE = 0, 1, 2
 
@@ -57,7 +57,10 @@ def duration(word: str) -> float:
     found = re.fullmatch(r"([0-9.]+)([smh]?)", word)
     if not found:
         raise argparse.ArgumentTypeError(f"'{word}' is not a time (90, 90s, 10m, 2h)")
-    return float(found[1]) * {"": 1, "s": 1, "m": 60, "h": 3600}[found[2]]
+    secs = float(found[1]) * {"": 1, "s": 1, "m": 60, "h": 3600}[found[2]]
+    if not secs:
+        raise argparse.ArgumentTypeError("should be more than 0")
+    return secs
 
 
 def spec_file(path: str) -> dict:
@@ -546,8 +549,12 @@ def within_trial(every: list) -> list:
 
 
 def cmd_ls(args) -> int:
-    chosen = [run for run in within_trial(runs()) if not args.running or run.running()]
-    for info in (run.info() for run in (chosen if args.all else chosen[-20:])):
+    chosen = [run for run in within_trial(runs()) if not args.running or run.path.exists() and run.running()]
+    for run in chosen if args.all else chosen[-20:]:
+        try:
+            info = run.info()
+        except FileNotFoundError:  # removed just now
+            continue
         if args.json:
             print(json.dumps(info, ensure_ascii=False))
         else:
@@ -683,6 +690,9 @@ def cmd_rm(args) -> int:
         if run.id not in chosen and run.head.get("parent") in chosen:
             raise LabError(f"{run.id} was forked from {run.head['parent']} and still uses its files; remove it too")
     freed = 0
+    for path in (home() / "runs").iterdir() if every else ():  # what an `rm` that was killed left, or a run killed before it was one
+        if path.name.startswith(".gone-") or number_of(path) and not (path / "head.json").exists() and path.stat().st_mtime < time.time() - 3600:
+            shutil.rmtree(path, ignore_errors=True)
     for run in reversed(every):
         if run.id in chosen:
             for path in run.path.rglob("*"):
@@ -690,7 +700,9 @@ def cmd_rm(args) -> int:
                     freed += path.stat().st_size if path.is_file() else 0
                     if path.is_dir() and not os.access(path, os.W_OK | os.X_OK):
                         path.chmod(0o700)  # the kernel leaves an overlay's work folder closed
-            shutil.rmtree(run.path)
+            gone = run.path.with_name(f".gone-{run.id}")  # in one step, so that there are no runs with only some of their files
+            run.path.rename(gone)
+            shutil.rmtree(gone)
             if run.head.get("trial"):
                 shutil.rmtree(run.head["dir"], ignore_errors=True)  # a copy made for it
     kept = [run for run in every if run.id not in chosen]
@@ -824,6 +836,7 @@ def cmd_search(args) -> int:
     finally:
         provider.close()
     if found["accept"]:
+        spec = spec_file(args.spec)  # it may have been edited meanwhile
         entry = spec.setdefault("models", {}).setdefault(model, {})
         entry.update(found["change"])
         entry["evidence"] = {k: found[k] for k in ("why", "score", "cost", "base", "trials", "held_out")}

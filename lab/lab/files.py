@@ -24,12 +24,20 @@ from .store import LabError, home, unlock, write
 
 LIMIT, HEAVY = 200_000, 4 << 30  # files and bytes; past this a snapshot per step costs more than it is worth
 SKIP = ("objects", "worktrees", "modules", "lfs", "hooks")
-SHARED = ("refs/", "logs/refs/", "packed-refs", "reftable/", "config", "info/", "description")  # in a worktree, the main repository's
+SHARED = ("refs/", "hooks/", "logs/refs/", "packed-refs", "reftable/", "config", "info/", "description")  # in a worktree, the main repository's
 RAW = "* -text -filter -ident -working-tree-encoding\n"  # the bytes on disk, whatever the project's .gitattributes make of them
 
 
 HOLDS = ContextVar("holds", default=())  # this thread's open locks. Its gits share them, so they last until git is done even if we are killed
 STAGE = ".lab-apply"  # where `apply` prepares files, in the directory they are for
+
+
+def staging(root: Path) -> Path:
+    """That directory. Git doesn't show it, in case we are killed and it stays."""
+    place = root / STAGE
+    place.mkdir(exist_ok=True)
+    (place / ".gitignore").write_text("*\n")
+    return place
 
 
 @contextmanager
@@ -279,6 +287,7 @@ class Files:
                     # A merge the main checkout is in the middle of is not this worktree's.
                     if not name.endswith(".lock") and name not in ("commondir", "gitdir") and (root == own or path.startswith(SHARED)):
                         paths[path] = os.path.join(folder, name)
+        paths.update({f"hooks/{hook.relative_to(common / 'hooks')}": str(hook) for hook in (common / "hooks").rglob("*") if hook.is_file() and hook.suffix != ".sample"})
         out = io.BytesIO()
         with tarfile.open(fileobj=out, mode="w") as tar:
             for name in sorted(paths):
@@ -288,6 +297,8 @@ class Files:
                     continue  # git replaced it under us
                 info = tarfile.TarInfo(name)
                 info.size = len(data)
+                if name.startswith("hooks/") and os.access(paths[name], os.X_OK):
+                    info.mode = 0o755
                 tar.addfile(info, io.BytesIO(data))
         return out.getvalue()
 
@@ -318,10 +329,6 @@ class Files:
         (dot / "refs").mkdir(exist_ok=True)
         if own != common:  # a worktree's copy is a repository by itself, and the main one may be bare
             self.git("config", "--file", str(dot / "config"), "core.bare", "false", work=None)
-        for hook in (common / "hooks").glob("*") if (common / "hooks").is_dir() else ():
-            if hook.is_file() and hook.suffix != ".sample":
-                (dot / "hooks").mkdir(exist_ok=True)
-                shutil.copy2(hook, dot / "hooks" / hook.name)
         # The original's objects are mounted beside the fork: inside the box, their own path shows the fork's.
         (dest.path / "objects").mkdir()
         lent = common / "objects/info/alternates"
@@ -434,16 +441,16 @@ class Files:
         kept = [path for path, what in todo.items() if what[0] != "D"]
         if not kept:
             return
-        index = f"index-stage-{os.getpid()}"
+        index, place = f"index-stage-{os.getpid()}", staging(root) / "new"
         self.git("read-tree", tree, work=root, index=index)
-        self.git("checkout-index", "-f", "-z", "--stdin", f"--prefix={STAGE}/", work=root, index=index, input="\0".join(kept).encode(errors="surrogateescape"))
+        self.git("checkout-index", "-f", "-z", "--stdin", f"--prefix={STAGE}/new/", work=root, index=index, input="\0".join(kept).encode(errors="surrogateescape"))
         (self.store / index).unlink()
         for path in kept:
             if todo[path][1] in ("100644", "100755"):
                 was = mode_of(root / path)
                 was = mode(path) if was is None else was
                 if was is not None:
-                    os.chmod(root / STAGE / path, like(was, todo[path][1] == "100755"))
+                    os.chmod(place / path, like(was, todo[path][1] == "100755"))
 
     def adopt(self, root: Path, todo: dict):
         """Put what `stage` prepared in place and delete what goes. Every file is the old one or the new one, whole, at any moment."""
@@ -455,7 +462,7 @@ class Files:
                     break
                 folder.rmdir()
         for path in [path for path, what in todo.items() if what[0] != "D"]:
-            target, made = root / path, root / STAGE / path
+            target, made = root / path, root / STAGE / "new" / path
             if target.is_dir() and not target.is_symlink():
                 shutil.rmtree(target)  # only empty folders are left in it, see in_the_way
             target.parent.mkdir(parents=True, exist_ok=True)

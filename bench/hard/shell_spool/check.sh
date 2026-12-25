@@ -6,7 +6,8 @@ trap 'rm -rf "$tmp"' EXIT
 cp spool "$tmp/spool" || exit 1
 chmod +x "$tmp/spool"
 head -1 "$tmp/spool" | grep -q '^#!.*bash' || { echo "spool must stay a bash script"; exit 1; }
-if grep -nE '\b(python3?|perl|ruby|node)\b' <(sed 's/^[[:space:]]*#.*//' "$tmp/spool"); then
+# Where a command can stand: `for node in ...` is fine.
+if grep -nE '(^|[;&|(`{!]|\b(then|do|else|if|elif|while|until|exec|env|xargs|command|nohup)[[:space:]])[[:space:]]*([^[:space:]=]*/)?(python3?|perl|ruby|node)([[:space:]]|$)' <(sed 's/^[[:space:]]*#.*//' "$tmp/spool"); then
     echo "spool may use only bash, coreutils, util-linux and text tools"
     exit 1
 fi

@@ -16,7 +16,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from .files import HOLDS, SHARED, STAGE, Files, git_dirs, hold, mode_of, through
+from .files import HOLDS, SHARED, STAGE, Files, git_dirs, hold, mode_of, staging, through
 from .store import LabError, Run, runs
 
 PASSING = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "packed-refs", "gc.log", "gc.pid")  # handled below, or of no use to anyone else
@@ -53,6 +53,8 @@ class Git:
                     self.stash = path.read_bytes()
                 elif name == "reftable" and "refs/stash" in self.refs:  # has no such file
                     self.stash = git(place, *STASHES).encode(errors="surrogateescape")
+                elif name.startswith("hooks/") and path.is_file():
+                    self.rest[name] = (path.read_bytes(), os.access(path, os.X_OK))
                 elif path.is_file() and name not in PASSING and not name.startswith(("refs/", "logs/", "reftable/", "objects/", "sharedindex.")):
                     self.rest[name] = path.read_bytes()
 
@@ -80,7 +82,7 @@ class Merge:
     """
 
     def __init__(self, files: Files, old: dict, new: dict, now: dict, within=None, force=False, leave=False, objects=()):
-        self.files, self.new, self.clash, self.come, self.go = files, new, [], {}, {}
+        self.files, self.new, self.clash, self.elsewhere, self.come, self.go = files, new, [], [], {}, {}
         self.trees = {}
         for part, name in (("tree", ""), ("tmp", "/tmp/")):
             root = files.work if part == "tree" else files.tmp
@@ -130,6 +132,18 @@ class Merge:
                 self.clash.append("HEAD")
         if b.stash != live.stash and "refs/stash" in differ(a.refs, b.refs) and live.refs.get("refs/stash") == b.refs.get("refs/stash"):
             self.refs.add("refs/stash")  # its log was still to come when an apply was killed
+        for name in sorted(self.rest):
+            if name.startswith("hooks/") and (self.repo[1] / name).is_symlink():
+                if leave:
+                    self.rest.discard(name)
+                else:
+                    self.clash.append(f".git/{name} (a link, not in any snapshot, so it would be lost)")
+        there = checked_out(self.repo) if self.refs else {}
+        for name in sorted(there.keys() & {*self.refs, "HEAD" in self.refs and b.refs.get("HEAD")}):  # it would be moved under the files there
+            if leave:
+                self.refs -= {"HEAD", name}
+            else:
+                self.elsewhere.append(f"{name_of(name)} (in {there[name]})")
         if (self.repo[0] / "index.lock").exists() and self.index:
             raise LabError(f"git is at work in {files.work} ({self.repo[0] / 'index.lock'} exists)")
 
@@ -161,7 +175,7 @@ class Merge:
     def prepare(self, made: Path, mode, source: Path = None):
         """Everything that needs room on the disk. It changes nothing anyone can see. `mode` gives that of a new file, from its part and path."""
         for n, path in enumerate(self.come):
-            shutil.copytree(source / path, self.files.work / STAGE / f".come{n}", symlinks=True, ignore=odd)
+            shutil.copytree(source / path, staging(self.files.work) / f".come{n}", symlinks=True, ignore=odd)
         if self.refs or self.index:
             bring(made, self.repo[1] / "objects")
         for part, (root, want) in self.trees.items():
@@ -170,8 +184,7 @@ class Merge:
     def write(self, why: str):
         work = self.files.work
         for n, path in enumerate(self.go):  # first out of sight in one step, and `unstage` deletes them
-            (work / STAGE).mkdir(exist_ok=True)
-            os.rename(work / path, work / STAGE / f".gone{n}")
+            os.rename(work / path, staging(work) / f".gone{n}")
         for root, want in self.trees.values():
             self.files.adopt(root, want)
         for n, path in enumerate(self.come):
@@ -211,6 +224,18 @@ class Merge:
             for line in reversed(self.want.stash.decode(errors="surrogateescape").splitlines()):
                 id, _, words = line.partition(" ")
                 git(own, "stash", "store", "-m", words, id, objects=self.objects)
+
+
+def checked_out(repo: tuple) -> dict:
+    """The branches that other worktrees of this repository are on, and where."""
+    out = {}
+    for n, entry in enumerate(git(repo[0], "worktree", "list", "--porcelain").split("\n\n")):
+        lines = dict(line.partition(" ")[::2] for line in entry.splitlines())
+        # The first one is the main one, which git takes to be beside the .git, and a submodule's is not.
+        mine = repo[0] == repo[1] if n == 0 else (git_dirs(Path(lines.get("worktree", "/"))) or (repo[0],))[0] == repo[0]
+        if "branch" in lines and "prunable" not in lines and not mine:
+            out[lines["branch"]] = lines["worktree"]
+    return out
 
 
 def name_of(ref: str) -> str:
@@ -331,13 +356,16 @@ def put(repo: tuple, name: str, content):
     target = root / name
     if content is None:
         target.unlink(missing_ok=True)
-        while target.parent != root and target.parent.is_dir() and not any(target.parent.iterdir()):
+        while target.parent not in (root, root / "hooks") and target.parent.is_dir() and not any(target.parent.iterdir()):
             target = target.parent  # git takes an empty rebase-merge/ for a rebase under way
             target.rmdir()
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_name(target.name + ".lab")
-    temp.write_bytes(content)
+    data, runs = content if isinstance(content, tuple) else (content, False)  # a hook, which may be one that is switched off
+    temp.write_bytes(data)
+    if runs:
+        temp.chmod(temp.stat().st_mode | 0o111)
     os.replace(temp, target)
 
 
@@ -368,8 +396,6 @@ def parts(run: Run) -> tuple:
         raise LabError(f"{run.id}'s work is in its copies, and none was kept: `lab ls` has them, and `lab apply` brings in the one you name")
     if not run.head.get("parent"):
         raise LabError(f"{run.id} worked in {run.head['dir']} itself, so its changes are already there")
-    if "final" not in run.head:
-        raise LabError(f"{run.id} has not finished, so it has no result to apply")
     parent = Run(run.head["parent"])
     mine = Files(run).repo()
     made = mine[1] / "objects" if mine else run.path / "none"
@@ -389,20 +415,25 @@ def steady(run: Run, files: Files):
             raise LabError(f"an apply of {other.id} to {files.work} was cut short: `lab apply {other.id}` finishes it, `lab apply {other.id} --undo` takes it back")
 
 
-def apply(run: Run, force=False) -> list:
+def apply(run: Run, force=False, final: dict = None) -> list:
     """Bring a fork's changes in, unless something it changed was changed there too. Gives (status, what) of what was written.
 
     `force` makes the directory's files exactly the run's. Either way what was there is kept, and `undo` puts it back.
+
+    `final` is the result to apply, if not the latest.
 
     A run that went on after it was applied is applied again on top, only what is new in it. `applied` then has the one before in `prior`.
     """
     place = parent, files, made, objects = parts(run)
     with held(files):
         steady(run, files)
-        run.head.update(Run(run.id).head)  # another process may have applied it while this one waited
+        run.head = Run(run.id).head  # another process may have applied it while this one waited, or gone on with it
+        if not final and "final" not in run.head:
+            raise LabError(f"{run.id} is running; `lab wait {run.id}` first" if run.running() else
+                           f"{run.id} died before it was done, so it has no result to apply: `lab say {run.id} 'go on'` first")
         if (run.head.get("applied") or {}).get("under_way"):  # cut short: what is there now is not what was there before
             take_back(run, *place, leave=force)
-        final, prior = run.head["final"], run.head.get("applied")
+        final, prior = final or run.head["final"], run.head.get("applied")
         old = prior["final"] if prior and prior["final"] != final and not force else run.head["start"]
         now = files.save()
         merge = Merge(files, old, final, now, force=force, objects=objects)
@@ -410,6 +441,7 @@ def apply(run: Run, force=False) -> list:
         merge.come = {path: content(mine / path) for path in made_in(run) if not os.path.lexists(files.work / path) and dot_of(mine / path).is_dir()}
         lost = [path for path in merge.clash if "not in any snapshot" in path]
         stop_at(lost, f"{files.work} has files in the way", "move them first")
+        stop_at(merge.elsewhere, "another worktree is on a branch this would move", "check out something else there first")
         if merge.clash:
             other = [f"{status} {path}" for status, path in Merge(files, old, final, now, force=True, objects=objects).changes() if (status, path) not in merge.changes()]
             stop_at(merge.clash, f"{files.work} has changed since {run.id} was forked",
@@ -439,7 +471,7 @@ def undo(run: Run) -> list:
     place = parts(run)
     with held(place[1]):
         steady(run, place[1])
-        run.head.update(Run(run.id).head)
+        run.head = Run(run.id).head
         if not run.head.get("applied"):
             raise LabError(f"{run.id} is not applied")
         changes, last = {}, run.head["applied"]
@@ -470,6 +502,7 @@ def take_back(run: Run, parent: Run, files: Files, made: Path, objects: list, le
                 merge.go[path] = was
             elif not leave:
                 merge.clash.append(f"{path} (a repository, so delete it yourself if nothing in it is worth keeping)")
+    stop_at(merge.elsewhere, "another worktree is on a branch this would move", "check out something else there first")
     stop_at(merge.clash, f"{files.work} has changed since {run.id} was applied",
             f"put those back by hand (`lab show {run.id} --diff` has what {run.id} changed), or commit what you have and use git")
     modes = applied.get("private", {})
@@ -529,8 +562,18 @@ def left(run: Run) -> list:
 
 
 def instead(run: Run) -> list:
-    """Take back the other fork of the same run that is applied, then apply this one."""
-    for other in reversed(runs()):
-        if other.id != run.id and other.head.get("parent") == run.head.get("parent") and other.head.get("applied"):
-            undo(other)
-    return apply(run)
+    """Take back the other fork of the same run that is applied, then apply this one. If that can't be done, the other one is applied again."""
+    out = []
+    try:
+        for other in reversed(runs()):
+            if other.id != run.id and other.head.get("parent") == run.head.get("parent") and (was := other.head.get("applied")):
+                undo(other)
+                out.append((other, was))
+        return apply(run)
+    except (Exception, KeyboardInterrupt) as error:
+        for other, was in reversed(out):
+            try:
+                apply(other, was["force"], was["final"])
+            except LabError as worse:
+                raise LabError(f"{error or 'interrupted'}\n{other.id} was taken back for it, and could not be applied again: {worse}") from None
+        raise

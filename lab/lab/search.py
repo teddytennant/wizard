@@ -338,10 +338,14 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
         spent = sum(paid)
         rows += got
         say(f"{len(got)} runs, ${spent:.2f} so far" + (", cut short by the budget" if budget and spent >= budget * 0.6 else ""))
-        order = sorted((a for a in arms if a != "base"), key=lambda a: (-mean(by_task(rows, a, passed)), mean(by_task(rows, a, price))))
+        done = [set(by_task(rows, a, passed)) for a in arms]
+        both = [row for row in rows if row["trial"] in set.intersection(*done)]  # a budget that ran out may have left some with the easier tasks
+        if not both:
+            raise LabError("no task was finished under every candidate, so there is no telling them apart" + (f": ${budget:g} is too little for this" if budget else ""))
+        order = sorted((a for a in arms if a != "base"), key=lambda a: (-mean(by_task(both, a, passed)), mean(by_task(both, a, price))))
         keep = order[: max(1, math.ceil(len(order) / 2))]
         for name in ("base", *order):
-            say(f"  {'keep' if name in keep else '    '} {mean(by_task(rows, name, passed)):6.1%}  ${mean(by_task(rows, name, price)):.3f}  {name}")
+            say(f"  {'keep' if name in keep else '    '} {mean(by_task(both, name, passed)):6.1%}  ${mean(by_task(both, name, price)):.3f}  {name}")
         arms = {"base": base, **{a: arms[a] for a in keep}}
         trials *= 2
         if budget and spent >= budget * 0.6:

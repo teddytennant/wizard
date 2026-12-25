@@ -202,6 +202,7 @@ def behind():
             proc.wait(GRACE)
         except (subprocess.TimeoutExpired, EOFError):
             pass
+    LEAVING.append(True)
     kill(proc)
     if LINUX:
         reap()
@@ -217,6 +218,7 @@ def children(pid: int) -> list:
 
 def reap():
     """Kill everything below this process. Killing a parent hands its children to us, so go round until there are none."""
+    LEAVING.append(True)
     while pids := children(os.getpid()):
         for pid in pids:
             try:
@@ -298,8 +300,14 @@ def edit(ask: dict) -> dict:
         return {"error": error.strerror}
 
 
+LEAVING = []
+
+
 def leave(*_):
-    raise EOFError
+    """Once: the kernel sends the signal for the parent's thread and again for the parent, and a second one would end the cleaning up."""
+    if not LEAVING:
+        LEAVING.append(True)
+        raise EOFError
 
 
 def serve():

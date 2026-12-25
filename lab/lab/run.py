@@ -136,6 +136,8 @@ class Driver:
     def drive(self) -> str:
         """Run until the model is done or something stops it. Returns the status."""
         lost = 0
+        if "final" in self.run.head:  # that of the turn before
+            self.run.update("final")
         try:
             if self.log and self.log[-1]["kind"] not in ("user", "end", "check"):
                 self.settle("Interrupted. It may have run in part.")
@@ -147,8 +149,6 @@ class Driver:
         except Refused as error:
             status = "out of context" if error.kind == "context" else "model error"
             self.add({"kind": "end", "status": status, "why": str(error), "secs": self.lost()})
-            if status == "model error":
-                return status
             if self.files:
                 self.run.update(final=self.files.save())
             return status
@@ -432,8 +432,7 @@ def fill(run: Run, parent: Run, files: Files, snap: dict, now: dict, log: list, 
             add({"kind": "result", "id": call["id"], "text": answer or "Not run in this copy.", "exit": 0, "secs": 0.0})
         if say:
             add({"kind": "user", "text": clean(say)})
-    del run.head["making"]
-    run.update()
+    run.update("making")
 
 
 def asked(run: Run, step: int) -> tuple:

@@ -51,6 +51,10 @@ class Busy(LabError):
     """Another process has the run in hand."""
 
 
+class Damaged(LabError):
+    pass
+
+
 class Run:
     def __init__(self, id: str, root: Path = None):
         if not re.fullmatch(r"r[1-9][0-9]*", id):
@@ -62,6 +66,8 @@ class Run:
             self.harness = json.loads((self.path / "harness.json").read_text())
         except FileNotFoundError:
             raise LabError(f"no run {id} (`lab ls` lists them)") from None
+        except ValueError as error:
+            raise Damaged(f"{self.path} is damaged ({error}), so nothing can be done with it but delete it") from None
         self.lock = None
 
     @classmethod
@@ -89,8 +95,14 @@ class Run:
     def save_harness(self):
         write(self.path / "harness.json", json.dumps(self.harness, indent=1, ensure_ascii=False) + "\n")
 
-    def update(self, **head):
-        self.head.update(head)
+    def update(self, *drop, **head):
+        """Change what these say, and not what another process changed since we read it."""
+        now = {**json.loads((self.path / "head.json").read_text()), **head}
+        for key in drop:
+            now.pop(key, None)
+        for key in self.head.keys() - now.keys():
+            del self.head[key]
+        self.head.update(now)
         write(self.path / "head.json", json.dumps(self.head, indent=1) + "\n")
 
     def log(self) -> list:
@@ -220,5 +232,12 @@ def number(path: Path) -> int:
 def runs(after=0) -> list:
     """Every run, oldest first, or those with a number above `after`."""
     root = home() / "runs"
-    ids = [p.name for p in root.iterdir() if number(p) > after and (p / "head.json").exists()] if root.exists() else []
-    return [Run(id) for id in sorted(ids, key=lambda id: int(id[1:]))]
+    found = []
+    for path in sorted((p for p in root.iterdir() if number(p) > after), key=number) if root.exists() else ():
+        try:
+            found.append(Run(path.name))
+        except Damaged as error:
+            print(f"lab: {error}", file=sys.stderr)
+        except LabError:  # not made yet, or removed just now
+            pass
+    return found

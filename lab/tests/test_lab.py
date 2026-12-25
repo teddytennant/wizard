@@ -20,6 +20,7 @@ sys.path.insert(0, str(HERE.parent))
 from lab import apply, box, core, files, run, search, store, verify  # noqa: E402
 
 NO_FORKS = box.private_mounts()
+signal.signal(signal.SIGINT, signal.default_int_handler)  # started with `&` from a script it is ignored, and in all we start as well
 
 
 def alive(marker: str) -> list:
@@ -201,6 +202,23 @@ class Running(Lab):
         self.lab("run", "= x")
         self.assertIn("r2", self.lab("ls"))
         self.assertNotIn("r1 ", self.lab("ls"))
+
+    def test_listing_while_runs_come_and_go(self):
+        self.lab("run", "= x")
+        self.lab("run", "= y")
+        runs = self.root / "home/runs"
+        (runs / "r3").mkdir()  # killed before it was a run
+        os.utime(runs / "r3", (1, 1))
+        (runs / ".gone-r4/over").mkdir(parents=True)  # what is left of one an `rm` was killed on
+        (runs / "r2/head.json").write_text("")
+        self.assertEqual(self.lab("ls").split()[0], "r1")
+        self.assertIn("runs/r2 is damaged", self.err)
+        self.lab("rm", "r1")
+        self.assertEqual([path.name for path in runs.iterdir()], ["r2"])
+
+    def test_no_time_at_all_is_refused(self):
+        self.lab("run", "= x", "--max-time", "0", code=2)
+        self.assertIn("more than 0", self.err)
 
     def test_said_during_the_check(self):
         proc = self.start("run", "= x", "--check", "sleep 1.5; test -e done")
@@ -1149,6 +1167,89 @@ class Applying(Lab):
         self.lab("apply", "r3", "--instead")
         self.assertEqual([(self.work / n).exists() for n in ("two", "three")], [False, True])
 
+    def test_the_other_one_is_back_if_this_one_cannot_be_applied(self):
+        self.lab("run", "= x")
+        self.lab("fork", "r1", "--say", "$ echo two > two\n= x")
+        self.lab("fork", "r1", "--say", "$ echo three > b\n= x")
+        self.lab("apply", "r2")
+        self.lab("say", "r2", "$ echo later > later\n= x")
+        (self.work / "b").write_text("mine\n")
+        before = self.seen()
+        self.lab("apply", "r3", "--instead", code=2)
+        self.assertIn("nothing was written", self.err)
+        self.assertEqual(self.seen(), before)  # and without what r2 did since
+        self.assertIn("applied to", self.lab("show", "r2"))
+        self.lab("apply", "r2", "--undo")
+        self.assertFalse((self.work / "two").exists())
+
+    def test_the_result_is_that_of_the_last_turn(self):
+        self.forked("$ echo one > one")
+        self.lab("say", "r2", "$ echo two > two\n! busy", code=2)
+        self.assertEqual(self.lab("apply", "r2"), "A one\nA two\n")
+        proc = self.start("say", "r2", "$ echo three > three; sleep 41\n= x")
+        self.until(lambda: alive("sleep\x0041"), "the command")
+        self.lab("apply", "r2", code=2)
+        self.assertIn("r2 is running", self.err)
+        proc.kill()
+        proc.communicate()
+        self.until(lambda: not store.Run("r2", self.root / "home").running(), "the lock to go")
+        self.lab("apply", "r2", code=2)
+        self.assertIn("lab say r2", self.err)
+        self.assertEqual(self.lab("apply", "r2", "--undo"), "D one\nD two\n")
+        self.lab("say", "r2", "= x")
+        self.assertEqual(self.lab("apply", "r2"), "A one\nA three\nA two\n")
+
+    def test_a_branch_another_worktree_is_on(self):
+        """Moved, it would show the fork's work there as if someone had taken it back."""
+        commit = "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m"
+        self.git("branch", "side")
+        self.forked(f"$ {commit} here; git checkout -q side; {commit} there; git checkout -q main")
+        before = self.seen()
+        self.git("worktree", "add", "-q", str(self.root / "tree"), "side")
+        for how in ((), ("--force",)):
+            self.lab("apply", "r2", *how, code=2)
+            self.assertIn(f"branch side (in {self.root / 'tree'})", self.err)
+            self.assertEqual(self.seen(), before)
+        self.git("checkout", "-q", "--detach", cwd=self.root / "tree")
+        self.lab("apply", "r2")
+        self.assertEqual(self.git("log", "--format=%s", "side").split(), ["there", "first"])
+        self.lab("run", "= x", "--dir", self.root / "tree")
+        self.lab("fork", "r3", "--say", "$ git checkout -q main\n= x")
+        self.lab("apply", "r4", code=2)
+        self.assertIn(f"branch main (in {self.work})", self.err)
+        shutil.rmtree(self.root / "tree")  # and never pruned
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(self.seen(), before)
+
+    def test_hooks_come_along(self):
+        hooks = self.work / ".git/hooks"
+        (hooks / "pre-push").write_text("#!/bin/sh\nexit 0\n")
+        (self.work / "check.sh").write_text("true\n")
+        (hooks / "post-merge").symlink_to("../../check.sh")
+        self.forked("$ cd .git/hooks; printf '#!/bin/sh\\nexit 1\\n' > pre-commit; chmod +x pre-commit; echo exit 2 >> pre-push")
+        self.assertEqual(self.lab("apply", "r2"), "A .git/hooks/pre-commit\nM .git/hooks/pre-push\n")
+        self.assertRaises(subprocess.CalledProcessError, self.git, "commit", "--allow-empty", "-m", "x")
+        self.assertFalse(os.access(hooks / "pre-push", os.X_OK))
+        self.lab("apply", "r2", "--undo")
+        self.git("commit", "--allow-empty", "-m", "x")
+        self.assertEqual((hooks / "pre-push").read_text(), "#!/bin/sh\nexit 0\n")
+        self.lab("fork", "r1", "--say", "$ echo exit 3 > .git/hooks/post-merge\n= x")
+        self.lab("apply", "r3", "--force", code=2)
+        self.assertIn(".git/hooks/post-merge (a link", self.err)
+        self.assertTrue((hooks / "post-merge").is_symlink())
+
+    def test_what_a_killed_apply_leaves_is_not_in_git_status(self):
+        self.forked("$ echo two > two; echo x > .gitignore")
+        with mock.patch.dict(os.environ, LAB_HOME=str(self.root / "home")):
+            fork = store.Run("r2")
+            place = files.Files(store.Run("r1"))
+            place.stage(self.work, place.diff(fork.head["start"]["tree"], fork.head["final"]["tree"]), fork.head["final"]["tree"])
+        self.assertTrue((self.work / ".lab-apply/new/two").exists())
+        self.assertEqual(self.git("status", "--short"), "")
+        self.lab("apply", "r2")
+        self.assertFalse((self.work / ".lab-apply").exists())
+        self.assertEqual((self.work / ".gitignore").read_text(), "x\n")
+
     def test_ignored_files_are_not_written_over(self):
         (self.work / ".gitignore").write_text("secret\nout/\n")
         (self.work / "secret").write_text("mine")
@@ -1626,6 +1727,16 @@ class Measuring(Lab):
             proc.communicate()
             self.until(lambda: "sleep\x0079" not in self.processes(), "it to be gone")
 
+    def test_told_to_stop_over_and_over(self):
+        """The signals that come while it is cleaning up must not end that."""
+        many = "for n in $(seq 60); do setsid setsid sleep 83 & done; sleep 83"
+        for _ in range(3):
+            proc = subprocess.Popen(run.python("from lab.box import behind; behind()") + ["90", many], cwd=self.work)
+            self.until(lambda: self.processes().count("sleep\x0083") > 50, "the commands")
+            while proc.poll() is None:
+                proc.send_signal(signal.SIGTERM)
+            self.assertNotIn("sleep\x0083", self.processes())
+
     def processes(self):
         out = []
         for path in Path("/proc").glob("[0-9]*/cmdline"):
@@ -1754,6 +1865,30 @@ class Measuring(Lab):
             fail[0] = False
             find()
         self.assertEqual(len(ran), once + missing)
+
+    def test_a_round_cut_short_ranks_on_the_same_tasks(self):
+        """One candidate got to the easy task and not to the hard one."""
+        rows = [("base", "t0", 1), ("a", "t0", 1), ("b", "t0", 1), ("base", "t1", 0), ("a", "t1", 0)]
+        rows = [{"arm": {"a": '{"steps":1}', "b": '{"steps":2}'}.get(arm, arm), "trial": task, "passed": bool(ok), "usd": 1.0 if arm == "a" else 2.0} for arm, task, ok in rows]
+        said, spec, tasks = [], {"space": {"steps": [1, 2]}}, search.tasks(self.make(20, "x"))
+        with mock.patch.object(search, "bench", lambda paths, *_, **__: rows):
+            search.search(spec, "m", tasks, None, 2, 1, said.append)
+        self.assertTrue(any(line.startswith("  keep 100.0%  $1.000") for line in said), said)
+        rows = [row for row in rows if row["trial"] == "t1" or row["arm"] == "base"]
+        with mock.patch.object(search, "bench", lambda *_, **__: rows), self.assertRaisesRegex(store.LabError, r"\$3 is too little"):
+            search.search(spec, "m", tasks, None, 2, 1, said.append, 3.0)
+
+    def test_edits_made_while_it_searches_are_kept(self):
+        tasks = self.make(20, "$ true\n$ echo good >> x\n= x")
+        spec = self.root / "spec.json"
+        spec.write_text(json.dumps({"steps": 1, "space": {"steps": [1, 5]}}))
+        proc = self.start("search", spec, "--tasks", tasks, "-n", "2")
+        self.until(lambda: (self.root / "home/runs/r1/head.json").exists(), "a trial")
+        spec.write_text(json.dumps({"steps": 1, "space": {"steps": [1, 5]}, "timeout": 77, "models": {"other": {"steps": 9}}}))
+        proc.communicate()
+        self.assertEqual(proc.returncode, 0)
+        got = json.loads(spec.read_text())
+        self.assertEqual((got["timeout"], got["models"]["other"], got["models"]["fake"]["steps"]), (77, {"steps": 9}, 5))
 
     def test_search_writes_only_what_held_up(self):
         tasks = self.make(20, "$ true\n$ echo good >> x\n= x")
