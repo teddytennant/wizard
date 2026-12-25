@@ -65,3 +65,22 @@ async fn a_bang_command_goes_through_the_permission_rules() {
     let last = agent.history().last().expect("a message").text();
     assert!(last.contains("<bash-output>Error:"), "{last}");
 }
+
+#[tokio::test]
+async fn a_stopped_bang_command_ends_the_turn_as_stopped() {
+    let tmp = TempDir::new();
+    let (mut agent, _) = shell_agent(&tmp, Config::default());
+    let cancel = agent.cancel_handle();
+    let stop = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        cancel.cancel();
+    });
+    let events = run(&mut agent, "sleep 20").await;
+    stop.await.unwrap();
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::Done {
+            reason: DoneReason::Stopped
+        })
+    ));
+}

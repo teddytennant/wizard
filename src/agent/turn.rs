@@ -2717,7 +2717,11 @@ impl Agent {
                 &result_body(output),
             )));
         }
-        let reason = outcome.done.unwrap_or(DoneReason::Completed);
+        // no model step follows to notice a stop, and a stopped command is not a finished turn
+        let reason = outcome.done.unwrap_or(match self.cancel.is_cancelled() {
+            true => DoneReason::Stopped,
+            false => DoneReason::Completed,
+        });
         emit(&events, AgentEvent::Done { reason }).await;
         Ok(reason)
     }

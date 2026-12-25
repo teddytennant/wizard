@@ -4019,6 +4019,17 @@ fn a_call_to_a_tool_that_was_not_offered_is_not_said_to_be_denied() {
 }
 
 #[test]
+fn stopping_is_not_said_once_the_turn_has_ended() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "!sleep 9");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Esc);
+    assert!(app.flash.is_some());
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    assert!(app.flash.is_none(), "{:?}", app.flash);
+}
+
+#[test]
 fn a_queued_message_leaves_no_notes_about_itself() {
     let (mut app, _rx) = app();
     typed(&mut app, "first");

@@ -1724,7 +1724,12 @@ impl App {
             .flash
             .as_ref()
             .is_some_and(|(f, _)| f == MOVING_TO_BACKGROUND);
-        if stop == StopReason::Cancelled || moving {
+        // nothing is stopping any more, however the turn came to end
+        let stopping = self
+            .flash
+            .as_ref()
+            .is_some_and(|(f, _)| f.starts_with("stopping"));
+        if stop == StopReason::Cancelled || moving || stopping {
             self.flash = None;
         }
         self.branch = tuikit::git::head(&self.cwd).map_or_else(String::new, |h| h.short());
