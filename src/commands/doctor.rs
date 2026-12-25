@@ -668,13 +668,6 @@ pub fn check_gateway_allow_list(config: &Config) -> Check {
 mod gateway_allow_list_tests {
     use super::*;
 
-    /// A group id in the allow-list is called out.
-    ///
-    /// The allow-list authorises a *chat*, not a person, the inbound message
-    /// type does not carry the sender at all, so a group id admits every
-    /// member of that group, now and later, and anyone in it who can add people
-    /// grants that too. Given an allowed message runs a sovereign turn with
-    /// `execute`, this is the only place that ever says so.
     #[tokio::test]
     async fn a_provider_that_cannot_be_reached_is_said_once() {
         let provider = ProviderConfig {
@@ -694,6 +687,13 @@ mod gateway_allow_list_tests {
         );
     }
 
+    /// A group id in the allow-list is called out.
+    ///
+    /// The allow-list authorises a *chat*, not a person, the inbound message
+    /// type does not carry the sender at all, so a group id admits every
+    /// member of that group, now and later, and anyone in it who can add people
+    /// grants that too. Given an allowed message runs a sovereign turn with
+    /// `execute`, this is the only place that ever says so.
     #[test]
     fn a_group_chat_id_is_called_out() {
         let mut config = Config::default();
