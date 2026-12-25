@@ -911,11 +911,11 @@ fn refuse_sign_in_words(task: &[String]) -> anyhow::Result<()> {
     {
         let provider = rest.first().map(|p| format!(" {p}")).unwrap_or_default();
         let verb = if *word == "logout" { "logout" } else { "login" };
-        anyhow::bail!(
+        return Err(crate::platform::usage_error::UsageError::of(format!(
             "`wizard {word}` is not a command. Use `wizard auth {verb}{provider}` \
              (to run it as a task, use -p \"{}\")",
             task.join(" ")
-        );
+        )));
     }
     Ok(())
 }
@@ -1003,9 +1003,9 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
                 .map(|sub| sub.get_name().to_string())
                 .collect();
             if let Some(name) = did_you_mean(&task, &names) {
-                anyhow::bail!(
+                return Err(crate::platform::usage_error::UsageError::of(format!(
                     "unrecognized subcommand '{task}'. Did you mean `wizard {name}`? (to run it as a task, use -p \"{task}\")"
-                );
+                )));
             }
         }
         cli.prompt = Some(task);
@@ -1050,9 +1050,9 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
                 if blank {
                     refuse_blank();
                 }
-                anyhow::bail!(
-                    "--print needs a prompt: pass it as an argument, with -p, or on stdin"
-                );
+                return Err(crate::platform::usage_error::UsageError::of(
+                    "--print needs a prompt: pass it as an argument, with -p, or on stdin",
+                ));
             }
         }
     }

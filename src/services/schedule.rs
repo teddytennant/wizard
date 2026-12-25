@@ -168,6 +168,7 @@ pub async fn run(cmd: ScheduleCmd) -> Result<i32> {
                 once: false,
                 expires_at: None,
             };
+            validate_entry(&entry).map_err(crate::platform::usage_error::UsageError::of)?;
             add_entry(&path, entry.clone())?;
             let next = next_occurrence(&entry, &Local::now())?;
             println!(

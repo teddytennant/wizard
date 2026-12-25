@@ -67,8 +67,10 @@ pub async fn run(cli: cli::Cli) -> Result<i32> {
         let status = llm::error_status(err);
         headless::output::write_failure(format, &llm::plain_error(err), status);
     }
-    // 1 is a limit or a stop there
-    if harness && let Err(err) = &outcome {
+    // 1 is a limit or a stop under `lab`, where every error is the other kind
+    if let Err(err) = &outcome
+        && (harness || err.is::<platform::usage_error::UsageError>())
+    {
         platform::stdio::eprint_line(&format!("error: {}", llm::plain_error(err)));
         return Ok(2);
     }

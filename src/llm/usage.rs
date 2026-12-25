@@ -1742,7 +1742,10 @@ fn report_for_log(path: &Path, days: Option<u64>, now: u64) -> Result<String> {
 /// `wizard usage [--since <days>d]`: per-project and per-provider rollup of
 /// `~/.wizard/usage.jsonl`. Self-contained: no config load, no LLM.
 pub fn run_cli(since: Option<&str>) -> Result<i32> {
-    let days = since.map(parse_since_days).transpose()?;
+    let days = since
+        .map(parse_since_days)
+        .transpose()
+        .map_err(crate::platform::usage_error::UsageError::of)?;
     let path = default_log_path().context("could not resolve ~/.wizard")?;
     print!("{}", report_for_log(&path, days, unix_now())?);
     Ok(0)

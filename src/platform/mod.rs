@@ -72,5 +72,6 @@ pub mod stdio;
 pub(crate) mod text;
 pub mod toolchain;
 pub mod update;
+pub mod usage_error;
 
 pub use host::{is_nixos, is_termux, termux_prebuilt_hint};

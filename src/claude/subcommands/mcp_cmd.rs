@@ -44,7 +44,11 @@ pub fn parse_header(items: &[String]) -> Result<HashMap<String, String>> {
             item.split_once(':')
                 .filter(|(key, _)| !key.trim().is_empty())
                 .map(|(key, value)| (key.trim().to_string(), value.trim().to_string()))
-                .ok_or_else(|| anyhow!("invalid header '{item}': use \"Name: value\""))
+                .ok_or_else(|| {
+                    crate::platform::usage_error::UsageError::of(format!(
+                        "invalid header '{item}': use \"Name: value\""
+                    ))
+                })
         })
         .collect()
 }
@@ -367,19 +371,28 @@ pub(crate) fn build_server(
 
 /// `add-json`'s argument, validated the way `.mcp.json` entries are.
 pub(crate) fn server_from_json(name: &str, raw: &str) -> Result<McpServerConfig> {
-    let spec: Value =
-        serde_json::from_str(raw).map_err(|err| anyhow!("invalid JSON for {name}: {err}"))?;
+    let spec: Value = serde_json::from_str(raw).map_err(|err| {
+        crate::platform::usage_error::UsageError::of(format!("invalid JSON for {name}: {err}"))
+    })?;
     if !spec.is_object() {
-        bail!("the JSON for {name} must be an object");
+        return Err(crate::platform::usage_error::UsageError::of(format!(
+            "the JSON for {name} must be an object"
+        )));
     }
     if spec.get("type").and_then(Value::as_str) == Some("sse") {
-        bail!("Wizard's MCP client has no SSE transport; use type \"http\" or \"stdio\"");
+        return Err(crate::platform::usage_error::UsageError::of(
+            "Wizard's MCP client has no SSE transport; use type \"http\" or \"stdio\"",
+        ));
     }
     let wrapped = json!({"mcpServers": {name: spec}});
     crate::claude::import::parse_mcp_servers(&wrapped)
         .0
         .pop()
-        .ok_or_else(|| anyhow!("{name} needs a \"command\" (stdio) or a \"url\" (http)"))
+        .ok_or_else(|| {
+            crate::platform::usage_error::UsageError::of(format!(
+                "{name} needs a \"command\" (stdio) or a \"url\" (http)"
+            ))
+        })
 }
 
 fn added_message(server: &McpServerConfig, scope: Scope, path: &Path, project: &Path) -> String {

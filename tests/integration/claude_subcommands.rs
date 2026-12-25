@@ -248,11 +248,41 @@ fn sign_in_words_get_the_sign_in_help() {
     ] {
         let out = wizard(&home, args);
         let said = text(&out);
-        assert_eq!(out.status.code(), Some(1), "{args:?}: {said}");
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {said}");
         assert!(
             said.contains(&format!("`wizard auth {verb}`")),
             "{args:?}: {said}"
         );
         assert!(!said.contains("Did you mean"), "{args:?}: {said}");
+    }
+}
+
+#[test]
+fn a_command_line_that_cannot_be_done_exits_2() {
+    let home = Home::new("usage");
+    for args in [
+        &["-p"][..],
+        &["docter"],
+        &["mcp", "add-json", "x", "{"],
+        &["mcp", "add-json", "x", "{}"],
+        &[
+            "mcp",
+            "add",
+            "-t",
+            "http",
+            "-H",
+            "bad",
+            "x",
+            "http://localhost:1",
+        ],
+        &["schedule", "add", "n", "--cron", "bad", "--prompt", "x"],
+        &[
+            "schedule", "trigger", "add", "n", "--prompt", "x", "--cron", "bad",
+        ],
+        &["usage", "--since", "soon"],
+    ] {
+        let out = wizard(&home, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", text(&out));
+        assert!(text(&out).contains("error: "), "{args:?}: {}", text(&out));
     }
 }
