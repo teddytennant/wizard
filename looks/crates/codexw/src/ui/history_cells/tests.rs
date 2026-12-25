@@ -1107,10 +1107,7 @@ fn notes_say_once_what_wizard_cannot_do() {
     let first = run(&mut log, "1");
     assert_eq!(
         texts(&first, 120),
-        vec![
-            vec!["• Ran echo hi".to_string(), "  └ hi".into()],
-            vec![EXEC_OUTPUT_NOTE.to_string()],
-        ]
+        vec![vec!["• Ran echo hi".to_string(), "  └ hi".into()]]
     );
     assert_eq!(run(&mut log, "2").len(), 1);
 
@@ -1225,4 +1222,21 @@ fn an_edit_waiting_for_an_answer_is_not_said_to_be_made() {
     let text = texts(&log.permission_preview(&req), 80).concat().join("\n");
     assert!(text.contains("Proposed change to w.txt"), "{text}");
     assert!(!text.contains("Added"), "{text}");
+}
+
+#[test]
+fn a_running_command_shows_what_it_has_printed() {
+    let mut log = ChatLog::new();
+    log.apply(&Event::TurnStart);
+    for printed in [None, Some("one\ntwo")] {
+        log.apply(&Event::Tool(exec_call(
+            "1",
+            "make",
+            ToolStatus::Running,
+            printed,
+        )));
+    }
+    let live = log.active_lines(120);
+    let live: Vec<String> = live.iter().map(|line| line.to_string()).collect();
+    assert!(live.iter().any(|line| line.contains("two")), "{live:?}");
 }

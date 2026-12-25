@@ -131,6 +131,4 @@ impl HistoryCell for NoteCell {
     }
 }
 
-pub const EXEC_OUTPUT_NOTE: &str =
-    "Output appears when the command finishes; wizard does not stream it.";
 pub const PATCH_SNIPPET_NOTE: &str = "Changes are shown as the edited snippet; wizard does not send full diffs. Run /diff for the whole tree.";

@@ -29,7 +29,7 @@ pub use messages::{
     stream_tail_lines, wrap_with_gutter,
 };
 pub use notices::{
-    EXEC_OUTPUT_NOTE, ErrorCell, FinalMessageSeparator, INTERRUPTED, InfoCell, NoteCell,
+    ErrorCell, FinalMessageSeparator, INTERRUPTED, InfoCell, NoteCell,
     PATCH_SNIPPET_NOTE, WarningCell,
 };
 pub use tools::{
@@ -354,7 +354,6 @@ pub struct ChatLog {
     /// Say once per session what wizard cannot do (no streamed output, snippet diffs). On unless
     /// `CODEXW_NOTES=0`, which the capture comparisons use.
     pub notes: bool,
-    exec_note_shown: bool,
     patch_note_shown: bool,
     /// Edits already drawn above an approval prompt: the finished call must not draw them again.
     previewed_edits: Vec<FileDiff>,
@@ -395,7 +394,6 @@ impl ChatLog {
             head: String::new(),
             plan: None,
             notes: std::env::var("CODEXW_NOTES").map_or(true, |v| v != "0"),
-            exec_note_shown: false,
             patch_note_shown: false,
             previewed_edits: Vec::new(),
             reflow: false,
@@ -759,6 +757,13 @@ impl ChatLog {
                         self.active = Some(Active::Exec(cell));
                     }
                 }
+                // what it has printed so far
+                if !finished
+                    && let Some(said) = &call.output
+                    && let Some(Active::Exec(cell)) = self.active.as_mut()
+                {
+                    cell.live_output(&call.id, said.clone());
+                }
                 if finished {
                     self.done.insert(call.id.clone());
                     let duration = self
@@ -781,12 +786,6 @@ impl ChatLog {
                     }
                     if flush {
                         self.flush_active(out);
-                        if self.notes && !self.replay && !self.exec_note_shown {
-                            self.exec_note_shown = true;
-                            out.push(Box::new(NoteCell {
-                                text: EXEC_OUTPUT_NOTE.into(),
-                            }));
-                        }
                     }
                 }
             }
