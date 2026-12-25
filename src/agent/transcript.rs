@@ -71,6 +71,7 @@ use crate::agent::images::ImageRef;
 use crate::agent::session::SessionEntry;
 use crate::agent::{AgentEvent, ImageSource, SESSION_START_HOOK_NOTE};
 use crate::llm::{ChatMessage, Image, Role};
+use crate::tools::compat::alias::{presented_args, presented_name, presented_output};
 
 /// How the agent labels the user-role message it rides a tool's images back to
 /// the model on (`Agent::run_tool`). It is the one thing that tells that
@@ -750,7 +751,8 @@ impl TranscriptModel {
                         &result.tool_use_id,
                         &result.name,
                         ToolItemOutput {
-                            is_error: looks_like_failure(&result.content),
+                            is_error: looks_like_failure(&result.content)
+                                || (result.name == "Bash" && result.is_error == Some(true)),
                             content: crate::agent::shown_result(
                                 &result.content,
                                 looks_like_failure(&result.content),
@@ -834,7 +836,10 @@ impl TranscriptModel {
     }
 
     /// Open a tool row and remember it as awaiting a result.
-    fn start_tool(&mut self, name: String, mut args: Value, call_id: String) {
+    fn start_tool(&mut self, name: String, args: Value, call_id: String) {
+        // A Claude Code name is drawn as the tool it stands for.
+        let mut args = presented_args(&name, &args);
+        let name = presented_name(&name).to_string();
         // A patch names its files in its body, and every surface titles an
         // edit from `path`, so the name goes where they look.
         if name == "apply_patch"
@@ -894,7 +899,9 @@ impl TranscriptModel {
     /// A result that matches nothing is an orphan (an old or truncated file, or
     /// a tool that was denied before its start was announced) and gets a row of
     /// its own, without arguments, rather than being dropped.
-    fn answer_tool(&mut self, call_id: &str, name: &str, output: ToolItemOutput) {
+    fn answer_tool(&mut self, call_id: &str, name: &str, mut output: ToolItemOutput) {
+        output.content = presented_output(name, &output.content, output.is_error).into_owned();
+        let name = presented_name(name);
         let mut row = None;
         if !call_id.is_empty() {
             row = self.take_open(|item| item.call_id == call_id);
@@ -1006,6 +1013,7 @@ impl TranscriptModel {
     /// pointer is what lets a batch's second image carrier find its own row
     /// instead of the one the first carrier already consumed.
     fn last_answered_row(&self, name: &str) -> Option<usize> {
+        let name = presented_name(name);
         self.items.iter().rposition(|item| {
             matches!(item, TranscriptItem::Tool(tool) if tool.name == name && tool.output.is_some())
         })
@@ -1075,7 +1083,7 @@ mod tests {
     use super::*;
     use crate::agent::DoneReason;
     use crate::agent::session::{SessionRecord, TurnMarker};
-    use crate::llm::{FunctionCall, ToolCall};
+    use crate::llm::{ContentBlock, FunctionCall, ToolCall};
     use crate::tools::ToolOutput;
 
     fn record(message: ChatMessage) -> SessionEntry {
@@ -1551,6 +1559,49 @@ mod tests {
             let skipped = replayed(told);
             assert_eq!((skipped.content.as_str(), skipped.is_error), (shown, true));
         }
+    }
+
+    #[test]
+    fn a_claude_name_is_drawn_as_the_tool_it_stands_for() {
+        let row = |name: &str, args: Value, result: &str, failed: bool| {
+            let mut call = ChatMessage::new(
+                Role::Assistant,
+                vec![ContentBlock::ToolUse(ToolCall::new(name, args))],
+            );
+            let ContentBlock::ToolUse(sent) = &mut call.content[0] else {
+                unreachable!()
+            };
+            sent.id = "toolu_a".to_string();
+            let mut answer = ChatMessage::tool_result("toolu_a", name, result);
+            if let ContentBlock::ToolResult(result) = &mut answer.content[0] {
+                result.is_error = Some(failed);
+            }
+            match TranscriptModel::seed(&[record(call), record(answer)])
+                .into_items()
+                .remove(0)
+            {
+                TranscriptItem::Tool(tool) => tool,
+                other => panic!("expected a tool row, got {other:?}"),
+            }
+        };
+        let write = row(
+            "Write",
+            serde_json::json!({ "file_path": "a.txt", "content": "a\n" }),
+            "Created a.txt",
+            false,
+        );
+        assert_eq!(write.name, "write_file");
+        assert_eq!(write.args["path"], "a.txt");
+        let run = row(
+            "Bash",
+            serde_json::json!({ "command": "false" }),
+            "Exit code 1\nboom",
+            true,
+        );
+        assert_eq!(run.name, "execute");
+        let output = run.output.expect("answered");
+        assert_eq!(output.content, "boom\nexit code: 1");
+        assert!(output.is_error);
     }
 
     /// Reasoning is live-only: a session file keeps thinking blocks, but no

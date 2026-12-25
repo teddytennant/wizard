@@ -4,6 +4,7 @@
 //! arguments to the Wizard tool's, and runs that tool. Behaviour, access class
 //! and checkpointing are the inner tool's.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -71,6 +72,82 @@ impl Tool for AliasTool {
             None => out,
         })
     }
+}
+
+/// The Wizard tool a Claude Code name stands for, for a screen to draw the call as that tool.
+/// Any other name is itself. The history and headless output keep what the model called.
+pub fn presented_name(name: &str) -> &str {
+    match name {
+        "Bash" => "execute",
+        "Read" => "read_file",
+        "Write" => "write_file",
+        "Edit" => "edit_file",
+        // both look for a pattern
+        "Grep" | "Glob" => "search_files",
+        "WebFetch" => "web_fetch",
+        "WebSearch" => "web_search",
+        "TodoWrite" => "todo",
+        "Agent" | "Task" => "spawn_subagent",
+        "AskUserQuestion" => "interview",
+        "ExitPlanMode" => "exit_plan",
+        "TaskStop" => "task_kill",
+        _ => name,
+    }
+}
+
+/// `args` of a call of `name`, under the names [`presented_name`]'s tool takes. A call that
+/// is wrong stays as it was sent.
+pub fn presented_args(name: &str, args: &Value) -> Value {
+    let renamed = |pairs: &[(&str, &str)]| {
+        let mut args = args.clone();
+        if let Some(map) = args.as_object_mut() {
+            for (from, to) in pairs {
+                if let Some(value) = map.remove(*from) {
+                    map.insert(to.to_string(), value);
+                }
+            }
+        }
+        args
+    };
+    let mapped = match name {
+        "Write" | "Edit" => return renamed(&[("file_path", "path")]),
+        "Read" => {
+            let mut mapped = renamed(&[("file_path", "path"), ("offset", "start_line")]);
+            if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
+                let start = args.get("offset").and_then(Value::as_u64).unwrap_or(1);
+                mapped["end_line"] = json!(start.max(1) + limit.max(1) - 1);
+                mapped.as_object_mut().map(|map| map.remove("limit"));
+            }
+            return mapped;
+        }
+        "TaskStop" => {
+            let id = str_arg(args, "task_id").or_else(|| str_arg(args, "shell_id"));
+            return match id.and_then(|id| id.trim().parse::<u32>().ok()) {
+                Some(id) => json!({ "id": id }),
+                None => args.clone(),
+            };
+        }
+        "TodoWrite" => map_todo_write(args),
+        "Agent" | "Task" => map_agent(args),
+        "AskUserQuestion" => map_ask_user(args),
+        "ExitPlanMode" => map_exit_plan(args),
+        _ => return args.clone(),
+    };
+    mapped.unwrap_or_else(|_| args.clone())
+}
+
+/// A result of `name` laid out as [`presented_name`]'s tool lays it out: `Bash` puts a failed
+/// command's exit code first, where `execute` puts it last.
+pub fn presented_output<'a>(name: &str, output: &'a str, is_error: bool) -> Cow<'a, str> {
+    let ended = output.strip_prefix("Exit code ");
+    let Some(ended) = ended.filter(|_| name == "Bash" && is_error) else {
+        return Cow::Borrowed(output);
+    };
+    let (code, printed) = ended.split_once('\n').unwrap_or((ended, ""));
+    Cow::Owned(match printed {
+        "" => format!("exit code: {code}"),
+        printed => format!("{printed}\nexit code: {code}"),
+    })
 }
 
 /// Every alias whose inner tool is in `registry`.

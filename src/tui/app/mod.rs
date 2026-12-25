@@ -4693,7 +4693,11 @@ impl App {
                 };
                 self.permission_prompts.push(
                     crate::tui::ui::permission_prompt::PermissionPrompt::new(
-                        tool, args, reason, offer, respond,
+                        crate::tools::compat::alias::presented_name(&tool).to_string(),
+                        crate::tools::compat::alias::presented_args(&tool, &args),
+                        reason,
+                        offer,
+                        respond,
                     ),
                 );
             }

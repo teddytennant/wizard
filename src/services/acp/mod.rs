@@ -75,6 +75,7 @@ use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::ext::mcp::McpManager;
 use crate::llm::{self, ChatMessage, Role};
 use crate::tools::CommandDispatch;
+use crate::tools::compat::alias::{presented_args, presented_name, presented_output};
 use crate::tools::subagent_tasks::{FROM_USER, Inbox};
 use crate::tools::tasks::TaskRegistry;
 
@@ -1420,13 +1421,13 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
                     )))
                 }
                 (Role::Assistant, llm::ContentBlock::ToolUse(call)) => {
-                    let name = &call.function.name;
-                    let args = &call.function.arguments;
+                    let name = presented_name(&call.function.name);
+                    let args = presented_args(&call.function.name, &call.function.arguments);
                     SessionUpdate::ToolCall(
-                        ToolCall::new(call_id(&call.id), tool_title(name, args))
+                        ToolCall::new(call_id(&call.id), tool_title(name, &args))
                             .kind(tool_kind(name))
                             .status(ToolCallStatus::Completed)
-                            .raw_input(args.clone()),
+                            .raw_input(args),
                     )
                 }
                 (Role::Tool, llm::ContentBlock::ToolResult(result)) => {
@@ -1442,9 +1443,13 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
                     } else {
                         ToolCallStatus::Completed
                     };
-                    let shown = crate::agent::shown_result(&result.content, failed);
+                    let shown = presented_output(
+                        &result.name,
+                        crate::agent::shown_result(&result.content, failed),
+                        failed,
+                    );
                     let fields = ToolCallUpdateFields::new().status(status).content(vec![
-                        ToolCallContent::from(truncate(shown, TOOL_OUTPUT_CAP)),
+                        ToolCallContent::from(truncate(&shown, TOOL_OUTPUT_CAP)),
                     ]);
                     SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
                         call_id(&result.tool_use_id),
@@ -1457,6 +1462,38 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
         }
     }
     updates
+}
+
+/// A call made by a Claude Code name goes out as the call of the tool it stands for, so a
+/// client draws `Write` as it draws `write_file`: with its diff, at the approval and after.
+fn presented(event: AgentEvent) -> AgentEvent {
+    match event {
+        AgentEvent::ToolStarted { name, args } => AgentEvent::ToolStarted {
+            args: presented_args(&name, &args),
+            name: presented_name(&name).to_string(),
+        },
+        AgentEvent::ToolFinished { name, mut output } => {
+            output.content = presented_output(&name, &output.content, output.is_error).into_owned();
+            AgentEvent::ToolFinished {
+                name: presented_name(&name).to_string(),
+                output,
+            }
+        }
+        AgentEvent::PermissionRequest {
+            tool,
+            args,
+            reason,
+            offer,
+            gate,
+        } => AgentEvent::PermissionRequest {
+            args: presented_args(&tool, &args),
+            tool: presented_name(&tool).to_string(),
+            reason,
+            offer,
+            gate,
+        },
+        other => other,
+    }
 }
 
 /// A saved `!` command as it showed while it ran. `n` keeps its call id apart.
@@ -2442,7 +2479,7 @@ impl Translator {
     }
 
     fn handle(&mut self, event: AgentEvent) {
-        match event {
+        match presented(event) {
             AgentEvent::ReplyEnded => self.reply_over = true,
             AgentEvent::TextDelta(mut text) => {
                 // An editor appends chunks to one message until something
@@ -2786,6 +2823,16 @@ mod tests {
             prompt_text(&blocks),
             "first line\n[resource: main.rs (file:///main.rs)]\nsecond line"
         );
+    }
+
+    #[test]
+    fn a_claude_name_goes_out_as_the_tool_it_stands_for() {
+        let call = llm::ToolCall::new("Write", json!({ "file_path": "a.txt", "content": "a\n" }));
+        let message = ChatMessage::new(Role::Assistant, vec![llm::ContentBlock::ToolUse(call)]);
+        let sent = serde_json::to_value(history_updates(&[message])).unwrap();
+        assert_eq!(sent[0]["title"], "write_file: a.txt");
+        assert_eq!(sent[0]["kind"], "edit");
+        assert_eq!(sent[0]["rawInput"]["path"], "a.txt");
     }
 
     #[test]
