@@ -151,10 +151,14 @@ typed to leave it. A prompt on a provider with no key, no sign-in, or a local
 server that is not running is answered at once with what is wrong and the
 provider list, without a request to the model.
 
-Not run over ACP, and refused by name if typed: `/clear` (start a new thread
-instead; the client owns the session id), `/resume` and `/resume-claude` (use
-the client's thread history), `/login`, `/settings`, `/dashboard`, `/vim`,
-`/ui`, `/view`, `/quit`, `/exit`. Plugin commands are advertised unless the
+Not run over ACP, and answered with what to use instead if typed: `/clear`
+(start a new thread; the client owns the session id), `/resume` (the client's
+thread history), `/resume-claude`, `/settings`, `/dashboard`, `/vim`, `/view`,
+`/quit`, `/exit`. `/login <provider>` names the `wizard --login` command to run
+in a shell, unless the client says it can wait for a browser sign-in
+(`"_meta": {"wizard": {"signIn": true}}` in `initialize`). Then `/login` is
+advertised, Wizard sends `_wizard/sign_in`, and the client answers with
+`authenticate`. Plugin commands are advertised unless the
 plugin restricts them to other surfaces.
 
 Custom commands from `~/.wizard/commands/` and the project's `.wizard/commands/`
