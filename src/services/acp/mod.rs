@@ -1763,6 +1763,11 @@ async fn slash_command(
         };
     }
     let fusion = fusion && rebuilt.is_none();
+    // A `/compact` the client cancelled ends as a cancelled prompt.
+    let cancelled = matches!(
+        crate::commands::SlashCommand::parse(line),
+        Some(Ok(crate::commands::SlashCommand::Compact))
+    ) && agent.cancel_handle().is_cancelled();
     {
         let mut sessions = state.sessions.lock().await;
         if let Some(entry) = sessions.get_mut(&id) {
@@ -1798,7 +1803,11 @@ async fn slash_command(
             SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(options)),
         ))?;
     }
-    Ok((PromptResponse::new(StopReason::EndTurn), goal_turn))
+    let reason = match cancelled {
+        true => StopReason::Cancelled,
+        false => StopReason::EndTurn,
+    };
+    Ok((PromptResponse::new(reason), goal_turn))
 }
 
 /// Have the client send `authenticate` for `provider`: the wait is its to

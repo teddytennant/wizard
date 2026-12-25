@@ -976,6 +976,7 @@ impl Host for SubRun<'_> {
                 pinned: None,
                 todos: (!todos.is_empty()).then(|| crate::tools::todo::render(&todos)),
                 refused,
+                cancel: self.ctx.cancel.as_ref(),
                 report: &|_, _| {},
             },
         )
@@ -996,7 +997,10 @@ impl Host for SubRun<'_> {
             )
             .await;
         }
-        if compacted.outcome == context::CompactOutcome::Nothing {
+        if matches!(
+            compacted.outcome,
+            context::CompactOutcome::Nothing | context::CompactOutcome::Cancelled
+        ) {
             return;
         }
         // The history just shrank: the last reported prompt size describes a

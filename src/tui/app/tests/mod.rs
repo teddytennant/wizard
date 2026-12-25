@@ -1102,6 +1102,22 @@ fn ctrl_c_idle_arms_then_exits() {
     assert!(app.should_quit, "second press exits");
 }
 
+/// `/compact` is not a turn, but its summary call is just as stoppable.
+#[test]
+fn ctrl_c_and_esc_interrupt_a_compaction() {
+    let mut app = app();
+    app.compacting = true;
+    assert!(matches!(
+        press(&mut app, KeyCode::Esc),
+        Some(AppAction::Interrupt)
+    ));
+    assert!(matches!(
+        press_ctrl(&mut app, 'c'),
+        Some(AppAction::Interrupt)
+    ));
+    assert!(!app.should_quit);
+}
+
 #[test]
 fn ctrl_c_busy_interrupts_then_exits() {
     let mut app = app();

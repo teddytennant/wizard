@@ -971,7 +971,12 @@ impl Session {
             self.fork_snapshot = Some(agent.fork_context());
             self.agent_slot = Some(agent);
         }
-        if was_compacting && restored_agent && self.app.compact_before > 0 {
+        // A cancelled pass changed nothing, so its own words stand.
+        let cancelled = self
+            .agent_slot
+            .as_ref()
+            .is_some_and(|agent| agent.cancel_handle().is_cancelled());
+        if was_compacting && restored_agent && !cancelled && self.app.compact_before > 0 {
             let after = self.app.status.context_tokens;
             self.app.notice(format!(
                 "compacted {} → {}",
@@ -1151,6 +1156,12 @@ impl Session {
                         // did nothing at all would be the worse failure.)
                         (None, None) => self.interrupt_at = Some(Instant::now()),
                     }
+                } else if self.app.compacting
+                    && let Some(cancel) = &self.agent_cancel
+                {
+                    // `/compact` holds the agent; the handle ends its summary
+                    // call and the agent comes back with its history whole.
+                    cancel.cancel();
                 }
             }
             AppAction::Background => {
@@ -1209,6 +1220,7 @@ impl Session {
     fn start_compact(&mut self) {
         match self.agent_slot.take() {
             Some(mut agent) => {
+                self.agent_cancel = Some(agent.cancel_handle());
                 self.app.compacting = true;
                 self.app.compact_before = self.app.status.context_tokens;
                 self.app.compact_done = 0;

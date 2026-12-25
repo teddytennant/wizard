@@ -2400,7 +2400,7 @@ impl App {
             "scroll:pageDown" => self.transcript.scroll_pages(-1),
             "scroll:top" => self.scroll_to_top(),
             "scroll:bottom" => self.scroll_to_bottom(),
-            "chat:cancel" if self.status.busy => return Some(AppAction::Interrupt),
+            "chat:cancel" if self.interruptible() => return Some(AppAction::Interrupt),
             "chat:clearInput" => self.clear_input(),
             "chat:cycleMode" if self.mode() == crate::config::Mode::Genie => {
                 return Some(AppAction::CycleMode);
@@ -2496,7 +2496,7 @@ impl App {
             self.transcript.clear_group_focus();
         } else if !self.transcript.follow {
             self.scroll_to_bottom();
-        } else if self.status.busy && self.input.is_empty() {
+        } else if self.interruptible() && self.input.is_empty() {
             return Some(AppAction::Interrupt);
         }
         None
@@ -2763,6 +2763,12 @@ impl App {
         }
     }
 
+    /// Whether there is model work an interrupt can stop: a turn, or a
+    /// `/compact` between turns.
+    fn interruptible(&self) -> bool {
+        self.status.busy || self.compacting
+    }
+
     /// Whether something on screen moves with the clock: a spinner, an
     /// elapsed time, a row that ages off, a panel that polls. While it is
     /// false a tick draws nothing, so an idle session costs no CPU however
@@ -2944,7 +2950,7 @@ impl App {
                     return Some(None);
                 }
                 self.ctrl_c_armed = true;
-                if self.status.busy {
+                if self.interruptible() {
                     // The cancel handle reaches a parked `execute` from
                     // inside the tool, which kills the command's whole
                     // process group, the same kill the timeout does. No
@@ -3665,7 +3671,7 @@ impl App {
                     self.scroll_to_bottom();
                 } else if self.input.is_empty() && self.cancel_sign_in() {
                     // A browser sign-in nobody is going to finish.
-                } else if self.status.busy && self.input.is_empty() {
+                } else if self.interruptible() && self.input.is_empty() {
                     // Nothing is open and the draft is empty, at the live
                     // tail: Esc interrupts. Ctrl-C still interrupts even when
                     // a draft or an overlay is up.
