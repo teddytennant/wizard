@@ -13,6 +13,9 @@ use crate::style;
 use crate::text::{self, plain, span, Line};
 use crate::transcript::{self, INDENT};
 
+/// How the footer's offer to send what is queued begins.
+const SEND_QUEUED: &str = "↵ send queued";
+
 /// The rows, and where the cursor goes among them.
 /// The live rows, where the cursor goes among them, and how many of the first rows belong to
 /// the conversation (the block being written, running calls, a question) rather than to the
@@ -69,6 +72,20 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
             span(row, style::dim()),
         ]));
     }
+    for q in &app.steering {
+        bottom.push(
+            Line::new(vec![
+                plain(" ".repeat(INDENT)),
+                span("↳ ", style::dim()),
+                span(q.lines().next().unwrap_or("").to_string(), style::dim()),
+                span("  not read yet", style::dim()),
+            ])
+            .truncate(cols),
+        );
+    }
+    // one hint for sending now: the footer's `↵` when it has it, the chord when not
+    let footer = footer(app);
+    let entered = footer.text().contains(SEND_QUEUED);
     for (i, q) in app.queue.iter().enumerate().take(crate::app::QUEUE_SHOWN) {
         let lead = if i == 0 { "↳ " } else { "  " };
         bottom.push(
@@ -77,7 +94,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
                 span(lead, style::dim()),
                 span(q.lines().next().unwrap_or("").to_string(), style::dim()),
                 span(
-                    if i == 0 {
+                    if i == 0 && !entered {
                         format!("  {}", agent_core::turn_keys::SEND_NOW_HINT)
                     } else {
                         String::new()
@@ -141,7 +158,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         cursor = Some((base + cr, cc));
     }
     bottom.extend(app.statusline_rows());
-    bottom.push(footer(app));
+    bottom.push(footer);
     if app.pending.is_some() {
         // with room for it, a row of the conversation and a blank one stay above the question
         let room = app.rows.saturating_sub(bottom.len() + 2);
@@ -1066,12 +1083,13 @@ fn footer(app: &App) -> Line {
         };
         let hint = if app.turn.as_ref().is_some_and(|t| t.stopping) {
             "ctrl+c again to force it".to_string()
-        } else if app.queue.is_empty() {
+        } else if app.queue.is_empty() || !app.editor.is_empty() {
+            // with a draft in the composer `↵` queues it too, and sends nothing now
             esc.to_string()
         } else if app.command_running() || app.writing() {
-            format!("↵ send queued now · {esc}")
+            format!("{SEND_QUEUED} now · {esc}")
         } else {
-            format!("↵ send queued at the next step · {esc}")
+            format!("{SEND_QUEUED} at the next step · {esc}")
         };
         vec![span(hint, style::dim())]
     } else {

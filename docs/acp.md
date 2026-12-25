@@ -205,7 +205,9 @@ a prompt.
 
 A `_wizard/background` notification, `{"sessionId": "…"}`, is the user's Ctrl+B: every
 foreground `execute` and subagent the turn is waiting on becomes a background task (see
-[tasks](tasks.md#ctrlb)) and the turn goes on. With nothing running it is ignored.
+[tasks](tasks.md#ctrlb)) and the turn goes on. With nothing running there is nothing to move.
+If a steered message is waiting, the calls of the step that have not started are not run
+either, so send the steer first to have it read now.
 
 Each advertised command carries `_meta.duringTurn`: what a `/command` prompt sent while a turn runs
 does. `now` runs at once on what the turn leaves in the open (usage, status, `/btw`, `/diff`) and is

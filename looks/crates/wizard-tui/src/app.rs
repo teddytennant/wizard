@@ -425,6 +425,9 @@ pub struct App {
     pub progress: Progress,
     header_done: bool,
     pub last_block: Block,
+    /// Messages sent to the running turn that the agent has not read yet. They are drawn
+    /// above the composer and join the conversation when it does.
+    pub steering: Vec<String>,
     /// What the user said this session, in order: the turns a rewind can go back to.
     pub user_turns: Vec<String>,
     /// The rewind being decided: which message, and what the backend says it would undo.
@@ -639,6 +642,7 @@ impl App {
             progress: Progress::Off,
             header_done: false,
             last_block: Block::None,
+            steering: Vec::new(),
             user_turns: Vec::new(),
             rewind: None,
             skip_history: false,
@@ -758,29 +762,15 @@ impl App {
     pub fn commit_header(&mut self) {
         if !self.header_done {
             self.header_done = true;
-            let row = self.header();
-            self.commits.push(Piece::Rows(vec![row]));
+            let home = std::env::var("HOME").unwrap_or_default();
+            let dir = self.cwd.display().to_string();
+            let dir = match dir.strip_prefix(&home) {
+                Some(rest) if !home.is_empty() => format!("~{rest}"),
+                _ => dir,
+            };
+            let version = self.version.clone();
+            self.commits.push(Piece::Header { version, dir });
         }
-    }
-
-    /// The one row the TUI starts with: what is running and where. The model is on the status
-    /// line, which can change; this row cannot.
-    fn header(&self) -> Line {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let dir = self.cwd.display().to_string();
-        let dir = match dir.strip_prefix(&home) {
-            Some(rest) if !home.is_empty() => format!("~{rest}"),
-            _ => dir,
-        };
-        let mut l = Line::new(vec![plain("◆ "), span("wizard", style::bold())]);
-        if !self.version.is_empty() {
-            l.push(span(format!(" {}", self.version), style::dim()));
-        }
-        // the end of a path is the part that says which project this is
-        let used: usize = l.spans.iter().map(|s| s.text.chars().count()).sum();
-        let dir = keep_end(&dir, self.cols.saturating_sub(used + 2));
-        l.push(span(format!("  {dir}"), style::dim()));
-        l.truncate(self.cols)
     }
 
     pub fn ms(&self) -> u64 {
@@ -889,6 +879,8 @@ impl App {
             Event::Ready { session_id, config } => {
                 let another = !self.session_id.is_empty() && self.session_id != session_id;
                 let asked = self.hold == Some(Hold::Switch);
+                // what the old one never read waits its turn again
+                self.queue.splice(0..0, self.steering.drain(..));
                 // a session that starts while a turn is stopping is a wizard that was killed
                 // and started again: the old one can no longer say that the turn ended
                 if self.turn.as_ref().is_some_and(|t| t.stopping) {
@@ -960,6 +952,12 @@ impl App {
             Event::TurnStart => {
                 self.edits.turn(&self.cwd);
                 self.asked = false;
+                // a turn that ended just before the message reached it: the message is the
+                // next one's prompt, and no `Steered` says so
+                if self.turn.is_none() && !self.steering.is_empty() {
+                    let text = self.steering[0].clone();
+                    self.steered(text);
+                }
                 if self.turn.is_none() {
                     let seed = self.next_seed();
                     let verb = feel::pick_verb(seed, &self.feel.recent_verbs);
@@ -1021,8 +1019,10 @@ impl App {
                     );
                 }
             }
-            // the message is in the transcript already: nothing more goes there
-            Event::Steered { read, .. } => {
+            Event::Steered { text, read } => {
+                if read {
+                    self.steered(text);
+                }
                 let waiting = self.flash.as_ref().is_some_and(|(f, _)| f == QUEUED);
                 if !read && self.flash.is_none() {
                     self.flash(QUEUED);
@@ -1043,6 +1043,7 @@ impl App {
                 self.hold = None;
                 self.say_how_to_go_on();
                 // nothing will send what was queued: it goes back to be copied or kept
+                self.queue.splice(0..0, self.steering.drain(..));
                 if !self.queue.is_empty() {
                     let text = std::mem::take(&mut self.queue).join("\n\n");
                     let text = self.pastes.collapse(&text);
@@ -1909,18 +1910,23 @@ impl App {
 
     /// The queued messages go to the running turn as soon as they can. A command the turn
     /// waits on moves to the background. A reply that is only being written is stopped, and
-    /// they go next. Anything else finishes first.
+    /// they go next. Anything else finishes first, and no further call of the step starts.
+    /// A `!` command or a `/` command has no model to read them: they follow it.
     fn cut_in(&mut self) {
         if self.turn.is_none() || !self.queue.iter().any(|q| !is_command(q)) {
             return;
         }
+        let own = self.turn.as_ref().is_some_and(|t| t.command);
         if self.command_running() {
-            self.steer_queue();
+            if !own {
+                self.steer_queue();
+            }
             self.background();
         } else if self.writing() {
             self.interrupt();
-        } else {
+        } else if !own {
             self.steer_queue();
+            self.send(Request::Background);
             self.flash(QUEUED);
         }
     }
@@ -1962,7 +1968,17 @@ impl App {
         any
     }
 
-    pub fn steer(&mut self, text: String) {
+    fn steer(&mut self, text: String) {
+        self.steering.push(text.clone());
+        self.send(Request::Steer(text));
+    }
+
+    /// The agent has read a steered message: it joins the conversation here.
+    fn steered(&mut self, text: String) {
+        let Some(at) = self.steering.iter().position(|s| *s == text) else {
+            return;
+        };
+        self.steering.remove(at);
         self.user_turns.push(text.clone());
         // what has ended goes above the message; what still runs keeps its row below it
         self.commit_ended(true);
@@ -1971,15 +1987,15 @@ impl App {
         let verb = feel::pick_verb(seed, &self.feel.recent_verbs);
         match &mut self.turn {
             Some(turn) => {
-                turn.prompt = text.clone();
+                turn.prompt = text;
                 (turn.seed, turn.verb) = (seed, verb);
                 turn.retry = None;
                 turn.stopping = false;
                 turn.motion = crate::motion::Motion::new(turn.ms());
             }
+            // the turn ended before it was read, and it is the next one's prompt
             None => self.turn = Some(Turn::new(&text, false, &self.usage, seed, verb)),
         }
-        self.send(Request::Steer(text));
     }
 
     /// The images a message names, each under it.
@@ -2725,16 +2741,6 @@ impl Rows {
     }
 }
 
-/// `path` in at most `cols` characters, cut at the front.
-fn keep_end(path: &str, cols: usize) -> String {
-    let len = path.chars().count();
-    if len <= cols || cols < 2 {
-        return path.to_string();
-    }
-    let tail: String = path.chars().skip(len + 1 - cols).collect();
-    format!("…{tail}")
-}
-
 /// Wizard's retry chatter: a dropped stream, a provider that is down for a moment.
 pub fn is_retry(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
@@ -2942,13 +2948,4 @@ pub fn questions(req: &PermissionRequest) -> Vec<Question> {
             }
         })
         .collect()
-}
-
-#[cfg(test)]
-mod keep_end_tests {
-    #[test]
-    fn a_long_path_keeps_its_end() {
-        assert_eq!(super::keep_end("~/a/b", 10), "~/a/b");
-        assert_eq!(super::keep_end("/very/long/way/to/proj", 10), "…y/to/proj");
-    }
 }

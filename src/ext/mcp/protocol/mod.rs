@@ -121,7 +121,7 @@ const STDIO_ENV_DENYLIST: &[&str] = &[
 /// The web tools, the two git tools, `publish` and `json_query` are plugin
 /// tools; they are reserved all the same, because this list is about names.
 ///
-const RESERVED_TOOL_NAMES: &[&str] = &[
+pub(crate) const RESERVED_TOOL_NAMES: &[&str] = &[
     "read_file",
     "write_file",
     "edit_file",

@@ -209,6 +209,13 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         billed_by: Option<Box<crate::llm::usage::Billing>>,
     },
+    /// How much of the last [`Usage`](Self::Usage)'s completion the model spent
+    /// reasoning. Sent only by backends that report the split.
+    Reasoning {
+        tokens: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        billed_by: Option<Box<crate::llm::usage::Billing>>,
+    },
     /// Another model is answering in place of the chosen one, because
     /// safeguards flagged a request, or (`None`) the chosen one is back. Sent
     /// when it changes; the [`AgentEvent::Notice`] ahead of it says why.
@@ -414,6 +421,7 @@ impl AgentEvent {
             | Self::ConsoleClosed { .. }
             | Self::OmakaseProceeding { .. }
             | Self::Usage { .. }
+            | Self::Reasoning { .. }
             | Self::ContextSize { .. }
             | Self::ServedBy(_)
             | Self::UltraGuidance { .. }

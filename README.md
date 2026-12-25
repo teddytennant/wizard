@@ -24,7 +24,7 @@ cargo build --release                    # from a clone of this repo
 
 ```bash
 wizard                                    # open the TUI in the current directory
-wizard fix the failing test               # open it with this task in the prompt
+wizard fix the failing test               # open it with this task in the prompt; without a terminal, the same as -p
 wizard --print "what does src/main.rs do" # headless: print the answer and exit
 wizard resume                             # reopen this project's last session
 ```

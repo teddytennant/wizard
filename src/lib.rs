@@ -245,7 +245,10 @@ async fn dispatch(mut cli: cli::Cli) -> Result<i32> {
     if cli.harness.is_some() {
         anyhow::ensure!(cli.claude.wants_print(), "--harness runs headless; add -p");
         #[cfg(unix)]
-        return Ok(headless::harness::run(config, cli).await);
+        {
+            check_settings(&config)?;
+            return Ok(headless::harness::run(config, cli).await);
+        }
         #[cfg(not(unix))]
         anyhow::bail!("--harness needs Linux or macOS");
     }
@@ -278,6 +281,7 @@ async fn dispatch(mut cli: cli::Cli) -> Result<i32> {
     // `wizard --gateway` is a flag rather than a subcommand for historical
     // reasons.
     if cli.gateway {
+        check_settings(&config)?;
         return gateway(config).await;
     }
 
@@ -331,6 +335,16 @@ async fn dispatch(mut cli: cli::Cli) -> Result<i32> {
             run_interactive(config, cli, first_run).await
         }
     }
+}
+
+/// [`agent::permissions::check_unattended`], for the runs that do not go
+/// through [`headless::run`].
+fn check_settings(config: &Config) -> Result<()> {
+    let root = std::env::current_dir()?;
+    for problem in agent::permissions::check_unattended(config, &root)? {
+        eprintln!("wizard: {problem}");
+    }
+    Ok(())
 }
 
 /// `--cwd`, naming the directory when it cannot be entered.
@@ -501,22 +515,19 @@ async fn acp() -> Result<i32> {
 /// install, like the window.
 async fn editor_config() -> Result<Config> {
     let mut config = config::Config::load()?;
-    if let Some(name) = std::env::var(tui::skin::ENV_PROVIDER)
-        .ok()
-        .filter(|name| !name.is_empty())
-    {
-        config = apply_provider_name(config, name, false).await?;
-    }
-    // `--permission-mode` of the `wizard` that started this look.
-    if let Some(mode) = std::env::var(tui::skin::ENV_PERMISSION_MODE)
-        .ok()
-        .and_then(|mode| mode.parse().ok())
-    {
-        config.run_permissions.mode = Some(mode);
-    }
     // Same resolution as the TUI: an editor session should not keep running a
     // stamped Grok the account has moved past.
     llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
+    // The flags of the `wizard` that started this look, applied as `dispatch`
+    // applies its own.
+    if let Some(cli) = cli::run_flags::cli() {
+        config = apply_provider_flag(config, cli).await?;
+        config.apply_cli(cli);
+    }
+    // `--permission-mode` of a look started by hand.
+    if let Some(mode) = cli::run_flags::permission_mode() {
+        config.run_permissions.mode = Some(mode);
+    }
     agent::token_profile::init(config.token_profile.as_deref());
     platform::logging::timing::decide(config.timing);
     Ok(config)
@@ -537,18 +548,12 @@ async fn fleet(cmd: cli::FleetCmd) -> Result<i32> {
 /// `--provider NAME` for this run. `claude` installs and signs in Claude Code
 /// first, on the terminal, before anything else starts; any other name has to
 /// be a provider already in `config.toml`.
-async fn apply_provider_flag(config: Config, cli: &cli::Cli) -> Result<Config> {
-    match cli.provider.clone() {
-        Some(name) => apply_provider_name(config, name, cli.yes).await,
-        None => Ok(config),
-    }
-}
-
-/// `--provider NAME`, by name. A full look runs `wizard acp` as a child that
-/// never sees the flag, so the launcher hands the name down in
-/// [`tui::skin::ENV_PROVIDER`] and that child applies it here.
-async fn apply_provider_name(mut config: Config, name: String, assume_yes: bool) -> Result<Config> {
+async fn apply_provider_flag(mut config: Config, cli: &cli::Cli) -> Result<Config> {
+    let Some(name) = cli.provider.clone() else {
+        return Ok(config);
+    };
     if matches!(name.as_str(), "claude" | "claude-code" | "claudecode") {
+        let assume_yes = cli.yes;
         return tokio::task::spawn_blocking(move || {
             llm::providers::claude_code::setup::select_for_run(&mut config, assume_yes)?;
             Ok(config)
@@ -591,6 +596,14 @@ async fn run_interactive(
     if let Some(gone) = tui::skin::retired(&saved) {
         eprintln!("the {gone} look is gone; starting the Wizard TUI");
     }
+    if std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && let Some(line) = cli::terminal::ignored_notice(std::env::args_os())
+    {
+        eprintln!("wizard: {line}");
+    }
+    // Every look started from here runs on this command line.
+    let flags = cli::run_flags::to_env(std::env::args_os());
     let (mut look, mut args) = startup_look(&config, &cli).unzip();
     let mut handoff = look.and_then(|_| start_handoff(&config, &cli));
     loop {
@@ -599,15 +612,7 @@ async fn run_interactive(
             // Only what this look leaves on its way out counts.
             let _ = tui::skin::handoff::Handoff::take();
             let args = args.take().unwrap_or_default();
-            match tui::skin::launch::run(
-                skin,
-                &args,
-                handoff.take().as_ref(),
-                cli.provider.as_deref(),
-                cli.permission_mode,
-            )
-            .await
-            {
+            match tui::skin::launch::run(skin, &args, handoff.take().as_ref(), Some(&flags)).await {
                 Ok(code) => {
                     config = apply_provider_flag(Config::load()?, &cli).await?;
                     config.apply_cli(&cli);
@@ -669,7 +674,9 @@ fn startup_look(config: &Config, cli: &cli::Cli) -> Option<(tui::skin::Skin, Vec
 /// session `--resume` or `-c` names (the newest one here when it names none),
 /// plan mode and the mode. `None` when the command line asks for none of it.
 fn start_handoff(config: &Config, cli: &cli::Cli) -> Option<tui::skin::handoff::Handoff> {
-    if !(cli.resume || cli.plan || cli.omakase || cli.mode.is_some()) {
+    // `--plan`, `--permission-mode plan` and the settings that ask for them.
+    let plan = config.plan_first || config.omakase;
+    if !(cli.resume || plan || cli.mode.is_some()) {
         return None;
     }
     let session = match &cli.claude.resume_id {
@@ -687,8 +694,8 @@ fn start_handoff(config: &Config, cli: &cli::Cli) -> Option<tui::skin::handoff::
         model: active.model,
         mode: config.mode,
         effort: config.reasoning_effort,
-        plan: cli.plan || cli.omakase,
-        omakase: cli.omakase,
+        plan,
+        omakase: config.omakase,
     })
 }
 
@@ -936,9 +943,11 @@ mod tests {
         let config = Config::default();
         assert_eq!(start_handoff(&config, &parse(&["wizard"])), None);
         let mut cli = parse(&["wizard", "--plan"]);
+        let mut planning = config.clone();
+        planning.apply_cli(&cli);
         cli.claude.resume_id = Some("s1".into());
         cli.resume = true;
-        let handoff = start_handoff(&config, &cli).expect("a handoff");
+        let handoff = start_handoff(&planning, &cli).expect("a handoff");
         assert_eq!(handoff.session.as_deref(), Some("s1"));
         assert!(handoff.plan && !handoff.omakase);
     }

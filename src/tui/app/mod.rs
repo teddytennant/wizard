@@ -3052,6 +3052,10 @@ impl App {
         } else {
             self.submit()
         };
+        // with or without a command to move, the step's next call is not to hold it up
+        if let Some(inbox) = &self.steer {
+            inbox.urge();
+        }
         sent.or_else(|| self.foreground_command().then_some(AppAction::Background))
     }
 
@@ -4655,6 +4659,8 @@ impl App {
                 self.status.step = step;
             }
             AgentEvent::ServedBy(model) => self.status.served_by = model,
+            // only a run's result splits it out
+            AgentEvent::Reasoning { .. } => {}
             AgentEvent::PlanReady { plan, gate } => {
                 // Claim the verdict channel before anything else can: the modal
                 // below is what answers this gate, and the turn stays parked

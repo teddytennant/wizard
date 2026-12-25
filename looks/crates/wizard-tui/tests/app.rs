@@ -3586,6 +3586,70 @@ fn steering_keeps_the_row_of_the_command_that_is_running() {
 }
 
 #[test]
+fn a_steered_message_is_in_the_conversation_only_once_it_is_read() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnStart);
+    app.on_event(run_call(
+        "1",
+        "sleep 60",
+        agent_core::ToolStatus::Running,
+        None,
+    ));
+    typed(&mut app, "look at this");
+    key(&mut app, KeyCode::Enter);
+    scrollback(&mut app);
+    key(&mut app, KeyCode::Enter);
+    assert!(
+        !scrollback(&mut app).contains("look at this"),
+        "not sent yet"
+    );
+    let live = |app: &mut App| -> String {
+        let (rows, ..) = wizard_tui::live::build(app);
+        rows.iter().map(|l| l.text() + "\n").collect()
+    };
+    assert!(live(&mut app).contains("look at this  not read yet"));
+    for read in [false, true] {
+        app.on_event(Event::Steered {
+            text: "look at this".into(),
+            read,
+        });
+    }
+    assert!(scrollback(&mut app).contains("look at this"));
+    assert!(!live(&mut app).contains("not read yet"));
+    sent(&mut rx);
+
+    // the turn ends before the message gets to it, and it starts one of its own
+    app.on_event(run_call(
+        "3",
+        "sleep 60",
+        agent_core::ToolStatus::Running,
+        None,
+    ));
+    typed(&mut app, "too late");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    app.on_event(Event::TurnStart);
+    assert!(scrollback(&mut app).contains("too late"));
+    assert!(app.steering.is_empty());
+    sent(&mut rx);
+
+    // a `!` command has no model to read it: the message follows the command
+    let (mut app, mut rx) = self::app();
+    typed(&mut app, "!make");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(run_call("2", "make", agent_core::ToolStatus::Running, None));
+    typed(&mut app, "after it");
+    key(&mut app, KeyCode::Enter);
+    sent(&mut rx);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&mut rx), [Request::Background]);
+    assert_eq!(app.queue, ["after it"]);
+}
+
+#[test]
 fn enter_on_an_empty_composer_sends_the_queue_now() {
     let (mut app, mut rx) = app();
     typed(&mut app, "first");
@@ -3804,4 +3868,54 @@ fn a_turn_too_quick_to_time_shows_no_time() {
     app.land_payout();
     let said = scrollback(&mut app);
     assert!(!said.contains("0.0s"), "{said}");
+}
+
+#[test]
+fn the_header_keeps_the_end_of_a_long_path_at_any_width() {
+    let (mut app, _rx) = app();
+    app.version = "2026.1.2".into();
+    app.cwd = "/srv/first-directory-name-number-one/and-another-long-one/the-project".into();
+    // it is written before the terminal has been asked how wide it is
+    app.commit_header();
+    for cols in [40, 60, 100] {
+        let header = app.commits.clone();
+        let mut screen = Screen::new(&mut app, cols, 12);
+        let rows = screen.rows(&mut app);
+        app.commits = header;
+        let row = rows
+            .iter()
+            .find(|r| r.contains("wizard 2026.1.2"))
+            .unwrap_or_else(|| panic!("no header at {cols}: {rows:#?}"));
+        assert!(
+            row.trim_end().ends_with("one/the-project"),
+            "{cols}: {row:?}"
+        );
+    }
+}
+
+#[test]
+fn a_queued_message_shows_one_hint_for_sending_it_now() {
+    let (mut app, _rx) = app();
+    app.cols = 100;
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnStart);
+    typed(&mut app, "second");
+    key(&mut app, KeyCode::Enter);
+    let hints = |app: &mut App| {
+        let (rows, ..) = wizard_tui::live::build(app);
+        let said: String = rows.iter().map(|l| l.text() + "\n").collect();
+        (
+            said.matches("ctrl+x ctrl+s").count(),
+            said.matches("↵ send queued").count(),
+        )
+    };
+    assert_eq!(hints(&mut app), (0, 1));
+    // a draft: `↵` would queue it, and the chord is what sends
+    typed(&mut app, "third");
+    assert_eq!(hints(&mut app), (1, 0));
+    // no room in the footer for its hint
+    app.editor.clear();
+    app.cols = 30;
+    assert_eq!(hints(&mut app), (1, 0));
 }

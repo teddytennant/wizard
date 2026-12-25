@@ -71,7 +71,14 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - The Wizard TUI shows a command's output without the labels written for the model, counts search matches, and keeps the end of a long project path in its header.
 - `wizard login` says `wizard auth login` instead of sending the words to the model, and a bad `--cwd` names the directory.
 - Sending a message while a command runs keeps that command's row in the Wizard TUI. It vanished, and the status said it was waiting for the model.
-- In the Wizard TUI, Enter on an empty composer sends the queued message at once, as its hint says, by moving the running command to the background. It waited for the command to finish.
+- `--effort` with a level there is not, and `--system-prompt-file`, `--append-system-prompt-file`, `--mcp-config` or `--add-dir` naming something that cannot be found, exit 2 and say which. `--tools` says on stderr which names are no built-in tool. All were taken without a word.
+- `--max-budget-usd` with `nan`, `inf`, `0` or less is refused; the run could never reach it. So is `--max-turns 0`, which meant no limit.
+- Calls Anthropic serves in fast mode (`/fast`) are priced at their rates, twice the model's, so `/cost`, `wizard usage` and `--max-budget-usd` no longer come out at half. They are listed under the model's name with `-fast`.
+- `wizard fix the failing test` without a terminal runs it as `-p` does, as the help said. It refused.
+- `wizard doctor` shows what is wrong with a `config.toml` once, not twice.
+- A `-p` result's `thinkingTokens` and `thinking_tokens` are the reasoning tokens the backend reported. They were always 0.
+- A queued message in the Wizard TUI names one key for sending it now, not two: `↵` in the footer, or `ctrl+x ctrl+s` under the message when a draft is in the composer or the footer has no room.
+- Sending a message now, as Enter on an empty composer does in the Wizard TUI, moves the running command to the background and starts nothing else from that step, so the message goes with its results. It waited for the command, and for every command after it in the same step. The Wizard TUI shows the message in the conversation once the agent has read it, and above the composer until then.
 - `wizard -p` reads a pipe until it closes. A producer that took over 3 seconds, or one byte that was not UTF-8, lost the whole input without a word. With a prompt of its own as well, a pipe that stays silent is left after 3 seconds and said; with no other prompt it is waited for. More than 10 MB is refused.
 - When `wizard acp` dies under the Wizard TUI, it says how to go on and Ctrl-C quits. The next message waited for the model forever.
 - The Wizard TUI says when a background command ends and how, and its footer stops counting it.
@@ -100,6 +107,9 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - The `result` of `-p --output-format json` and `stream-json` gives the HTTP status in `api_error_status` when the provider answered with one. It was always `null`.
 - A `WIZARD_HOME` that is a file or cannot be read is said as that, where it said there was no config yet.
 - Setup and the model pickers offer Fable 5.2, Opus 5.6, Sonnet 5.6 and Haiku 5.5, and OpenRouter defaults to Sonnet 5.6. Configs that name older models keep them.
+- The Wizard TUI and the other looks run on the flags `wizard` was started with. `--disallowedTools` and `--allowedTools` were dropped, so a denied command ran, and so were `--model`, `--effort`, `--max-turns` and the rest, and `effortLevel` from Claude settings on a fresh start. A flag only a headless run can use (`--gate`, `--max-hours`, `--max-budget-usd`, ...) is named. A pick of a model or effort saves that pick and nothing a flag set.
+- A settings file that does not parse no longer drops its rules without a word. It is named with line and column by `-p`, in the Wizard TUI and editors, and by `wizard doctor`, and so is a rule or list in a valid file that cannot be understood. When the file is yours or an administrator's, a headless run does not start. A project's file is warned about. A bad `--settings` or `--disallowedTools` value exits 2.
+- A reason typed when denying a tool (Tab in the Wizard TUI) reaches the model, which goes on with it. It was thrown away and the turn stopped.
 
 ## [2026.12.12] - 2026-12-12
 

@@ -209,8 +209,8 @@ fn purge_dry_run_lists_a_projects_conversations_and_deletes_nothing() {
     assert!(!mine.exists() && other.exists());
 }
 
-/// A full look starts `wizard acp` without the run's `--provider`, so the
-/// launcher passes the name in `WIZARD_RUN_PROVIDER` and the child applies it.
+/// A full look starts `wizard acp` without the run's flags, so the launcher
+/// passes the command line in `WIZARD_RUN_FLAGS` and the child applies it.
 #[test]
 fn the_acp_child_of_a_look_applies_the_runs_provider() {
     let home = Home::new("acp-provider");
@@ -219,7 +219,10 @@ fn the_acp_child_of_a_look_applies_the_runs_provider() {
         .env("HOME", &home.0)
         .env("WIZARD_HOME", home.0.join(".wizard"))
         .env_remove("CLAUDE_CONFIG_DIR")
-        .env("WIZARD_RUN_PROVIDER", "no-such-provider")
+        .env(
+            "WIZARD_RUN_FLAGS",
+            r#"{"args":["wizard","--provider","no-such-provider"],"hidden":[]}"#,
+        )
         .current_dir(home.project())
         .output()
         .expect("binary runs");

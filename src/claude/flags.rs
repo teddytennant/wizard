@@ -30,8 +30,8 @@ pub enum InputFormat {
 
 #[derive(Debug, Clone, Default, Args)]
 pub struct ClaudeFlags {
-    /// The task, as plain words: `wizard fix the failing test`. Same as
-    /// `-p "..."` but without the quotes' being required.
+    /// The task, as plain words: `wizard fix the failing test`. It opens the
+    /// terminal UI on the task, and without a terminal is the same as `-p`.
     #[arg(value_name = "PROMPT")]
     pub task: Vec<String>,
 
@@ -78,11 +78,11 @@ pub struct ClaudeFlags {
     pub model: Option<String>,
 
     /// Reasoning effort for this run: low, medium, high, xhigh or max.
-    #[arg(long, value_name = "LEVEL")]
+    #[arg(long, value_name = "LEVEL", value_parser = effort_flag)]
     pub effort: Option<String>,
 
     /// Most agent steps (model calls with tool use) a turn may take.
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "N", value_parser = turns_flag)]
     pub max_turns: Option<u32>,
 
     /// Context size compaction counts for this run: `auto`, or a token count
@@ -203,7 +203,7 @@ pub struct ClaudeFlags {
 
     /// With `--print`: stop the run once its estimated cost passes this many
     /// dollars.
-    #[arg(long, value_name = "USD")]
+    #[arg(long, value_name = "USD", value_parser = budget_flag)]
     pub max_budget_usd: Option<f64>,
 
     /// Extra settings for this run: a Claude Code `settings.json` path or a
@@ -225,33 +225,6 @@ impl ClaudeFlags {
     pub fn task_text(&self) -> Option<String> {
         let text = self.task.join(" ");
         (!text.trim().is_empty()).then_some(text)
-    }
-
-    /// Flags that were accepted and cannot be honored in this run, as a
-    /// stderr line each. The session flags work everywhere; these three only
-    /// have a meaning for a headless run, so they are reported only when the
-    /// terminal UI is about to open.
-    pub fn unsupported(&self) -> Vec<String> {
-        use std::io::IsTerminal;
-        let mut out = Vec::new();
-        if self.print || !std::io::stdout().is_terminal() {
-            return out;
-        }
-        let mut say = |flag: &str| {
-            out.push(format!(
-                "wizard: {flag} only applies to headless runs (-p with no terminal); ignored"
-            ));
-        };
-        if self.no_session_persistence {
-            say("--no-session-persistence");
-        }
-        if self.fallback_model.is_some() {
-            say("--fallback-model");
-        }
-        if self.max_budget_usd.is_some() {
-            say("--max-budget-usd");
-        }
-        out
     }
 
     /// The models `--fallback-model` names, in the order to try them.
@@ -449,6 +422,9 @@ impl ClaudeFlags {
             flag(env::TOOLS, list.join(&SEP.to_string()).into());
         }
         published.extend(unsafe { crate::claude::key_helper::export() });
+        // What the `wizard` above a look set for itself, so its `wizard acp`
+        // keeps the same from commands.
+        published.extend(crate::cli::run_flags::hidden());
         crate::platform::shell::hide_env(published);
         for (name, value) in
             crate::config::claude_env::publish(&|name: &str| std::env::var(name).ok())
@@ -580,6 +556,36 @@ fn parse_window(raw: &str) -> Option<u32> {
         },
     };
     digits.parse::<u32>().ok()?.checked_mul(scale)
+}
+
+/// `--max-turns`. Nought is how the config says "no limit", which is not what a
+/// limit of nought asks for.
+fn turns_flag(raw: &str) -> Result<u32, String> {
+    match raw.parse() {
+        Ok(turns) if turns > 0 => Ok(turns),
+        _ => Err("expected a whole number from 1 up; leave the flag off for no limit".into()),
+    }
+}
+
+/// `--max-budget-usd`: a cost can never pass `nan` or `inf`.
+fn budget_flag(raw: &str) -> Result<f64, String> {
+    match raw.parse::<f64>() {
+        Ok(usd) if usd.is_finite() && usd > 0.0 => Ok(usd),
+        _ => Err("expected a number of dollars above 0".into()),
+    }
+}
+
+/// `--effort`, refused when it names no level. `auto` and `default` leave the
+/// configured one, as they always have.
+fn effort_flag(raw: &str) -> Result<String, String> {
+    let known = parse_effort(raw).is_some()
+        || ["auto", "default"]
+            .iter()
+            .any(|word| word.eq_ignore_ascii_case(raw));
+    match known {
+        true => Ok(raw.to_string()),
+        false => Err("expected low, medium, high, xhigh or max".to_string()),
+    }
 }
 
 fn parse_effort(raw: &str) -> Option<ReasoningEffort> {
@@ -915,8 +921,29 @@ fn refuse_sign_in_words(task: &[String]) -> anyhow::Result<()> {
 /// prompt (or extra context) from stdin.
 pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     use std::io::IsTerminal;
-    for line in cli.claude.unsupported() {
-        eprintln!("{line}");
+    let usage = |why: String| {
+        eprintln!("wizard: {why}");
+        std::process::exit(2);
+    };
+    if let Some(value) = &cli.claude.settings
+        && let Err(why) = crate::claude::settings_problems::check_flag(value)
+    {
+        usage(why);
+    }
+    // A rule that does not parse would deny nothing.
+    for raw in cli
+        .disallowed_tools
+        .iter()
+        .flat_map(|value| crate::config::split_rules(value))
+    {
+        if let Err(why) = crate::agent::permissions::Rule::parse(&raw, "".as_ref()) {
+            usage(format!("--disallowedTools {why}"));
+        }
+    }
+    check_paths(&cli.claude, cli.cwd.as_deref()).unwrap_or_else(usage);
+    for name in unknown_tools(&cli.claude) {
+        // not refused: a plugin's tool is only known once the plugin has loaded
+        eprintln!("wizard: --tools: {name} is not a built-in tool");
     }
     // before anything is sent: an answer to a schema nobody can check is money lost
     if let Some(text) = &cli.claude.json_schema
@@ -963,6 +990,12 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
             }
         }
         cli.prompt = Some(task);
+        // with no terminal there is nothing to open, so the words are a `-p`
+        if cli.command.is_none()
+            && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
+        {
+            cli.claude.print = true;
+        }
     }
     // `-p "$TASK"` with the variable unset: not a task, unless stdin has one.
     let blank = cli
@@ -1010,6 +1043,108 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     }
     choose_session(cli)?;
     Ok(())
+}
+
+/// The files and folders the flags name have to be there. Said now, or the run
+/// goes on without them.
+fn check_paths(flags: &ClaudeFlags, cwd: Option<&std::path::Path>) -> Result<(), String> {
+    // where each is read from: most after `--cwd` has been entered
+    let at = |path: &std::path::Path| match cwd {
+        Some(cwd) => cwd.join(path),
+        None => path.to_path_buf(),
+    };
+    // not opened: it may be a pipe, which can be read once
+    let file = |flag: &str, path: &std::path::Path, full: PathBuf| match std::fs::metadata(full) {
+        Ok(found) if found.is_dir() => Err(format!("{flag} {}: is a folder", path.display())),
+        Ok(found) => Ok(found.is_file()),
+        Err(err) => Err(format!("{flag} {}: {err}", path.display())),
+    };
+    if let Some(path) = &flags.system_prompt_file {
+        file("--system-prompt-file", path, at(path))?;
+    }
+    if let Some(path) = &flags.append_system_prompt_file {
+        file("--append-system-prompt-file", path, path.clone())?;
+    }
+    for value in &flags.mcp_config {
+        let (parsed, name) = if value.trim_start().starts_with('{') {
+            (serde_json::from_str::<serde_json::Value>(value), "JSON")
+        } else {
+            let path = std::path::Path::new(value);
+            if !file("--mcp-config", path, at(path))? {
+                continue;
+            }
+            let text = std::fs::read_to_string(at(path))
+                .map_err(|err| format!("--mcp-config {value}: {err}"))?;
+            (serde_json::from_str(&text), value.as_str())
+        };
+        if let Err(err) = parsed {
+            return Err(format!("--mcp-config {name}: {err}"));
+        }
+    }
+    for dir in &flags.add_dir {
+        if !dir.is_dir() && !at(dir).is_dir() {
+            return Err(format!("--add-dir {}: no such folder", dir.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Every name a built-in tool goes by, Wizard's and Claude Code's, besides the
+/// ones MCP may not take.
+const MORE_TOOLS: &[&str] = &[
+    "advisor",
+    "exit_plan",
+    "interview",
+    "tool_search",
+    "git_status",
+    "git_diff",
+    "evolve",
+    "StructuredOutput",
+    "Artifact",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "Edit",
+    "EndConversation",
+    "EnterPlanMode",
+    "EnterWorktree",
+    "ExitWorktree",
+    "Glob",
+    "Grep",
+    "ListAgents",
+    "LSP",
+    "Monitor",
+    "NotebookEdit",
+    "PowerShell",
+    "PushNotification",
+    "Read",
+    "RemoteTrigger",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "SendFeedback",
+    "SendMessage",
+    "SendUserFile",
+    "Skill",
+    "SubagentHandback",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskStop",
+    "TaskUpdate",
+    "WaitForMcpServers",
+    "Workflow",
+];
+
+/// What `--tools` lists that is no built-in tool.
+fn unknown_tools(flags: &ClaudeFlags) -> Vec<String> {
+    let mut names = flags.tool_filter().unwrap_or_default();
+    names.retain(|name| {
+        !name.contains("__")
+            && crate::ext::hooks::toolmap::wizard_name(name).is_none()
+            && !MORE_TOOLS.contains(&name.as_str())
+            && !crate::ext::mcp::protocol::RESERVED_TOOL_NAMES.contains(&name.as_str())
+    });
+    names
 }
 
 /// Settle `--resume <id or name>`, `--session-id`, `--name` and
@@ -1528,16 +1663,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_only_flags_are_named_when_the_terminal_ui_would_open() {
-        let flags = ClaudeFlags {
-            max_budget_usd: Some(1.0),
-            no_session_persistence: true,
-            ..ClaudeFlags::default()
-        };
-        // Under `cargo test` stdout is not a terminal, so the headless path
-        // is the one in force and nothing is reported.
-        assert!(flags.unsupported().is_empty());
-        assert!(ClaudeFlags::default().unsupported().is_empty());
+    fn fallback_models_are_split_in_order() {
         let models = ClaudeFlags {
             fallback_model: Some("a, b,,c".into()),
             ..ClaudeFlags::default()

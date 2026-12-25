@@ -4863,7 +4863,9 @@ fn a_handed_over_session_never_lands_in_config_toml() {
         plan: false,
         omakase: false,
     };
-    let overlay = handoff.overlay(&mut config);
+    let file = config.clone();
+    handoff.apply(&mut config);
+    let overlay = crate::tui::skin::handoff::Overlay::between(file, config.clone());
     let mut app = App::new(config);
     app.handed_over = Some(overlay);
     assert_eq!(app.config.active().name, "b");

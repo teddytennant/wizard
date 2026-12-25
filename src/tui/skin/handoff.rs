@@ -58,17 +58,6 @@ impl Handoff {
         serde_json::to_string(self).unwrap_or_default()
     }
 
-    /// [`Self::apply`], keeping what it replaced so a save can put it back.
-    pub fn overlay(&self, config: &mut Config) -> Overlay {
-        let before = config.clone();
-        self.apply(config);
-        Overlay {
-            before,
-            after: config.clone(),
-            kept: Vec::new(),
-        }
-    }
-
     /// `config` running on this provider, model, mode and effort. A provider
     /// that is no longer configured leaves `config` as it was.
     pub fn apply(&self, config: &mut Config) {
@@ -107,6 +96,17 @@ pub struct Overlay {
 }
 
 impl Overlay {
+    /// The session runs on `after` and `config.toml` holds `before`: a save
+    /// writes `before`'s provider, model, mode and effort, which a look handed
+    /// over or a flag set for this run.
+    pub fn between(before: Config, after: Config) -> Self {
+        Self {
+            before,
+            after,
+            kept: Vec::new(),
+        }
+    }
+
     /// The user set `setting` in this session: from now on it saves as it is.
     pub fn keep(&mut self, setting: Setting) {
         if !self.kept.contains(&setting) {

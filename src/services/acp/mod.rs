@@ -280,7 +280,7 @@ pub async fn run(config: Config) -> Result<()> {
                     Ok(response) => {
                         let id = response.session_id.clone();
                         responder.respond(response)?;
-                        tell_config_problems(&new_session_state, &cx, &id)?;
+                        tell_config_problems(&new_session_state, &cx, &id, &cwd)?;
                         advertise_commands(&new_session_state, &cx, id, &cwd)
                     }
                     Err(err) => responder.respond_with_error(err),
@@ -313,7 +313,7 @@ pub async fn run(config: Config) -> Result<()> {
                 match load_session(&load_session_state, args, &cx).await {
                     Ok(response) => {
                         responder.respond(response)?;
-                        tell_config_problems(&load_session_state, &cx, &id)?;
+                        tell_config_problems(&load_session_state, &cx, &id, &cwd)?;
                         advertise_commands(&load_session_state, &cx, id, &cwd)
                     }
                     Err(err) => responder.respond_with_error(err),
@@ -398,6 +398,10 @@ pub async fn run(config: Config) -> Result<()> {
                         .await
                         .get(id.unwrap_or_default())
                 {
+                    // before the command lets go, so the step sees it
+                    if let Some(inbox) = &entry.steer {
+                        inbox.urge();
+                    }
                     entry.cancel.background();
                 }
                 Ok(())
@@ -467,7 +471,15 @@ async fn sign_in(
     if let Some(previous) = previous {
         previous.cancel();
     }
-    let config = auth::authenticate(args, connection, &state.config(), cancel).await?;
+    // From the file, so this run's flags are not saved with the sign-in.
+    let saved = Config::load().map_err(internal)?;
+    let mut config = auth::authenticate(args, connection, &saved, cancel).await?;
+    if let Some(cli) = crate::cli::run_flags::cli() {
+        let mut cli = cli.clone();
+        // the provider just signed in to is the person's pick
+        cli.claude.model = None;
+        config.apply_cli(&cli);
+    }
     refresh_catalog(state, &config).await;
     *state.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(config);
     Ok(())
@@ -831,6 +843,7 @@ fn tell_config_problems(
     state: &State,
     connection: &ConnectionTo<Client>,
     id: &SessionId,
+    cwd: &Path,
 ) -> Result<(), acp::Error> {
     if state.told_config_problems.swap(true, Ordering::Relaxed) {
         return Ok(());
@@ -839,6 +852,23 @@ fn tell_config_problems(
         connection.send_notification(SessionNotification::new(
             id.clone(),
             wizard_chunk(&warning, "warning"),
+        ))?;
+    }
+    let ignored = crate::cli::run_flags::args().and_then(crate::cli::terminal::ignored_notice);
+    if let Some(ignored) = ignored {
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            wizard_chunk(&ignored, "info"),
+        ))?;
+    }
+    for problem in crate::agent::permissions::problems(&state.config(), cwd) {
+        let level = match problem.stops_a_headless_run() {
+            true => "error",
+            false => "warning",
+        };
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            wizard_chunk(&problem.to_string(), level),
         ))?;
     }
     for key in Config::unknown_keys() {
@@ -2088,16 +2118,9 @@ fn plan_verdict(
 ) -> PlanVerdict {
     match answer {
         Ok(response) => {
-            // The client may attach what the user typed, as `_meta.feedback`. On a turned down
-            // plan it is the reason; on an approved one it rides along with the approval.
-            let typed = response
-                .meta
-                .as_ref()
-                .and_then(|m| m.get("feedback"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|f| !f.is_empty())
-                .map(str::to_string);
+            // On a turned down plan the typed text is the reason; on an approved one it rides
+            // along with the approval.
+            let typed = typed_feedback(response.meta.as_ref());
             match response.outcome {
                 RequestPermissionOutcome::Selected(picked)
                     if picked.option_id.0.as_ref() == APPROVE_PLAN =>
@@ -2117,6 +2140,12 @@ fn plan_verdict(
     }
 }
 
+/// What the person typed beside their answer, which a client sends as `_meta.feedback`.
+fn typed_feedback(meta: Option<&Meta>) -> Option<String> {
+    let typed = meta?.get("feedback")?.as_str()?.trim();
+    (!typed.is_empty()).then(|| typed.to_string())
+}
+
 /// The client's answer to a tool approval. A client that errors cannot be
 /// asked, so the call is refused the way a headless run refuses it.
 fn tool_answer(
@@ -2127,7 +2156,10 @@ fn tool_answer(
             RequestPermissionOutcome::Selected(picked) => match picked.option_id.0.as_ref() {
                 ALLOW_ONCE => PermissionAnswer::Allow { remember: false },
                 ALLOW_ALWAYS => PermissionAnswer::Allow { remember: true },
-                _ => PermissionAnswer::Deny { feedback: None },
+                // With a reason the model reads it and goes on; without one the turn stops.
+                _ => PermissionAnswer::Deny {
+                    feedback: typed_feedback(response.meta.as_ref()),
+                },
             },
             _ => PermissionAnswer::Deny { feedback: None },
         },
@@ -2402,6 +2434,7 @@ impl Translator {
             | AgentEvent::HookFired { .. }
             | AgentEvent::OmakaseProceeding { .. }
             | AgentEvent::Usage { .. }
+            | AgentEvent::Reasoning { .. }
             | AgentEvent::ContextSize { .. }
             | AgentEvent::UltraGuidance { .. }
             | AgentEvent::TaskStarted { .. }
@@ -2918,6 +2951,23 @@ mod tests {
         };
         assert!(plan_verdict(pick(APPROVE_PLAN)).approved);
         assert!(!plan_verdict(pick(KEEP_PLANNING)).approved);
+
+        // A tool turned down with a reason hands the model that reason.
+        let mut denied = pick(REJECT_ONCE).unwrap();
+        denied.meta = Some(Meta::from_iter([(
+            "feedback".to_string(),
+            json!(" use trash "),
+        )]));
+        assert_eq!(
+            tool_answer(Ok(denied)),
+            PermissionAnswer::Deny {
+                feedback: Some("use trash".to_string())
+            }
+        );
+        assert_eq!(
+            tool_answer(pick(REJECT_ONCE)),
+            PermissionAnswer::Deny { feedback: None }
+        );
         let mut typed = pick(KEEP_PLANNING).unwrap();
         let mut meta = Meta::new();
         meta.insert("feedback".to_string(), json!(" use tabs "));

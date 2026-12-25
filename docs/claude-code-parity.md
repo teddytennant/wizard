@@ -133,7 +133,7 @@ removed from the command line with a warning on stderr, so a script written for 
 | Flag | What Wizard does |
 | :- | :- |
 | `-p`, `--print` | `--print` runs headless whatever the saved mode is. A bare `-p` (end of line, or another flag next) means `--print`; `-p "task"` is the task (in a terminal it opens the TUI with it). The prompt comes from `-p`, the words after the flags, and stdin; a piped stdin plus a prompt is both, stdin first. A lone word close to a subcommand name (`wizard doctr`) stops with a suggestion instead of starting a run. |
-| `[prompt]` | The words after the flags are the task. |
+| `[prompt]` | The words after the flags are the task. It opens the TUI with it; without a terminal on stdin and stdout it runs as with `--print`. |
 | `--output-format text\|json\|stream-json` | `json` is Claude Code's `result` object plus Wizard's keys. `stream-json` is Claude Code's lines with Wizard's own event lines between them. See [Headless output](#headless-output). |
 | `--input-format text\|stream-json` | `stream-json` is a conversation: each `{"type":"user"}` line is a turn, answered with its own `init` and `result`; `control_request` lines (`initialize`, `interrupt`, `set_model`) get a `control_response`. Needs `--output-format stream-json`. |
 | `--include-partial-messages`, `--include-hook-events`, `--replay-user-messages` | `stream_event` lines for each content block, `hook_started` and `hook_response` lines, and each `stream-json` input message echoed back with `isReplay: true`. |
@@ -163,7 +163,7 @@ removed from the command line with a warning on stderr, so a script written for 
 | `--permission-mode`, `--allowedTools`, `--allowed-tools`, `--disallowedTools`, `--disallowed-tools` | See [Permissions](permissions.md). |
 | `--dangerously-skip-permissions` | Same as `--permission-mode bypassPermissions`. |
 | `--allow-dangerously-skip-permissions` | Changes nothing: `bypassPermissions` is always a mode you may choose. With `permissions.disableBypassPermissionsMode: "disable"`, a named `bypassPermissions` becomes `default`. |
-| `--tools <tools...>` | Keeps only the listed built-in tools (`""` none, `default` all, or `Bash,Edit,Read`), by Claude or Wizard name. MCP tools stay. |
+| `--tools <tools...>` | Keeps only the listed built-in tools (`""` none, `default` all, or `Bash,Edit,Read`), by Claude or Wizard name. MCP tools stay. A name no built-in tool has is said on stderr. |
 | `--permission-prompt-tool <mcp__server__tool>` | A request that needs approval and has nobody to ask goes to that MCP tool with `tool_name`, `input` and `tool_use_id`. It answers `{"behavior":"allow","updatedInput":{...}}` or `{"behavior":"deny","message":"..."}`; anything else refuses. A `PermissionRequest` hook answers first. |
 | `--betas <names...>` | The `anthropic-beta` header (with `ANTHROPIC_BETAS`) when the active provider is `anthropic`. |
 | `--autocompact <auto\|tokens>` | `auto` leaves the window alone; `200k` or `1m` sets `max_context_tokens` for the run. |
@@ -233,7 +233,7 @@ theme names (`dark`, `light-daltonized`, ...) do not map.
 | `/background [task]`, `/stop [id]` | `/background` copies the conversation and continues the copy in a detached `wizard --bg` run, shown in `/dashboard`. `/stop` lists background sessions and `/stop <id>` ends one. Claude Code detaches the live session itself. |
 | `/statusline [command\|off]` | Shows, sets or removes `statusLine` in `~/.wizard/settings.json`. |
 | `/autocompact [tokens\|off]` | Shows or sets `max_context_tokens`, the window compaction counts against (it starts at 80%). `200k` and `1m` work; applies from the next session. |
-| `/fast [on\|off]` | The `anthropic` provider's fast tier: Opus requests carry `speed: fast`, and `fastMode` is saved to `~/.wizard/settings.json`. On any other provider the setting is stored and the reply says nothing changes. `CLAUDE_CODE_DISABLE_FAST_MODE` forbids it. |
+| `/fast [on\|off]` | The `anthropic` provider's fast tier: Opus requests carry `speed: fast`, and `fastMode` is saved to `~/.wizard/settings.json`. A call the reply says was served fast is priced at twice the model's rates and listed as `<model>-fast`. On any other provider the setting is stored and the reply says nothing changes. `CLAUDE_CODE_DISABLE_FAST_MODE` forbids it. |
 | `/sandbox` | Lists the `sandbox` settings and the deny rules they become. There is no process sandbox. |
 | `/privacy-settings` | Where data leaves this machine: the active provider's endpoint, the other configured providers, the update check, the web tools. |
 | `/feedback [note]` | Where to report a bug and what to attach. |

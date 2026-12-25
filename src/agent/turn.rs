@@ -252,15 +252,25 @@ impl Sink {
         tokens: crate::llm::usage::TurnTokens,
         billed_by: Option<crate::llm::usage::Billing>,
     ) -> bool {
-        self.emit(AgentEvent::Usage {
-            prompt_tokens: tokens.prompt,
-            completion_tokens: tokens.completion,
-            cache_read_tokens: tokens.cache_read,
-            cache_write_tokens: tokens.cache_write,
-            cache_write_1h_tokens: tokens.cache_write_1h,
-            billed_by: billed_by.map(Box::new),
-        })
-        .await
+        let billed_by = billed_by.map(Box::new);
+        let reasoning = (tokens.reasoning > 0).then(|| AgentEvent::Reasoning {
+            tokens: tokens.reasoning,
+            billed_by: billed_by.clone(),
+        });
+        let heard = self
+            .emit(AgentEvent::Usage {
+                prompt_tokens: tokens.prompt,
+                completion_tokens: tokens.completion,
+                cache_read_tokens: tokens.cache_read,
+                cache_write_tokens: tokens.cache_write,
+                cache_write_1h_tokens: tokens.cache_write_1h,
+                billed_by,
+            })
+            .await;
+        match reasoning {
+            Some(reasoning) => self.emit(reasoning).await,
+            None => heard,
+        }
     }
 
     /// Something worth telling the user, which for a run is a log line: the
@@ -807,6 +817,10 @@ async fn background_news(ctx: &ToolContext) {
     }
 }
 
+/// The result of a call left unstarted because the user cut in.
+const CUT_IN_RESULT: &str = "(not executed: the user sent a message and asked for it to be read \
+    now; call this again if it is still wanted)";
+
 const SKIP_NOTICE: &str = "Operator control: skip the current sub-task and move on to the next \
     part of the task.";
 
@@ -1200,6 +1214,12 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                     "(not executed — interrupted by user)",
                 );
                 ended = Some(cancelled_reason(policy));
+                break;
+            }
+            // A message they asked to have read now goes with this step's results, so
+            // nothing more is started in front of it.
+            if host.ctx().inbox.urged() {
+                answer_skipped_calls(&mut results, &tool_calls[index..], CUT_IN_RESULT);
                 break;
             }
             let mut outcome = match host.intercept(call, sink).await {
@@ -2350,23 +2370,32 @@ impl Host for TurnHost<'_> {
         if !usage.reported() {
             return;
         }
-        self.agent.usage.record(usage.prompt, usage.completion);
-        // The cached split of the prompt this call was billed for. Kept out of
-        // `record` because it is a subset of what that just took, not more
-        // tokens: `record` moves the context meter and the session totals, this
-        // only changes what those tokens *cost*. An adapter that reports no
-        // split leaves this at zero and the turn prices as all-fresh, which is
-        // the conservative reading and the one every backend without a prompt
-        // cache deserves.
-        self.agent.usage.record_cache(usage.cache);
-        self.agent
-            .usage
-            .record_reasoning(usage.reasoning.unwrap_or(0));
-        if let Some(ticks) = usage.billed_ticks {
-            self.agent.usage.record_billed(ticks);
-        }
         let billing = self.agent.billing().answered(model.as_deref());
-        *self.agent.turn_billing() = Some(billing.clone());
+        // A fast call costs more than the turn's others may have, so it gets a
+        // line of its own in the usage log and in `/cost`.
+        if crate::llm::usage::fast_of(&billing.model).is_some() {
+            self.agent
+                .usage
+                .record_apart(billing.clone(), usage.tokens(), usage.billed_ticks);
+            self.agent.usage.note_prompt(usage.prompt);
+        } else {
+            self.agent.usage.record(usage.prompt, usage.completion);
+            // The cached split of the prompt this call was billed for. Kept out of
+            // `record` because it is a subset of what that just took, not more
+            // tokens: `record` moves the context meter and the session totals, this
+            // only changes what those tokens *cost*. An adapter that reports no
+            // split leaves this at zero and the turn prices as all-fresh, which is
+            // the conservative reading and the one every backend without a prompt
+            // cache deserves.
+            self.agent.usage.record_cache(usage.cache);
+            self.agent
+                .usage
+                .record_reasoning(usage.reasoning.unwrap_or(0));
+            if let Some(ticks) = usage.billed_ticks {
+                self.agent.usage.record_billed(ticks);
+            }
+            *self.agent.turn_billing() = Some(billing.clone());
+        }
         sink.usage(usage.tokens(), Some(billing)).await;
     }
 
@@ -2374,8 +2403,8 @@ impl Host for TurnHost<'_> {
         let (outcome, used) = self.agent.compact_with(&|_, _| {}, "auto", refused).await;
         // Before `ContextSize`: a meter reads a `Usage` prompt as the size of
         // the conversation, and this one was the summarizer's.
-        if let Some(used) = used {
-            sink.usage(used, Some(self.agent.billing())).await;
+        if let Some((used, billing)) = used {
+            sink.usage(used, Some(billing)).await;
         }
         match &outcome {
             // The turn stopping says so itself.
@@ -2847,8 +2876,8 @@ impl Agent {
         }
 
         let (outcome, used) = self.compact_with(&|_, _| {}, "auto", None).await;
-        if let Some(used) = used {
-            sink.usage(used, Some(self.billing())).await;
+        if let Some((used, billing)) = used {
+            sink.usage(used, Some(billing)).await;
         }
         let pressure = self.context_pressure().await;
         let body = match &outcome {

@@ -39,13 +39,6 @@ pub const DEFAULT_SKIN: &str = "wizard";
 /// ([`crate::config::UiConfig::skin`]) and above [`DEFAULT_SKIN`].
 pub const ENV_SKIN: &str = "WIZARD_SKIN";
 
-/// The `--provider` name of this run, for the `wizard acp` a full look starts.
-pub const ENV_PROVIDER: &str = "WIZARD_RUN_PROVIDER";
-
-/// The `--permission-mode` of this run, for the `wizard acp` a full look starts. A look
-/// given the flag directly puts it here too.
-pub const ENV_PERMISSION_MODE: &str = "WIZARD_RUN_PERMISSION_MODE";
-
 // ---------------------------------------------------------------------------
 // The skins
 // ---------------------------------------------------------------------------

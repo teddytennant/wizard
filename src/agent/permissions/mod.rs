@@ -342,6 +342,52 @@ mod tests;
 #[cfg(test)]
 mod workflow_tests;
 
+use crate::claude::settings_problems::{self, Problem};
+
+/// What this run's settings files and `[permissions]` in `config.toml` say that
+/// could not be read or understood.
+pub fn problems(config: &crate::config::Config, root: &std::path::Path) -> Vec<Problem> {
+    use crate::claude::settings;
+    let mut problems = settings::load(root, settings::Trust::Refused).problems;
+    let own = &config.permissions;
+    for (key, list) in [
+        ("deny", &own.deny),
+        ("ask", &own.ask),
+        ("allow", &own.allow),
+    ] {
+        for why in list.iter().filter_map(|raw| Rule::parse(raw, root).err()) {
+            problems.push(Problem {
+                path: crate::config::Config::path().unwrap_or_else(|_| "config.toml".into()),
+                scope: settings_problems::Scope::User,
+                at: None,
+                what: format!("permissions.{key}: {why}; the rule is not in force"),
+                loses_rules: key != "allow",
+            });
+        }
+    }
+    problems
+}
+
+/// Before a run with nobody watching: refuse when the user's or an
+/// administrator's rules cannot be read, and hand back what else to say.
+pub fn check_unattended(
+    config: &crate::config::Config,
+    root: &std::path::Path,
+) -> anyhow::Result<Vec<String>> {
+    let (fatal, other): (Vec<_>, Vec<_>) = problems(config, root)
+        .into_iter()
+        .partition(Problem::stops_a_headless_run);
+    if !fatal.is_empty() {
+        let list: Vec<String> = fatal.iter().map(|p| format!("  {p}")).collect();
+        anyhow::bail!(
+            "not running, because these permission settings cannot be read:\n{}\nFix them and \
+             run again; `wizard doctor` checks them.",
+            list.join("\n")
+        );
+    }
+    Ok(other.iter().map(Problem::to_string).collect())
+}
+
 /// The policy for a session: every settings layer, `[permissions]` in
 /// `config.toml`, and this run's flags. Deny wins whichever list it came
 /// from, so merging is concatenation.

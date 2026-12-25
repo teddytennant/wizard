@@ -100,6 +100,16 @@ fn respond(mut stream: TcpStream, refuse: Option<&'static str>) {
             sse.push_str(&chunk(serde_json::json!({"content": said}), None));
             sse.push_str(&chunk(serde_json::json!({}), Some("stop")));
         }
+    } else if text.contains("nap then mark") && !has_tool_result {
+        for (index, command) in ["sleep 30", "touch marked"].into_iter().enumerate() {
+            let arguments = serde_json::json!({"command": command}).to_string();
+            sse.push_str(&chunk(
+                serde_json::json!({"tool_calls": [{"index": index, "id": format!("call_{index}"),
+                    "type": "function", "function": {"name": "execute", "arguments": arguments}}]}),
+                None,
+            ));
+        }
+        sse.push_str(&chunk(serde_json::json!({}), Some("tool_calls")));
     } else if wants_tool {
         sse.push_str(&chunk(
             serde_json::json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
@@ -781,4 +791,388 @@ fn a_state_dir_that_cannot_be_read_is_not_called_a_first_run() {
     assert!(said.contains("is a file"), "{said}");
     assert!(!said.contains("no config yet"), "{said}");
     assert!(!output.status.success());
+}
+
+/// `wizard` hands its command line to the look, and the look's `wizard acp` has
+/// to run on it: the model and effort, and above all the deny rules.
+#[cfg(unix)]
+#[test]
+fn a_looks_acp_runs_on_the_flags_of_the_wizard_that_started_it() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let flags = serde_json::json!({"hidden": [], "args": [
+        "wizard", "--model", "run-model", "--effort", "low",
+        "--disallowedTools", "Bash(echo:*)", "--gate", "true",
+    ]});
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
+        .arg("acp")
+        .env("HOME", &home.0)
+        .env("WIZARD_HOME", home.0.join(".wizard"))
+        .env("CLAUDE_CONFIG_DIR", home.0.join(".claude"))
+        .env("WIZARD_RUN_FLAGS", flags.to_string())
+        .env_remove("WIZARD_MODEL")
+        .current_dir(&home.0)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("wizard acp starts");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout")).lines();
+    let mut heard = String::new();
+    let mut request = |id: u64, method: &str, params: Value| -> Value {
+        let frame =
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(stdin, "{frame}").expect("write");
+        loop {
+            let line = stdout.next().expect("a reply").expect("readable");
+            heard.push_str(&line);
+            let value: Value = serde_json::from_str(&line).expect("json");
+            if value["id"] == id && value.get("method").is_none() {
+                return value;
+            }
+        }
+    };
+    request(
+        1,
+        "initialize",
+        serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    let session = request(
+        2,
+        "session/new",
+        serde_json::json!({"cwd": home.0, "mcpServers": []}),
+    );
+    let id = session["result"]["sessionId"].clone();
+    let current = |answer: &Value, option: &str| {
+        answer["result"]["configOptions"]
+            .as_array()
+            .and_then(|all| all.iter().find(|o| o["id"] == option))
+            .map(|o| o["currentValue"].clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(current(&session, "model"), "fake/run-model", "{session}");
+    assert_eq!(current(&session, "thought_level"), "low", "{session}");
+    request(
+        3,
+        "session/prompt",
+        serde_json::json!({"sessionId": id, "prompt": [{"type": "text", "text": "echo hi"}]}),
+    );
+    // Picking a default writes that setting and none of the run's.
+    request(
+        4,
+        "session/set_config_option",
+        serde_json::json!({"sessionId": id, "configId": "thought_level", "value": "high",
+            "_meta": {"wizard": {"saveDefault": true}}}),
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let log = std::fs::read_dir(home.sessions())
+        .expect("sessions")
+        .flatten()
+        .find(|entry| entry.path().extension().is_some_and(|e| e == "jsonl"))
+        .map(|entry| std::fs::read_to_string(entry.path()).expect("session"))
+        .expect("a session file");
+    assert!(log.contains("has been denied"), "{log}");
+    assert!(
+        heard.contains("--gate only works with -p"),
+        "an ignored flag is named: {heard}"
+    );
+    let config = std::fs::read_to_string(home.0.join(".wizard/config.toml")).expect("config");
+    assert!(config.contains("reasoning_effort = \"high\""), "{config}");
+    assert!(!config.contains("run-model"), "{config}");
+}
+
+#[test]
+fn settings_that_cannot_be_read_are_named_and_stop_a_run_that_lost_rules() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let settings = home.0.join(".wizard/settings.json");
+    let said = |output: &Output| String::from_utf8_lossy(&output.stderr).into_owned();
+
+    std::fs::write(&settings, r#"{"permissions":{"deny":["Bash(echo:*)"],}}"#).expect("write");
+    let output = home.run(&["-p", "echo hi"]);
+    assert!(
+        !output.status.success() && output.stdout.is_empty(),
+        "{}",
+        said(&output)
+    );
+    assert!(
+        said(&output).contains("settings.json:1:41: trailing comma"),
+        "{}",
+        said(&output)
+    );
+    let doctor = home.run(&["doctor"]);
+    let report = String::from_utf8_lossy(&doctor.stdout);
+    assert!(
+        report.contains("settings.json:1:41: trailing comma"),
+        "{report}"
+    );
+
+    // A rule that cannot be understood is as lost as the file.
+    std::fs::write(&settings, r#"{"permissions":{"deny":"Bash(echo:*)"}}"#).expect("write");
+    let output = home.run(&["-p", "echo hi"]);
+    assert!(
+        said(&output).contains("permissions.deny is not a list"),
+        "{}",
+        said(&output)
+    );
+    assert!(!output.status.success());
+    std::fs::remove_file(&settings).expect("remove");
+
+    // A repository's broken file is said, and the run goes on.
+    std::fs::create_dir(home.0.join(".claude")).expect("mkdir");
+    std::fs::write(home.0.join(".claude/settings.local.json"), "{,").expect("write");
+    let output = Command::new(env!("CARGO_BIN_EXE_wizard"))
+        .args(["-p", "hello"])
+        .env("HOME", &home.0)
+        .env("WIZARD_HOME", home.0.join(".wizard"))
+        .env("CLAUDE_CONFIG_DIR", home.0.join("claude-home"))
+        .env_remove("WIZARD_MODEL")
+        .current_dir(&home.0)
+        .output()
+        .expect("binary runs");
+    assert!(output.status.success(), "{}", said(&output));
+    assert!(
+        said(&output).contains("settings.local.json:1:2"),
+        "{}",
+        said(&output)
+    );
+
+    for (value, names) in [
+        ("/no/such.json", "--settings /no/such.json: "),
+        (
+            "{\"a\":1,}",
+            "--settings (the JSON given):1:8: trailing comma",
+        ),
+    ] {
+        let output = home.run(&["-p", "hello", "--settings", value]);
+        assert_eq!(output.status.code(), Some(2), "{}", said(&output));
+        assert!(said(&output).contains(names), "{}", said(&output));
+    }
+    let output = home.run(&["-p", "hello", "--disallowedTools", "Bash(rm:*"]);
+    assert_eq!(output.status.code(), Some(2), "{}", said(&output));
+    assert!(
+        said(&output).contains("no closing parenthesis"),
+        "{}",
+        said(&output)
+    );
+}
+
+/// What a look sends for "send this now": the message, then the background request.
+#[test]
+fn a_looks_send_now_holds_back_the_steps_other_commands() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
+        .arg("acp")
+        .env("HOME", &home.0)
+        .env("WIZARD_HOME", home.0.join(".wizard"))
+        .env("CLAUDE_CONFIG_DIR", home.0.join(".claude"))
+        .env_remove("WIZARD_MODEL")
+        .current_dir(&home.0)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("wizard acp starts");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout")).lines();
+    let mut send = |frame: Value| writeln!(stdin, "{frame}").expect("write");
+    let mut until = |wanted: &dyn Fn(&Value) -> bool| loop {
+        let line = stdout.next().expect("a reply").expect("readable");
+        let value: Value = serde_json::from_str(&line).expect("json");
+        if wanted(&value) {
+            return value;
+        }
+    };
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": 1, "clientCapabilities": {}}}),
+    );
+    until(&|v| v["id"] == 1);
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "session/new",
+        "params": {"cwd": home.0, "mcpServers": []}}),
+    );
+    let id = until(&|v| v["id"] == 2)["result"]["sessionId"].clone();
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "session/prompt",
+        "params": {"sessionId": id, "prompt": [{"type": "text", "text": "nap then mark"}]}}),
+    );
+    until(&|v| v["params"]["update"]["sessionUpdate"] == "tool_call");
+    // the call is announced just before its command starts waiting
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/steer",
+        "params": {"sessionId": id, "text": "look at this"}}),
+    );
+    send(
+        serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/background",
+        "params": {"sessionId": id}}),
+    );
+    until(&|v| v["id"] == 3 && v.get("method").is_none());
+    let _ = child.kill();
+    let _ = child.wait();
+
+    assert!(!exists(&home.0, "marked"), "the second command ran");
+    let log = std::fs::read_dir(home.sessions())
+        .expect("sessions")
+        .flatten()
+        .find(|entry| entry.path().extension().is_some_and(|e| e == "jsonl"))
+        .map(|entry| std::fs::read_to_string(entry.path()).expect("session"))
+        .expect("a session file");
+    assert!(log.contains("asked for it to be read"), "{log}");
+}
+
+#[test]
+fn flags_that_would_be_dropped_are_named() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    std::fs::write(home.0.join("bad.json"), "{").expect("file");
+    for (flag, value) in [
+        ("--effort", "bogus"),
+        ("--system-prompt-file", "gone.md"),
+        ("--append-system-prompt-file", "gone.md"),
+        ("--mcp-config", "gone.json"),
+        ("--mcp-config", "bad.json"),
+        ("--add-dir", "gone"),
+    ] {
+        let out = home.run(&["-p", "say hi", flag, value]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{flag} {value}: {said}");
+        assert!(said.contains(flag) && said.contains(value), "{said}");
+    }
+    let out = home.run(&[
+        "-p",
+        "say hi",
+        "--tools",
+        "Read,Nonsense",
+        "--effort",
+        "max",
+    ]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("Nonsense is not a built-in tool"), "{said}");
+    assert!(!said.contains("Read is not"), "{said}");
+}
+
+/// Fast mode is billed at twice the model's rates, and the reply says which tier
+/// served it.
+#[test]
+fn a_reply_served_in_fast_mode_is_priced_as_fast() {
+    for (speed, usd) in [("fast", 12.0), ("standard", 6.0)] {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = [0u8; 65536];
+                let _ = stream.read(&mut request);
+                let events = [
+                    serde_json::json!({"type": "message_start", "message": {
+                        "model": "claude-opus-5-5",
+                        "usage": {"input_tokens": 1_000_000, "speed": speed}}}),
+                    serde_json::json!({"type": "content_block_start", "index": 0,
+                        "content_block": {"type": "text", "text": ""}}),
+                    serde_json::json!({"type": "content_block_delta", "index": 0,
+                        "delta": {"type": "text_delta", "text": "done"}}),
+                    serde_json::json!({"type": "message_delta",
+                        "delta": {"stop_reason": "end_turn"},
+                        "usage": {"output_tokens": 100_000}}),
+                    serde_json::json!({"type": "message_stop"}),
+                ];
+                let sse: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
+            }
+        });
+        let home = Home::new(&Mock { port });
+        std::fs::write(
+            home.0.join(".wizard/config.toml"),
+            format!(
+                "model = \"claude-opus-5-5\"\nactive_provider = \"fake\"\n\n\
+                 [[providers]]\nname = \"fake\"\nkind = \"anthropic\"\n\
+                 base_url = \"http://127.0.0.1:{port}\"\nmodel = \"claude-opus-5-5\"\n\
+                 api_key_env = \"FAKE_KEY\"\n\n[update]\nnotify = false\nauto = false\n"
+            ),
+        )
+        .expect("config");
+        let out = Command::new(env!("CARGO_BIN_EXE_wizard"))
+            .args(["-p", "say done", "--output-format", "json"])
+            .env("HOME", &home.0)
+            .env("WIZARD_HOME", home.0.join(".wizard"))
+            .env("CLAUDE_CONFIG_DIR", home.0.join(".claude"))
+            .env("FAKE_KEY", "k")
+            .env_remove("WIZARD_MODEL")
+            .current_dir(&home.0)
+            .output()
+            .expect("binary runs");
+        let result = lines(&out).pop().expect("a result");
+        assert_eq!(result["total_cost_usd"], usd, "{speed}: {result}");
+        assert_eq!(result["usage"]["speed"], speed, "{result}");
+        let log = std::fs::read_to_string(home.0.join(".wizard/usage.jsonl")).expect("usage log");
+        let logged: Value = serde_json::from_str(log.trim()).expect("one line");
+        assert_eq!(logged["cost_usd"], usd, "{speed}: {log}");
+    }
+}
+
+#[test]
+fn a_task_in_plain_words_runs_without_a_terminal() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let config = home.0.join(".wizard/config.toml");
+    let text = std::fs::read_to_string(&config).expect("config");
+    std::fs::write(&config, text.replace("mode = \"sovereign\"\n", "")).expect("config");
+    let out = home.run(&["say", "something"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "done");
+}
+
+#[test]
+fn doctor_shows_a_bad_config_once() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    std::fs::write(home.0.join(".wizard/config.toml"), "mode = \n").expect("config");
+    let said = String::from_utf8_lossy(&home.run(&["doctor"]).stdout).into_owned();
+    assert_eq!(said.matches("TOML parse error").count(), 1, "{said}");
+}
+
+#[test]
+fn reasoning_tokens_are_in_the_result() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0u8; 65536];
+            let _ = stream.read(&mut request);
+            let done = chunk(serde_json::json!({"content": "done"}), Some("stop"));
+            let usage = serde_json::json!({"id": "x", "object": "chat.completion.chunk",
+                "created": 1, "model": "fake-model", "choices": [],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 30, "total_tokens": 130,
+                    "completion_tokens_details": {"reasoning_tokens": 24}}});
+            let sse = format!("{done}data: {usage}\n\ndata: [DONE]\n\n");
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+        }
+    });
+    let home = Home::new(&Mock { port });
+    let out = home.run(&["-p", "say done", "--output-format", "json"]);
+    let result = lines(&out).pop().expect("a result");
+    let used = &result["modelUsage"]["fake-model"];
+    assert_eq!(used["thinkingTokens"], 24, "{result}");
+    assert_eq!(
+        result["usage"]["output_tokens_details"]["thinking_tokens"],
+        24
+    );
 }

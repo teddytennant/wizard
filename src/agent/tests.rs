@@ -5437,6 +5437,7 @@ impl crate::agent::decisions::DecisionProvider for FakeDecisions {
 }
 
 mod context_limits;
+mod cut_in;
 mod interrupts;
 mod routing;
 mod served_by;
