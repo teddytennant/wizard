@@ -107,7 +107,8 @@ def outside(task: Path, model: str, command: str, max_secs=0.0, **_) -> dict:
     except (ValueError, IndexError, AttributeError, TypeError):
         reply, usd, steps = reply if isinstance(reply, dict) else {}, None, 0
     info = {"id": work.name, "dir": str(work), "usd": usd, "secs": round(secs, 1), "steps": steps, "trial": task.name}
-    if code and (reply.get("api_error_status") or reply.get("subtype") == "error_during_execution"):  # no answer from the provider
+    # No answer from the provider. Wizard ends its own time limit with the same subtype.
+    if code and (reply.get("api_error_status") or reply.get("subtype") == "error_during_execution" and reply.get("terminal_reason") != "time_limit"):
         return {**info, "status": "model error", "passed": None, "error": str(reply.get("result") or reply.get("errors") or "")[:300]}
     with tempfile.TemporaryDirectory(prefix="check-", dir=home() / "tasks") as place:  # a check may write beside itself
         answers = shutil.copytree(task, Path(place, "task"), symlinks=True)

@@ -2227,6 +2227,12 @@ class Measuring(Lab):
 
         def trial(*_, **__):
             ran.append(1)
+    def test_an_agent_out_of_its_own_time_has_failed(self):
+        tasks = self.make(1, "= x")
+        ended = """echo '{"subtype":"error_during_execution","terminal_reason":"time_limit","is_error":true}'; exit 1"""
+        out = self.lab("bench", "--tasks", tasks, "--harness", f"other=cmd:{ended}", "-n", "1")
+        self.assertIn("0/1 passed", out)
+
             raise OSError(28, "No space left on device")
         with mock.patch.object(search, "trial", trial), self.assertRaises(OSError):
             search.bench(paths, {"default": {}}, "m", None, 1, 1, lambda info: None)
