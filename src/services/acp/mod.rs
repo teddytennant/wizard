@@ -1476,7 +1476,10 @@ async fn run_prompt(
         &provider,
         &crate::config::providers::process_env,
     );
-    if let Some(why) = blocked {
+    if let Some(mut why) = blocked {
+        if state.signs_in.load(Ordering::Relaxed) {
+            why = crate::config::providers::in_place(why);
+        }
         connection.send_notification(SessionNotification::new(
             session_id.clone(),
             SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(why))),

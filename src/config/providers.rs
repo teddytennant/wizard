@@ -268,7 +268,7 @@ pub fn fix(provider: &ProviderConfig, state: State) -> Option<String> {
         }
         State::NotInstalled => "install Claude Code, then sign in with `claude`".to_string(),
         State::SignedOut => match provider.credentials() {
-            Credentials::Account { login } => format!("/login {login}"),
+            Credentials::Account { login } => format!("wizard --login {login}"),
             _ => "sign in again".to_string(),
         },
         State::NotRunning => format!("start the server at {}", provider.base_url),
@@ -497,6 +497,12 @@ pub fn listing(config: &Config, current: &str, env: &dyn Fn(&str) -> Option<Stri
          /provider use <name> switches, /provider remove <name> removes.",
     );
     out
+}
+
+/// `text`, a listing or a refusal from here, for a surface where `/login`
+/// signs in without leaving it.
+pub fn in_place(text: String) -> String {
+    text.replace("wizard --login ", "/login ")
 }
 
 /// Why a turn on the provider named `current` cannot work, with the

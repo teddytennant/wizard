@@ -1488,7 +1488,7 @@ impl CommandContext<'_> {
                     &self.app.config.active().name,
                     &providers::process_env,
                 );
-                self.app.notice(listing);
+                self.app.notice(providers::in_place(listing));
             }
             ProviderAction::Use(name) => self.provider_use(name).await,
             ProviderAction::Connect { what, .. } if what.is_empty() => {
