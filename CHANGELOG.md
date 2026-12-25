@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- Esc during a `PreToolUse` hook ends the hook and what it started, as its timeout now does, and the call is reported as not run. It said the call may have run partly or fully.
 - Esc keeps what a command had printed when something it started with `setsid` still holds its output open. The screen and the model got none of it.
 - `/ui`, sign-ins, setup, `/provider` and the other commands that save `config.toml` change their own keys in it. They rewrote the file whole, which deleted its comments and unknown keys and wrote every default out.
 - Closing the terminal, or anything else that ends `wizard acp`, ends its background commands, background subagents and the turn still running. They could go on with nobody left to read them. After a `kill -9` of `wizard acp` they end about a second later, where they ran on.

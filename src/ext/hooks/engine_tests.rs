@@ -1274,6 +1274,58 @@ async fn cancelling_the_turn_lets_go_of_an_open_prompt() {
     );
 }
 
+/// Esc during a hook ends what the hook started, and the call is known not to
+/// have begun.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_interrupt_during_a_pre_tool_use_hook_ends_its_tree_and_runs_nothing() {
+    let dir = std::env::temp_dir().join(format!("wizard-hook-esc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pid_file = dir.join("pid");
+    let _ = std::fs::remove_file(&pid_file);
+    let hook = format!(
+        "sleep 30 & echo $! > {0}.tmp; mv {0}.tmp {0}; wait",
+        pid_file.display()
+    );
+    let engine = engine(vec![claude(HookEvent::PreToolUse, None, &hook)]);
+    let cancel = crate::agent::CancelHandle::default();
+    let interrupt = async {
+        while !pid_file.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        cancel.cancel();
+    };
+    let args = json!({"command": "touch x"});
+    let call = engine.before_tool_cancellable(
+        "execute",
+        ToolAccess::Execute,
+        &args,
+        "t",
+        Mode::default(),
+        None,
+        Some(&cancel),
+    );
+    let (before, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(call, interrupt)
+    })
+    .await
+    .expect("the interrupt reaches a running hook");
+    assert!(matches!(before, Before::NotRun), "{before:?}");
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let running = || {
+        std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+            .is_ok_and(|stat| !stat.contains(") Z "))
+    };
+    for _ in 0..200 {
+        if !running() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!running(), "the hook's sleep outlived the interrupt");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn a_pre_tool_use_allow_answers_a_prompt_the_mode_raised_but_not_an_ask_rule() {
     let allow = say(r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#);

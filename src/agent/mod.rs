@@ -79,7 +79,7 @@ pub use event::{
 };
 use session::{Session, SessionEntry};
 pub use turn::parse_bash_record;
-pub use turn::{cut_off, shown_result};
+pub use turn::{NOT_RUN_INTERRUPTED, cut_off, shown_result};
 
 /// Everything a `/btw` side question needs, owned so it can run without
 /// borrowing the live [`Agent`]. Surfaces snapshot this before parking the

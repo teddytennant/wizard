@@ -386,15 +386,15 @@ impl Pipe {
 /// binary running. Disarmed as soon as the child has exited or changed hands:
 /// from then on the group may hold a service the command started with `nohup`
 /// to outlive it, and that must not be signalled.
-struct TreeGuard(Option<u32>, Option<Reaper>);
+pub(crate) struct TreeGuard(Option<u32>, Option<Reaper>);
 
 impl TreeGuard {
-    fn new(leader: Option<u32>) -> Self {
+    pub(crate) fn new(leader: Option<u32>) -> Self {
         // the drop below never runs if this process is killed outright
         Self(leader, Some(Reaper::watch(leader)))
     }
 
-    fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         self.0 = None;
         self.1 = None;
     }

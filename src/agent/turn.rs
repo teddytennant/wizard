@@ -835,11 +835,11 @@ async fn background_news(ctx: &ToolContext) {
     }
 }
 
+/// What the model reads for a call the interrupt kept from starting.
+pub const NOT_RUN_INTERRUPTED: &str = "(not executed — interrupted by user)";
+
 /// What the model reads for a call never started, and what the screen says.
-const INTERRUPTED_SKIP: [&str; 2] = [
-    "(not executed — interrupted by user)",
-    "not run: interrupted",
-];
+pub(super) const INTERRUPTED_SKIP: [&str; 2] = [NOT_RUN_INTERRUPTED, "not run: interrupted"];
 const ENDED_SKIP: [&str; 2] = [
     "(not executed — turn ended early)",
     "not run: the turn ended",
@@ -873,7 +873,7 @@ pub fn shown_result(content: &str, failed: bool) -> &str {
         return content;
     }
     for [told, shown] in [INTERRUPTED_SKIP, ENDED_SKIP, [CUT_IN_RESULT, CUT_IN_SHOWN]] {
-        if content == told {
+        if content.strip_prefix("Error: ").unwrap_or(content) == told {
             return shown;
         }
     }

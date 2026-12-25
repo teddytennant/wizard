@@ -1,6 +1,8 @@
 //! The hook engine: matches hooks to an event, runs them, and folds what
 //! they said into one [`Outcome`].
 
+use crate::platform::process::ProcessGroupExt;
+use crate::tools::shell::TreeGuard;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -170,6 +172,8 @@ pub enum Before {
     /// Refuse the call and end the turn: the person said no and nothing
     /// else, so the next word is theirs.
     Stopped(String),
+    /// The turn was interrupted while the hooks ran: the call never started.
+    NotRun,
 }
 
 /// Runs the configured hooks for lifecycle events. Built once per agent and
@@ -500,7 +504,14 @@ impl HookEngine {
         let fire = Fire::new(HookEvent::PreToolUse, mode, events)
             .tool(tool, args)
             .extra(json!({ "tool_use_id": tool_use_id }));
-        let out = self.run_event(fire).await;
+        // Stopped here, the call has not started, and is said not to have.
+        // The hooks are asked first: with none to wait for, the call goes on and
+        // answers an interrupt in its own words.
+        let out = tokio::select! {
+            biased;
+            out = self.run_event(fire) => out,
+            () = crate::agent::cancelled(cancel) => return Before::NotRun,
+        };
         if let Some(reason) = hook_veto(&out) {
             return Before::Blocked(format!("blocked by pre_tool_use hook: {reason}"));
         }
@@ -567,7 +578,11 @@ impl HookEngine {
                                 .collect()
                         }),
                     }));
-                let answer = self.run_event(fire).await.permission_request;
+                let answer = tokio::select! {
+                    biased;
+                    out = self.run_event(fire) => out.permission_request,
+                    () = crate::agent::cancelled(cancel) => return Before::NotRun,
+                };
                 match answer {
                     Some(PermissionRequestDecision {
                         allow: true,
@@ -1668,11 +1683,14 @@ async fn run_command(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .kill_on_drop(true)
+        .own_process_group();
     let mut child = match process.spawn() {
         Ok(child) => child,
         Err(err) => return RunResult::Failed(format!("spawn failed: {err}")),
     };
+    // a timeout or an interrupt drops this future, and what the hook started goes too
+    let mut tree = TreeGuard::new(child.id());
     let stdin = child.stdin.take();
     let bytes = payload.to_string().into_bytes();
     let write = async {
@@ -1682,7 +1700,9 @@ async fn run_command(
             let _ = stdin.write_all(&bytes).await;
         }
     };
-    match tokio::join!(write, child.wait_with_output()).1 {
+    let ran = tokio::join!(write, child.wait_with_output()).1;
+    tree.disarm();
+    match ran {
         Ok(output) => RunResult::Exited {
             code: output.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

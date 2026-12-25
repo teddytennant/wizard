@@ -463,6 +463,7 @@ impl Dispatcher {
                 context
             }
             Before::Blocked(message) => return self.refuse(&name, &args, message, sink).await,
+            Before::NotRun => return not_run(&name, &args, sink).await,
             Before::Stopped(message) => {
                 let mut outcome = self.refuse(&name, &args, message, sink).await;
                 outcome.done.get_or_insert(DoneReason::Stopped);
@@ -939,6 +940,23 @@ impl ToolFailureCounter {
 }
 
 /// A digest of `value`, for telling one attempt or result from another.
+/// The outcome of a call the interrupt caught before it started: the model is
+/// told it did not run, and so is the screen.
+async fn not_run(name: &str, args: &Value, sink: &Sink) -> DispatchOutcome {
+    let [told, shown] = super::turn::INTERRUPTED_SKIP;
+    if !sink.tool_started(name, args).await
+        || !sink.tool_finished(name, &ToolOutput::error(shown)).await
+    {
+        return DispatchOutcome::stopped();
+    }
+    DispatchOutcome {
+        grade: Grade::Fault,
+        output: Some(ToolOutput::error(told)),
+        nudge: None,
+        done: Some(DoneReason::Stopped),
+    }
+}
+
 fn digest(value: impl std::hash::Hash) -> u64 {
     use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
