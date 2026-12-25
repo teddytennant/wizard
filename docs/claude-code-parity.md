@@ -163,7 +163,7 @@ removed from the command line with a warning on stderr, so a script written for 
 | `--permission-mode`, `--allowedTools`, `--allowed-tools`, `--disallowedTools`, `--disallowed-tools` | See [Permissions](permissions.md). |
 | `--dangerously-skip-permissions` | Same as `--permission-mode bypassPermissions`. |
 | `--allow-dangerously-skip-permissions` | Changes nothing: `bypassPermissions` is always a mode you may choose. With `permissions.disableBypassPermissionsMode: "disable"`, a named `bypassPermissions` becomes `default`. |
-| `--tools <tools...>` | Keeps only the listed built-in tools (`""` none, `default` all, or `Bash,Edit,Read`), by Claude or Wizard name. MCP tools stay. |
+| `--tools <tools...>` | Keeps only the listed built-in tools (`""` none, `default` all, or `Bash,Edit,Read`), by Claude or Wizard name. MCP tools stay. A name no built-in tool has is said on stderr. |
 | `--permission-prompt-tool <mcp__server__tool>` | A request that needs approval and has nobody to ask goes to that MCP tool with `tool_name`, `input` and `tool_use_id`. It answers `{"behavior":"allow","updatedInput":{...}}` or `{"behavior":"deny","message":"..."}`; anything else refuses. A `PermissionRequest` hook answers first. |
 | `--betas <names...>` | The `anthropic-beta` header (with `ANTHROPIC_BETAS`) when the active provider is `anthropic`. |
 | `--autocompact <auto\|tokens>` | `auto` leaves the window alone; `200k` or `1m` sets `max_context_tokens` for the run. |

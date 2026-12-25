@@ -1025,3 +1025,35 @@ fn a_looks_send_now_holds_back_the_steps_other_commands() {
         .expect("a session file");
     assert!(log.contains("asked for it to be read"), "{log}");
 }
+
+#[test]
+fn flags_that_would_be_dropped_are_named() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    std::fs::write(home.0.join("bad.json"), "{").expect("file");
+    for (flag, value) in [
+        ("--effort", "bogus"),
+        ("--system-prompt-file", "gone.md"),
+        ("--append-system-prompt-file", "gone.md"),
+        ("--mcp-config", "gone.json"),
+        ("--mcp-config", "bad.json"),
+        ("--add-dir", "gone"),
+    ] {
+        let out = home.run(&["-p", "say hi", flag, value]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{flag} {value}: {said}");
+        assert!(said.contains(flag) && said.contains(value), "{said}");
+    }
+    let out = home.run(&[
+        "-p",
+        "say hi",
+        "--tools",
+        "Read,Nonsense",
+        "--effort",
+        "max",
+    ]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("Nonsense is not a built-in tool"), "{said}");
+    assert!(!said.contains("Read is not"), "{said}");
+}

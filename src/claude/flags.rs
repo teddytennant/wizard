@@ -78,7 +78,7 @@ pub struct ClaudeFlags {
     pub model: Option<String>,
 
     /// Reasoning effort for this run: low, medium, high, xhigh or max.
-    #[arg(long, value_name = "LEVEL")]
+    #[arg(long, value_name = "LEVEL", value_parser = effort_flag)]
     pub effort: Option<String>,
 
     /// Most agent steps (model calls with tool use) a turn may take.
@@ -558,6 +558,19 @@ fn parse_window(raw: &str) -> Option<u32> {
     digits.parse::<u32>().ok()?.checked_mul(scale)
 }
 
+/// `--effort`, refused when it names no level. `auto` and `default` leave the
+/// configured one, as they always have.
+fn effort_flag(raw: &str) -> Result<String, String> {
+    let known = parse_effort(raw).is_some()
+        || ["auto", "default"]
+            .iter()
+            .any(|word| word.eq_ignore_ascii_case(raw));
+    match known {
+        true => Ok(raw.to_string()),
+        false => Err("expected low, medium, high, xhigh or max".to_string()),
+    }
+}
+
 fn parse_effort(raw: &str) -> Option<ReasoningEffort> {
     match raw.to_ascii_lowercase().as_str() {
         "low" => Some(ReasoningEffort::Low),
@@ -910,6 +923,11 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
             usage(format!("--disallowedTools {why}"));
         }
     }
+    check_paths(&cli.claude, cli.cwd.as_deref()).unwrap_or_else(usage);
+    for name in unknown_tools(&cli.claude) {
+        // not refused: a plugin's tool is only known once the plugin has loaded
+        eprintln!("wizard: --tools: {name} is not a built-in tool");
+    }
     // before anything is sent: an answer to a schema nobody can check is money lost
     if let Some(text) = &cli.claude.json_schema
         && let Err(why) = crate::claude::stream::schema::parse(text)
@@ -1002,6 +1020,108 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     }
     choose_session(cli)?;
     Ok(())
+}
+
+/// The files and folders the flags name have to be there. Said now, or the run
+/// goes on without them.
+fn check_paths(flags: &ClaudeFlags, cwd: Option<&std::path::Path>) -> Result<(), String> {
+    // where each is read from: most after `--cwd` has been entered
+    let at = |path: &std::path::Path| match cwd {
+        Some(cwd) => cwd.join(path),
+        None => path.to_path_buf(),
+    };
+    // not opened: it may be a pipe, which can be read once
+    let file = |flag: &str, path: &std::path::Path, full: PathBuf| match std::fs::metadata(full) {
+        Ok(found) if found.is_dir() => Err(format!("{flag} {}: is a folder", path.display())),
+        Ok(found) => Ok(found.is_file()),
+        Err(err) => Err(format!("{flag} {}: {err}", path.display())),
+    };
+    if let Some(path) = &flags.system_prompt_file {
+        file("--system-prompt-file", path, at(path))?;
+    }
+    if let Some(path) = &flags.append_system_prompt_file {
+        file("--append-system-prompt-file", path, path.clone())?;
+    }
+    for value in &flags.mcp_config {
+        let (parsed, name) = if value.trim_start().starts_with('{') {
+            (serde_json::from_str::<serde_json::Value>(value), "JSON")
+        } else {
+            let path = std::path::Path::new(value);
+            if !file("--mcp-config", path, at(path))? {
+                continue;
+            }
+            let text = std::fs::read_to_string(at(path))
+                .map_err(|err| format!("--mcp-config {value}: {err}"))?;
+            (serde_json::from_str(&text), value.as_str())
+        };
+        if let Err(err) = parsed {
+            return Err(format!("--mcp-config {name}: {err}"));
+        }
+    }
+    for dir in &flags.add_dir {
+        if !dir.is_dir() && !at(dir).is_dir() {
+            return Err(format!("--add-dir {}: no such folder", dir.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Every name a built-in tool goes by, Wizard's and Claude Code's, besides the
+/// ones MCP may not take.
+const MORE_TOOLS: &[&str] = &[
+    "advisor",
+    "exit_plan",
+    "interview",
+    "tool_search",
+    "git_status",
+    "git_diff",
+    "evolve",
+    "StructuredOutput",
+    "Artifact",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "Edit",
+    "EndConversation",
+    "EnterPlanMode",
+    "EnterWorktree",
+    "ExitWorktree",
+    "Glob",
+    "Grep",
+    "ListAgents",
+    "LSP",
+    "Monitor",
+    "NotebookEdit",
+    "PowerShell",
+    "PushNotification",
+    "Read",
+    "RemoteTrigger",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "SendFeedback",
+    "SendMessage",
+    "SendUserFile",
+    "Skill",
+    "SubagentHandback",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskStop",
+    "TaskUpdate",
+    "WaitForMcpServers",
+    "Workflow",
+];
+
+/// What `--tools` lists that is no built-in tool.
+fn unknown_tools(flags: &ClaudeFlags) -> Vec<String> {
+    let mut names = flags.tool_filter().unwrap_or_default();
+    names.retain(|name| {
+        !name.contains("__")
+            && crate::ext::hooks::toolmap::wizard_name(name).is_none()
+            && !MORE_TOOLS.contains(&name.as_str())
+            && !crate::ext::mcp::protocol::RESERVED_TOOL_NAMES.contains(&name.as_str())
+    });
+    names
 }
 
 /// Settle `--resume <id or name>`, `--session-id`, `--name` and
