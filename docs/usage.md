@@ -55,6 +55,10 @@ controls and where the borrowed ones come from.
 
 ### Compact view
 
+This is the view of the in-process TUI (`wizard agents` and the completion-review flags open it).
+The Wizard TUI folds as [described below](#the-wizard-tui), and Ctrl-O or `/view` there opens the
+whole session.
+
 Compact view is the default. It shows your messages, the model's prose, and what was done to the
 machine: each command with the first lines of its output, and each edit as a line diff. Reads,
 searches and other tool calls fold into one line, `▸ read 3 files`. So do a turn's older commands
@@ -140,8 +144,10 @@ does not come back for dozens of turns (`~/.local/state/wizard-tui/feel.json` ke
 
 | Key | What it does |
 |-----|--------------|
-| Enter | Send, or queue while a turn runs. On an empty composer, send the next queued message now |
-| `↑` on an empty composer | Take the queued message back to edit |
+| Enter | Send, or queue while a turn runs. On an empty composer, send what is queued into the turn now |
+| Ctrl-Enter, Ctrl-X Ctrl-S | Send the draft and everything queued into the turn now |
+| Ctrl-B | Move the running command to the background |
+| `↑` on an empty composer | Take the newest queued message back to edit |
 | Esc | Stop the turn; the queue goes next |
 | Ctrl-C | Stop the turn and send nothing after; what was queued comes back to the composer. With no turn, clear the draft (`↑` brings it back), then quit |
 | Esc Esc | Pick an earlier message and go back to before it ([below](#going-back)) |
@@ -218,8 +224,8 @@ Where the terminal is known to support it:
 
 - **Drag** across the transcript; the text is copied when you release. Double-click copies a word,
   triple-click a line. Wizard takes the mouse so the wheel scrolls, which replaces your terminal's
-  own drag selection; hold Shift while you drag to get the terminal's back. A click without a drag
-  opens a `▸` line or a tool card instead.
+  own drag selection; hold Shift while you drag to get the terminal's back. In the in-process TUI
+  a click without a drag opens a `▸` line or a tool card instead.
 - **`/copy`** (Ctrl-Y in the Wizard TUI) copies the last reply, whole. Use it for an answer: a drag copies only what is on
   screen, and there is nothing to drag with on a serial console or a terminal that eats mouse
   events.
@@ -286,10 +292,13 @@ glyphs (`✓`, `✗`) and layout. `WIZARD_COLOR=mono` captures TUI output withou
 
 ## Queued user messages
 
-While a turn runs you can keep typing and press Enter. The message goes into the transcript at
-once with `queued: will send after this turn (#1)`, and sends when the turn ends, after any
-commands the agent queued. Messages queue in order, and the status bar shows `queued N`. At 32 the
-queue is full and your text stays in the composer. `/clear` and Ctrl-C drop the queue.
+While a turn runs you can keep typing and press Enter. The message waits above the composer
+(`↳ fix the tests too`) and is sent when the turn ends. To have the running turn read it sooner,
+press Enter again on the empty composer, or Ctrl-Enter: the agent reads it at its next step, a
+reply it is still writing is stopped for it, and a running command moves to the background. `↑`
+takes the newest one back to edit. Esc stops the turn and the queue goes next. Ctrl-C stops the
+turn and puts what was queued back in the composer. A command that cannot run during a turn, such
+as `/clear`, waits in the same queue.
 
 ## `/btw`, `/fork` and `spawn_subagent`
 
@@ -322,10 +331,18 @@ wider a panel beside the list shows the selected session's recent transcript.
 
 Inside a session the agent hands work to subagents with `spawn_subagent`. Whether one runs in the
 background is the model's choice; when it does, the turn returns at once and the report lands in
-context when it finishes. The status bar shows `N bg subagent(s)` while detached subagents run and
-`N bg task(s)` while background `execute` tasks run (`/bashes` lists those).
+context when it finishes. The Wizard TUI draws a row for each run above the composer, and its
+footer shows `1 shell` while a background `execute` task runs (`/tasks` lists those).
 
 ## The subagent rail
+
+The Wizard TUI draws up to three rows above the composer, one for each run: its name, what it is
+doing and for how long, then how it ended (`done in 1:31`, `stopped after 0:06`). The rows cannot
+be selected or opened. What a run returned is under its `spawn subagent` row, and Ctrl-O shows its
+steps.
+
+The rail below, with a pane for each run, is the in-process TUI's (`wizard agents` and the
+completion-review flags).
 
 Every subagent run, foreground or background, gets a row on the rail between the composer and the
 status bar. It takes no space until something has been delegated.
@@ -409,9 +426,9 @@ as a success.
 
 ## Token usage and cost
 
-- **Status bar:** how many tokens the next call will put in context (`12.3k tok`): the last
-  reported prompt size, or an estimate of the remaining history after `/clear` or `/compact`.
-  It is not a session total.
+- **Footer:** how full the context is: a bar and a percentage when the model's window is known,
+  else the tokens the next call will put in it (`12.3k ctx`). It is the last reported prompt size,
+  or an estimate of the remaining history after `/clear` or `/compact`, not a session total.
 - **`/cost`:** the session's prompt and completion totals, and what they cost. The price comes
   from `usd_per_mtok_in` and `usd_per_mtok_out` on the active provider, or from the list price when
   neither is set; a model with no list price, or one you host, gets a line saying how to set the
@@ -588,8 +605,8 @@ The agent keeps a todo list with the `todo` tool: `write` replaces the list of `
 items, `read` returns it, and a status is `pending`, `in_progress` or `completed`. It works in plan
 mode.
 
-- **TUI:** a band above the composer shows the list. It appears on the first update and `/todos`
-  toggles it. It takes its own rows, so it never covers the conversation.
+- **TUI:** the Wizard TUI shows the list above the composer while the turn that wrote it runs
+  and something on it is left to do. `/todos` prints it.
 - **Headless:** each update prints `≡ todo: 2/5 done`, followed by the item in progress if there is
   one.
 - **Subagents** have the tool too, with a list of their own.
