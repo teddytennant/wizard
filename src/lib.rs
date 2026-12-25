@@ -187,9 +187,10 @@ async fn dispatch(mut cli: cli::Cli) -> Result<i32> {
                 .await?
                 .map(|_| 0),
             other => {
-                anyhow::bail!(
-                    "unknown login provider '{other}' (supported: xai, chatgpt, claude, cursor)"
-                )
+                platform::stdio::eprint_line(&format!(
+                    "error: unknown login provider '{other}' (supported: xai, chatgpt, claude, cursor)"
+                ));
+                Ok(2)
             }
         };
     }

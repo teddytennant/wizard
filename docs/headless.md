@@ -119,7 +119,7 @@ The process exit code encodes why the run ended:
 |------|---------|
 | 0 | completed (or gracefully stopped via `.wizard/loop-control`) |
 | 1 | hard error (config, provider unreachable, ...) |
-| 2 | step budget exhausted (only when a positive `max_steps` caps the turn), or stdout could not be written |
+| 2 | step budget exhausted (only when a positive `max_steps` caps the turn), stdout could not be written, or a flag's value was refused before anything started |
 | 3 | circuit breaker |
 | 4 | `--max-hours` time limit |
 | 5 | a quality gate (`--gate`) was still failing when the run ended, whatever ended it (see [modes.md](modes.md#quality-gates)) |

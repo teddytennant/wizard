@@ -119,6 +119,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - Setup says to change things later with `wizard setup`. It said `/setup`, which in the Wizard TUI only names other commands.
 - `/usage` and the ChatGPT sign-in errors name `/login`, which works in place, where they sent you to a shell.
 - Calls left unstarted because you sent a message, pressed Esc or the turn ended are shown as not run. They never appeared on screen.
+- A bad `--json-schema`, `--cwd`, `--agent`, `--worktree` name or `--login` exits 2 like other bad flag values. They exited 1.
 
 ## [2026.12.12] - 2026-12-12
 

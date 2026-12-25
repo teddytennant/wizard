@@ -956,7 +956,7 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     if let Some(text) = &cli.claude.json_schema
         && let Err(why) = crate::claude::stream::schema::parse(text)
     {
-        anyhow::bail!("--json-schema {why}");
+        usage(format!("--json-schema {why}"));
     }
     if cli.claude.continue_session || cli.claude.resume_id.is_some() {
         cli.resume = true;
@@ -972,10 +972,10 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
             .collect();
         known.sort();
         known.dedup();
-        anyhow::bail!(
+        usage(format!(
             "--agent '{name}' is not a known agent (known: {})",
             known.join(", ")
-        );
+        ));
     }
     if cli.prompt.is_none()
         && let Some(task) = cli.claude.task_text()
@@ -1062,6 +1062,16 @@ fn check_paths(flags: &ClaudeFlags, cwd: Option<&std::path::Path>) -> Result<(),
         Some(cwd) => cwd.join(path),
         None => path.to_path_buf(),
     };
+    if let Some(dir) = cwd {
+        match std::fs::metadata(dir) {
+            Ok(found) if found.is_dir() => {}
+            Ok(_) => return Err(format!("--cwd {}: is not a folder", dir.display())),
+            Err(err) => return Err(format!("--cwd {}: {err}", dir.display())),
+        }
+    }
+    if let Some(Some(name)) = &flags.worktree {
+        plain_worktree_name(name.trim())?;
+    }
     // not opened: it may be a pipe, which can be read once
     let file = |flag: &str, path: &std::path::Path, full: PathBuf| match std::fs::metadata(full) {
         Ok(found) if found.is_dir() => Err(format!("{flag} {}: is a folder", path.display())),
@@ -1354,6 +1364,14 @@ fn read_piped_stdin(has_prompt: bool) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// `--worktree` names a folder and a branch, so it cannot be a path.
+fn plain_worktree_name(name: &str) -> Result<(), String> {
+    if name.contains(['/', '\\']) || name.starts_with('.') {
+        return Err(format!("worktree name '{name}' must be a plain word"));
+    }
+    Ok(())
+}
+
 /// Create the git worktree `--worktree` asks for and return its path.
 pub fn create_worktree(root: &std::path::Path, name: Option<&str>) -> Result<PathBuf, String> {
     let name = match name {
@@ -1366,9 +1384,7 @@ pub fn create_worktree(root: &std::path::Path, name: Option<&str>) -> Result<Pat
                 .unwrap_or(0)
         ),
     };
-    if name.contains(['/', '\\']) || name.starts_with('.') {
-        return Err(format!("worktree name '{name}' must be a plain word"));
-    }
+    plain_worktree_name(&name)?;
     let path = root.join(".claude").join("worktrees").join(&name);
     let out = std::process::Command::new("git")
         .arg("-C")
