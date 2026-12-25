@@ -528,9 +528,9 @@ mod tests {
         use std::os::unix::process::CommandExt;
         let dir = tempfile::tempdir().expect("tempdir");
         let file = dir.path().join("pid");
-        // job control gives the `sleep` a group of its own
+        // job control gives the `sleep` a group of its own; dash has none without a terminal
         let script = format!("set -m; sleep 300 & echo $! > '{}'; wait", file.display());
-        let mut shell = std::process::Command::new("sh")
+        let mut shell = std::process::Command::new("bash")
             .args(["-c", &script])
             .process_group(0)
             .spawn()
