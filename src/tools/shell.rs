@@ -116,6 +116,9 @@ pub(crate) struct CommandResult {
     /// ([`OnTimeout::Detach`]). `stdout`/`stderr` carry what it had said by
     /// then; the rest lands in the task's buffer.
     pub detached: Option<Detached>,
+    /// The user stopped the command. `stdout`/`stderr` carry what it had
+    /// printed by then.
+    pub interrupted: bool,
 }
 
 /// A foreground command that became a background task rather than a corpse.
@@ -476,7 +479,39 @@ pub(crate) async fn run_command_cancellable(
     timeout: Duration,
     cancel: Option<&crate::agent::CancelHandle>,
 ) -> Result<CommandResult, ToolError> {
-    run_capturing(tool, command, timeout, OnTimeout::Kill, cancel, None).await
+    let result = run_capturing(tool, command, timeout, OnTimeout::Kill, cancel, None).await?;
+    if result.interrupted {
+        return Err(interrupted(tool, ""));
+    }
+    Ok(result)
+}
+
+const INTERRUPTED: &str = "interrupted by the user before it finished; it may have run partly";
+
+fn interrupted(tool: &str, printed: &str) -> ToolError {
+    let printed = match printed {
+        "" => String::new(),
+        printed => format!(". It had printed:\n{printed}"),
+    };
+    ToolError::Execution {
+        tool: tool.to_string(),
+        source: anyhow::anyhow!("{INTERRUPTED}{printed}"),
+    }
+}
+
+/// What both streams said, stderr under its label.
+fn printed(result: &CommandResult) -> String {
+    let stdout = result.stdout.trim_end();
+    let stderr = result.stderr.trim_end();
+    let mut content = stdout.to_string();
+    if !stderr.is_empty() {
+        if !content.is_empty() {
+            content.push('\n');
+        }
+        content.push_str("stderr:\n");
+        content.push_str(stderr);
+    }
+    content
 }
 
 /// The one capture body behind the three entry points above.
@@ -525,15 +560,15 @@ async fn run_capturing(
         () = crate::agent::cancelled(cancel) => {
             kill_group(&mut child).await;
             guard.disarm();
-            // Drained rather than dropped so the readers stop before the
-            // error goes back up; the bytes themselves have nowhere to go,
-            // because an interrupted call has no result to put them in.
-            let _ = tokio::join!(stdout.finish(DRAIN_GRACE), stderr.finish(DRAIN_GRACE));
-            return Err(ToolError::Execution {
-                tool: tool.to_string(),
-                source: anyhow::anyhow!(
-                    "interrupted by the user before it finished; it may have run partly"
-                ),
+            let (stdout, stderr) =
+                tokio::join!(stdout.finish(DRAIN_GRACE), stderr.finish(DRAIN_GRACE));
+            return Ok(CommandResult {
+                stdout,
+                stderr,
+                code: None,
+                timed_out: None,
+                detached: None,
+                interrupted: true,
             });
         }
         () = crate::agent::background_requested(backgroundable) => {
@@ -564,6 +599,7 @@ async fn run_capturing(
             code,
             timed_out: None,
             detached: None,
+            interrupted: false,
         });
     }
 
@@ -585,6 +621,7 @@ async fn run_capturing(
                     after: started.elapsed().as_secs(),
                     by_user,
                 }),
+                interrupted: false,
             })
         }
         OnTimeout::Kill => {
@@ -597,6 +634,7 @@ async fn run_capturing(
                 code: None,
                 timed_out: Some(timeout.as_secs()),
                 detached: None,
+                interrupted: false,
             })
         }
     }
@@ -771,6 +809,7 @@ pub(crate) async fn run_command_interactive(
 
     let mut code = None;
     let mut exited = false;
+    let mut cancelled = false;
     // Set when the loop ended because the unattended budget ran out. That is a
     // handover when there is a registry to hand to and a kill otherwise, which
     // is a decision the code after the loop makes.
@@ -813,7 +852,10 @@ pub(crate) async fn run_command_interactive(
                 exited = true;
                 break;
             }
-            Wake::Cancelled => break,
+            Wake::Cancelled => {
+                cancelled = true;
+                break;
+            }
             Wake::Background => {
                 (over_budget, by_user) = (true, true);
                 break;
@@ -958,6 +1000,7 @@ pub(crate) async fn run_command_interactive(
                 after: started.elapsed().as_secs(),
                 by_user,
             }),
+            interrupted: false,
         });
     }
 
@@ -997,6 +1040,7 @@ pub(crate) async fn run_command_interactive(
         code,
         timed_out: over_budget.then_some(timeout.as_secs()),
         detached: None,
+        interrupted: cancelled,
     })
 }
 
@@ -1005,20 +1049,7 @@ pub(crate) async fn run_command_interactive(
 /// mirrors the exit status. A timed-out result is an error carrying the
 /// partial output.
 pub(crate) fn render_command_result(result: &CommandResult, ctx: &ToolContext) -> ToolOutput {
-    let stdout = result.stdout.trim_end();
-    let stderr = result.stderr.trim_end();
-
-    let mut content = String::new();
-    if !stdout.is_empty() {
-        content.push_str(stdout);
-    }
-    if !stderr.is_empty() {
-        if !content.is_empty() {
-            content.push('\n');
-        }
-        content.push_str("stderr:\n");
-        content.push_str(stderr);
-    }
+    let mut content = printed(result);
 
     // A handover is not a failure. Rendering it as one would teach the model
     // that the way out is a bigger `timeout_secs`, when the point of the
@@ -1380,6 +1411,10 @@ impl Tool for ExecuteTool {
         }
         if args.merge_streams {
             merge_streams(&mut result);
+        }
+        if result.interrupted {
+            let printed = ctx.truncate(printed(&result), execute_cap());
+            return Err(interrupted(self.name(), &printed));
         }
         let mut output = render_command_result(&result, ctx);
         note_pipeline_failure(&mut output, &args.command, &result);
@@ -1901,6 +1936,7 @@ mod tests {
             code: Some(0),
             timed_out: None,
             detached: None,
+            interrupted: false,
         };
         let out = render_command_result(&result, &ToolContext::new(std::env::temp_dir()));
         assert!(!out.is_error);
@@ -1915,6 +1951,7 @@ mod tests {
             code: None,
             timed_out: None,
             detached: None,
+            interrupted: false,
         };
         let out = render_command_result(&result, &ToolContext::new(std::env::temp_dir()));
         assert!(out.is_error);
@@ -2471,6 +2508,47 @@ mod tests {
         assert!(gone(child).await, "the forked sleep outlived the drop");
     }
 
+    /// What the command had printed when the user stopped it stays in the
+    /// result, on both capture paths.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_interrupt_keeps_what_the_command_printed() {
+        for console in [ConsoleAccess::None, ConsoleAccess::Interactive] {
+            let tmp = TempDir::new();
+            let cancel = crate::agent::CancelHandle::default();
+            let (events, mut seen) = tokio::sync::mpsc::channel(64);
+            let ctx = ToolContext {
+                cancel: Some(cancel.clone()),
+                console,
+                events: Some(events),
+                ..tmp.ctx()
+            };
+            let marker = tmp.0.join("printed");
+            let interrupt = async {
+                while !marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                cancel.cancel();
+            };
+            let drain = async { while seen.recv().await.is_some() {} };
+            let run = async {
+                let result = ExecuteTool
+                    .execute(
+                        json!({ "command": "echo to-out; echo to-err >&2; touch printed; sleep 30" }),
+                        &ctx,
+                    )
+                    .await;
+                drop(ctx);
+                result
+            };
+            let (result, (), ()) = tokio::join!(run, interrupt, drain);
+            let err = format!("{:#}", anyhow::Error::new(result.expect_err("stopped")));
+            assert!(err.contains("interrupted by the user"), "{err}");
+            assert!(err.contains("to-out\nstderr:\nto-err"), "{console:?}: {err}");
+        }
+    }
+
     /// `execute` watches the turn's cancel handle outside a console too.
     #[cfg(target_os = "linux")]
     #[tokio::test]
@@ -2726,6 +2804,7 @@ mod tests {
                 stderr: String::new(),
                 code: None,
                 timed_out: None,
+                interrupted: false,
                 detached: Some(Detached {
                     id: 1,
                     after: 30,
@@ -2749,6 +2828,7 @@ mod tests {
             code: None,
             timed_out: Some(30),
             detached: None,
+            interrupted: false,
         };
         let out = render_command_result(&result, &ToolContext::new(std::env::temp_dir()));
         assert!(out.is_error);
