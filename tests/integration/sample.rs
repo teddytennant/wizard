@@ -275,6 +275,16 @@ fn two_requests_in_flight_are_answered_as_they_finish() {
 }
 
 #[test]
+fn a_request_without_messages_is_refused_and_not_sent() {
+    let (url, seen) = server();
+    let mut sample = Sample::new(&url);
+    sample.send(json!({"id": 1, "messages": []}));
+    let line = sample.next();
+    assert!(line.to_string().contains("`messages` is empty"), "{line}");
+    assert!(seen.lock().expect("seen").is_empty());
+}
+
+#[test]
 fn a_tool_call_and_its_result_make_the_next_request() {
     let (url, seen) = server();
     let mut sample = Sample::new(&url);

@@ -188,6 +188,11 @@ impl Sampler {
         ask: Ask,
         updates: mpsc::UnboundedSender<Update>,
     ) -> Result<Reply, Failure> {
+        if ask.messages.is_empty() {
+            return Err(Failure::request(
+                "`messages` is empty; there is nothing to answer",
+            ));
+        }
         let started = Instant::now();
         let backend = self.backend(ask.provider.as_deref(), ask.model.as_deref())?;
         backend
