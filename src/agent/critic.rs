@@ -651,6 +651,11 @@ have been fitted to one example, construct a second case the request also \
 covers and run that too. If anything was reset, restarted, moved, or cleaned up \
 after the agent's own check, redo the check now.\n\
 \n\
+When the request says how to go about it (read a file first, look something \
+up before editing), the record is where to see that it happened. It names what \
+was read or searched and not what came back, and it says what else it leaves \
+out: a step is not skipped just because it falls in what was left out.\n\
+\n\
 The agent's reply is not shown to you. When part of the request is only \
 something to say (an answer, an explanation, a word), do not judge that part \
 and do not call it missing. A gate in the record is a check the user set for \
@@ -705,7 +710,8 @@ pub fn review_task(request: &str, project_root: &Path, record: &str) -> String {
 
 /// What the cycle reviewer is told about the record.
 const RECORD_NOTE: &str = "You also get Wizard's record of the commands the cycle ran and the \
-files it wrote, with how each one ended. It comes from the tools, not from the agent. A command \
+files it wrote, with how each one ended, and of what it read or searched, by name only. It comes \
+from the tools, not from the agent. A command \
 the record shows passing, with nothing after it that could change its result, is evidence you \
 can quote instead of running it again. A gate is a check the user set for the run, so work done to \
 pass it was asked for.";
@@ -714,15 +720,30 @@ pass it was asked for.";
 const RECORD_CALLS: usize = 12;
 const RECORD_COMMAND_CHARS: usize = 300;
 const RECORD_OUTPUT_CHARS: usize = 600;
+/// How much of the record the names of reads and searches may take, all of
+/// them together, and how much each one.
+const RECORD_READS_CHARS: usize = 1500;
+const RECORD_READ_CHARS: usize = 120;
 
-/// What the run did to the machine, as Wizard recorded it: each file it wrote
+/// A line of the record before it is cut to size.
+enum Recorded {
+    /// A write, a command or a background task's end.
+    Effect(String),
+    /// Reads and searches with nothing else between them.
+    Reads(Vec<String>),
+}
+
+/// What the run did, as Wizard recorded it, oldest first: each file it wrote
 /// and each command it ran, with how it ended and the end of its output, the
-/// last [`RECORD_CALLS`] of them, oldest first.
+/// last [`RECORD_CALLS`] of them, and between them what it read or searched, by
+/// name only.
 ///
 /// It is built from the tool results, never from what the agent said, so the
 /// reviewer stays independent of the claim and can still take a slow check
 /// that already passed as evidence instead of paying for it twice. `access`
-/// says how each tool touches the world; read-only calls are left out. A
+/// says how each tool touches the world. A request can ask for a file to be
+/// read, so reads are listed however long ago they were, within
+/// [`RECORD_READS_CHARS`] in all. A
 /// command that went to the background is there twice: when it started, and
 /// how it ended, wherever the run learned that.
 pub fn run_record(history: &[ChatMessage], access: impl Fn(&str) -> Option<ToolAccess>) -> String {
@@ -740,7 +761,7 @@ pub fn run_record(history: &[ChatMessage], access: impl Fn(&str) -> Option<ToolA
                 .map_or(String::new(), |what| format!(": {what}"));
             let mut entry = format!("- background task #{id}{what}\n  {status}");
             push_output(&mut entry, output);
-            entries.push(entry);
+            entries.push(Recorded::Effect(entry));
         }
         for call in message.tool_calls() {
             let (name, args) = (&call.function.name, &call.function.arguments);
@@ -751,7 +772,23 @@ pub fn run_record(history: &[ChatMessage], access: impl Fn(&str) -> Option<ToolA
                 Some(_) => "ok",
             };
             let entry = match access(name) {
-                None | Some(ToolAccess::ReadOnly) => continue,
+                None => continue,
+                Some(ToolAccess::ReadOnly) => {
+                    if let Some(mut read) = read_entry(name, args) {
+                        if status != "ok" {
+                            read.push_str(&format!(" ({status})"));
+                        }
+                        match entries.last_mut() {
+                            Some(Recorded::Reads(reads)) => {
+                                if reads.last() != Some(&read) {
+                                    reads.push(read);
+                                }
+                            }
+                            _ => entries.push(Recorded::Reads(vec![read])),
+                        }
+                    }
+                    continue;
+                }
                 Some(ToolAccess::Edit) => {
                     let path = ["path", "file_path", "notebook_path"]
                         .iter()
@@ -774,11 +811,105 @@ pub fn run_record(history: &[ChatMessage], access: impl Fn(&str) -> Option<ToolA
                     entry
                 }
             };
-            entries.push(entry);
+            entries.push(Recorded::Effect(entry));
         }
     }
-    let skip = entries.len().saturating_sub(RECORD_CALLS);
-    entries[skip..].join("\n")
+    cut_record(entries)
+}
+
+/// A read-only call in a few words: the tool and what it looked at. `None` for
+/// the tools that look at nothing, such as the todo list.
+fn read_entry(name: &str, args: &Value) -> Option<String> {
+    let arg = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| args.get(*key).and_then(Value::as_str))
+    };
+    let pattern = arg(&["pattern", "query", "url"]);
+    let path = arg(&["path", "file_path", "notebook_path"]);
+    let what = match (pattern, path) {
+        (Some(pattern), Some(path)) => format!("{pattern:?} in {path}"),
+        (Some(pattern), None) => format!("{pattern:?}"),
+        (None, Some(path)) => path.to_string(),
+        (None, None) if name == "list_files" => ".".to_string(),
+        (None, None) => return None,
+    };
+    let line = format!("{name} {what}").replace('\n', " ");
+    Some(brief(&line, RECORD_READ_CHARS))
+}
+
+/// Keep the last [`RECORD_CALLS`] effects and, of the reads, as many of the
+/// first and the last as fit [`RECORD_READS_CHARS`].
+fn cut_record(entries: Vec<Recorded>) -> String {
+    let effects = entries
+        .iter()
+        .filter(|entry| matches!(entry, Recorded::Effect(_)))
+        .count();
+    let mut older = effects.saturating_sub(RECORD_CALLS);
+    // The reads from before the oldest effect kept become one run.
+    let mut kept: Vec<Recorded> = Vec::new();
+    for entry in entries {
+        match entry {
+            Recorded::Effect(_) if older > 0 => older -= 1,
+            Recorded::Reads(mut reads) => match kept.last_mut() {
+                Some(Recorded::Reads(run)) => run.append(&mut reads),
+                _ => kept.push(Recorded::Reads(reads)),
+            },
+            effect => kept.push(effect),
+        }
+    }
+
+    // Which reads fit, taken from both ends: what a request says to read first
+    // is at the front, what the last change was checked against at the back.
+    let sizes: Vec<usize> = kept
+        .iter()
+        .filter_map(|entry| match entry {
+            Recorded::Reads(reads) => Some(reads),
+            Recorded::Effect(_) => None,
+        })
+        .flatten()
+        .map(|read| read.chars().count())
+        .collect();
+    let (mut front, mut back, mut used) = (0, sizes.len(), 0);
+    while front < back {
+        let from_front = front <= sizes.len() - back;
+        let next = if from_front { front } else { back - 1 };
+        used += sizes[next];
+        if used > RECORD_READS_CHARS {
+            break;
+        }
+        if from_front {
+            front += 1;
+        } else {
+            back -= 1;
+        }
+    }
+
+    let mut at = 0;
+    let lines: Vec<String> = kept
+        .into_iter()
+        .map(|entry| match entry {
+            Recorded::Effect(line) => line,
+            Recorded::Reads(reads) => {
+                let total = reads.len();
+                let fits = |i: usize| at + i < front || at + i >= back;
+                let left_out = (0..total).filter(|i| !fits(*i)).count();
+                let mut named = Vec::new();
+                let mut marked = false;
+                for (i, read) in reads.into_iter().enumerate() {
+                    if fits(i) {
+                        named.push(read);
+                    } else if !marked {
+                        // Where they would have been.
+                        named.push(format!("{left_out} more not listed"));
+                        marked = true;
+                    }
+                }
+                at += total;
+                format!("- read, contents not shown: {}", named.join("; "))
+            }
+        })
+        .collect();
+    lines.join("\n")
 }
 
 /// The gates that hold the run, as entries for the top of the record. A review
@@ -844,7 +975,10 @@ fn record_section(record: &str) -> String {
     }
     format!(
         "\n\nWizard's record of what the run did, oldest first. It comes from the tools, not \
-         from the agent:\n\n<record>\n{record}\n</record>"
+         from the agent. It holds the latest writes and commands with the end of their output, \
+         and names what was read or searched. It leaves out what a read returned, older writes \
+         and commands, the middle of a long list of reads, and whatever a compaction dropped \
+         from the conversation:\n\n<record>\n{record}\n</record>"
     )
 }
 
@@ -1502,6 +1636,7 @@ mod tests {
         assert_eq!(
             run_record(&history, access),
             "- write_file config.json\n  ok\n\
+             - read, contents not shown: read_file config.json\n\
              - execute: ./check.sh\n  failed, output ends:\n    FAIL: 3 tests\n    exit code: 1\n\
              - execute: rm config.json\n  no result"
         );
@@ -1582,6 +1717,45 @@ mod tests {
                 .iter()
                 .all(|entry| entry.chars().count() < RECORD_OUTPUT_CHARS + 80)
         );
+    }
+
+    /// "Read NOTES.md, then ..." failed its review because reads were left
+    /// out of the record and nothing said so.
+    #[test]
+    fn the_record_names_reads_however_many_there_were() {
+        use serde_json::json;
+        let mut history = Vec::new();
+        let mut call = |name: &str, args: serde_json::Value| {
+            let call = ToolCall::new(name, args);
+            history.push(ChatMessage::assistant_turn("", vec![], vec![call.clone()]));
+            history.push(answered(&call, "SECRET CONTENTS", false));
+        };
+        call("read_file", json!({"path": "NOTES.md"}));
+        for n in 0..400 {
+            call("read_file", json!({"path": format!("src/module_{n}.rs")}));
+        }
+        for n in 0..20 {
+            call("execute", json!({"command": format!("step {n}")}));
+        }
+        call("read_file", json!({"path": "out.txt"}));
+        let record = run_record(&history, access);
+        assert!(
+            record.starts_with("- read, contents not shown: read_file NOTES.md; "),
+            "{record}"
+        );
+        assert!(record.contains("more not listed"), "{record}");
+        assert!(
+            record.contains("module_399.rs\n- execute: step 8"),
+            "{record}"
+        );
+        assert!(record.ends_with("read_file out.txt"), "{record}");
+        let reads: usize = record
+            .lines()
+            .filter(|line| line.starts_with("- read,"))
+            .map(str::len)
+            .sum();
+        assert!(reads < RECORD_READS_CHARS + 400, "{reads}");
+        assert_eq!(record.matches("- execute").count(), RECORD_CALLS);
     }
 
     #[test]

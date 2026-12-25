@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- The completion review no longer fails finished work because the request said to read or search something first. Its record of the run left those calls out without saying so; it now names them.
 - `--fallback-model` no longer exits 0 with no answer when every model is down. The last one gets all its retries, and the run fails as it would without the flag. With `--input-format stream-json` and no fallback, a turn was stopped after two failed calls; it now gets all its retries too.
 - `/cost` after a resume says its counts are since you resumed, where 0 tokens and $0 read as the whole session.
 - Esc on an API key screen in setup goes back to the list of providers, not to the first question.
