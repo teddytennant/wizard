@@ -196,17 +196,29 @@ pub(super) fn text_input(
     subtitle: &str,
     default: &str,
 ) -> Result<Option<String>> {
-    input(terminal, title, subtitle, default, false)
+    input(terminal, title, subtitle, default, "", false)
+}
+
+/// [`text_input`] starting from what was typed there before.
+pub(super) fn text_again(
+    terminal: &mut Tui,
+    title: &str,
+    subtitle: &str,
+    default: &str,
+    typed: &str,
+) -> Result<Option<String>> {
+    input(terminal, title, subtitle, default, typed, false)
 }
 
 /// [`text_input`] for a secret: the screen shows the first characters and
-/// dots for the rest. No default.
+/// dots for the rest. No default. `typed` is what it starts from.
 pub(super) fn secret_input(
     terminal: &mut Tui,
     title: &str,
     subtitle: &str,
+    typed: &str,
 ) -> Result<Option<String>> {
-    input(terminal, title, subtitle, "", true)
+    input(terminal, title, subtitle, "", typed, true)
 }
 
 fn input(
@@ -214,9 +226,10 @@ fn input(
     title: &str,
     subtitle: &str,
     default: &str,
+    typed: &str,
     secret: bool,
 ) -> Result<Option<String>> {
-    let mut buffer = String::new();
+    let mut buffer = typed.to_string();
     loop {
         terminal.draw(|frame| draw_input(frame, title, subtitle, &buffer, default, secret))?;
         let Some(key) = next_key()? else { continue };

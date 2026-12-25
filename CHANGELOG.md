@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- In setup, declining the Claude Code installer returns to the list of providers, where it quit Wizard, and Esc while setting up your own endpoint goes back one screen with what you typed, where it dropped the URL and key.
 - With `--fallback-model`, a model that fails during the run is reported by the notice that switches, with the reason. It was printed as `error:` first.
 - The codex look draws the lines of a failed subagent's report as lines. They ran together, `reported was:Let me do that`.
 - `--help` calls `--output-format text` what it is, the answer written once when the run ends. It also called it streaming output.

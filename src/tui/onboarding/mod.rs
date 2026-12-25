@@ -35,7 +35,7 @@ use crate::tui::theme;
 
 use widgets::{
     Interrupted, Opt, Tui, confirm, notice, restore_terminal_best_effort, secret_input, select,
-    setup_terminal, text_input,
+    setup_terminal, text_again, text_input,
 };
 
 /// The collected answers from the wizard. Converting this into a [`Config`]
@@ -309,6 +309,10 @@ pub async fn run() -> Result<Option<(Config, FirstRun)>> {
                         Ok(()) => config.save().context("saving config from onboarding")?,
                         // Back to the choice of provider, on a new screen.
                         Err(err) if err.is::<Left>() => continue,
+                        Err(err) if err.is::<NotInstalled>() => {
+                            said = NOT_INSTALLED;
+                            continue;
+                        }
                         Err(err) if err.is::<NotSignedIn>() => {
                             said = NOT_SIGNED_IN;
                             continue;
@@ -556,6 +560,20 @@ fn local_plan() -> Option<LocalPlan> {
 const CHANGE_LATER: &str = "Change anything later with `wizard setup` in a shell.";
 
 const NOT_SIGNED_IN: &str = "Claude Code is not signed in, so nothing was saved.";
+const NOT_INSTALLED: &str =
+    "Claude Code was not installed. Choose it again to run the installer, or pick another.";
+
+/// The person said no to the Claude Code installer.
+#[derive(Debug)]
+struct NotInstalled;
+
+impl std::fmt::Display for NotInstalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Claude Code was not installed")
+    }
+}
+
+impl std::error::Error for NotInstalled {}
 
 fn collect_first_run(
     terminal: &mut Tui,
@@ -886,7 +904,7 @@ fn key_for(
     let mut subtitle = reason.map_or(subtitle, str::to_string);
     let title = format!("{} API key", row.label);
     let pasted = loop {
-        let Some(value) = secret_input(terminal, &title, &subtitle)? else {
+        let Some(value) = secret_input(terminal, &title, &subtitle, "")? else {
             return Ok(None);
         };
         let key = Some(value.trim().to_string()).filter(|key| !key.is_empty());
@@ -908,39 +926,90 @@ fn key_for(
 /// The compat row: base URL, then a key the server may not want (enter skips it),
 /// then the model, picked from what the server lists under `/models` as `/provider
 /// add` does, or typed when it lists none. The same one-request check runs against
-/// that URL; a 200 from `/models` passes, key or no key. Esc at any step goes back
-/// to the list.
+/// that URL; a 200 from `/models` passes, key or no key. Esc goes back a step, with what
+/// was typed there, and from the URL to the list.
 fn first_compat(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
-    let mut about = "The server's /v1 root.".to_string();
-    let base_url = loop {
-        let Some(typed) = text_input(terminal, "Base URL", &about, COMPAT_DEFAULT_URL)? else {
-            return Ok(None);
-        };
-        match crate::config::providers::with_scheme(&typed) {
-            Ok(url) => break url,
-            Err(why) => about = why,
-        }
-    };
-    let mut about = format!(
+    let skip = format!(
         "Enter to skip if the server takes none. Stored in {} (0600).",
         crate::platform::paths::shown("credentials.toml")
     );
-    let (pasted, model) = loop {
-        let Some(pasted) = endpoint_key(terminal, &about)? else {
+    // Said on the key screen in place of `skip`, after a server refused one.
+    let refused = std::cell::RefCell::new(None);
+    let picked = endpoint_steps(
+        terminal,
+        |terminal, typed| {
+            let mut about = "The server's /v1 root.".to_string();
+            loop {
+                let Some(typed) =
+                    text_again(terminal, "Base URL", &about, COMPAT_DEFAULT_URL, typed)?
+                else {
+                    return Ok(None);
+                };
+                match crate::config::providers::with_scheme(&typed) {
+                    Ok(url) => return Ok(Some(url)),
+                    Err(why) => about = why,
+                }
+            }
+        },
+        |terminal, typed| {
+            let about = refused.borrow_mut().take().unwrap_or_else(|| skip.clone());
+            Ok(secret_input(terminal, ENDPOINT_KEY_TITLE, &about, typed)?
+                .map(|key| key.trim().to_string()))
+        },
+        |terminal, base_url, key| {
+            let key = Some(key).filter(|key| !key.is_empty());
+            Ok(match pick_endpoint_model(terminal, base_url, key)? {
+                EndpointModel::Picked(model) => Step::Next(model),
+                EndpointModel::Cancelled => Step::Back,
+                EndpointModel::Refused(reason) => {
+                    *refused.borrow_mut() = Some(match key {
+                        Some(_) => format!("{reason}. Paste it again, or esc."),
+                        None => format!("{} wants a key. Paste it, or esc.", url_host(base_url)),
+                    });
+                    Step::Again
+                }
+            })
+        },
+    )?;
+    Ok(picked.map(|(base_url, key, model)| {
+        endpoint_pick(base_url, model, Some(key).filter(|key| !key.is_empty()))
+    }))
+}
+
+/// What the model step of [`endpoint_steps`] came to.
+enum Step {
+    Next(String),
+    Back,
+    /// The key would not do: ask for another, from nothing.
+    Again,
+}
+
+/// URL, key, model: each handed what was typed there before, and Esc (`None`,
+/// [`Step::Back`]) going one screen back. `None` once it goes back past the URL.
+fn endpoint_steps<T>(
+    terminal: &mut T,
+    mut url: impl FnMut(&mut T, &str) -> Result<Option<String>>,
+    mut key: impl FnMut(&mut T, &str) -> Result<Option<String>>,
+    mut model: impl FnMut(&mut T, &str, &str) -> Result<Step>,
+) -> Result<Option<(String, String, String)>> {
+    let (mut base_url, mut pasted) = (String::new(), String::new());
+    'url: loop {
+        let Some(typed) = url(terminal, &base_url)? else {
             return Ok(None);
         };
-        match pick_endpoint_model(terminal, &base_url, pasted.as_deref())? {
-            EndpointModel::Picked(model) => break (pasted, model),
-            EndpointModel::Cancelled => return Ok(None),
-            EndpointModel::Refused(reason) => {
-                about = match pasted {
-                    Some(_) => format!("{reason}. Paste it again, or esc."),
-                    None => format!("{} wants a key. Paste it, or esc.", url_host(&base_url)),
-                };
+        base_url = typed;
+        loop {
+            let Some(typed) = key(terminal, &pasted)? else {
+                continue 'url;
+            };
+            pasted = typed;
+            match model(terminal, &base_url, &pasted)? {
+                Step::Next(model) => return Ok(Some((base_url, pasted, model))),
+                Step::Back => {}
+                Step::Again => pasted.clear(),
             }
         }
-    };
-    Ok(Some(endpoint_pick(base_url, model, pasted)))
+    }
 }
 
 /// A refused endpoint key, asked for again. The URL and model stand.
@@ -958,7 +1027,7 @@ const ENDPOINT_KEY_TITLE: &str = "Endpoint API key";
 
 /// The endpoint's key screen: `None` on Esc, `Some(None)` when skipped.
 fn endpoint_key(terminal: &mut Tui, subtitle: &str) -> Result<Option<Option<String>>> {
-    Ok(secret_input(terminal, ENDPOINT_KEY_TITLE, subtitle)?
+    Ok(secret_input(terminal, ENDPOINT_KEY_TITLE, subtitle, "")?
         .map(|value| Some(value.trim().to_string()).filter(|key| !key.is_empty())))
 }
 
@@ -1017,17 +1086,26 @@ fn pick_endpoint_model(
     if !models.is_empty() {
         let mut options: Vec<Opt> = models.iter().map(|id| Opt::new(id, "")).collect();
         options.push(Opt::new("Another model id…", "type it"));
-        return match select(
-            terminal,
-            "Model id",
-            "As the server lists it under /models.",
-            &options,
-            0,
-        )? {
-            Some(at) if at < models.len() => Ok(EndpointModel::Picked(models[at].clone())),
-            Some(_) => typed_model(terminal).map(picked),
-            None => Ok(EndpointModel::Cancelled),
-        };
+        let mut at = 0;
+        loop {
+            let Some(chosen) = select(
+                terminal,
+                "Model id",
+                "As the server lists it under /models.",
+                &options,
+                at,
+            )?
+            else {
+                return Ok(EndpointModel::Cancelled);
+            };
+            if let Some(model) = models.get(chosen) {
+                return Ok(EndpointModel::Picked(model.clone()));
+            }
+            at = chosen;
+            if let Some(model) = typed_model(terminal)? {
+                return Ok(EndpointModel::Picked(model));
+            }
+        }
     }
     typed_model(terminal).map(picked)
 }
@@ -1153,6 +1231,15 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
     })
 }
 
+/// `ensure_ready`'s answer: `false` is the installer declined.
+fn installed(ready: bool) -> Result<()> {
+    if ready {
+        Ok(())
+    } else {
+        Err(NotInstalled.into())
+    }
+}
+
 /// The browser sign-in, on the plain terminal.
 async fn sign_in(login: Login) -> Result<()> {
     let paste = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
@@ -1180,7 +1267,7 @@ async fn sign_in(login: Login) -> Result<()> {
                 .await
                 .context("Claude Code setup panicked")
                 .and_then(|ready| ready)
-                .and_then(|ready| ready.then_some(()).context("Claude Code was not installed")),
+                .and_then(installed),
         ),
         Login::Xai => (
             "xai",
@@ -1496,6 +1583,57 @@ mod tests {
         OPENROUTER_MODEL,
     };
     use crate::llm::xai_oauth::DEFAULT_KEY_ENV as XAI_KEY_ENV;
+
+    #[test]
+    fn declining_the_installer_goes_back_to_the_list_rather_than_out() {
+        let err = installed(false)
+            .with_context(|| "sign-in to claude failed")
+            .expect_err("declined");
+        assert!(err.is::<NotInstalled>(), "{err:#}");
+        assert!(installed(true).is_ok());
+    }
+
+    /// Esc on an endpoint screen goes one back, and each screen is handed
+    /// what was typed on it.
+    #[test]
+    fn esc_behind_the_endpoint_url_goes_back_one_step() {
+        let mut seen = Vec::new();
+        let mut urls = [Some("http://a/v1"), Some("http://b/v1")].into_iter();
+        let mut keys = [Some("sk-1"), None, Some("sk-1"), Some("sk-1")].into_iter();
+        let mut models = [Step::Back, Step::Next("m".into())].into_iter();
+        let picked = endpoint_steps(
+            &mut seen,
+            |seen: &mut Vec<String>, typed| {
+                seen.push(format!("url:{typed}"));
+                Ok(urls.next().flatten().map(str::to_string))
+            },
+            |seen, typed| {
+                seen.push(format!("key:{typed}"));
+                Ok(keys.next().flatten().map(str::to_string))
+            },
+            |seen, url, _| {
+                seen.push(format!("model:{url}"));
+                Ok(models.next().expect("a model step"))
+            },
+        )
+        .expect("no terminal to fail");
+        assert_eq!(
+            picked,
+            Some(("http://b/v1".into(), "sk-1".into(), "m".into()))
+        );
+        assert_eq!(
+            seen,
+            [
+                "url:",
+                "key:",
+                "model:http://a/v1",
+                "key:sk-1",
+                "url:http://a/v1",
+                "key:sk-1",
+                "model:http://b/v1",
+            ]
+        );
+    }
 
     #[test]
     fn esc_behind_a_list_row_comes_back_to_the_list_on_that_row() {
