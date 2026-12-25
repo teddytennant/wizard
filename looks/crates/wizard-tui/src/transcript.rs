@@ -552,6 +552,44 @@ fn as_said(out: &str, failed: bool) -> String {
     out.to_string()
 }
 
+/// The lines `execute` writes to the model about a command, said to a person, or left out
+/// where the row already says it.
+fn command_said(out: &str) -> String {
+    if matches!(
+        out.trim(),
+        "(command succeeded with no output)" | "(Bash completed with no output)"
+    ) {
+        return String::new();
+    }
+    let number = |text: &str| -> String { text.chars().take_while(char::is_ascii_digit).collect() };
+    if let Some(rest) = out.strip_prefix("Background task #") {
+        let id = number(rest);
+        if rest[id.len()..].starts_with(" started") {
+            return format!("running in the background as task {id}");
+        }
+    }
+    let (above, last) = out.rsplit_once('\n').unwrap_or(("", out));
+    let Some((why, after)) = last
+        .strip_prefix('[')
+        .filter(|_| last.ends_with("stops it.]"))
+        .and_then(|note| note.split_once("; moved to background task #"))
+    else {
+        return out.to_string();
+    };
+    let id = number(after);
+    let said = match why.strip_prefix("the user moved it to the background (ctrl+b) after ") {
+        Some(secs) => format!("you moved it to the background after {secs}, as task {id}"),
+        None => {
+            let secs = why.rsplit(' ').next().unwrap_or(why);
+            format!("still running after {secs}, so it moved to the background as task {id}")
+        }
+    };
+    match above {
+        "" => said,
+        above => format!("{above}\n{said}"),
+    }
+}
+
 /// How much of one name a fold shows, so that the rest of it fits too.
 const FOLD_NAME: usize = 40;
 
@@ -654,7 +692,10 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
         ])];
     }
     let out = text::clean(raw);
-    let out = as_said(&out, failed);
+    let mut out = as_said(&out, failed);
+    if call.kind == ToolKind::Execute {
+        out = command_said(&out);
+    }
     let lines: Vec<&str> = out
         .lines()
         .filter(|l| !l.trim().is_empty() || full)
@@ -1268,6 +1309,33 @@ mod tests {
         assert_eq!(as_said("exit code: 3", true), "");
         assert_eq!(as_said("stderr:\n   Compiling x", false), "   Compiling x");
         assert_eq!(as_said("ok\nexit code: 0", false), "ok\nexit code: 0");
+    }
+
+    #[test]
+    fn what_execute_tells_the_model_is_said_to_a_person() {
+        assert_eq!(command_said("(command succeeded with no output)"), "");
+        assert_eq!(
+            command_said(
+                "Background task #1 started. You will be notified when it finishes; \
+                 task_output(1, wait=true) blocks until it does, task_kill(1) stops it."
+            ),
+            "running in the background as task 1"
+        );
+        let note = |why: &str| {
+            format!(
+                "one\n[{why} after 1s; moved to background task #2. Output above is what it had \
+                 produced by then. task_kill(2) stops it.]"
+            )
+        };
+        assert_eq!(
+            command_said(&note("the user moved it to the background (ctrl+b)")),
+            "one\nyou moved it to the background after 1s, as task 2"
+        );
+        assert_eq!(
+            command_said(&note("still running")),
+            "one\nstill running after 1s, so it moved to the background as task 2"
+        );
+        assert_eq!(command_said("[1, 2]"), "[1, 2]");
     }
 
     #[test]
