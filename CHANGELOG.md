@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- Esc on an API key screen in setup goes back to the list of providers, not to the first question.
 - After Esc on a `!` command the footer stops saying `stopping…` when the command has stopped, and the turn is said to be stopped. The word stayed for 2.5 seconds.
 - "Always allow" for `git -C dir commit` offers that and no more, where it offered `git:*`, push included. A command whose subcommand cannot be told is offered as it is.
 - A wait for a background task that you stop with Esc reads as stopped, live and after a resume, where it said `used task output`.

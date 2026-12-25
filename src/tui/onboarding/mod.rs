@@ -817,14 +817,35 @@ fn first_api_key(terminal: &mut Tui, retry: Option<&Rejection>) -> Result<Option
         }
         start = row;
     }
-    let index = match select(terminal, "Which provider?", "", &options, start)? {
-        Some(index) => index,
-        None => return Ok(None),
-    };
-    if Some(index) == compat_row {
-        return first_compat(terminal);
+    list_then(
+        terminal,
+        start,
+        |terminal, start| select(terminal, "Which provider?", "", &options, start),
+        |terminal, index| {
+            if Some(index) == compat_row {
+                first_compat(terminal)
+            } else {
+                key_for(terminal, &rows[index], env[index].as_deref(), None)
+            }
+        },
+    )
+}
+
+/// A list and the screens behind its rows: Esc there comes back to the list, on the row it
+/// left, and Esc on the list leaves.
+fn list_then<C, T>(
+    context: &mut C,
+    mut start: usize,
+    mut pick: impl FnMut(&mut C, usize) -> Result<Option<usize>>,
+    mut ask: impl FnMut(&mut C, usize) -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    while let Some(index) = pick(context, start)? {
+        if let Some(answer) = ask(context, index)? {
+            return Ok(Some(answer));
+        }
+        start = index;
     }
-    key_for(terminal, &rows[index], env[index].as_deref(), None)
+    Ok(None)
 }
 
 /// One provider's key screen (and, for Cloudflare, the account id before it).
@@ -1467,6 +1488,25 @@ fn collect_local_auto(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn esc_behind_a_list_row_comes_back_to_the_list_on_that_row() {
+        // the list: row 2, row 1, then Esc; the screen behind row 2 is left with Esc
+        let mut shown = Vec::new();
+        let mut picks = [Some(2), Some(1)].into_iter();
+        let answer = list_then(
+            &mut shown,
+            0,
+            |shown, start| {
+                shown.push(start);
+                Ok(picks.next().flatten())
+            },
+            |_, index| Ok((index == 1).then_some("a key")),
+        )
+        .expect("no terminal to fail");
+        assert_eq!(answer, Some("a key"));
+        assert_eq!(shown, [0, 2]);
+    }
     use crate::config::providers::{ANTHROPIC_BASE_URL, ANTHROPIC_KEY_ENV, OPENAI_MODELS};
     use crate::llm::registry::defaults::{
         CLOUDFLARE_KEY_ENV, CLOUDFLARE_MODEL, OPENROUTER_BASE_URL, OPENROUTER_KEY_ENV,
