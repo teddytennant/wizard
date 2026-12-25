@@ -43,7 +43,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - Esc before the session has opened names the message it did not send, where it spoke of a `queued message` and sent the one that was queued.
 - Answers to commands typed one right after another are each on their own, where `already on ...` ran into the list of providers.
 - A `claude` that exits as it starts now says why in its own words with a long conversation too, where Wizard said `writing to claude: Broken pipe`.
-- The Wizard TUI shows a local model being downloaded or pulled, with its size and how far it has got, where the screen showed nothing. Esc or Ctrl+C stops it and keeps what was downloaded.
+- The Wizard TUI shows a local model being downloaded or pulled, with its size and how far it has got, where the screen showed nothing, at the start and when you switch to one. Esc or Ctrl+C stops it and keeps what was downloaded and, on a switch, the model you had.
 - In the default TUI, Enter on an empty line stops a streaming reply and sends what you queued, also when you first pressed it while the model was still thinking. It did nothing then. Messages the stopped turn never read now go together, in order.
 - On macOS, a file `/rewind` put back kept its old modification time, so `make` and `cargo` could take what they had built for up to date, and a forked session was as old as the one it came from, so `-c` opened another.
 - QuickJS, which runs `plugin.js` plugins and workflow scripts, is updated for its use-after-free fixes (RUSTSEC-2026-0709). A script that ran out of its time inside a promise callback is now stopped with the reason.

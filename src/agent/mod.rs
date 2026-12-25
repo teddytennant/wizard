@@ -3197,8 +3197,8 @@ pub async fn ready_client(provider: &ProviderConfig) -> Result<Arc<dyn LlmProvid
     Ok(client)
 }
 
-/// [`ProviderConfig::prepare`], which can be minutes of download. Whoever is watching is told
-/// how it failed, and can stop it.
+/// [`ProviderConfig::prepare`], which can be minutes of download. Whoever is watching can stop
+/// it, and is told how it failed when a session opens all the same.
 async fn prepare(provider: &ProviderConfig) -> Result<()> {
     let Some(watcher) = crate::platform::progress::watcher() else {
         return provider.prepare(&provider.model).await;
@@ -3206,14 +3206,18 @@ async fn prepare(provider: &ProviderConfig) -> Result<()> {
     // dropping the wait keeps what a download has, and the next one goes on from there
     let done = tokio::select! {
         biased;
-        () = watcher.stop.notified() => Err(anyhow::anyhow!(
-            "stopped getting the local model ready. What was downloaded is kept; starting \
-             wizard again goes on from there, and /provider picks another model"
-        )),
+        () = watcher.stop.notified() => Err(anyhow::anyhow!(match watcher.opening {
+            true => "stopped getting the local model ready. What was downloaded is kept; \
+                     starting wizard again goes on from there, and /provider picks another model",
+            false => "stopped getting the local model ready. What was downloaded is kept, and \
+                      picking it again goes on from there",
+        })),
         done = provider.prepare(&provider.model) => done,
     };
     if let Err(err) = &done {
-        (watcher.report)(&format!("{err:#}"), true);
+        if watcher.opening {
+            (watcher.report)(&format!("{err:#}"), true);
+        }
         (watcher.report)("", false);
     }
     done

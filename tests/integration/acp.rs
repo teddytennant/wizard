@@ -762,6 +762,55 @@ fn acp_tells_the_client_about_a_download_and_stops_it_when_asked() {
     assert!(told);
 }
 
+/// So is one picked in an open session: giving up keeps the model it had, and a prompt sent
+/// behind the pick waits for that.
+#[test]
+fn acp_stops_a_change_to_a_model_that_is_downloading() {
+    let home = TempDir::new();
+    write_config(&home.0, spawn_fake_ollama());
+    let (_server, mut stdin, lines, opened) = new_session_in(&home);
+    let session = opened["result"]["sessionId"].clone();
+    let pick = serde_json::json!({"jsonrpc": "2.0", "id": 10, "method": "session/set_config_option",
+        "params": {"sessionId": session, "configId": "model", "value": "fake/stuck:test"}});
+    let command = serde_json::json!({"jsonrpc": "2.0", "id": 20, "method": "session/prompt",
+        "params": {"sessionId": session, "prompt": [{"type": "text", "text": "/model stuck:test"}]}});
+    for change in [pick, command] {
+        writeln!(stdin, "{change}").expect("write request");
+        if change["id"] == 10 {
+            let prompt = serde_json::json!({"jsonrpc": "2.0", "id": 11, "method": "session/prompt",
+                "params": {"sessionId": session, "prompt": [{"type": "text", "text": "hello"}]}});
+            writeln!(stdin, "{prompt}").expect("write request");
+        }
+        let last = if change["id"] == 10 { 11 } else { 20 };
+        let mut said = String::new();
+        loop {
+            let line = lines.recv_timeout(REPLY_TIMEOUT).expect("a line in time");
+            let message: serde_json::Value = serde_json::from_str(&line).expect("JSON-RPC");
+            if message["params"]["text"] == "pulling manifest" {
+                assert!(said.is_empty(), "answered while it was downloading: {said}");
+                let stop = serde_json::json!({"jsonrpc": "2.0",
+                    "method": "_wizard/stop_loading", "params": {}});
+                writeln!(stdin, "{stop}").expect("write notification");
+            }
+            if message["id"] == 10 {
+                said.push_str(&message["error"].to_string());
+            }
+            if let Some(text) = message["params"]["update"]["content"]["text"].as_str() {
+                said.push_str(text);
+            }
+            if message["id"] == last {
+                assert!(message["result"].is_object(), "{message}");
+                break;
+            }
+        }
+        assert!(
+            said.contains("stopped getting the local model ready"),
+            "{said}"
+        );
+        assert_eq!(said.contains("the model answered"), last == 11, "{said}");
+    }
+}
+
 /// A mistyped `active_provider` falls back to another provider, and the
 /// session says so before anything is sent.
 #[test]

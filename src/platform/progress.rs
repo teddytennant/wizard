@@ -36,6 +36,9 @@ pub type Report = dyn Fn(&str, bool) + Send + Sync;
 pub struct Watcher {
     pub report: Arc<Report>,
     pub stop: Arc<tokio::sync::Notify>,
+    /// Whether a session is being opened, which happens with the model or without it: nothing
+    /// else says then why the wait failed.
+    pub opening: bool,
 }
 
 tokio::task_local! {

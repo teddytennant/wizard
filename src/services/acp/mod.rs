@@ -132,6 +132,7 @@ pub async fn run(config: Config) -> Result<()> {
         config: std::sync::RwLock::new(Arc::new(config)),
         handoff: std::sync::Mutex::new(Handoff::from_env()),
         sign_in: std::sync::Mutex::new(None),
+        setting: Arc::new(Mutex::new(())),
         loading: std::sync::Mutex::new(None),
         mcp: OnceCell::new(),
         sessions: Mutex::new(HashMap::new()),
@@ -282,7 +283,7 @@ pub async fn run(config: Config) -> Result<()> {
                 let state = Arc::clone(&new_session_state);
                 let connection = cx.clone();
                 cx.spawn(async move {
-                    match watched(&state, &connection, open_session(&state, args)).await {
+                    match watched(&state, &connection, true, open_session(&state, args)).await {
                         Ok(response) => {
                             let id = response.session_id.clone();
                             responder.respond(response)?;
@@ -322,7 +323,7 @@ pub async fn run(config: Config) -> Result<()> {
                 let connection = cx.clone();
                 cx.spawn(async move {
                     let load = load_session(&state, args, &connection);
-                    match watched(&state, &connection, load).await {
+                    match watched(&state, &connection, true, load).await {
                         Ok(response) => {
                             responder.respond(response)?;
                             tell_config_problems(&state, &connection, &id, &cwd)?;
@@ -338,11 +339,23 @@ pub async fn run(config: Config) -> Result<()> {
         .on_receive_request(
             async move |args: SetSessionConfigOptionRequest,
                         responder: Responder<SetSessionConfigOptionResponse>,
-                        _cx| {
-                match set_config_option(&config_state, args).await {
-                    Ok(response) => responder.respond(response),
-                    Err(err) => responder.respond_with_error(err),
-                }
+                        cx| {
+                // Taken here, so that a prompt right behind it is behind it.
+                let first = Arc::clone(&config_state.setting).try_lock_owned().ok();
+                let state = Arc::clone(&config_state);
+                let connection = cx.clone();
+                cx.spawn(async move {
+                    let _held = match first {
+                        Some(held) => held,
+                        None => Arc::clone(&state.setting).lock_owned().await,
+                    };
+                    let change = set_config_option(&state, args);
+                    match watched(&state, &connection, false, change).await {
+                        Ok(response) => responder.respond(response),
+                        Err(err) => responder.respond_with_error(err),
+                    }
+                })?;
+                Ok(())
             },
             acp::on_receive_request!(),
         )
@@ -561,10 +574,13 @@ struct State {
     /// What the look `/ui` came from ran on, for this one's sessions to start
     /// on instead of the defaults. A default picked here replaces its part.
     handoff: std::sync::Mutex<Option<Handoff>>,
+    /// Held while a setting changes, which prompts and other changes wait for: a change of
+    /// model can take as long as a download.
+    setting: Arc<Mutex<()>>,
+    /// Stops what is being waited for in [`watched`].
+    loading: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// Cancels the OAuth sign-in in flight, if any, so a newer one can bind
     /// the callback port.
-    /// Stops what the session being opened is waiting for.
-    loading: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
     sign_in: std::sync::Mutex<Option<llm::oauth_callback::Canceller>>,
     /// Shared by all sessions. The `/resume` listing connection never needs tools.
     mcp: OnceCell<McpManager>,
@@ -775,7 +791,8 @@ struct Busy {
 
 /// The notification a client sends with what the user typed while a turn runs.
 const STEER_METHOD: &str = "_wizard/steer";
-/// What a session that is being opened waits for, `{"text", "start"}`; an empty text ends it.
+/// What a session that is being opened or changes its model waits for, `{"text", "start"}`; an
+/// empty text ends it.
 const LOADING_METHOD: &str = "_wizard/loading";
 /// The user will not wait for it.
 const STOP_LOADING_METHOD: &str = "_wizard/stop_loading";
@@ -936,11 +953,12 @@ fn advertise_commands(
     ))
 }
 
-/// Run the opening of a session, telling the client what it waits for.
+/// Run the opening of a session, or a change of its model, telling the client what it waits for.
 async fn watched<T>(
     state: &State,
     connection: &ConnectionTo<Client>,
-    open: impl std::future::Future<Output = T>,
+    opening: bool,
+    work: impl std::future::Future<Output = T>,
 ) -> T {
     let stop = Arc::new(tokio::sync::Notify::new());
     *state.loading.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&stop));
@@ -954,7 +972,14 @@ async fn watched<T>(
         }
     });
     crate::platform::progress::WATCHER
-        .scope(crate::platform::progress::Watcher { report, stop }, open)
+        .scope(
+            crate::platform::progress::Watcher {
+                report,
+                stop,
+                opening,
+            },
+            work,
+        )
         .await
 }
 
@@ -1502,6 +1527,7 @@ async fn run_prompt(
     connection: &ConnectionTo<Client>,
 ) -> Result<PromptResponse, acp::Error> {
     let session_id = args.session_id.clone();
+    drop(state.setting.lock().await);
     *state.prompting.lock().unwrap_or_else(|e| e.into_inner()) = Some(session_id.clone());
     let mut text = prompt_text(&args.prompt);
     start_extensions(state, &session_id, connection).await?;
@@ -1877,7 +1903,8 @@ async fn slash_command(
         let line = if switched == next {
             format!("already on {}", next.model_id())
         } else {
-            match build_session_agent(state, &switched, &cwd, session, Some(&agent)).await {
+            let build = build_session_agent(state, &switched, &cwd, session, Some(&agent));
+            match watched(state, connection, false, build).await {
                 Ok(built) => {
                     let mut line = format!("switched to model {}", switched.model_id());
                     if fusion {
