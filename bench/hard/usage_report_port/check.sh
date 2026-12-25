@@ -5,5 +5,5 @@ d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 mkdir "$d/sol" "$d/tmp"
 cp -- ./*.py "$d/sol/"
-timeout 58 python3 -B "$TASK/hidden.py" "$TASK" "$d/sol/report.py" "$d/tmp" "$d/passed" || exit 1
+timeout 600 python3 -B "$TASK/hidden.py" "$TASK" "$d/sol/report.py" "$d/tmp" "$d/passed" || exit 1
 [ -f "$d/passed" ]

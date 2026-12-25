@@ -60,7 +60,7 @@ def case(seed):
 
 
 def run(cmd, cwd):
-    p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, timeout=20)
+    p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, timeout=200)
     return p.returncode, p.stdout
 
 

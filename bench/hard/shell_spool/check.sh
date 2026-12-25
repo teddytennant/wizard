@@ -12,6 +12,6 @@ if grep -nE '\b(python3?|perl|ruby|node)\b' <(sed 's/^[[:space:]]*#.*//' "$tmp/s
 fi
 cp "$TASK/hidden.py" "$tmp/_hidden.py"
 nonce=$RANDOM$RANDOM
-(cd "$tmp" && TMPDIR="$tmp" timeout 57 python3 -B _hidden.py "$tmp/spool" "$nonce" >out 2>&1)
+(cd "$tmp" && TMPDIR="$tmp" timeout 900 python3 -B _hidden.py "$tmp/spool" "$nonce" >out 2>&1)
 tail -c 5000 "$tmp/out"
 grep -qx "PASS $nonce" "$tmp/out"

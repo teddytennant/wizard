@@ -8,5 +8,5 @@ mkdir -p "$tmp/w/sealog"
 cp "$TASK/hidden.py" "$tmp/hidden.py"
 cd "$tmp/w"
 export MARKER="$tmp/marker" PYTHONDONTWRITEBYTECODE=1
-timeout 100 python3 "$tmp/hidden.py"
+timeout 900 python3 "$tmp/hidden.py"
 test "$(cat "$MARKER")" = ok

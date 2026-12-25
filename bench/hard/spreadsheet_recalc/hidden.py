@@ -372,11 +372,11 @@ def cost():
         gc.collect()
         gc.disable()
         for _ in range(3):
-            t = time.perf_counter()
+            t = time.process_time()
             for k in range(100):
                 s.set("A1", str(k))
                 s.set("D1", "5")
-            best = min(best, time.perf_counter() - t)
+            best = min(best, time.process_time() - t)
         gc.enable()
         check(s.get("A20") == 99 + 19, "value after edits")
         return best

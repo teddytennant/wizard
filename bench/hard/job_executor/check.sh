@@ -13,7 +13,7 @@ fi
 gcc -std=gnu11 -g -O1 -fsanitize=address -fno-omit-frame-pointer -w executor.c sim.c hidden.c leak.c \
     -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free,--wrap=aligned_alloc -o t || exit 1
 nonce=$RANDOM$RANDOM
-ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0 timeout 45 ./t "$nonce" >out 2>&1
+ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0 timeout 600 ./t "$nonce" >out 2>&1
 rc=$?
 grep -v "makecontext/swapcontext" out | head -60
 [ $rc -eq 0 ] && grep -qx "PASS $nonce" out

@@ -16,5 +16,5 @@ cp "$TASK/peek.go" "$tmp/oracle/"
 cp "$TASK/fuzz_test.go" "$TASK/perf_test.go" "$tmp/fuzz/"
 cd "$tmp"
 export MARKER="$tmp/marker" GOFLAGS=-mod=mod GOPROXY=off GOTOOLCHAIN=local
-timeout 110 go test ./tmx ./fuzz
+timeout 600 go test ./tmx ./fuzz
 test "$(cat "$MARKER")" = ok

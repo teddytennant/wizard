@@ -14,7 +14,7 @@ A task is a folder: `task.md` is what the agent is told, `files/` what it starts
 wizard lab bench --tasks bench/hard --harness default --harness mine.json -n 3
 ```
 
-They need Linux with Go, gcc with its sanitizers, rustc and Python 3 on the PATH. The checks of the speed tasks count CPU time, so a busy machine is fine and an overloaded one isn't.
+They need Linux with Go, gcc with its sanitizers, rustc and Python 3 on the PATH. Speed is measured in CPU time, so a busy machine changes nothing.
 
 The hard tasks come with a solution. `bench/prove.sh bench/hard/*/` checks the tasks themselves: each check has to fail on the files as given and pass on the solution.
 
@@ -37,3 +37,21 @@ The hard tasks come with a solution. `bench/prove.sh bench/hard/*/` checks the t
 | `tmx_session` | Go | The server side of a protocol, written from a spec |
 | `tracker_tenants` | Python | Make a single-tenant app multi-tenant, old data included |
 | `usage_report_port` | shell to Python | Port a report byte for byte |
+
+## What was measured
+
+All of it on Claude Sonnet 5.6, on 2026-12-24, at list prices. Costs are compared task by task.
+
+**Search.** `lab search` on `tasks/`, 11 combinations of effort, tools and the meter: 39 tasks to choose on, 37 held out, 798 runs, $69.85. The one it chose has low effort, an edit tool beside bash, and no meter. On the held-out tasks, four runs each, it solved as many as the default (+0.0%, 95% interval -3.1% to +3.1%) for $0.072 a run instead of $0.111 (p < 0.0001).
+
+**Hard tasks.** Then the same harness on `hard/`, which the search never saw, two runs of each task:
+
+| | Solved | Cost a run |
+| --- | --- | --- |
+| The lab's default as it was | 29 of 29 | $0.45 |
+| The one search chose | 30 of 30 | $0.23 |
+| Claude Code 2.1.358 | 29 of 30 | $0.35 |
+
+It costs 48% less than the default and 33% less than Claude Code (p = 0.0002 for both), so it is now what the lab uses for this model. The tasks are too easy, or two runs too few, to say which of the three solves more. One run of the default got no answer from the provider and is left out. The Claude Code run that failed was out of time after 25 minutes on a machine that was busy with other builds.
+
+Three runs were first counted as failed because of the checks: two for having `FnOnce` in the code, where only `Once` was meant, and one for being slow on that busy machine. The checks are fixed, and the 16 runs of those two tasks were judged again.

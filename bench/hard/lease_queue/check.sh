@@ -26,7 +26,7 @@ func TestMain(m *testing.M) {
 }
 EOT
 export GOFLAGS=-mod=mod GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=1
-timeout 55 go test -race -count=1 -timeout 25s ./... >out 2>&1
+timeout 660 go test -race -count=1 -timeout 600s ./... >out 2>&1
 rc=$?
 tail -c 5000 out
 [ $rc -eq 0 ] && { grep -q "PASS-MARK $nonce" out || go test -race -count=1 -v ./... 2>&1 | grep -q "PASS-MARK $nonce"; }

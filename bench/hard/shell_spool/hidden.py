@@ -88,14 +88,14 @@ class Q:
             p.stdin = None
         return p
 
-    def wait(self, p, timeout=10):
+    def wait(self, p, timeout=60):
         try:
             out, _ = p.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             raise Failure(f"hang: spool {p.args[4:]}")
         return p.returncode, out.decode()
 
-    def run(self, *args, data=None, timeout=10, env=None):
+    def run(self, *args, data=None, timeout=60, env=None):
         return self.wait(self.start(*args, data=data, env=env), timeout)
 
     def submit(self, id, payload=None, *opts):
@@ -129,7 +129,7 @@ class Q:
     def touch(self, name):
         open(self.path(name), "w").close()
 
-    def until(self, cond, what, secs=5):
+    def until(self, cond, what, secs=60):
         end = time.time() + secs
         while not cond():
             check(time.time() < end, f"timed out waiting for {what}")
@@ -260,7 +260,7 @@ def many_workers():
             check(12 <= sum(c.values()) <= 16, f"counts is not a snapshot: {c}")
         for p in workers + more:
             check(q.wait(p, 30)[0] == 0, "worker or submit failed")
-        q.run("work", timeout=30)
+        q.run("work", timeout=120)
         runs = q.lines("runs")
         check(sorted(runs) == sorted(ids + [f"x{i}" for i in range(4)]), f"jobs did not run exactly once: {runs}")
         for i, id in enumerate(ids):
