@@ -76,6 +76,7 @@ use crate::ext::mcp::McpManager;
 use crate::llm::{self, ChatMessage, Role};
 use crate::tools::CommandDispatch;
 use crate::tools::subagent_tasks::{FROM_USER, Inbox};
+use crate::tools::tasks::TaskRegistry;
 
 mod auth;
 mod command;
@@ -206,9 +207,9 @@ pub async fn run(config: Config) -> Result<()> {
                 init_state
                     .subagent_rows
                     .store(asked("subagents"), Ordering::Relaxed);
-                if asked("tasks") && !init_state.task_news.swap(true, Ordering::Relaxed) {
-                    watch_tasks(Arc::clone(&init_state));
-                }
+                init_state
+                    .task_news
+                    .store(asked("tasks"), Ordering::Relaxed);
                 if asked("questions") && !init_state.questions.swap(true, Ordering::Relaxed) {
                     listen_to_extensions(Arc::clone(&init_state));
                 }
@@ -574,6 +575,46 @@ impl State {
             .get_or_insert_with(|| connection.clone());
     }
 
+    /// Watch the background commands of the session's agent, if the client asked. Called
+    /// wherever a session may have got another agent or registry: a new or loaded session,
+    /// a model switch, `/clear`.
+    async fn watch_tasks_of(&self, id: &str) {
+        if !self.task_news.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(connection) = self
+            .connection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return;
+        };
+        let mut sessions = self.sessions.lock().await;
+        let Some(entry) = sessions.get_mut(id) else {
+            return;
+        };
+        // a turn holds the agent; the registry it had before the turn still holds
+        let Ok(agent) = entry.agent.try_lock() else {
+            return;
+        };
+        let registry = agent.view().tasks;
+        drop(agent);
+        let replaced = match &entry.tasks {
+            Some(watch) if Arc::ptr_eq(&watch.registry, &registry) => return,
+            watch => watch.is_some(),
+        };
+        let tell = move |params: Value| {
+            let sent = UntypedMessage::new(TASKS_METHOD, params)
+                .and_then(|message| connection.send_notification(message));
+            if let Err(err) = &sent {
+                tracing::warn!("acp: task update failed: {err}");
+            }
+            sent.is_ok()
+        };
+        entry.tasks = Some(TaskWatch::start(registry, id.to_string(), replaced, tell));
+    }
+
     /// Send every open session its options again, after a model list landed.
     async fn tell_sessions(&self) {
         let Some(connection) = self
@@ -625,8 +666,8 @@ struct SessionEntry {
     board: Arc<subagents::Board>,
     /// What the commands typed during a turn use; see [`Busy`].
     busy: Busy,
-    /// The agent's background commands, as [`watch_tasks`] last found them.
-    tasks: Option<Arc<crate::tools::tasks::TaskRegistry>>,
+    /// Tells the client about the agent's background commands; see [`State::watch_tasks_of`].
+    tasks: Option<TaskWatch>,
 }
 
 /// What a session keeps for the commands typed while a turn holds its agent.
@@ -651,59 +692,66 @@ const MESSAGE_METHOD: &str = "_wizard/message";
 /// `{"sessionId", "running": 1, "ended": [{"id": 1, "command": "make", "status": "exit 0"}]}`.
 const TASKS_METHOD: &str = "_wizard/tasks";
 
-/// Tell the client about each session's background commands as they change. Nothing else
-/// reaches a client between turns, so it would go on showing one that had ended.
-fn watch_tasks(state: Arc<State>) {
-    tokio::spawn(async move {
-        // per session: how many ran at the last look, and the ends already told
-        let mut seen: HashMap<String, (usize, HashSet<u32>)> = HashMap::new();
-        let mut every = tokio::time::interval(std::time::Duration::from_millis(500));
-        loop {
-            every.tick().await;
-            let connection = state
-                .connection
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            let Some(connection) = connection else {
-                continue;
-            };
-            let mut news = Vec::new();
-            for (id, entry) in state.sessions.lock().await.iter_mut() {
-                // a turn holds the agent; the registry it had before the turn still holds
-                if let Ok(agent) = entry.agent.try_lock() {
-                    entry.tasks = Some(agent.view().tasks);
-                }
-                let Some(tasks) = &entry.tasks else {
-                    continue;
-                };
-                let (ran, told) = seen.entry(id.to_string()).or_default();
-                let all = tasks.list();
-                let running = all.iter().filter(|t| !t.status.is_finished()).count();
-                let ended: Vec<Value> = all
-                    .iter()
-                    .filter(|t| t.status.is_finished() && told.insert(t.id))
-                    .map(|t| {
-                        serde_json::json!({"id": t.id, "command": t.command,
-                                           "status": t.status.describe()})
-                    })
-                    .collect();
-                if running != *ran || !ended.is_empty() {
-                    *ran = running;
-                    news.push(serde_json::json!(
-                        {"sessionId": id, "running": running, "ended": ended}
-                    ));
-                }
-            }
-            for params in news {
-                let sent = UntypedMessage::new(TASKS_METHOD, params)
-                    .and_then(|message| connection.send_notification(message));
-                if let Err(err) = sent {
-                    tracing::warn!("acp: task update failed: {err}");
-                }
+/// The watcher of one session's [`TaskRegistry`]. Dropping it ends it.
+struct TaskWatch {
+    registry: Arc<TaskRegistry>,
+    _task: tokio::task::JoinSet<()>,
+}
+
+impl TaskWatch {
+    /// `replaced`: the session had another registry before, so the count is told even if
+    /// it is zero.
+    fn start(
+        registry: Arc<TaskRegistry>,
+        session: String,
+        replaced: bool,
+        tell: impl FnMut(Value) -> bool + Send + 'static,
+    ) -> Self {
+        let mut task = tokio::task::JoinSet::new();
+        task.spawn(watch_tasks(Arc::clone(&registry), session, replaced, tell));
+        Self {
+            registry,
+            _task: task,
+        }
+    }
+}
+
+/// Tell the client about a session's background commands as they change, until `tell` fails.
+/// Nothing else reaches a client between turns, so it would go on showing one that had ended.
+/// It sleeps until the registry wakes it.
+async fn watch_tasks(
+    tasks: Arc<TaskRegistry>,
+    session: String,
+    replaced: bool,
+    mut tell: impl FnMut(Value) -> bool,
+) {
+    let mut ran = if replaced { usize::MAX } else { 0 };
+    let mut told = HashSet::new();
+    loop {
+        // armed before the list is read, so a change in between still wakes
+        let changed = tasks.changed();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let all = tasks.list();
+        let running = all.iter().filter(|t| !t.status.is_finished()).count();
+        let ended: Vec<Value> = all
+            .iter()
+            .filter(|t| t.status.is_finished() && told.insert(t.id))
+            .map(|t| {
+                serde_json::json!({"id": t.id, "command": t.command,
+                                   "status": t.status.describe()})
+            })
+            .collect();
+        if running != ran || !ended.is_empty() {
+            ran = running;
+            if !tell(serde_json::json!(
+                {"sessionId": session, "running": running, "ended": ended}
+            )) {
+                return;
             }
         }
-    });
+        changed.await;
+    }
 }
 
 /// Send a session's subagent rows; see [`subagents`].
@@ -791,6 +839,7 @@ async fn open_session(
             tasks: None,
         },
     );
+    state.watch_tasks_of(&session_id).await;
     Ok(NewSessionResponse::new(session_id).config_options(options))
 }
 
@@ -964,6 +1013,7 @@ async fn set_config_option(
         }
         entry.selection = selection.clone();
     }
+    state.watch_tasks_of(&id).await;
     let saved = match pick.filter(|_| save) {
         Some(pick) => state.save_default(&pick),
         None => Ok(()),
@@ -1016,7 +1066,7 @@ async fn load_session(
     selection.permission = permission_of(&*agent.lock().await);
     let options = state.config_options(&selection).await;
     state.sessions.lock().await.insert(
-        id,
+        id.clone(),
         SessionEntry {
             agent,
             cancel,
@@ -1033,6 +1083,7 @@ async fn load_session(
             tasks: None,
         },
     );
+    state.watch_tasks_of(&id).await;
 
     // `_meta.isReplay` lets a client that already holds the transcript (T3
     // Code, Zeron) drop these instead of painting the history twice.
@@ -1640,6 +1691,7 @@ async fn slash_command(
         }
     }
     drop(agent);
+    state.watch_tasks_of(&id).await;
 
     if let Some(pick) = pick.filter(|_| save)
         && let Err(err) = state.save_default(&pick)
@@ -2991,5 +3043,35 @@ mod tests {
 
         let other = prompt_failed(anyhow::anyhow!("disk full"));
         assert_eq!(other.code, acp::ErrorCode::InternalError);
+    }
+
+    #[tokio::test]
+    async fn a_task_is_told_once_and_the_watcher_ends_with_the_session() {
+        use crate::tools::tasks::TaskStatus;
+        let registry = Arc::new(TaskRegistry::new());
+        let (told, mut news) = mpsc::unbounded_channel();
+        let watch = TaskWatch::start(Arc::clone(&registry), "s".into(), false, move |params| {
+            told.send(params).is_ok()
+        });
+        tokio::task::yield_now().await;
+        assert!(news.try_recv().is_err(), "nothing to say yet");
+
+        // started and ended before the watcher runs again
+        let (id, _kill) = registry.add_virtual("true");
+        registry.finish_virtual(id, TaskStatus::Done(0));
+        let first = news.recv().await.expect("told");
+        assert_eq!(first["running"], 0);
+        assert_eq!(first["ended"].as_array().map(Vec::len), Some(1), "{first}");
+
+        // the next one wakes it: a start alone, without the first again
+        let _second = registry.add_virtual("sleep 9");
+        let second = news.recv().await.expect("told");
+        assert_eq!(second["running"], 1);
+        assert_eq!(second["ended"], serde_json::json!([]));
+
+        drop(watch);
+        // its end of the channel goes with it
+        assert!(news.recv().await.is_none());
+        assert_eq!(Arc::strong_count(&registry), 1);
     }
 }
