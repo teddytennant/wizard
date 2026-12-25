@@ -361,6 +361,30 @@ fn a_turn_error_that_repeats_what_was_said_is_only_the_label() {
     );
 }
 
+#[test]
+fn a_failed_call_that_was_said_is_not_said_again() {
+    let mut run = ready();
+    drain(&mut run);
+    run.request(Request::Prompt("hi".into()));
+    let id = last_id(&run, "session/prompt");
+    run.line(&chunk(
+        "s1",
+        "agent_message_chunk",
+        "[wizard] out of credit",
+    ));
+    run.line(&json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Internal error","data":"out of credit"}}));
+    let notices: Vec<_> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Notice { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices, ["out of credit"]);
+    assert!(run.events.contains(&Event::TurnEnd(StopReason::Error)));
+}
+
 /// An elision line is a notice, an error is a warning: the chunk's `_meta.wizard.level` says which,
 /// and an older wizard that sends neither field still gets a warning.
 #[test]

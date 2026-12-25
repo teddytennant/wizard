@@ -2231,19 +2231,23 @@ fn internal<E: std::fmt::Display>(err: E) -> acp::Error {
 }
 
 /// A turn that ended in error. The turn has already put its detail and what to
-/// do next in the transcript; a provider that refused the key is answered as
-/// the authentication failure it is, not as an internal one.
+/// do next in the transcript, so a failed model call is answered in the same
+/// words, for a client to see that it says nothing new. A provider that refused
+/// the key is answered as the authentication failure it is, not as an internal
+/// one.
 fn prompt_failed(err: anyhow::Error) -> acp::Error {
-    let refused = err
-        .downcast_ref::<crate::llm::ProviderError>()
-        .is_some_and(|provider| matches!(provider.status, Some(401 | 403)));
-    if !refused {
+    let Some(provider) = err.downcast_ref::<crate::llm::ProviderError>() else {
         return internal(err);
-    }
-    let advice = crate::config::providers::advice(&err).unwrap_or_default();
+    };
     tracing::warn!("acp: {err:#}");
-    let detail = format!("{}\n{advice}", crate::llm::plain_error(&err));
-    acp::Error::auth_required().data(detail)
+    let mut detail = crate::llm::plain_error(&err);
+    if let Some(advice) = crate::config::providers::advice(&err) {
+        detail = format!("{detail}\n{advice}");
+    }
+    match provider.status {
+        Some(401 | 403) => acp::Error::auth_required().data(detail),
+        _ => acp::util::internal_error(detail),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2881,6 +2885,17 @@ mod tests {
         assert!(
             data.contains("bad key") && data.contains("/provider add"),
             "{data}"
+        );
+
+        // out of credit: the server's words, not the layers and the body
+        let body = r#"402 Payment Required: {"error": {"message": "out of credit"}}"#;
+        let broke = anyhow::Error::from(crate::llm::ProviderError::http(402, body))
+            .context("starting chat completion");
+        let said = prompt_failed(broke).data.expect("detail").to_string();
+        assert!(said.contains("out of credit"), "{said}");
+        assert!(
+            !said.contains("starting chat") && !said.contains("{"),
+            "{said}"
         );
 
         let other = prompt_failed(anyhow::anyhow!("disk full"));
