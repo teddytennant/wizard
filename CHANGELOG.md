@@ -33,6 +33,14 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- A running command shows its last three lines under it in the default TUI.
+- A subagent you stop reads as stopped, not as failed.
+- Sending a queued message while a command runs no longer tells the model you pressed ctrl+b.
+- A denied command read as one that ran: `Ran 1 shell command` in the claude look, a plain `Run` in the grok look. Both say it was denied.
+- A reason typed with a denial (Tab) reached the model but was never in the transcript. It is under the denied call now, live and after a resume.
+- `duration_api_ms` in a `-p` result counts only the time spent waiting for model replies. It added up the time since each step began, so tools, gates and reviews were counted and it could be longer than the run.
+- `deny` and `ask` rules in a Claude Code settings file do nothing until permissions are on, and nothing said so. Wizard now names the file and how to turn them on, once, and in `wizard doctor` and `/permissions`.
+- With rules set and no permission mode named, calls no rule matches run without asking, but the footer said `ask` (`manual mode on` in the claude look) and `/permissions` disagreed. The looks, `/permissions`, hooks and the `-p` init event now say `bypassPermissions`, and Shift+Tab from there asks first.
 - `deny` and `ask` rules such as `Bash(rm:*)` now match `/bin/rm`, `bash -c 'rm x'` and `eval rm x`.
 - The count of hidden output lines under a command says when more was cut than it counts.
 - A `--session-id` that cannot name a session, such as `a/b`, exits 2 like other usage errors.
@@ -40,7 +48,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - A resumed session says `denied`, `stopped` and `not run` as the live one did, not the text written for the model.
 - An interrupted reply from Claude, through the subscription or the API, is written to `usage.jsonl` with the prompt it was billed for.
 - A Claude Code process that died between two messages is replaced at once, with no `Broken pipe` error and no 5 second wait.
-- On first run, Esc or Ctrl-C while a browser sign-in is waiting goes back to the choice of provider, and nothing is saved until the sign-in works. Ctrl-C left a config that opened signed out from then on. In the TUI the hint for a signed-out provider names `/login`.
+- On first run, Esc or Ctrl-C while an xAI or ChatGPT sign-in is waiting goes back to the choice of provider, and so does Ctrl-C at Claude Code's own sign-in (not on Windows) or a Claude sign-in that ends signed out. Nothing is saved until the sign-in works. Ctrl-C left a config that opened signed out from then on. In the TUI the hint for a signed-out provider names `/login`.
 - "Don't ask again" for `rm q`, `sudo rm zz` or `bash -c ls` offers that exact command, where it saved `rm:*`, `sudo:*` or `bash:*`. The option says where the rule is saved, or that it lasts the session.
 - A review that answered `PASS/FAIL: FAIL` was read as a pass.
 - The completion review knows which gates the run had to pass. It failed runs for work only a gate had asked for, and for a reply it is never shown.

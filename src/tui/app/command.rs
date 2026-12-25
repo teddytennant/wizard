@@ -1974,6 +1974,10 @@ impl CommandSurface for CommandContext<'_> {
         }
     }
 
+    fn policy(&self) -> Option<crate::agent::permissions::Policy> {
+        self.agent_slot.as_ref().map(|agent| agent.hooks().policy())
+    }
+
     fn plan(&self) -> PlanState {
         PlanState {
             plan: self.app.plan_mode,

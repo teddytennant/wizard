@@ -121,7 +121,12 @@ pub fn denied(c: &ToolCall) -> bool {
     if c.status != ToolStatus::Failed {
         return false;
     }
-    let o = c.output.as_deref().unwrap_or("").to_lowercase();
+    let said = c.output.as_deref().unwrap_or("");
+    let said = said.strip_prefix("Error: ").unwrap_or(said);
+    if agent_core::denied(said) {
+        return true;
+    }
+    let o = said.to_lowercase();
     [
         "rejected permission",
         "specified a rule",
@@ -179,7 +184,7 @@ pub fn render(c: &ToolCall, children: &[&ToolCall], cx: &RenderCx) -> Vec<Block>
     if !cx.flags.tool_details && c.status == ToolStatus::Completed {
         return Vec::new();
     }
-    match classify(c) {
+    let mut blocks = match classify(c) {
         Tool::Bash => shell::bash(c, cx),
         Tool::Read => files::read(c, cx),
         Tool::Glob | Tool::Grep | Tool::List => misc::search(c, cx),
@@ -192,7 +197,11 @@ pub fn render(c: &ToolCall, children: &[&ToolCall], cx: &RenderCx) -> Vec<Block>
         Tool::Question => misc::question(c, cx),
         Tool::Skill => misc::skill(c, cx),
         Tool::Generic => misc::generic(c, cx),
+    };
+    if let Some(reason) = c.output.as_deref().and_then(agent_core::denial_reason) {
+        blocks.push(rows::reason_block(reason, cx));
     }
+    blocks
 }
 
 /// `ctrl+x down view subagents`, the row opencode adds under a step that called `task`.
@@ -266,5 +275,17 @@ mod tests {
         assert!(denied(&c));
         c.output = Some("old_string not found".into());
         assert!(!denied(&c));
+    }
+
+    #[test]
+    fn what_wizard_answers_for_a_refusal_is_a_denial() {
+        let mut c = call("execute", ToolKind::Execute);
+        c.status = ToolStatus::Failed;
+        c.output = Some(
+            "Error: The user doesn't want to proceed with this tool use. The tool use was \
+             rejected."
+                .into(),
+        );
+        assert!(denied(&c));
     }
 }

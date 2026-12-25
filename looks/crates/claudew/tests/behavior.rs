@@ -1149,6 +1149,21 @@ fn a_prompt_sent_before_the_session_waits_for_early_presses() {
     assert!(requests.try_recv().is_err(), "the prompt still waits");
 }
 
+/// Bypass has no stop of its own, so the first press from it must ask, not step over asking.
+#[test]
+fn shift_tab_from_bypass_asks_first() {
+    let mut hn = Harness::new("static-120x40.jsonl", 120, 40);
+    assert!(hn.app.permissions());
+    hn.sent();
+    let mut c = hn.app.cfg.clone();
+    c.permission_mode = "bypassPermissions".into();
+    hn.event(Event::ConfigChanged(c));
+    hn.press(KeyCode::BackTab);
+    assert!(hn
+        .sent()
+        .contains(&Request::SetPermissionMode("default".into())));
+}
+
 /// With permissions on, shift+tab steps through the permission modes as Claude Code does:
 /// accept edits, plan, auto, manual. Auto mode is explained once it has been rested on, and
 /// only the first time.
@@ -1473,4 +1488,32 @@ fn a_command_typed_in_full_runs_on_the_first_enter() {
             );
         }
     }
+}
+
+/// A refused command was folded into "Ran 1 shell command".
+#[test]
+fn a_denied_command_is_said_to_be_denied() {
+    let mut hn = harness();
+    hn.event(Event::Tool(agent_core::ToolCall {
+        id: "refused".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "rm -rf build".into(),
+        input: serde_json::json!({"command": "rm -rf build"}),
+        status: agent_core::ToolStatus::Failed,
+        output: Some(
+            "The user doesn't want to proceed with this tool use. The tool use was rejected. \
+             To tell you how to proceed, the user said:\nkeep the build"
+                .into(),
+        ),
+        ..Default::default()
+    }));
+    let screen = claudew::ui::transcript::rows(&hn.app, 100, false)
+        .iter()
+        .map(|row| row.0.iter().map(|s| s.0.as_str()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(screen.contains("User rejected command"), "{screen}");
+    assert!(screen.contains("keep the build"), "{screen}");
+    assert!(!screen.contains("Ran 1 shell command"), "{screen}");
 }

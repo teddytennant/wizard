@@ -376,6 +376,20 @@ pub fn mark_quiet(head: &mut Line, word: &str, cols: usize) {
     head.push(span(format!("  {word}"), style::dim()));
 }
 
+/// What the user typed when they turned a call down, under its header.
+pub fn reason_rows(reason: &str, cols: usize) -> Vec<Line> {
+    crate::text::clean(reason)
+        .lines()
+        .flat_map(|l| {
+            let row = Line::new(vec![
+                plain(" ".repeat(INDENT + 2)),
+                span(l.to_string(), style::dim()),
+            ]);
+            crate::text::wrap(&row, cols, INDENT + 2)
+        })
+        .collect()
+}
+
 /// The one header row of a call: glyph, label, target, facts, time.
 pub fn tool_header(
     call: &ToolCall,

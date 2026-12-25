@@ -121,7 +121,7 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     let custom = crate::commands::load(&project_root);
     let (mut agent, mut fallbacks) = support::open_agent(&mut config, &project_root, &cli).await?;
 
-    let info = crate::claude::stream::info::describe(
+    let mut info = crate::claude::stream::info::describe(
         &config,
         &project_root,
         &agent.session().id,
@@ -129,6 +129,7 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         agent.mcp_servers(),
         crate::claude::stream::info::StreamFlags::from_flags(&cli.claude),
     );
+    info.name_mode(&agent.hooks().policy());
     let mut sink = Some(StreamJsonSink::stdout().with_info(info, Some(agent.cancel_handle())));
 
     let (inbox_tx, mut inbox) = mpsc::unbounded_channel::<Value>();

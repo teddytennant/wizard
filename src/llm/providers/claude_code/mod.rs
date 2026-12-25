@@ -165,11 +165,51 @@ impl Cli {
 
     /// Claude Code's own sign-in, on the terminal Wizard was given.
     pub fn login(&self) -> Result<()> {
+        #[cfg(unix)]
+        let _lent = LentTerminal::new();
         self.command()
             .args(["auth", "login"])
             .status()
             .with_context(|| format!("running {}", self.program.display()))?;
         Ok(())
+    }
+}
+
+/// The terminal while a child has it. Ctrl-C there is for the child, so it
+/// must not take Wizard with it, and a child that stops half way can leave the
+/// terminal without echo.
+#[cfg(unix)]
+struct LentTerminal {
+    interrupt: libc::sighandler_t,
+    modes: Option<libc::termios>,
+}
+
+#[cfg(unix)]
+impl LentTerminal {
+    fn new() -> Self {
+        // A handler and not `SIG_IGN`, which the child would inherit.
+        extern "C" fn stay(_: libc::c_int) {}
+        // SAFETY: `stay` does nothing, so it is safe to run on any signal, and
+        // `tcgetattr` only writes the struct it is given.
+        unsafe {
+            let interrupt = libc::signal(libc::SIGINT, stay as *const () as libc::sighandler_t);
+            let mut modes = std::mem::zeroed();
+            let modes = (libc::tcgetattr(0, &mut modes) == 0).then_some(modes);
+            Self { interrupt, modes }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for LentTerminal {
+    fn drop(&mut self) {
+        // SAFETY: both values are what was read from the same calls above.
+        unsafe {
+            if let Some(modes) = &self.modes {
+                libc::tcsetattr(0, libc::TCSADRAIN, modes);
+            }
+            libc::signal(libc::SIGINT, self.interrupt);
+        }
     }
 }
 

@@ -615,6 +615,7 @@ impl Run {
             cache_write_tokens: reply.usage.cache_write,
             cache_write_1h_tokens: reply.usage.cache_write_1h,
             billed_by: Some(Box::new(Billing::new(&self.provider, &reply.model))),
+            api_ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
         });
         // Some providers number the calls of each reply from 0.
         for block in &mut reply.message.content {

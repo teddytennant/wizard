@@ -28,6 +28,7 @@ use crate::config::{
     Config, Credentials, GatewayConfig, GatewayKind, Mode, ProviderConfig, ProviderKind,
 };
 use crate::llm::oauth_callback::Left;
+use crate::llm::providers::claude_code::setup::NotSignedIn;
 use crate::platform::hardware::{self, GgufModel};
 use crate::tui::skin::Skin;
 use crate::tui::theme;
@@ -258,6 +259,8 @@ const XAI_BASE_URL: &str = crate::llm::xai_oauth::DEFAULT_BASE_URL;
 pub async fn run() -> Result<Option<(Config, FirstRun)>> {
     let mut screen: Option<Screen> = None;
     let mut retry: Option<Rejection> = None;
+    // What the first screen says above its rows.
+    let mut said = CHANGE_LATER;
     let outcome = loop {
         let rejected = retry.take();
         let taken = screen.take();
@@ -272,7 +275,7 @@ pub async fn run() -> Result<Option<(Config, FirstRun)>> {
                     }
                 }
             };
-            let pick = collect_first_run(&mut opened.terminal, rejected);
+            let pick = collect_first_run(&mut opened.terminal, said, rejected);
             Ok((opened, pick))
         })
         .await
@@ -306,6 +309,10 @@ pub async fn run() -> Result<Option<(Config, FirstRun)>> {
                         Ok(()) => config.save().context("saving config from onboarding")?,
                         // Back to the choice of provider, on a new screen.
                         Err(err) if err.is::<Left>() => continue,
+                        Err(err) if err.is::<NotSignedIn>() => {
+                            said = NOT_SIGNED_IN;
+                            continue;
+                        }
                         Err(err) => return Err(err),
                     }
                 }
@@ -548,7 +555,13 @@ fn local_plan() -> Option<LocalPlan> {
 /// from anywhere.
 const CHANGE_LATER: &str = "Change anything later with `wizard setup` in a shell.";
 
-fn collect_first_run(terminal: &mut Tui, retry: Option<Rejection>) -> Result<Option<FirstRunPick>> {
+const NOT_SIGNED_IN: &str = "Claude Code is not signed in, so nothing was saved.";
+
+fn collect_first_run(
+    terminal: &mut Tui,
+    said: &str,
+    retry: Option<Rejection>,
+) -> Result<Option<FirstRunPick>> {
     let installed = crate::llm::registry::kinds();
     let choices = first_run_choices(
         &installed,
@@ -569,7 +582,7 @@ fn collect_first_run(terminal: &mut Tui, retry: Option<Rejection>) -> Result<Opt
         let index = match select(
             terminal,
             "How do you want to run Wizard?",
-            CHANGE_LATER,
+            said,
             &options,
             selected,
         )? {
@@ -1127,7 +1140,15 @@ async fn sign_in(login: Login) -> Result<()> {
     // The reader of keys has the terminal raw while the later lines print.
     let report = |line: &str| println!("{}\r", line.replace('\n', "\r\n"));
     if paste.accepts_paste() {
-        println!("Esc goes back to the choice of provider.");
+        match login {
+            // `claude` has the terminal and reads its own keys: only the
+            // signal Ctrl-C sends can be told from them.
+            Login::ClaudeCode if cfg!(unix) => {
+                println!("Ctrl-C at the sign-in goes back to the choice of provider.");
+            }
+            Login::ClaudeCode => {}
+            Login::Xai | Login::ChatGpt => println!("Esc goes back to the choice of provider."),
+        }
     }
     let (name, outcome) = match login {
         Login::ClaudeCode => (

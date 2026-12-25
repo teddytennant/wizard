@@ -31,6 +31,7 @@ fn echo_run() -> Vec<AgentEvent> {
             cache_write_tokens: 0,
             cache_write_1h_tokens: 0,
             billed_by: None,
+            api_ms: 0,
         },
         AgentEvent::ToolStarted {
             name: "execute".into(),
@@ -50,6 +51,7 @@ fn echo_run() -> Vec<AgentEvent> {
             cache_write_tokens: 0,
             cache_write_1h_tokens: 0,
             billed_by: None,
+            api_ms: 0,
         },
         AgentEvent::StepCompleted { step: 2 },
         AgentEvent::Done {
@@ -209,6 +211,7 @@ fn cache_tokens_are_reported_beside_input_like_claude() {
         cache_write_tokens: 300,
         cache_write_1h_tokens: 100,
         billed_by: None,
+        api_ms: 0,
     };
     let out = frames(
         &mut run,
@@ -253,6 +256,7 @@ fn cache_tokens_are_reported_beside_input_like_claude() {
         cache_write_tokens: 0,
         cache_write_1h_tokens: 0,
         billed_by: None,
+        api_ms: 0,
     });
     assert!(run.cost_usd() < uncached.cost_usd());
 }
@@ -365,6 +369,7 @@ fn a_retried_stream_drops_the_partial_text() {
                 cache_write_tokens: 0,
                 cache_write_1h_tokens: 0,
                 billed_by: None,
+                api_ms: 0,
             },
             AgentEvent::StepCompleted { step: 1 },
         ],
@@ -388,6 +393,7 @@ fn thinking_becomes_a_thinking_block_before_the_text() {
                 cache_write_tokens: 0,
                 cache_write_1h_tokens: 0,
                 billed_by: None,
+                api_ms: 0,
             },
         ],
     );
@@ -411,6 +417,7 @@ fn the_budget_cancels_the_turn_once_the_estimate_passes_it() {
         cache_write_tokens: 0,
         cache_write_1h_tokens: 0,
         billed_by: None,
+        api_ms: 0,
     });
     assert!(!cancel.is_cancelled(), "$0.00003 is under the limit");
     run.on_event(&AgentEvent::Usage {
@@ -420,6 +427,7 @@ fn the_budget_cancels_the_turn_once_the_estimate_passes_it() {
         cache_write_tokens: 0,
         cache_write_1h_tokens: 0,
         billed_by: None,
+        api_ms: 0,
     });
     assert!(cancel.is_cancelled());
     let result = run.result("stopped", Map::new());
@@ -499,6 +507,7 @@ fn a_budget_reports_the_cost_it_counted() {
         cache_write_tokens: 0,
         cache_write_1h_tokens: 0,
         billed_by: None,
+        api_ms: 0,
     });
     assert!(run.over_budget());
     let result = run.result("stopped", Map::new());
@@ -549,6 +558,7 @@ fn each_model_is_priced_and_listed_apart() {
             }
             .with_model(model),
         )),
+        api_ms: 0,
     };
     let old: AgentEvent =
         serde_json::from_str(r#"{"usage":{"prompt_tokens":1000000,"completion_tokens":0}}"#)
@@ -568,4 +578,30 @@ fn each_model_is_priced_and_listed_apart() {
     // Haiku 5.5 over 100k prompt tokens: five times its $0.10.
     assert_eq!(models["claude-haiku-5-5"]["costUSD"], 0.5);
     assert_eq!(result["total_cost_usd"], 4.5);
+}
+
+/// `duration_api_ms` is the waiting on the model. Time a tool took between two
+/// calls is not part of it, and calls side by side never make it longer than
+/// the run.
+#[test]
+fn duration_api_ms_is_the_time_the_model_was_waited_for() {
+    let call = |api_ms| AgentEvent::Usage {
+        prompt_tokens: 1,
+        completion_tokens: 1,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
+        billed_by: None,
+        api_ms,
+    };
+    let mut run = ClaudeRun::new(info(false));
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    run.on_event(&call(2));
+    run.on_event(&call(3));
+    let result = run.result("done", serde_json::Map::new());
+    assert_eq!(result["duration_api_ms"], 5);
+
+    run.on_event(&call(3_600_000));
+    let result = run.result("done", serde_json::Map::new());
+    assert_eq!(result["duration_api_ms"], result["duration_ms"]);
 }

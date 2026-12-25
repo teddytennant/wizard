@@ -1269,6 +1269,7 @@ fn usage_events_drive_session_totals_and_the_context_meter() {
         cache_write_tokens: 0,
         cache_write_1h_tokens: 0,
         billed_by: None,
+        api_ms: 0,
     });
     app.handle_agent_event(AgentEvent::Usage {
         prompt_tokens: 50,
@@ -1277,6 +1278,7 @@ fn usage_events_drive_session_totals_and_the_context_meter() {
         cache_write_tokens: 0,
         cache_write_1h_tokens: 0,
         billed_by: None,
+        api_ms: 0,
     });
     // Session lifetime still accumulates for /cost.
     assert_eq!(app.status.prompt_tokens, 150);

@@ -58,7 +58,7 @@ The runs above also used three switches (`WIZARD_DESCRIPTIVE_PROMPT`, `WIZARD_MI
 
 ## Fast profile
 
-`WIZARD_FAST=1 wizard -p 'Fix the failing test and verify the fix'` uses a shorter prompt and advertises `execute` and `tool_search` first. Other tools load on demand. Permissions and headless completion review are unchanged. The runner's `direct` arm adds the existing `--no-completion-review` flag, skipping the independent check.
+`WIZARD_FAST=1 wizard -p 'Fix the failing test and verify the fix'` uses a shorter prompt and advertises `execute`, `task_output`, `task_kill` and `tool_search` first. Other tools load on demand. Permissions and headless completion review are unchanged. The runner's `direct` arm adds the existing `--no-completion-review` flag, skipping the independent check.
 
 **Cost warning:** Headless `result.usage` formerly omitted completion reviewer tokens. It now includes them. Earlier Wizard costs with review, including R1, R2, R4 stock and the older comparisons below, are lower bounds. Wall time included review.
 

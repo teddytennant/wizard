@@ -4759,6 +4759,8 @@ impl App {
             // Already folded into the running tool's card by the model above;
             // there is nothing else on screen it drives.
             AgentEvent::ConsoleOutput { .. } => {}
+            // this screen holds a console on its commands and shows what that streams
+            AgentEvent::ToolOutputTail(_) => {}
             AgentEvent::ConsoleClosed { gate } => {
                 // A console that was only ever held goes quietly: the composer
                 // never changed, so there is nothing to hand back and nothing

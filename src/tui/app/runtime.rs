@@ -259,6 +259,11 @@ pub async fn run_tui(
     for problem in crate::agent::permissions::problems(&app.config, &project_root) {
         app.notice(format!("wizard: {problem}"));
     }
+    if let Some(dormant) =
+        crate::agent::permissions::dormant_rules_once(&app.config, &project_root, "session")
+    {
+        app.notice(format!("wizard: {dormant}"));
+    }
     for key in crate::config::Config::unknown_keys() {
         app.notice(format!("wizard: config.toml: {key}"));
     }

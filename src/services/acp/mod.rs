@@ -871,6 +871,14 @@ fn tell_config_problems(
             wizard_chunk(&problem.to_string(), level),
         ))?;
     }
+    if let Some(dormant) =
+        crate::agent::permissions::dormant_rules_once(&state.config(), cwd, "session")
+    {
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            wizard_chunk(&dormant, "warning"),
+        ))?;
+    }
     for key in Config::unknown_keys() {
         connection.send_notification(SessionNotification::new(
             id.clone(),
@@ -1007,7 +1015,7 @@ async fn build_session_agent(
 /// off and nothing is checked.
 fn permission_of(agent: &Agent) -> Option<PermissionMode> {
     let policy = agent.hooks().policy();
-    (!policy.is_inert()).then_some(policy.mode)
+    (!policy.is_inert()).then(|| policy.reported_mode())
 }
 
 /// Switch the policy to `mode`. Picking `default` means Claude Code's
@@ -2383,6 +2391,23 @@ impl Translator {
                         .raw_input(args),
                 ));
             }
+            AgentEvent::ToolOutputTail(tail) => {
+                // Commands run one at a time, so the oldest open one is the one printing.
+                let running = self
+                    .open_calls
+                    .iter()
+                    .filter(|(name, _)| tool_kind(name) == ToolKind::Execute)
+                    .find_map(|(_, calls)| calls.front());
+                if let Some((id, _args)) = running {
+                    let fields = ToolCallUpdateFields::new().content(vec![ToolCallContent::from(
+                        truncate(&tail, TOOL_OUTPUT_CAP),
+                    )]);
+                    self.send(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                        ToolCallId::new(id.clone()),
+                        fields,
+                    )));
+                }
+            }
             AgentEvent::ToolFinished { name, output } => {
                 // Pair to the matching start (FIFO per name); mint a fresh id if
                 // somehow unpaired.
@@ -2944,6 +2969,34 @@ mod tests {
             ["[wizard] plan mode off"]
         );
         assert!(texts(crate::tools::ToolOutput::error("the plan was not accepted")).is_empty());
+    }
+
+    #[test]
+    fn a_running_commands_output_goes_to_its_call() {
+        let (updates, mut rx) = mpsc::unbounded_channel();
+        let mut translator = Translator {
+            session_id: SessionId::new("session-1"),
+            updates,
+            next_call_id: Arc::new(AtomicU64::new(1)),
+            open_calls: HashMap::new(),
+            ask: true,
+            questions: false,
+            asked: HashMap::new(),
+            reply_over: false,
+        };
+        translator.handle(AgentEvent::ToolStarted {
+            name: "execute".into(),
+            args: serde_json::json!({"command": "make"}),
+        });
+        translator.handle(AgentEvent::ToolOutputTail("cc -c a.c\n".into()));
+        let mut seen = Vec::new();
+        while let Ok(Outgoing::Update(n)) = rx.try_recv() {
+            seen.push(serde_json::to_value(n.update).unwrap());
+        }
+        assert_eq!(seen[1]["sessionUpdate"], "tool_call_update");
+        assert_eq!(seen[1]["toolCallId"], seen[0]["toolCallId"]);
+        assert_eq!(seen[1]["content"][0]["content"]["text"], "cc -c a.c\n");
+        assert!(seen[1]["status"].is_null(), "it is still running");
     }
 
     /// A notice and an error share the `[wizard]` prefix; `_meta.wizard.level` is what tells a

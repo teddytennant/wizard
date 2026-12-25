@@ -533,3 +533,48 @@ fn commands_do_not_see_the_helper_key_or_the_oauth_token() {
         "the provider still gets the helper's key"
     );
 }
+
+/// A deny rule in Claude Code's settings does nothing until permissions are on.
+/// A broken one stopped the run all the same, and the fixed one was then
+/// ignored without a word.
+#[test]
+fn claude_rules_that_are_not_in_force_never_stop_a_run_and_are_said_once() {
+    let mock = Mock::start(None);
+    let home = Home::new(&mock, "openai");
+    home.settings(r#"{"permissions":{"deny":["Bash(rm:*"]}}"#);
+    let broken = home.run(&["-p", "hi"]);
+    let stderr = String::from_utf8_lossy(&broken.stderr);
+    assert!(broken.status.success(), "{stderr}");
+    assert!(stderr.contains("the rule is not in force"), "{stderr}");
+    assert!(stderr.contains(r#""permissions": {}"#), "{stderr}");
+
+    home.settings(r#"{"permissions":{"deny":["Bash(rm:*)"]}}"#);
+    let doctor = home.run(&["doctor"]);
+    let said = String::from_utf8_lossy(&doctor.stdout);
+    assert!(said.contains("are not in force"), "{said}");
+    let again = home.run(&["-p", "hi"]);
+    let stderr = String::from_utf8_lossy(&again.stderr);
+    assert!(again.status.success(), "{stderr}");
+    assert!(!stderr.contains("not in force"), "{stderr}");
+
+    // What the line says to do turns them on, and a broken one stops the run.
+    std::fs::write(
+        home.0.join(".wizard/settings.json"),
+        r#"{"permissions": {}}"#,
+    )
+    .expect("own settings");
+    home.settings(r#"{"permissions":{"deny":["Bash(rm:*"]}}"#);
+    let on = home.run(&["-p", "hi"]);
+    assert!(!on.status.success());
+}
+
+/// Allow rules that are ignored cost nothing and get no word.
+#[test]
+fn claude_allow_rules_alone_are_not_mentioned() {
+    let mock = Mock::start(None);
+    let home = Home::new(&mock, "openai");
+    home.settings(r#"{"permissions":{"allow":["Bash(ls:*)"]}}"#);
+    let out = home.run(&["-p", "hi"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("not in force"), "{stderr}");
+}

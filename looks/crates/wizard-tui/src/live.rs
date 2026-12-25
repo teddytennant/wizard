@@ -329,8 +329,39 @@ fn call_clock(ran: Duration, turn: &crate::app::Turn) -> Option<Duration> {
     (long && more).then_some(ran)
 }
 
-/// A command that is running, whole, with its clock and what it has printed so far in a few
-/// words. `max` rows at most, and it says when that is not all of it.
+/// Rows of a running command's output shown under it.
+const TAIL_ROWS: usize = 3;
+
+/// The newest lines of what a command has printed, always [`TAIL_ROWS`] of them once there is
+/// any, so that what is below stays where it is. Nothing for a command that has said nothing.
+fn tail_rows(output: &str, cols: usize) -> Vec<Line> {
+    let mut lines: Vec<String> = output
+        .lines()
+        .rev()
+        // a progress bar rewrites its line: only the last state of it is on a terminal
+        .filter_map(|l| {
+            l.rsplit('\r')
+                .map(text::clean)
+                .find(|part| !part.trim().is_empty())
+        })
+        .take(TAIL_ROWS)
+        .collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    lines.reverse();
+    lines.resize(TAIL_ROWS, String::new());
+    lines
+        .into_iter()
+        .map(|l| {
+            let l = l.trim_end();
+            Line::new(vec![span(format!("     {l}"), style::dim())]).truncate(cols)
+        })
+        .collect()
+}
+
+/// A command that is running, whole, with its clock, and the newest of what it has printed.
+/// `max` rows at most, and it says when that is not all of it.
 fn running_command(
     app: &App,
     call: &agent_core::ToolCall,
@@ -340,24 +371,18 @@ fn running_command(
     let cols = app.cols;
     let cmd = transcript::command(call);
     let mut rows = transcript::command_rows(span(STILL, style::dim()), "run", &cmd, cols);
-    cut_rows(&mut rows, max, cols);
-    let mut facts = Vec::new();
-    facts.extend(clock.map(feel::duration));
-    let out = text::clean(call.output.as_deref().unwrap_or(""));
-    let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
-    if let Some(newest) = lines.last() {
-        facts.push(transcript::count(lines.len(), "line", "lines"));
-        facts.push(newest.trim().to_string());
-    }
+    let tail = tail_rows(call.output.as_deref().unwrap_or(""), cols);
+    cut_rows(&mut rows, max.saturating_sub(tail.len()).max(2), cols);
     // after the command where there is room, and never in place of any of it
-    if let Some(last) = rows.last_mut().filter(|_| !facts.is_empty()) {
-        let said = format!("  {}", facts.join(" · "));
+    if let (Some(last), Some(ran)) = (rows.last_mut(), clock) {
+        let said = format!("  {}", feel::duration(ran));
         let left = cols.saturating_sub(last.width());
         if left >= 8 {
             let said = Line::new(vec![span(said, style::dim())]).truncate(left);
             last.spans.extend(said.spans);
         }
     }
+    rows.extend(tail);
     rows
 }
 

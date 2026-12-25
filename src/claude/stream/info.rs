@@ -1,5 +1,6 @@
 //! What the `system` init line lists, read off the live agent and config.
 
+use crate::agent::permissions::PermissionMode;
 use std::path::Path;
 
 use serde_json::json;
@@ -30,6 +31,17 @@ impl StreamFlags {
                 .iter()
                 .map(|dir| dir.display().to_string())
                 .collect(),
+        }
+    }
+}
+
+impl RunInfo {
+    /// Name the mode the run's policy is in, settings files and rules
+    /// included. Plan mode is Wizard's own loop, not the policy's, so it
+    /// stays as the flags said it.
+    pub fn name_mode(&mut self, policy: &crate::agent::permissions::Policy) {
+        if self.permission_mode != PermissionMode::Plan.as_str() {
+            self.permission_mode = policy.reported_mode().as_str().to_string();
         }
     }
 }

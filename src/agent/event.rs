@@ -74,6 +74,9 @@ pub enum AgentEvent {
     /// produced, as base64; the [`AgentEvent::Images`] that follows says where
     /// they landed on disk, which is what a renderer wants.
     ToolFinished { name: String, output: ToolOutput },
+    /// The newest output of the foreground command that is running, a few KiB of it, to be
+    /// shown until its [`AgentEvent::ToolFinished`]. Each one replaces the last.
+    ToolOutputTail(String),
     /// A tool call that policy refused: a deny rule, a hook's veto, or an ask
     /// nobody was there to answer. Sent after the call's
     /// [`AgentEvent::ToolStarted`] and before the [`AgentEvent::ToolFinished`]
@@ -208,6 +211,9 @@ pub enum AgentEvent {
         /// meant.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         billed_by: Option<Box<crate::llm::usage::Billing>>,
+        /// How long the call was waited for, request to end of reply.
+        #[serde(default)]
+        api_ms: u64,
     },
     /// How much of the last [`Usage`](Self::Usage)'s completion the model spent
     /// reasoning. Sent only by backends that report the split.
@@ -403,6 +409,7 @@ impl AgentEvent {
             Self::TextDelta(_)
             | Self::ThinkingDelta(_)
             | Self::ToolStarted { .. }
+            | Self::ToolOutputTail(_)
             | Self::ToolFinished { .. }
             | Self::ToolDenied { .. }
             | Self::Images { .. }

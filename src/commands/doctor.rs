@@ -123,7 +123,11 @@ pub fn check_config_file(path: &Path) -> Check {
 pub fn check_settings_files(config: &Config, project_root: &Path) -> Check {
     let label = "settings";
     let problems = crate::agent::permissions::problems(config, project_root);
-    let said: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    let mut said: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    said.extend(crate::agent::permissions::dormant_rules(
+        config,
+        project_root,
+    ));
     match problems.iter().any(|problem| problem.loses_rules) {
         true => Check::fail(label, said.join("; ")),
         false if said.is_empty() => Check::pass(label, "settings files read"),

@@ -441,6 +441,7 @@ mod tests {
             },
             reasoning: Some(3),
             billed_ticks: None,
+            waited_ms: 0,
         };
         let whole = Usage {
             prompt: 1000,

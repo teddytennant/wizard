@@ -492,3 +492,48 @@ fn leaving_a_first_sign_in_goes_back_and_saves_nothing() {
         assert!(!config.exists(), "{leave:?}");
     }
 }
+
+/// Ctrl-C at Claude Code's own sign-in took Wizard down with it. It goes back
+/// to the choice of provider, as does a sign-in that ends with nobody signed
+/// in, and nothing is saved either way.
+#[test]
+fn leaving_a_claude_sign_in_goes_back_and_saves_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    for leave in ["\x03", "\r"] {
+        let mock = Mock::start(Vec::new());
+        let home = Home::new(&mock);
+        let config = home.0.join(".wizard/config.toml");
+        std::fs::remove_file(&config).expect("a fresh install");
+        let bin = home.0.join("bin");
+        std::fs::create_dir(&bin).expect("bin");
+        let claude = bin.join("claude");
+        std::fs::write(
+            &claude,
+            "#!/bin/sh\ncase \"$*\" in\n\
+             --version) echo '2.1.314 (Claude Code)';;\n\
+             'auth status --json') echo '{\"loggedIn\":false}';;\n\
+             'auth login') echo 'Paste code here'; read -r code;;\n\
+             esac\n",
+        )
+        .expect("claude");
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let mut command = home.command(&[]);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::iter::once(bin).chain(std::env::split_paths(&path));
+        command.env("PATH", std::env::join_paths(dirs).expect("PATH"));
+        let mut tty = Tty::spawn(command);
+        let question = "How do you want to run Wizard?";
+        tty.wait_for(question);
+        // The third row: the Claude subscription.
+        for key in ["\x1b[B", "\x1b[B", "\r"] {
+            std::thread::sleep(Duration::from_millis(100));
+            tty.press(key);
+        }
+        tty.wait_for("Paste code here");
+        tty.press(leave);
+        tty.wait_for("so nothing was saved");
+        tty.press("\x1b");
+        assert_eq!(tty.exit_code(), Some(0), "{leave:?}");
+        assert!(!config.exists(), "{leave:?}");
+    }
+}

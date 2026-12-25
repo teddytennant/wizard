@@ -593,19 +593,13 @@ fn replayed_verdict(call: &ToolCall) -> Option<&'static str> {
     if call.status != ToolStatus::Failed {
         return None;
     }
-    let refused = [
-        "The user doesn't want to proceed with this tool use.",
-        "Claude requested permissions to ",
-        "Auto mode refused ",
-    ];
-    let by_rule = out.starts_with("Permission to use ") && out.contains(" has been denied");
     if out.starts_with("not run:") {
         Some("not run")
     } else if out == agent_core::INTERRUPTED_OUTPUT
         || out.contains("interrupted by the user before it finished")
     {
         Some("stopped")
-    } else if by_rule || refused.iter().any(|start| out.starts_with(start)) {
+    } else if agent_core::denied(out) {
         Some("denied")
     } else {
         None
@@ -1364,11 +1358,9 @@ impl App {
                 } else if self.denials > 0 {
                     self.denials -= 1;
                     Some("denied")
-                } else if call
-                    .output
-                    .as_deref()
-                    .is_some_and(|o| o.to_ascii_lowercase().contains("user denied"))
-                {
+                } else if call.output.as_deref().is_some_and(|o| {
+                    agent_core::denied(o) || o.to_ascii_lowercase().contains("user denied")
+                }) {
                     Some("denied")
                 } else {
                     None

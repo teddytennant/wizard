@@ -326,6 +326,12 @@ pub trait CommandSurface {
     /// The session as `/status` and `/cost` describe it.
     fn snapshot(&self) -> SessionSnapshot;
 
+    /// The permission policy the session runs under, or `None` where the
+    /// surface cannot reach it, and `/permissions` reads it from disk.
+    fn policy(&self) -> Option<crate::agent::permissions::Policy> {
+        None
+    }
+
     /// Whether plan mode (and omakase) are on right now.
     fn plan(&self) -> PlanState;
 

@@ -842,6 +842,7 @@ impl SubRun<'_> {
         cache: CacheTokens,
         billed_ticks: Option<u64>,
         reply: Option<&str>,
+        api_ms: u64,
         sink: &Sink,
     ) {
         let parent = self.ctx.billing.as_deref();
@@ -870,7 +871,7 @@ impl SubRun<'_> {
                 }
             }
         }
-        sink.usage(tokens, billing).await;
+        sink.usage(tokens, billing, api_ms).await;
     }
 
     /// Read the reading, tolerating a poisoned lock: a number describing how
@@ -977,6 +978,7 @@ impl Host for SubRun<'_> {
             usage.cache,
             usage.billed_ticks,
             model.as_deref(),
+            usage.waited_ms,
             sink,
         )
         .await;
@@ -1007,6 +1009,7 @@ impl Host for SubRun<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let began = std::time::Instant::now();
         let compacted = context::compact(
             &mut self.history,
             context::Pass {
@@ -1035,6 +1038,7 @@ impl Host for SubRun<'_> {
                 usage.cache(),
                 usage.billed_ticks(),
                 None,
+                u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
                 sink,
             )
             .await;
@@ -1831,11 +1835,21 @@ impl Tool for SpawnSubagentTool {
                         None => SubagentRunResult::killed(),
                     }
                 });
+                let moved = if ctx.inbox.urged() {
+                    format!(
+                        "The user sent a message, so subagent '{}' was moved to the background as \
+                         #{id} for you to read it now.",
+                        config.name
+                    )
+                } else {
+                    format!(
+                        "The user moved subagent '{}' to the background (ctrl+b) as #{id}.",
+                        config.name
+                    )
+                };
                 return Ok(ToolOutput::ok(format!(
-                    "The user moved subagent '{}' to the background (ctrl+b) as #{id}. Its report \
-                     is added to your context when it finishes. To wait for it, call \
-                     subagent_status with id {id} and wait: true.",
-                    config.name
+                    "{moved} Its report is added to your context when it finishes. To wait for \
+                     it, call subagent_status with id {id} and wait: true."
                 )));
             }
         };

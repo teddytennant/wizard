@@ -74,6 +74,12 @@ impl Piece {
                     transcript::mark_quiet(&mut head, q, cols);
                 }
                 let mut rows = vec![head];
+                if c.quiet == Some("denied") {
+                    let output = c.call.output.as_deref().unwrap_or("");
+                    if let Some(reason) = agent_core::denial_reason(output) {
+                        rows.extend(transcript::reason_rows(reason, cols));
+                    }
+                }
                 // a refused call's output only says so again, and so does a stopped one's
                 // when all it holds is the word for it; what a stopped run printed is kept
                 let out = c
@@ -85,6 +91,7 @@ impl Piece {
                     .to_ascii_lowercase();
                 let only_says_so = out.is_empty()
                     || out == "terminated by signal"
+                    || out.ends_with("failed: cancelled")
                     || out == agent_core::INTERRUPTED_OUTPUT;
                 if c.quiet.is_none() || (c.quiet == Some("stopped") && !only_says_so) {
                     rows.extend(transcript::tool_body(&c.call, cols, false));

@@ -251,6 +251,7 @@ impl Sink {
         &self,
         tokens: crate::llm::usage::TurnTokens,
         billed_by: Option<crate::llm::usage::Billing>,
+        api_ms: u64,
     ) -> bool {
         let billed_by = billed_by.map(Box::new);
         let reasoning = (tokens.reasoning > 0).then(|| AgentEvent::Reasoning {
@@ -265,6 +266,7 @@ impl Sink {
                 cache_write_tokens: tokens.cache_write,
                 cache_write_1h_tokens: tokens.cache_write_1h,
                 billed_by,
+                api_ms,
             })
             .await;
         match reasoning {
@@ -595,6 +597,8 @@ pub(super) struct StepUsage {
     /// What the provider billed for the call, when it says. See
     /// [`crate::llm::ChatChunk::billed_ticks`].
     pub billed_ticks: Option<u64>,
+    /// From the request to the end of the reply.
+    pub waited_ms: u64,
 }
 
 impl StepUsage {
@@ -1842,19 +1846,23 @@ where
         .climb(|| async {
             // A cancelled completion is a user interrupt, not a provider
             // outcome, and the ladder keeps it off the breaker.
-            let streamed = match stream(client, request.clone(), sink, cancel, native_tools).await?
-            {
-                retry::Climbed::Done(streamed) => streamed,
-                cut => {
-                    // The prompt of an interrupted reply was read all the same.
-                    if let retry::Climbed::Cancelled(Some(partial)) = &cut
-                        && partial.usage.reported()
-                    {
-                        billed(partial.usage, partial.model.clone()).await;
+            let began = std::time::Instant::now();
+            let mut streamed =
+                match stream(client, request.clone(), sink, cancel, native_tools).await? {
+                    retry::Climbed::Done(streamed) => streamed,
+                    cut => {
+                        // The prompt of an interrupted reply was read all the same.
+                        if let retry::Climbed::Cancelled(Some(partial)) = &cut
+                            && partial.usage.reported()
+                        {
+                            let mut usage = partial.usage;
+                            usage.waited_ms = since(began);
+                            billed(usage, partial.model.clone()).await;
+                        }
+                        return Ok(cut);
                     }
-                    return Ok(cut);
-                }
-            };
+                };
+            streamed.usage.waited_ms = since(began);
             // Bill the attempt before judging it: those tokens were spent
             // whatever the finish reason turns out to be.
             billed(streamed.usage, streamed.model.clone()).await;
@@ -1870,6 +1878,10 @@ where
             }
         })
         .await
+}
+
+fn since(began: std::time::Instant) -> u64 {
+    u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// One completed model call: what the model said, what it asked to run, what it
@@ -2444,15 +2456,17 @@ impl Host for TurnHost<'_> {
             }
             *self.agent.turn_billing() = Some(billing.clone());
         }
-        sink.usage(usage.tokens(), Some(billing)).await;
+        sink.usage(usage.tokens(), Some(billing), usage.waited_ms)
+            .await;
     }
 
     async fn compact(&mut self, sink: &Sink, refused: Option<u64>) {
+        let began = std::time::Instant::now();
         let (outcome, used) = self.agent.compact_with(&|_, _| {}, "auto", refused).await;
         // Before `ContextSize`: a meter reads a `Usage` prompt as the size of
         // the conversation, and this one was the summarizer's.
         if let Some((used, billing)) = used {
-            sink.usage(used, Some(billing)).await;
+            sink.usage(used, Some(billing), since(began)).await;
         }
         match &outcome {
             // The turn stopping says so itself.
@@ -2923,9 +2937,10 @@ impl Agent {
             ));
         }
 
+        let began = std::time::Instant::now();
         let (outcome, used) = self.compact_with(&|_, _| {}, "auto", None).await;
         if let Some((used, billing)) = used {
-            sink.usage(used, Some(billing)).await;
+            sink.usage(used, Some(billing), since(began)).await;
         }
         let pressure = self.context_pressure().await;
         let body = match &outcome {

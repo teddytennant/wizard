@@ -8,7 +8,7 @@ use tuikit::spinner::braille_frame;
 use tuikit::Theme;
 
 use super::text::wrap_text;
-use crate::ui::session::{panel_lines, Block, RenderCx};
+use crate::ui::session::{panel_lines, Block, Gap, RenderCx};
 
 /// How the row reads, from the call's status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +69,22 @@ fn row(prefix: &str, parts: Vec<Span<'static>>) -> Line<'static> {
     let mut v = vec![Span::raw(prefix.to_string())];
     v.extend(parts);
     Line::from(v)
+}
+
+/// What the user typed when they turned a call down, muted, under its row.
+pub fn reason_block(reason: &str, cx: &RenderCx) -> Block {
+    let width = (cx.width as usize).saturating_sub(5).max(1);
+    let style = Style::new().fg(cx.theme.text_muted);
+    let lines: Vec<Line<'static>> = wrap_text(reason, width)
+        .into_iter()
+        .map(|l| row("     ", vec![Span::styled(l, style)]))
+        .collect();
+    Block {
+        lines: lines.into(),
+        gap: Gap::Zero,
+        always_sep: false,
+        click: None,
+    }
 }
 
 pub fn inline_block(i: Inline, cx: &RenderCx) -> Block {

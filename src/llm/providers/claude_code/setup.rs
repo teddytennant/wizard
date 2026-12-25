@@ -16,6 +16,12 @@ use anyhow::{Context, Result, bail};
 use super::{Cli, INSTALL_COMMAND, LOGIN_COMMAND, check_version};
 use crate::config::Config;
 
+/// `claude auth login` came back with nobody signed in: left with Ctrl-C, or
+/// failed and said why itself.
+#[derive(Debug, thiserror::Error)]
+#[error("Claude Code is still not signed in. Run: {LOGIN_COMMAND}")]
+pub struct NotSignedIn;
+
 pub struct Setup<'a> {
     pub path: Option<OsString>,
     pub home: Option<PathBuf>,
@@ -91,7 +97,7 @@ impl Setup<'_> {
             )?;
             cli.login()?;
             if !cli.signed_in()? {
-                bail!("Claude Code is still not signed in. Run: {LOGIN_COMMAND}");
+                return Err(NotSignedIn.into());
             }
         }
         Ok(true)

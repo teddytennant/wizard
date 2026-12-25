@@ -217,6 +217,7 @@ pub fn usage(event: &crate::agent::AgentEvent) -> Option<(TurnTokens, Option<&Bi
             cache_write_tokens,
             cache_write_1h_tokens,
             billed_by,
+            ..
         } => Some((
             TurnTokens {
                 prompt: *prompt_tokens,

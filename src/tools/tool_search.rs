@@ -182,6 +182,10 @@ impl Tool for ToolSearchTool {
 /// being called in more than a few percent of calls.
 pub const LEAN_CORE: &[&str] = &[
     "execute",
+    // `execute` hands a long command over to these, and loading them then
+    // changes the tools mid-conversation, which costs the prompt cache.
+    "task_output",
+    "task_kill",
     "read_file",
     "edit_file",
     "apply_patch",
@@ -195,6 +199,8 @@ pub const LEAN_CORE: &[&str] = &[
 /// Core tools under the `min` profile.
 pub const MIN_CORE: &[&str] = &[
     "execute",
+    "task_output",
+    "task_kill",
     "read_file",
     "edit_file",
     "apply_patch",
@@ -204,7 +210,25 @@ pub const MIN_CORE: &[&str] = &[
 
 /// Fast changes only the advertised surface, never the dispatch registry.
 pub(crate) fn fast_deferral() -> Deferral {
-    Deferral::new(&["execute", TOOL_SEARCH_TOOL_NAME], vec![terse_execute()])
+    let [execute, output, kill] = terse_shell_specs();
+    Deferral::new(
+        &["execute", "task_output", "task_kill", TOOL_SEARCH_TOOL_NAME],
+        vec![execute, output, kill],
+    )
+}
+
+/// `execute` and the two tools for the commands it moves to the background.
+fn terse_shell_specs() -> [ToolSpec; 3] {
+    let id = json!({ "type": "object", "properties": { "id": { "type": "integer" } }, "required": ["id"] });
+    [
+        terse_execute(),
+        ToolSpec::function(
+            "task_output",
+            "Status and output of a background task. wait:true blocks until it ends.",
+            id.clone(),
+        ),
+        ToolSpec::function("task_kill", "Stop a background task.", id),
+    ]
 }
 
 fn terse_execute() -> ToolSpec {
@@ -229,8 +253,8 @@ fn terse_execute() -> ToolSpec {
 /// of the schema. Listed there, GPT-6 sent `"replace_all":false` on every
 /// `edit_file` and `"run_in_background":false` on nine `execute` calls in ten.
 pub fn terse_core_specs() -> Vec<ToolSpec> {
-    vec![
-        terse_execute(),
+    let mut specs = terse_shell_specs().to_vec();
+    specs.extend([
         ToolSpec::function(
             "read_file",
             "Read a file's exact text, optionally a 1-based line range.",
@@ -270,5 +294,6 @@ pub fn terse_core_specs() -> Vec<ToolSpec> {
                 "required": ["path", "content"]
             }),
         ),
-    ]
+    ]);
+    specs
 }
