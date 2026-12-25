@@ -277,12 +277,21 @@ class Files:
         return [p for p in out.decode(errors="surrogateescape").split("\0") if p and not p.startswith(".git/")]
 
     def loose(self) -> tuple:
-        """As of the last snapshot: the repositories inside the directory, and its empty folders."""
-        inner = [entry.partition("\t")[2] for entry in self.git("ls-files", "-s", "-z").decode(errors="surrogateescape").split("\0") if entry.startswith("160000")]
+        """As of the last snapshot: the repositories inside the directory, its empty folders, and the .git of each folder that became
+        a repository since the first one. The files of those are still in the snapshots."""
+        inner, above = [], set()
+        for entry in self.git("ls-files", "-s", "-z").decode(errors="surrogateescape").split("\0"):
+            what, _, path = entry.partition("\t")
+            if what.startswith("160000"):
+                inner.append(path)
+            folder = os.path.dirname(path)
+            while folder and folder not in above:
+                above.add(folder)
+                folder = os.path.dirname(folder)
         others = self.git("ls-files", "-z", "--others", "--exclude-standard", "--directory").decode(errors="surrogateescape").split("\0")
         folders = [p.rstrip("/") for p in others if p.endswith("/") and p != ".git/"]
         fresh = [p for p in folders if os.path.lexists(self.work / p / ".git")]  # one without a commit
-        return inner + fresh, [p for p in folders if p not in fresh]
+        return inner + fresh, [p for p in folders if p not in fresh], sorted(f"{p}/.git" for p in above if os.path.lexists(self.work / p / ".git"))
 
     def diff(self, old: str, new: str) -> dict:
         """path -> (status, new mode, new id) for every file that differs between two trees. Repositories inside are left out."""
@@ -306,6 +315,11 @@ class Files:
         """The files that are not as the last snapshot has them: git could not read them, or they were just written to."""
         root, index = (self.work, "index") if part == "tree" else (self.tmp, "index-tmp")
         return set(self.git("diff-files", "-z", "--name-only", "--ignore-submodules=all", work=root, index=index).decode(errors="surrogateescape").split("\0")[:-1])
+
+    def unread(self) -> list:
+        """The files the last snapshot does not have, or has otherwise: git may not read them, or they were written to since."""
+        others = self.git("ls-files", "-z", "--others", "--exclude-standard").decode(errors="surrogateescape").split("\0")[:-1]
+        return sorted({path for path in others if not path.endswith("/")} | self.unsaved("tree"))
 
     def in_the_way(self, root: Path, todo: dict) -> list:
         """What writing `todo` would destroy that no snapshot has: ignored files, and folders or files where the other should go."""

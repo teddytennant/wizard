@@ -227,7 +227,7 @@ class Server:
             reply = {"error": {"code": -32000, "message": str(error)}}
         except Exception as error:  # a client must get an answer to every request
             traceback.print_exc()
-            reply = {"error": {"code": -32603, "message": f"{message['method']} failed: {error!r}"}}
+            reply = {"error": {"code": -32603, "message": f"{message.get('method')} failed: {error!r}"}}
         if id is not None:
             self.send({"id": id, **reply})
 
@@ -255,7 +255,9 @@ def main(args) -> int:
             except ValueError:
                 server.send({"id": None, "error": {"code": -32700, "message": "not JSON"}})
                 continue
-            if message.get("method") == "session/prompt":  # the only call that takes long
+            if not isinstance(message, dict) or not isinstance(message.get("method", ""), str):
+                server.send({"id": None, "error": {"code": -32600, "message": "not a request"}})
+            elif message.get("method") == "session/prompt":  # the only call that takes long
                 threading.Thread(target=server.answer, args=(message,), daemon=True).start()
             else:
                 server.answer(message)

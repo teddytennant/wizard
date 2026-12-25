@@ -31,11 +31,11 @@ import traceback
 from pathlib import Path
 
 from . import core
-from .apply import apply, instead, left, undo
+from .apply import apply, halfway, instead, left, undo
 from .attempts import Attempts, attempt, bisect, depth_left
 from .files import Files, prune
 from .model import Wizard
-from .run import Driver, count, create, fork, named, span, watch
+from .run import Driver, asked, count, create, fork, named, span, watch
 from .store import LabError, Run, home, runs, write
 
 WORKED, FAILED, BROKE = 0, 1, 2
@@ -490,7 +490,8 @@ def show_step(run: Run, log: list, args) -> int:
         raise LabError(f"{run.id} has no step {args.step} (it has {run.info(log)['steps']})")
     sample, before, reply, after = step
     if args.full:
-        request = core.State(run.harness, run.head, log[: log.index(sample)]).request()
+        harness, model = asked(run, args.step)
+        request = core.State(harness, {**run.head, "model": model}, log[: log.index(sample)]).request()
         if core.sha(request) != sample["sha"]:
             print(f"lab: this is not byte for byte what was sent, the harness code has changed since {run.id} ran", file=sys.stderr)
         print(core.canonical(request))
@@ -582,12 +583,13 @@ def flat(request: dict) -> list:
 def cmd_replay(args) -> int:
     run = Run(args.id)
     log, changes = run.log(), {**(spec_file(args.harness) if args.harness else {}), **settings(args.set)}
-    harness = core.lower({**run.harness, **changes}, run.head["model"])
-    old, new = core.State(run.harness, run.head, []), core.State(harness, run.head, [])
-    sent = 0
-    for event in log:
+    sent, used = 0, None
+    for n, event in enumerate(log):
         if event["kind"] == "sample":
             sent += 1
+            if used != (used := asked(run, event["step"])):  # a fork goes on with another harness than what it inherited was sent with
+                harness, head = used[0], {**run.head, "model": used[1]}
+                old, new = (core.State(h, head, log[:n]) for h in (harness, core.lower({**harness, **changes}, used[1])))
             request = new.request()
             if core.sha(request) != event["sha"]:
                 before = old.request()
@@ -597,7 +599,8 @@ def cmd_replay(args) -> int:
                     return FAILED
                 print("\n".join(difflib.unified_diff(flat(before), flat(request), "sent", "now", lineterm="", n=2)))
                 return FAILED
-        old.add(event), new.add(event)
+        if used:
+            old.add(event), new.add(event)
     print(f"{sent} requests, every one the same as it was sent")
     return WORKED
 
@@ -648,7 +651,7 @@ def cmd_apply(args) -> int:
 def cmd_rm(args) -> int:
     every = runs()
     if args.older is not None:
-        chosen = {r.id for r in every if r.head["created"] < time.time() - args.older * 86400 and not r.running()}
+        chosen = {r.id for r in every if r.head["created"] < time.time() - args.older * 86400 and not r.running() and not halfway(r)}
         while keep := {r.head["parent"] for r in every if r.id not in chosen and r.head.get("parent")} & chosen:
             chosen -= keep  # a fork that stays needs the files of the run it came from
     else:
@@ -658,6 +661,9 @@ def cmd_rm(args) -> int:
     for run in every:
         if run.id in chosen and run.running():
             raise LabError(f"{run.id} is running; `lab stop {run.id}` first")
+        if run.id in chosen and (place := halfway(run)):
+            raise LabError(f"an apply of {run.id} to {place} was cut short, and only {run.id} knows how to end it: "
+                           f"`lab apply {run.id}` finishes it, `lab apply {run.id} --undo` takes it back")
         if run.id not in chosen and run.head.get("parent") in chosen:
             raise LabError(f"{run.id} was forked from {run.head['parent']} and still uses its files; remove it too")
     freed = 0

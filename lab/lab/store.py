@@ -117,11 +117,26 @@ class Run:
             self.lock.close()
             self.lock = None
             raise LabError(f"{self.id} is running; `lab wait {self.id}` or `lab stop {self.id}` first")
+        try:
+            self.whole()
+        except LabError:
+            self.release()
+            raise
         # Drop a half-written last line, or the next event would be glued to it.
         self.lock.truncate(self.read()[1])
         self.lock.seek(0, os.SEEK_END)
         (self.path / "stop").unlink(missing_ok=True)
         return self
+
+    def whole(self):
+        """Refuse a fork that was cut short while it was being made: files it never got would pass for files it deleted."""
+        if self.half_made():
+            raise LabError(f"{self.id} was cut short while it was being made, so it has only some of its files; `lab rm {self.id}` and fork again")
+
+    def half_made(self) -> bool:
+        if self.head.get("making"):  # it may have been finished since we read this
+            self.head = json.loads((self.path / "head.json").read_text())
+        return bool(self.head.get("making"))
 
     def release(self):
         if self.lock:
@@ -154,7 +169,7 @@ class Run:
                 return True
 
     def leave(self, event: dict):
-        """Put something where the process driving this run will find it before the next step."""
+        """Put something where the process driving this run will find it before the next step. It stays there until it is in the log."""
         folder = self.path / "inbox"
         folder.mkdir(exist_ok=True)
         write(folder / f"{time.time_ns()}.json", json.dumps(event))
@@ -186,6 +201,8 @@ class Run:
                 out["passed"] = e["exit"] == 0
         if self.running():
             out["status"] = "open" if self.head.get("session") and log and log[-1]["kind"] == "end" else "running"  # an interface keeps it open between turns
+        elif self.half_made():
+            out["status"], out["error"] = "died", "cut short while it was being made"
         # What a fork inherited was paid for once, by its parent.
         out["own_usd"] = round(out["usd"] - self.head.get("inherited_usd", 0), 6)
         out["usd"], out["secs"] = round(out["usd"], 6), round(out["secs"], 1)

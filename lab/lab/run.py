@@ -1,4 +1,5 @@
 """Drive a run: ask the core what to do next, do it, write down what happened."""
+import fcntl
 import json
 import math
 import os
@@ -14,7 +15,7 @@ from . import core
 from .box import Box, private_mounts
 from .files import Files, git_dirs
 from .model import Refused, timed
-from .store import LabError, Run, clean, home, python, write
+from .store import LabError, Run, clean, home, python, unlock, write
 
 CHECK_TIMEOUT = 1800
 
@@ -45,7 +46,7 @@ class Driver:
         self.session = session  # held by an interface, between turns too
         self.run, self.source, self.listen = run, source, listen or (lambda event: None)
         self.max_usd, self.max_secs = run.head.get("max_usd", 0), run.head.get("max_secs", 0)
-        self.queue = []  # what others left for this run, waiting for the calls in progress to be answered
+        self.queue = {}  # what others left for this run, by its file, waiting for the calls in progress to be answered
         self.stop, self.box = threading.Event(), None
         self.work = Path(run.head["files"])
         self.files = Files(run) if run.head["snapshots"] else None
@@ -107,9 +108,6 @@ class Driver:
         self.watch.set()
         if self.box:
             self.box.close()
-        for event in self.queue:  # taken in but not delivered: it is read when the run goes on
-            self.run.leave(event)
-        self.queue = []
         self.run.release()
 
     def cancel(self):
@@ -166,7 +164,7 @@ class Driver:
             if status in ("stopped", "model error"):
                 return status
             self.inbox()
-            if not any(e["kind"] == "user" for e in self.queue):
+            if not any(e["kind"] == "user" for e in self.queue.values()):
                 return status
             self.deliver()
 
@@ -239,27 +237,28 @@ class Driver:
 
     def inbox(self):
         """Take what `lab` commands left for this run: money spent on copies, steps to forget, something the user said."""
-        folder, spent = self.run.path / "inbox", 0.0
+        folder, spent = self.run.path / "inbox", {}
         for path in sorted(folder.glob("*.json")) if folder.exists() else []:
-            event = json.loads(path.read_text())
-            path.unlink()
-            if event["kind"] == "spent":
-                spent += event["usd"]
-            else:
-                self.queue.append(event)
+            if path not in self.queue:
+                event = json.loads(path.read_text())
+                (spent if event["kind"] == "spent" else self.queue)[path] = event
         if spent:
-            self.usd += spent
-            self.add({"kind": "spent", "usd": round(spent, 6)})
+            usd = sum(event["usd"] for event in spent.values())
+            self.usd += usd
+            self.add({"kind": "spent", "usd": round(usd, 6)})
+            for path in spent:
+                path.unlink()
 
     def deliver(self):
-        for event in self.queue:
+        for path, event in list(self.queue.items()):
             if event["kind"] == "user":
                 self.add(event)
             else:
                 results = self.state.droppable(set(event["steps"]))
                 if results:
                     self.add(self.state.rewrite(results, "forget"))
-        self.queue = []
+            path.unlink()  # not before it is in the log, or a kill in between would lose it
+            del self.queue[path]
 
     def meter(self) -> str:
         used = f"{count(self.state.tokens)} of {count(self.window)} tokens" if self.window else f"{count(self.state.tokens)} tokens"
@@ -363,6 +362,7 @@ def create(task: str, dir: str, model: str, spec: dict, provider="", plain=False
 
 def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model: str = "", answer: str = "", **limits) -> Run:
     """A new run that starts where `parent` was before model call `at` (default: where it is now)."""
+    parent.whole()
     log = parent.log()
     if not parent.head["private"]:
         raise LabError(f"{parent.id} can't be forked: {parent.head['why_plain'] or 'it ran without private mounts'}")
@@ -380,9 +380,27 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
     head = {**{k: parent.head[k] for k in ("dir", "provider", "private", "snapshots", "why_plain", "max_usd", "max_secs", "named", "hide", "ceiling") if k in parent.head}, **limits}
     model = model or parent.head["model"]
     log = log[:cut]
-    run = Run.create({**head, "files": "", "model": model, "parent": parent.id, "at": at or sum(e["kind"] == "sample" for e in log) + 1,
-                      "inherited_usd": round(sum(e.get("usd") or 0 for e in log), 6), "start": snap},
-                     core.lower({**parent.harness, **(changes or {})}, model), log)
+    harness, first = core.lower({**parent.harness, **(changes or {})}, model), sum(e["kind"] == "sample" for e in log) + 1
+    past = [p for p in parent.head.get("past", ()) if p["until"] < first]
+    if first > 1:
+        used, by = asked(parent, first - 1)
+        if past or (used, by) != (harness, model):
+            past.append({"until": first, "harness": used, "model": by})
+    run = Run.create({**head, "files": "", "model": model, "parent": parent.id, "at": at or first, "making": True,
+                      "inherited_usd": round(sum(e.get("usd") or 0 for e in log), 6), "start": snap, **({"past": past} if past else {})}, harness, log)
+    try:
+        with open(run.path / "log.jsonl", "a") as held:  # until it is whole it counts as running
+            fcntl.flock(held, fcntl.LOCK_EX)
+            fill(run, parent, files, snap, now, log, say, answer)
+            unlock(held)
+    except BaseException:
+        shutil.rmtree(run.path, ignore_errors=True)
+        raise
+    return run
+
+
+def fill(run: Run, parent: Run, files: Files, snap: dict, now: dict, log: list, say: str, answer: str):
+    """All that makes a new fork one: the files, what is mounted, and the end of its log. A kill in here leaves it marked as `making`."""
     work = run.path / "files"
     run.update(files=str(work))
     files.restore(snap, now, run)
@@ -398,14 +416,21 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
             add({"kind": "result", "id": call["id"], "text": answer or "Not run in this copy.", "exit": 0, "secs": 0.0})
         if say:
             add({"kind": "user", "text": clean(say)})
-    return run
+    del run.head["making"]
+    run.update()
+
+
+def asked(run: Run, step: int) -> tuple:
+    """The harness and the model of the request of `step`. The steps a fork inherited went out with those of the run they are from."""
+    past = next((p for p in run.head.get("past", ()) if step < p["until"]), None)
+    return (past["harness"], past["model"]) if past else (run.harness, run.head["model"])
 
 
 def layers(parent: Run, files: Files, run: Run) -> list:
     """An overlay for each ignored folder and each repository inside: the parent's below, this run's changes on top. Ignored
     files are copied."""
     out, above = [], {l["path"]: l for l in parent.head.get("layers", ())}
-    paths = {path: Path(parent.head["files"]) / path for path in {p.rstrip("/") for p in files.ignored()} | set(files.loose()[0]) | set(above)}
+    paths = {path: Path(parent.head["files"]) / path for path in {p.rstrip("/") for p in files.ignored()} | {*files.loose()[0], *files.loose()[2]} | set(above)}
     top = Path(parent.head["dir"])
     while around := next((path for path in paths if home().is_relative_to(top / path)), None):  # home is mounted as it is, see box.py
         source = paths.pop(around)

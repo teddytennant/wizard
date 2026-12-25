@@ -17,7 +17,7 @@ from unittest import mock
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent))
-from lab import apply, box, core, search, store, verify  # noqa: E402
+from lab import apply, box, core, files, run, search, store, verify  # noqa: E402
 
 NO_FORKS = box.private_mounts()
 
@@ -340,6 +340,16 @@ class Stopping(Lab):
         self.assertIn("done", self.lab("wait", id))
         self.assertIn("steered", self.results(id)[1])
 
+    def test_what_was_said_survives_a_kill(self):
+        proc = self.start("run", "$ touch one; sleep 0.3 && $ touch two; sleep 30\n= x")
+        self.until((self.work / "one").exists, "the first call")
+        self.assertIn("will read it", self.lab("say", "r1", "= heard you"))
+        self.until((self.work / "two").exists, "the second call")
+        proc.kill()
+        proc.communicate()
+        self.assertIn("heard you", self.lab("say", "r1", "go on") + self.lab("show", "r1"))
+        self.assertEqual(sum(e["kind"] == "user" and "heard" in e["text"] for e in self.log("r1")), 1)
+
     def test_killed_run_is_seen_as_dead_and_goes_on(self):
         proc = self.start("run", "$ echo one >> a.txt\n$ touch go; sleep 64.5\n= x")
         self.until((self.work / "go").exists, "the second command")
@@ -375,6 +385,8 @@ class Stopping(Lab):
                 other.wait()
 
     def test_ctrl_c_stops_cleanly(self):
+        was = signal.signal(signal.SIGINT, signal.default_int_handler)  # a shell starts what it runs in the background without
+        self.addCleanup(signal.signal, signal.SIGINT, was)
         proc = self.start("run", "$ touch go; sleep 65.5\n= x")
         self.until((self.work / "go").exists, "the command")
         proc.send_signal(signal.SIGINT)
@@ -431,6 +443,31 @@ class Forking(Lab):
         self.lab("fork", "r2", "--at", "4", "--say", "$ ls; cat a.txt\n= x")
         self.assertIn("c.txt", self.results("r3")[-1])
         self.assertNotIn("d.txt", self.results("r3")[-1])
+
+    def test_a_fork_cut_short_is_no_fork(self):
+        """Files it never got must not pass for files it deleted."""
+        killed = "import os, sys; from lab import cli, files; files.Files.restore = lambda *_: os.kill(os.getpid(), 9); cli.main(['fork', 'r1', '--say', '= y'])"
+        self.assertEqual(subprocess.run([sys.executable, "-c", killed], cwd=self.work, env=self.env).returncode, -9)
+        self.assertIn("died", self.lab("ls").splitlines()[1])
+        for args in (("say", "r2", "= done"), ("fork", "r2", "--say", "= z"), ("apply", "r2")):
+            self.lab(*args, code=2)
+        self.assertIn("removed 1", self.lab("rm", "r2"))
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(files.Files, "restore", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            run.fork(store.Run("r1"), say="= y")
+        self.assertEqual(len(self.lab("ls").splitlines()), 1)
+
+    def test_every_request_of_a_fork_can_be_rebuilt(self):
+        self.lab("run", "$ echo 1\n$ echo 2\n$ echo 3\n= x")
+        self.lab("fork", "r1", "--at", "3", "--set", "system=be brief")
+        self.lab("fork", "r2", "--at", "4", "--model", "other")
+        self.lab("fork", "r3", "--at", "2", "--set", "effort=high")
+        for id in ("r2", "r3", "r4"):
+            self.assertIn("4 requests, every one the same", self.lab("replay", id))
+            for step in range(1, 5):
+                request = json.loads(self.lab("show", id, "--step", step, "--full"))
+                self.assertEqual(self.err, "")
+                self.assertEqual(core.sha(request), next(e["sha"] for e in self.log(id) if e["kind"] == "sample" and e["step"] == step))
+        self.assertIn("step 3: a different request", self.lab("replay", "r2", "--set", "effort=low", code=1).replace("step 1", "step 3"))
 
     def test_costs_are_counted_once(self):
         info = self.info("fork", "r1", "--at", "3")
@@ -634,6 +671,78 @@ class Applying(Lab):
         self.forked("$ cd plain && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm x")
         self.lab("apply", "r2")
         self.assertEqual((self.work / "plain/f").read_text(), "mine")
+
+        self.assertEqual(self.git("log", "--format=%s", cwd=self.work / "plain"), "x\n")
+        self.lab("run", "$ mkdir late; echo 1 > late/f\n$ cd late; git init -q; git add f; git -c user.name=t -c user.email=t@t commit -qm late\n= x")
+        self.lab("fork", "r3", "--say", "$ git -C late log --format=%s\n= x")
+        self.assertEqual(self.results("r4")[-1].split("\n")[0], "late")
+
+    def test_a_repository_the_fork_made_comes_along(self):
+        make = "mkdir -p {0} && cd {0} && git init -q && echo main > main.rs && echo out > .gitignore && echo o > out && git add -A"
+        self.forked(f"$ {make.format('new')}\n$ {make.format('in/deep')} && git -c user.name=t -c user.email=t@t commit -qm x")
+        before = self.seen()
+        self.assertEqual(sorted(self.lab("apply", "r2").splitlines()), ["A in/deep (a repository)", "A new (a repository)"])
+        self.assertEqual(self.err, "")
+        self.assertEqual(self.git("log", "--format=%s", cwd=self.work / "in/deep"), "x\n")
+        self.assertEqual((self.work / "new/out").read_text(), "o\n")
+        self.git("status", cwd=self.work / "new")  # writes the index, and changes nothing
+        self.assertEqual(self.lab("apply", "r2"), "nothing to change\n")
+        self.assertIn("D new (a repository)", self.lab("apply", "r2", "--undo"))
+        self.assertEqual(self.seen(), before)
+        self.lab("apply", "r2")
+        (self.work / "new/main.rs").write_text("mine")
+        self.lab("apply", "r2", "--undo", code=2)
+        self.assertIn("new (a repository", self.err)
+        self.assertEqual((self.work / "new/main.rs").read_text(), "mine")
+        self.lab("say", "r2", "$ echo more > in/deep/more\n= x")
+        self.lab("apply", "r2")
+        self.assertIn("in/deep is a repository of its own", self.err)
+
+    def test_the_first_repository_comes_along(self):
+        shutil.rmtree(self.work / ".git")
+        out = self.lab("run", "-n", "2", "$ git init -q -b main && echo m > m && git add m && git -c user.name=t -c user.email=t@t commit -qm x\n= y", "--check", "git log")
+        self.assertIn("A .git (a repository)", out)
+        self.assertNotIn("still in", out)
+        self.assertEqual(self.git("log", "--format=%s"), "x\n")
+        kept = re.search(r"(r\d)  .*<- kept", out)[1]
+        self.lab("say", kept, "$ echo n > n && git add n && git -c user.name=t -c user.email=t@t commit -qm y\n= y")
+        self.lab("apply", kept)
+        self.assertEqual(self.err, "")
+        self.assertEqual(self.git("log", "--format=%s"), "y\nx\n")
+        self.lab("apply", kept, "--undo")
+        self.assertEqual(sorted(p.name for p in self.work.iterdir()), ["a.txt", "b", "c"])
+
+    def test_a_deleted_git_is_not_brought(self):
+        self.forked("$ rm -rf .git; echo new > a.txt")
+        before = self.seen()
+        self.assertEqual(self.lab("apply", "r2"), "M a.txt\n")
+        self.assertIn("deleted .git", self.err)
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(self.seen(), before)
+
+    def test_it_names_what_it_could_not_read(self):
+        self.forked("$ echo x > closed; chmod 0 closed; echo y > open")
+        self.assertEqual(self.lab("apply", "r2"), "A open\n")
+        self.assertIn("closed could not be read", self.err)
+
+    def test_any_fault_takes_it_back(self):
+        self.forked("$ echo one > a.txt; echo one > b")
+        before = self.seen()
+        with self.cut_short(KeyError("odd"), 1) as run, self.assertRaisesRegex(store.LabError, "KeyError.*\n.* is as it was before"):
+            apply.apply(run)
+        self.assertEqual(self.seen(), before)
+
+    def test_rm_keeps_the_way_out_of_an_apply_cut_short(self):
+        self.forked("$ echo one > a.txt; echo one > b")
+        before = self.seen()
+        with self.cut_short(SystemExit(), 1) as run, self.assertRaises(SystemExit):
+            apply.apply(run)
+        self.lab("rm", "r2", code=2)
+        self.assertIn("cut short", self.err)
+        self.assertIn("removed 0", self.lab("rm", "--older", "0"))
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(self.seen(), before)
+        self.assertIn("removed 2", self.lab("rm", "--older", "0"))
 
     def test_undo_takes_back_only_the_apply(self):
         self.forked("$ echo fork > a.txt; echo new > n.txt; rm b")
@@ -842,9 +951,11 @@ class Applying(Lab):
         (self.work / "b").write_text("mine\n")
         self.git("stash")
         self.forked("$ git config user.name t; git config user.email t; git checkout -qb feature; echo n > n; rm c; git add -A; git commit -qm new\n"
-                    "$ echo s1 > n; git stash -q; echo s2 > n; git stash -q; git branch -D old; git tag t; echo staged > a.txt; git add a.txt; echo loose > a.txt")
-        seen = lambda: {**self.seen(), "stash": self.git("stash", "list", "--format=%gs %H")}
-        before, real_git, real_replace = seen(), apply.git, os.replace
+                    "$ echo s1 > n; git stash -q; echo s2 > n; git stash -q; git branch -D old; git tag t; echo staged > a.txt; git add a.txt; echo loose > a.txt\n"
+                    "$ git init -q sub; echo s > sub/s; mkdir -p in; git init -q in/sub; git -C in/sub config user.name x")
+        inner = lambda: [(self.work / name / ".git/config").exists() for name in ("sub", "in/sub")]
+        seen = lambda: {**self.seen(), "stash": self.git("stash", "list", "--format=%gs %H"), "inner": inner()}
+        before, real_git, real_replace, real_rename = seen(), apply.git, os.replace, os.rename
         writes = {"update-ref", "symbolic-ref", "update-index"}
         with mock.patch.dict(os.environ, LAB_HOME=str(self.root / "home")):
             apply.apply(store.Run("r2"))
@@ -863,7 +974,8 @@ class Applying(Lab):
                         return real(*args, **more)
                     return call
                 with mock.patch.object(apply, "git", tick(real_git, lambda own, name, *_: name in writes)), \
-                        mock.patch("os.replace", tick(real_replace, lambda _, to: str(to).startswith(str(self.work)))):
+                        mock.patch("os.replace", tick(real_replace, lambda _, to: str(to).startswith(str(self.work)))), \
+                        mock.patch("os.rename", tick(real_rename, lambda _, to: str(to).startswith(str(self.work)))):
                     try:
                         work(store.Run("r2"))
                     except SystemExit:
@@ -1058,7 +1170,8 @@ class Applying(Lab):
                 name = rng.choice(["b", "c", "d/e", "d", "f"])
                 write = f"mkdir -p $(dirname {name}) && echo {rng.random()} > {name}"
                 out.append(rng.choice([f"rm -rf {name}", write, write, write, "git add -A && git -c user.name=t -c user.email=t@t commit -qm all", f"git add -A {name}", "git add -A",
-                                       "git -c user.name=t -c user.email=t@t commit -qm x", f"git checkout -qb x{rng.randrange(9)}", f"git branch y{rng.randrange(9)}"]))
+                                       "git -c user.name=t -c user.email=t@t commit -qm x", f"git checkout -qb x{rng.randrange(9)}", f"git branch y{rng.randrange(9)}",
+                                       f"git init -q g; echo {rng.random()} > g/x"]))
             return "; ".join(f"({command}) 2>/dev/null" for command in out)
         self.lab("run", "= x")
         for n in range(2, 27):
@@ -1417,6 +1530,25 @@ class Measuring(Lab):
             alarms += search.compare(rows, "a", "b", lambda r: r["x"])["p"] < 0.05
         self.assertLess(alarms, 27)
 
+    def test_a_search_does_not_pay_twice(self):
+        """A trial that got no answer the first time must not make the later rounds other ones."""
+        paths, log, ran, fail = search.tasks(self.make(20, "x")), self.root / "log", [], [True]
+
+        def trial(task, model, spec, *_, **__):
+            ran.append(1)
+            if fail[0] and task == first and spec["steps"] == 2:
+                return {"trial": task.name, "status": "model error", "passed": None, "usd": 0.5, "secs": 1.0, "id": "r1", "error": "busy"}
+            return {"trial": task.name, "status": "done", "passed": True, "usd": 1.0, "secs": 1.0, "id": "r1"}
+        spec = {"space": {"steps": [1, 2, 3, 4]}}
+        first = next(path for path in paths if not search.held_out(path.name))
+        with mock.patch.object(search, "trial", trial):
+            find = lambda: search.search(spec, "m", paths, None, 2, 1, lambda line: None, log=log)
+            self.assertEqual(find()["usd"], len(ran) - sum(0.5 for row in range(len(ran) - len(log.read_text().splitlines()))))
+            once, missing = len(ran), len(ran) - len(log.read_text().splitlines())
+            fail[0] = False
+            find()
+        self.assertEqual(len(ran), once + missing)
+
     def test_search_writes_only_what_held_up(self):
         tasks = self.make(20, "$ true\n$ echo good >> x\n= x")
         spec = self.root / "spec.json"
@@ -1534,7 +1666,7 @@ class Protocol(Lab):
         self.assertIn("no method", self.ask("nope")[0]["error"]["message"])
         self.assertIn("error", self.ask("session/prompt")[0])
         self.assertIn("no run r99", self.ask("session/load", sessionId="r99")[0]["error"]["message"])
-        self.proc.stdin.write("not json\n")
+        self.proc.stdin.write('not json\n[1]\n7\n{"id": 5, "method": [1]}\n')
         self.assertIn("result", self.prompt("= fine")[0])
 
     @unittest.skipIf(NO_FORKS, NO_FORKS)
@@ -1566,7 +1698,8 @@ class Verifying(Lab):
                          "self.step - self.harness": "self.step - 1 - self.harness", "ensure_ascii=False, sep": "ensure_ascii=True, sep",
                          "len(p), p)": "p, len(p))", "self.turn >= h": "self.turn > h", "self.turn, self.finished": "self.turn, self.nope",
                          "and not self.finished": "and self.nudges", "size += len(canonical(block))": "size += len(str(block))", "not text(last).strip()": "not text(last)",
-                         "fnmatch.fnmatchcase(model, pattern)": "model.startswith(pattern.rstrip('*'))"}.items():
+                         "fnmatch.fnmatchcase(model, pattern)": "model.startswith(pattern.rstrip('*'))",
+                         "all(isinstance(v, dict) for v in models.values())": "True"}.items():
             self.assertIn(old, source)
             (wrong / "lab/core.py").write_text(source.replace(old, new))
             self.lab("verify", "--core", f"env PYTHONPATH={wrong} {serve}", code=2)

@@ -6,7 +6,7 @@ description: Run a coding agent as a subprocess that can be replayed, forked and
 # wizard lab
 
 `wizard lab run TASK` runs an agent on a directory and waits. The answer is on stdout, then one line: id, outcome, steps, cost, time.
-Exit code: 0 it worked, 1 the task failed (check, or out of steps, time or money), 2 it could not be done. Nothing prompts or pages. `--json` works on every command that reports.
+Exit code: 0 it worked, 1 the task failed (check, or out of steps, time or money), 2 it could not be done. Nothing prompts or pages. `--json` works on the commands that start a run or report on one.
 
 ```sh
 wizard lab run 'make the parser accept trailing commas' --check 'cargo test -q parser'

@@ -311,17 +311,20 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
     if spread((len(held) * n,) * 2, (len(held) * n,) * 2)[0] <= -MARGIN:
         least = next(k for k in itertools.count(1) if spread((k, k), (k, k))[0] > -MARGIN)
         say(f"with so few, a harness that only costs less can't be shown to solve as many below -n {math.ceil(least / len(held))}")
-    spent, rows, trials = 0.0, [], max(1, n // 2)
+    spent, rows, trials, turn = 0.0, [], max(1, n // 2), 0
+    paid = []  # what every trial cost, those left out of the comparison too
 
     def heard(info):
         if "left_out" in info:
             say(left_out(info))
         else:
+            paid.append(info["usd"] or 0)
             report(info)
     arms = {"base": base, **{core.canonical(c): {**base, **c} for c in field}}
     while len(arms) > 2:
-        got = bench(train, arms, model, source, trials, jobs, heard, budget * 0.6 - spent if budget else 0, seed=len(rows), **limits)
-        spent += sum(r["usd"] for r in got)
+        got = bench(train, arms, model, source, trials, jobs, heard, budget * 0.6 - spent if budget else 0, seed=turn, **limits)
+        turn += 1
+        spent = sum(paid)
         rows += got
         say(f"{len(got)} runs, ${spent:.2f} so far" + (", cut short by the budget" if budget and spent >= budget * 0.6 else ""))
         order = sorted((a for a in arms if a != "base"), key=lambda a: (-mean(by_task(rows, a, passed)), mean(by_task(rows, a, price))))
@@ -340,7 +343,7 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
     cheaper = cost["p"] < 0.05 and cost["diff"] < 0 and score["low"] > -MARGIN and score["diff"] >= 0
     return {"change": json.loads(best), "accept": better or cheaper, "why": "solves more" if better else "costs less" if cheaper else "no difference that chance does not explain",
             "score": score, "cost": cost, "base": {"passed": mean(by_task(final, "base", passed)), "usd": mean(by_task(final, "base", price))},
-            "trials": len(rows) + len(final), "usd": round(spent + sum(r["usd"] for r in final), 4), "held_out": len(held)}
+            "trials": len(rows) + len(final), "usd": round(sum(paid), 4), "held_out": len(held)}
 
 
 def mean(values: dict) -> float:
