@@ -1014,6 +1014,14 @@ impl App {
                 self.clear_pending();
                 self.fatal = Some(e);
                 self.turn = None;
+                self.hold = None;
+                self.say_how_to_go_on();
+                // nothing will send what was queued: it goes back to be copied or kept
+                if !self.queue.is_empty() {
+                    let text = std::mem::take(&mut self.queue).join("\n\n");
+                    let text = self.pastes.collapse(&text);
+                    self.editor.set_text(&text);
+                }
                 self.set_progress(Progress::Error);
             }
             Event::Permission(mut req) => {
@@ -1807,6 +1815,17 @@ impl App {
             return;
         }
         self.remember(&text);
+        // with wizard gone only the commands the TUI answers alone still work
+        let word = text.split_whitespace().next().unwrap_or("");
+        let local = word
+            .strip_prefix('/')
+            .is_some_and(|name| ["quit", "exit", "q", "help", "copy"].contains(&name));
+        if self.fatal.is_some() && !local {
+            let draft = self.pastes.collapse(&text);
+            self.editor.set_text(&draft);
+            self.say_how_to_go_on();
+            return;
+        }
         if is_command(&text) && self.hold.is_some() {
             self.flash("the session is still loading");
             self.editor.set_text(&text);
@@ -1825,6 +1844,19 @@ impl App {
             return;
         }
         self.send_or_queue(text);
+    }
+
+    /// Wizard is not running any more, and this TUI does not start another.
+    fn say_how_to_go_on(&mut self) {
+        let resume = match self.session_id.as_str() {
+            "" => "start `wizard` again".to_string(),
+            id => format!("`wizard --resume {id}` goes on from here"),
+        };
+        self.gap(Block::Notice);
+        self.commits.push(Piece::Notice(
+            NoticeLevel::Warn,
+            format!("ctrl+c twice to quit, then {resume}"),
+        ));
     }
 
     /// A message that is not a command: sent now, or queued behind the running turn.
