@@ -799,7 +799,7 @@ impl SlashCommand {
 
             // Interactive pickers: there is no human at the keyboard mid-turn,
             // so require the argument that names the choice directly.
-            Model(None) => Err("name a model, e.g. `/model claude-sonnet-5`".into()),
+            Model(None) => Err("name a model, e.g. `/model claude-sonnet-5-6`".into()),
             Mode(None) => Err("name a mode, e.g. `/mode sovereign`".into()),
             Effort(None) => Err("name a level, e.g. `/effort high`".into()),
             Fusion(FusionAction::Config) => {

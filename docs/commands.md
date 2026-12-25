@@ -211,7 +211,7 @@ The full looks (`/ui opencode` and the rest) have Wizard's commands plus a few o
 ## What the agent may run
 
 The agent runs commands with its `run_command` tool, passing the line as you would type it
-(`/effort high`, `/model claude-sonnet-5`, `/reload`). A command it queues runs when the current
+(`/effort high`, `/model claude-sonnet-5-6`, `/reload`). A command it queues runs when the current
 turn ends, so a model, mode or effort change applies from the next turn on. For context pressure
 the agent has the `compact` tool, which works mid-turn on every surface; a queued `/compact` waits
 for the turn to end ([usage.md](usage.md#agent-managed-context)).

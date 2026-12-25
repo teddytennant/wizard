@@ -1,7 +1,7 @@
 //! The `run_command` tool: lets the agent invoke Wizard's own slash commands.
 //!
 //! The agent calls this with a command line exactly as a user would type it
-//! (`/effort high`, `/model claude-sonnet-5`, `/status`, …). The tool parses
+//! (`/effort high`, `/model claude-sonnet-5-6`, `/status`, …). The tool parses
 //! and validates it against [`SlashCommand`](crate::commands::SlashCommand), the
 //! same parser the prompt uses, and checks
 //! [`SlashCommand::agent_runnable`](crate::commands::SlashCommand::agent_runnable),
@@ -43,7 +43,7 @@ impl Tool for RunCommandTool {
     fn description(&self) -> &str {
         "Run one of Wizard's own slash commands — the same ones the user can \
          type at the prompt. Pass the command exactly as typed, including any \
-         arguments: e.g. `/effort high`, `/model claude-sonnet-5`, `/mode \
+         arguments: e.g. `/effort high`, `/model claude-sonnet-5-6`, `/mode \
          sovereign`, `/goal ship the release`, `/reload`, `/status`, \
          `/diff`, `/settings`. For mid-turn history summarization prefer the \
          native `compact` tool (works headless/gateway too); `run_command` \

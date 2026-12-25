@@ -21,10 +21,10 @@ pub const OPENAI_MODELS: &[&str] = &[
 
 /// Anthropic models offered in pickers (first is the default).
 pub const ANTHROPIC_MODELS: &[&str] = &[
-    "claude-fable-5",
-    "claude-opus-4-8",
-    "claude-sonnet-5",
-    "claude-haiku-4-5",
+    "claude-fable-5-2",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-haiku-5-5",
 ];
 
 /// xAI models offered in pickers. The first is the offline floor,
@@ -46,7 +46,7 @@ pub const ANTHROPIC_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 
 /// OpenRouter's default here. Not the Auto Router: it can hand a
 /// tool-calling turn to a model without tool support.
-pub const OPENROUTER_MODEL: &str = "anthropic/claude-sonnet-5";
+pub const OPENROUTER_MODEL: &str = "anthropic/claude-sonnet-5.6";
 
 /// One cloud provider that needs only a key.
 pub struct KeyProvider {
