@@ -2176,6 +2176,19 @@ mod tests {
         );
     }
 
+    /// The first run says to change things later with `wizard setup`, so its
+    /// menu has to offer every sign-in the first screen does.
+    #[test]
+    fn setup_offers_every_sign_in_the_first_run_does() {
+        let installed = all_shipped_kinds();
+        let setup = super::full::offered_kinds(&installed);
+        for choice in first_run_choices(&installed, None, &|_| None) {
+            for kind in choice.kinds {
+                assert!(setup.contains(&kind), "{}: {kind}", choice.label);
+            }
+        }
+    }
+
     /// The label on a sign-in row names the model that lands in config.toml.
     #[test]
     fn sign_in_rows_name_the_model_they_configure() {

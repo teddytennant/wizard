@@ -154,6 +154,12 @@ fn provider_choices(installed: &[ProviderKind]) -> Vec<ProviderChoice> {
             collect: collect_xai_oauth,
         },
         ProviderChoice {
+            label: "ChatGPT subscription",
+            detail: "on your ChatGPT plan; sign in with `wizard --login chatgpt`".to_string(),
+            kinds: vec![ProviderKind::CHATGPT_OAUTH],
+            collect: collect_chatgpt,
+        },
+        ProviderChoice {
             label: "Claude subscription",
             detail: "Pro or Max, through Claude Code; sign in with `wizard --login claude`"
                 .to_string(),
@@ -197,6 +203,15 @@ fn provider_choices(installed: &[ProviderKind]) -> Vec<ProviderChoice> {
     ];
     all.into_iter()
         .filter(|choice| choice.kinds.iter().any(|kind| installed.contains(kind)))
+        .collect()
+}
+
+/// Every backend the menu has a row for.
+#[cfg(test)]
+pub(super) fn offered_kinds(installed: &[ProviderKind]) -> Vec<ProviderKind> {
+    provider_choices(installed)
+        .into_iter()
+        .flat_map(|choice| choice.kinds)
         .collect()
 }
 
@@ -810,6 +825,19 @@ fn collect_keyed(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
     }))
 }
 
+fn collect_chatgpt(_terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
+    let provider = crate::llm::providers::chatgpt::oauth::provider_config();
+    Ok(Some(ProviderAnswers {
+        provider_name: provider.name,
+        kind: provider.kind,
+        base_url: provider.base_url,
+        model: provider.model,
+        api_key_env: None,
+        api_key: None,
+        gguf_path: None,
+    }))
+}
+
 fn collect_claude_code(_terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
     let provider = crate::llm::providers::claude_code::provider_config();
     Ok(Some(ProviderAnswers {
@@ -1250,6 +1278,7 @@ mod tests {
             labels,
             [
                 "xAI account sign-in",
+                "ChatGPT subscription",
                 "Claude subscription",
                 "API key",
                 "Local",
@@ -1259,11 +1288,11 @@ mod tests {
             ]
         );
         assert!(
-            choices[2]
+            choices[3]
                 .detail
                 .starts_with("Anthropic, OpenAI, xAI, Gemini and "),
             "{}",
-            choices[2].detail
+            choices[3].detail
         );
     }
 
