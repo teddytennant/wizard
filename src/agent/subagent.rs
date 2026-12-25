@@ -813,6 +813,10 @@ impl SubRun<'_> {
         };
         let apart = self.apart || billing.as_ref().is_some_and(|b| parent != Some(b));
         let billing = billing.map(|billing| billing.answered(reply));
+        let apart = apart
+            || billing
+                .as_ref()
+                .is_some_and(|b| crate::llm::usage::fast_of(&b.model).is_some());
         if let Some(tracker) = &self.ctx.usage {
             match &billing {
                 Some(billing) if apart => {

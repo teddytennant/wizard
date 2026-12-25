@@ -97,6 +97,15 @@ impl UsageTracker {
         }
     }
 
+    /// The size of a prompt sent by a call that is billed apart but is still
+    /// the conversation's: it moves the context meter.
+    pub fn note_prompt(&self, prompt: Option<u64>) {
+        if let Some(prompt) = prompt.filter(|prompt| *prompt > 0) {
+            self.last_prompt
+                .store(prompt.saturating_add(1), Ordering::Relaxed);
+        }
+    }
+
     /// Record the prompt-cache breakdown of one model call: how many of that
     /// call's prompt tokens were served from the provider's cache, how many
     /// were written into it, and how many of those for an hour.
@@ -516,6 +525,20 @@ pub fn cost_usd(
             usd_per_mtok_out.unwrap_or(0.0),
         ),
     ))
+}
+
+/// What marks a call Anthropic served in fast mode: the name its own model ids
+/// use for that tier. The provider adds it to the model a reply names, and it
+/// is billed at twice the model's rates in every token class (checked
+/// 2026-12-25 against the pricing page's "Fast mode pricing").
+pub const FAST_SUFFIX: &str = "-fast";
+
+/// The model a fast-mode name stands for. Only Claude's: other vendors sell
+/// models whose own names end in `-fast`.
+pub fn fast_of(model: &str) -> Option<&str> {
+    model
+        .strip_suffix(FAST_SUFFIX)
+        .filter(|base| base.starts_with("claude-"))
 }
 
 /// Token counts to dollars, at one price. The only place that arithmetic
@@ -1417,8 +1440,18 @@ fn estimate_list_cost(tokens: TurnTokens, inputs: &PriceInputs<'_>) -> PricedTur
                     source: PriceSource::Local,
                 };
             }
-            match lookup_price(inputs.model, inputs.endpoint) {
-                Some(price) => (price, PriceSource::Table),
+            let base = fast_of(inputs.model);
+            let times = if base.is_some() { 2.0 } else { 1.0 };
+            match lookup_price(base.unwrap_or(inputs.model), inputs.endpoint) {
+                Some(price) => (
+                    ModelPrice {
+                        input: price.input * times,
+                        output: price.output * times,
+                        cache_read: price.cache_read * times,
+                        cache_write: price.cache_write * times,
+                    },
+                    PriceSource::Table,
+                ),
                 None => (FALLBACK_PRICE, PriceSource::Fallback),
             }
         }
@@ -3390,5 +3423,33 @@ mod contract_tests {
             Contract::parse(&json!({"multiplier": 10})).multiplier,
             Some(10.0)
         );
+    }
+
+    #[test]
+    fn only_claudes_fast_names_cost_twice_the_models_rates() {
+        let turn = TurnTokens {
+            prompt: 1_000_000,
+            completion: 100_000,
+            cache_read: 400_000,
+            cache_write: 200_000,
+            cache_write_1h: 100_000,
+            reasoning: 0,
+        };
+        let usd = |model| {
+            estimate_cost(
+                turn,
+                &PriceInputs {
+                    model,
+                    endpoint: "",
+                    usd_per_mtok_in: None,
+                    usd_per_mtok_out: None,
+                    self_hosted: false,
+                },
+            )
+            .usd
+        };
+        let standard = usd("claude-opus-5-5");
+        assert!((usd("claude-opus-5-5-fast") - 2.0 * standard).abs() < 1e-9);
+        assert_eq!(fast_of("grok-4-fast"), None);
     }
 }

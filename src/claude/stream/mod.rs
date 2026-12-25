@@ -689,6 +689,10 @@ impl ClaudeRun {
                 })
                 .collect(),
         );
+        let fast = model_usage.as_object().is_some_and(|models| {
+            let mut names = models.keys();
+            names.any(|model| crate::llm::usage::fast_of(model).is_some())
+        });
         let mut map = Map::new();
         map.insert("type".into(), json!("result"));
         map.insert("subtype".into(), json!(subtype));
@@ -731,7 +735,7 @@ impl ClaudeRun {
                 },
                 "inference_geo": "",
                 "iterations": [],
-                "speed": "standard",
+                "speed": if fast { "fast" } else { "standard" },
                 "fallback_credit": null,
                 "prompt_tokens": total.prompt,
                 "completion_tokens": total.completion,

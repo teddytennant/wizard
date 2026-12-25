@@ -2598,6 +2598,16 @@ impl Agent {
         if !usage.reported() {
             return;
         }
+        let billing = self.compaction_billing(usage);
+        if usage.fast {
+            // the session's `/cost` has to price it as what it was
+            self.usage
+                .record_apart(billing, usage.tokens(), usage.billed_ticks());
+            if let Some(path) = &self.usage_log {
+                write_apart(&self.usage, path, &self.ctx.cwd, self.mode);
+            }
+            return;
+        }
         self.usage.record_side_call(
             usage.prompt,
             usage.completion,
@@ -2609,9 +2619,18 @@ impl Agent {
             usage
                 .billed_ticks()
                 .map(|ticks| ticks as f64 * crate::llm::USD_PER_TICK),
-            self.billing(),
+            billing,
             None,
         );
+    }
+
+    fn compaction_billing(&self, usage: &context::CompactUsage) -> crate::llm::usage::Billing {
+        let billing = self.billing();
+        if !usage.fast {
+            return billing;
+        }
+        let fast = format!("{}{}", billing.model, crate::llm::usage::FAST_SUFFIX);
+        billing.with_model(&fast)
     }
 
     /// Append one priced record to the JSONL usage log (when the backend
@@ -2674,7 +2693,10 @@ impl Agent {
         report: &(dyn Fn(u32, u32) + Sync),
         trigger: &str,
         refused: Option<u64>,
-    ) -> (CompactOutcome, Option<crate::llm::usage::TurnTokens>) {
+    ) -> (
+        CompactOutcome,
+        Option<(crate::llm::usage::TurnTokens, crate::llm::usage::Billing)>,
+    ) {
         if let Some(reason) = self.hooks.pre_compact(trigger, None, self.mode, None).await {
             tracing::info!("compaction cancelled by a PreCompact hook: {reason}");
             return (CompactOutcome::Nothing, None);
@@ -2728,7 +2750,12 @@ impl Agent {
                 .post_compact(trigger, &summary, self.mode, None)
                 .await;
         }
-        let used = compacted.usage.reported().then(|| compacted.usage.tokens());
+        let used = compacted.usage.reported().then(|| {
+            (
+                compacted.usage.tokens(),
+                self.compaction_billing(&compacted.usage),
+            )
+        });
         (compacted.outcome, used)
     }
 

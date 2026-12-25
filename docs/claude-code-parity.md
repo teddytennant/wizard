@@ -233,7 +233,7 @@ theme names (`dark`, `light-daltonized`, ...) do not map.
 | `/background [task]`, `/stop [id]` | `/background` copies the conversation and continues the copy in a detached `wizard --bg` run, shown in `/dashboard`. `/stop` lists background sessions and `/stop <id>` ends one. Claude Code detaches the live session itself. |
 | `/statusline [command\|off]` | Shows, sets or removes `statusLine` in `~/.wizard/settings.json`. |
 | `/autocompact [tokens\|off]` | Shows or sets `max_context_tokens`, the window compaction counts against (it starts at 80%). `200k` and `1m` work; applies from the next session. |
-| `/fast [on\|off]` | The `anthropic` provider's fast tier: Opus requests carry `speed: fast`, and `fastMode` is saved to `~/.wizard/settings.json`. On any other provider the setting is stored and the reply says nothing changes. `CLAUDE_CODE_DISABLE_FAST_MODE` forbids it. |
+| `/fast [on\|off]` | The `anthropic` provider's fast tier: Opus requests carry `speed: fast`, and `fastMode` is saved to `~/.wizard/settings.json`. A call the reply says was served fast is priced at twice the model's rates and listed as `<model>-fast`. On any other provider the setting is stored and the reply says nothing changes. `CLAUDE_CODE_DISABLE_FAST_MODE` forbids it. |
 | `/sandbox` | Lists the `sandbox` settings and the deny rules they become. There is no process sandbox. |
 | `/privacy-settings` | Where data leaves this machine: the active provider's endpoint, the other configured providers, the update check, the web tools. |
 | `/feedback [note]` | Where to report a bug and what to attach. |

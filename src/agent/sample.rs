@@ -236,7 +236,14 @@ impl Sampler {
         } else {
             "end_turn"
         };
-        let cost_usd = list_price(&backend.provider, &served, &streamed.usage);
+        // fast mode is in the name the reply was billed under
+        let billed = streamed.model.as_deref();
+        let billed = billed.filter(|model| crate::llm::usage::fast_of(model).is_some());
+        let cost_usd = list_price(
+            &backend.provider,
+            billed.unwrap_or(&served),
+            &streamed.usage,
+        );
         let images = sink
             .absorb(streamed.images, None, super::ImageSource::Assistant)
             .await;

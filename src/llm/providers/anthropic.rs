@@ -952,6 +952,9 @@ struct Usage {
     cache_creation: Option<CacheCreation>,
     #[serde(default)]
     output_tokens: Option<u64>,
+    /// `fast` or `standard`: the tier that served the request.
+    #[serde(default)]
+    speed: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1060,12 +1063,17 @@ struct PromptTokens {
     cache_creation: Option<u64>,
     /// The part of `cache_creation` kept for an hour.
     cache_creation_1h: Option<u64>,
+    /// Whether fast mode served the request.
+    fast: bool,
 }
 
 impl PromptTokens {
     /// Fold in whichever fields this event carried. A later event only
     /// overwrites what it actually reports.
     fn absorb(&mut self, usage: &Usage) {
+        if let Some(speed) = &usage.speed {
+            self.fast = speed == "fast";
+        }
         if usage.input_tokens.is_some() {
             self.input = usage.input_tokens;
         }
@@ -1208,7 +1216,13 @@ fn build_final<S>(state: &SseState<S>) -> ChatChunk {
         message,
         done: true,
         done_reason: state.done_reason.clone(),
-        model: state.model.clone(),
+        model: state
+            .model
+            .clone()
+            .map(|model| match state.prompt_tokens.fast {
+                true => format!("{model}{}", crate::llm::usage::FAST_SUFFIX),
+                false => model,
+            }),
         notice: state.notice.clone(),
         eval_count: state.eval_count,
         prompt_eval_count: state.prompt_tokens.total(),

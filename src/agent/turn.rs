@@ -2353,23 +2353,32 @@ impl Host for TurnHost<'_> {
         if !usage.reported() {
             return;
         }
-        self.agent.usage.record(usage.prompt, usage.completion);
-        // The cached split of the prompt this call was billed for. Kept out of
-        // `record` because it is a subset of what that just took, not more
-        // tokens: `record` moves the context meter and the session totals, this
-        // only changes what those tokens *cost*. An adapter that reports no
-        // split leaves this at zero and the turn prices as all-fresh, which is
-        // the conservative reading and the one every backend without a prompt
-        // cache deserves.
-        self.agent.usage.record_cache(usage.cache);
-        self.agent
-            .usage
-            .record_reasoning(usage.reasoning.unwrap_or(0));
-        if let Some(ticks) = usage.billed_ticks {
-            self.agent.usage.record_billed(ticks);
-        }
         let billing = self.agent.billing().answered(model.as_deref());
-        *self.agent.turn_billing() = Some(billing.clone());
+        // A fast call costs more than the turn's others may have, so it gets a
+        // line of its own in the usage log and in `/cost`.
+        if crate::llm::usage::fast_of(&billing.model).is_some() {
+            self.agent
+                .usage
+                .record_apart(billing.clone(), usage.tokens(), usage.billed_ticks);
+            self.agent.usage.note_prompt(usage.prompt);
+        } else {
+            self.agent.usage.record(usage.prompt, usage.completion);
+            // The cached split of the prompt this call was billed for. Kept out of
+            // `record` because it is a subset of what that just took, not more
+            // tokens: `record` moves the context meter and the session totals, this
+            // only changes what those tokens *cost*. An adapter that reports no
+            // split leaves this at zero and the turn prices as all-fresh, which is
+            // the conservative reading and the one every backend without a prompt
+            // cache deserves.
+            self.agent.usage.record_cache(usage.cache);
+            self.agent
+                .usage
+                .record_reasoning(usage.reasoning.unwrap_or(0));
+            if let Some(ticks) = usage.billed_ticks {
+                self.agent.usage.record_billed(ticks);
+            }
+            *self.agent.turn_billing() = Some(billing.clone());
+        }
         sink.usage(usage.tokens(), Some(billing)).await;
     }
 
@@ -2377,8 +2386,8 @@ impl Host for TurnHost<'_> {
         let (outcome, used) = self.agent.compact_with(&|_, _| {}, "auto", refused).await;
         // Before `ContextSize`: a meter reads a `Usage` prompt as the size of
         // the conversation, and this one was the summarizer's.
-        if let Some(used) = used {
-            sink.usage(used, Some(self.agent.billing())).await;
+        if let Some((used, billing)) = used {
+            sink.usage(used, Some(billing)).await;
         }
         match &outcome {
             super::CompactOutcome::Nothing => return,
@@ -2846,8 +2855,8 @@ impl Agent {
         }
 
         let (outcome, used) = self.compact_with(&|_, _| {}, "auto", None).await;
-        if let Some(used) = used {
-            sink.usage(used, Some(self.billing())).await;
+        if let Some((used, billing)) = used {
+            sink.usage(used, Some(billing)).await;
         }
         let pressure = self.context_pressure().await;
         let body = match &outcome {

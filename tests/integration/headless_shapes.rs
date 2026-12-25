@@ -1057,3 +1057,65 @@ fn flags_that_would_be_dropped_are_named() {
     assert!(said.contains("Nonsense is not a built-in tool"), "{said}");
     assert!(!said.contains("Read is not"), "{said}");
 }
+
+/// Fast mode is billed at twice the model's rates, and the reply says which tier
+/// served it.
+#[test]
+fn a_reply_served_in_fast_mode_is_priced_as_fast() {
+    for (speed, usd) in [("fast", 12.0), ("standard", 6.0)] {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = [0u8; 65536];
+                let _ = stream.read(&mut request);
+                let events = [
+                    serde_json::json!({"type": "message_start", "message": {
+                        "model": "claude-opus-5-5",
+                        "usage": {"input_tokens": 1_000_000, "speed": speed}}}),
+                    serde_json::json!({"type": "content_block_start", "index": 0,
+                        "content_block": {"type": "text", "text": ""}}),
+                    serde_json::json!({"type": "content_block_delta", "index": 0,
+                        "delta": {"type": "text_delta", "text": "done"}}),
+                    serde_json::json!({"type": "message_delta",
+                        "delta": {"stop_reason": "end_turn"},
+                        "usage": {"output_tokens": 100_000}}),
+                    serde_json::json!({"type": "message_stop"}),
+                ];
+                let sse: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
+            }
+        });
+        let home = Home::new(&Mock { port });
+        std::fs::write(
+            home.0.join(".wizard/config.toml"),
+            format!(
+                "model = \"claude-opus-5-5\"\nactive_provider = \"fake\"\n\n\
+                 [[providers]]\nname = \"fake\"\nkind = \"anthropic\"\n\
+                 base_url = \"http://127.0.0.1:{port}\"\nmodel = \"claude-opus-5-5\"\n\
+                 api_key_env = \"FAKE_KEY\"\n\n[update]\nnotify = false\nauto = false\n"
+            ),
+        )
+        .expect("config");
+        let out = Command::new(env!("CARGO_BIN_EXE_wizard"))
+            .args(["-p", "say done", "--output-format", "json"])
+            .env("HOME", &home.0)
+            .env("WIZARD_HOME", home.0.join(".wizard"))
+            .env("CLAUDE_CONFIG_DIR", home.0.join(".claude"))
+            .env("FAKE_KEY", "k")
+            .env_remove("WIZARD_MODEL")
+            .current_dir(&home.0)
+            .output()
+            .expect("binary runs");
+        let result = lines(&out).pop().expect("a result");
+        assert_eq!(result["total_cost_usd"], usd, "{speed}: {result}");
+        assert_eq!(result["usage"]["speed"], speed, "{result}");
+        let log = std::fs::read_to_string(home.0.join(".wizard/usage.jsonl")).expect("usage log");
+        let logged: Value = serde_json::from_str(log.trim()).expect("one line");
+        assert_eq!(logged["cost_usd"], usd, "{speed}: {log}");
+    }
+}

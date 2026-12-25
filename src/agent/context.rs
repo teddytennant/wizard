@@ -638,6 +638,8 @@ pub struct CompactUsage {
     /// Calls that reported counts but no bill. Any at all and `billed` is not
     /// the whole pass.
     unbilled_calls: u32,
+    /// Whether fast mode served any of the pass, which is billed as such.
+    pub fast: bool,
 }
 
 impl CompactUsage {
@@ -1717,6 +1719,10 @@ async fn summarize_once(blob: &str, pass: &Pass<'_>, usage: &mut CompactUsage) -
         let chunk = chunk.context("reading compaction stream")?;
         // Billed before the reply is judged: an empty summary still cost
         // whatever the backend charged for reading the span.
+        usage.fast |= chunk
+            .model
+            .as_deref()
+            .is_some_and(|model| crate::llm::usage::fast_of(model).is_some());
         usage.add(
             chunk.prompt_eval_count,
             chunk.eval_count,
