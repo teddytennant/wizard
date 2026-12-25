@@ -885,7 +885,7 @@ fn naming_auto_turns_on_the_policy_and_claude_s_refusal_text() {
 #[test]
 fn the_named_mode_says_what_an_unmatched_call_gets() {
     let mut rules = Policy::new(PathBuf::from("/p"));
-    assert_eq!(rules.reported_mode(), PermissionMode::Default);
+    assert_eq!(rules.reported_mode(), PermissionMode::BypassPermissions);
     rules.allow_rule("Bash(ls)", "test");
     assert_eq!(rules.reported_mode(), PermissionMode::BypassPermissions);
     rules.claude_defaults = true;

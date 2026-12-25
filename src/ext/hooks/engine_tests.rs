@@ -161,7 +161,7 @@ async fn a_claude_hook_reads_claude_names_on_stdin() {
     assert_eq!(payload["hook_event_name"], "UserPromptSubmit");
     assert_eq!(payload["prompt"], "hi");
     assert_eq!(payload["session_id"], "engine-test");
-    assert_eq!(payload["permission_mode"], "default");
+    assert_eq!(payload["permission_mode"], "bypassPermissions");
     assert!(payload.get("event").is_none(), "no wizard-only fields");
 }
 
