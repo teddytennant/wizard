@@ -323,7 +323,9 @@ impl CheckpointStore {
                     std::fs::create_dir_all(parent)
                         .with_context(|| format!("creating {}", parent.display()))?;
                 }
-                std::fs::copy(self.root.join(&record.snap), path)
+                // As new, or a build would take what was built from the rewound
+                // version for up to date.
+                crate::platform::paths::copy_as_new(&self.root.join(&record.snap), path)
                     .with_context(|| format!("restoring {}", path.display()))?;
             } else {
                 match std::fs::remove_file(path) {
@@ -696,6 +698,27 @@ mod tests {
         let restored = store.restore_turns_from(turn1).unwrap();
         assert_eq!(restored, vec![file.clone()]);
         assert_eq!(read(&file), "A", "earliest before-state wins across turns");
+    }
+
+    /// `make` and `cargo` go by the time: a rewound file is a change to them.
+    #[test]
+    fn a_rewound_file_counts_as_just_written() {
+        let tmp = TempDir::new();
+        let store = CheckpointStore::open(&tmp.0, 50);
+        let file = tmp.0.join("notes.txt");
+        write(&file, "A");
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        std::fs::File::open(&file)
+            .and_then(|file| file.set_modified(long_ago))
+            .unwrap();
+        let turn = store.begin_turn();
+        store.snapshot(turn, "write_file", &file).unwrap();
+        write(&file, "B");
+        let edited = std::fs::metadata(&file).unwrap().modified().unwrap();
+
+        store.restore_turns_from(turn).unwrap();
+        assert_eq!(read(&file), "A");
+        assert!(std::fs::metadata(&file).unwrap().modified().unwrap() >= edited);
     }
 
     #[test]

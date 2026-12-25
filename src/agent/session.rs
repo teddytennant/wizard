@@ -403,7 +403,7 @@ impl Session {
             Some(id) => Self::create_with_id(dir, id)?,
             None => Self::create(dir)?,
         };
-        std::fs::copy(&self.path, &copy.path)
+        crate::platform::paths::copy_as_new(&self.path, &copy.path)
             .with_context(|| format!("copying {}", self.path.display()))?;
         Ok(Self::from_path(copy.path))
     }

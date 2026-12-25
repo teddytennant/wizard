@@ -202,6 +202,20 @@ pub fn copy_tree(from: &Path, to: &Path, skip: &[&str]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Copy a file so that the copy counts as written now. `std::fs::copy` does
+/// that on Linux; on macOS it carries the source's modification time over,
+/// which makes a copy look as old as what it was made from.
+pub fn copy_as_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::copy(from, to)?;
+    // Opened for reading, which is enough to set a time on a file of one's own
+    // and works for a read-only one. Somebody else's keeps the old time.
+    #[cfg(target_os = "macos")]
+    if let Ok(file) = std::fs::File::open(to) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+    Ok(())
+}
+
 /// `path` with a leading `~` replaced by the home directory.
 pub fn expand_home(path: &str) -> PathBuf {
     PathBuf::from(shellexpand::tilde(path).as_ref())
