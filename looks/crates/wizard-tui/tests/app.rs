@@ -53,6 +53,22 @@ fn stopping_a_turn_keeps_what_was_queued_and_sends_it_next() {
 }
 
 #[test]
+fn ctrl_c_while_changing_a_queued_message_keeps_the_queue_in_order() {
+    let (mut app, _rx) = app();
+    for prompt in ["first", "second", "third"] {
+        typed(&mut app, prompt);
+        key(&mut app, KeyCode::Enter);
+    }
+    key(&mut app, KeyCode::Up);
+    assert_eq!(app.editor.text(), "third");
+    keys::on_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(app.editor.text(), "second\n\nthird");
+}
+
+#[test]
 fn ctrl_c_stops_and_sends_nothing_after() {
     let (mut app, mut rx) = app();
     typed(&mut app, "first");

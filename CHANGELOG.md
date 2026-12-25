@@ -39,6 +39,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - The codex look shows a command's output while it runs, where it said wizard does not stream it, and its approval lines say you approved wizard, not codex.
 - A command that moves to the background says so in plain words in every look. The codex, pi and opencode looks printed the instructions meant for the model, `task_output(1, wait=true)` and all.
 - A failed subagent or other tool shows why in the default TUI, where the line was cut off before the reason.
+- Ctrl+C while changing a queued message in the default TUI gives the queue back in the order it was typed. The one being changed came first.
 - Stopping a command with Esc keeps what it had printed, on screen and in what the model is told. The lines vanished and the model heard only that it was interrupted.
 - The completion review of a `-p` run gives up on a provider that is failing as soon as the run itself would, and says each retry as it goes. It was silent for minutes and then printed the raw reply.
 - A subagent you stop reads as stopped, not as failed.

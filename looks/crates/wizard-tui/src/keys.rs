@@ -68,6 +68,7 @@ pub fn take_queued(app: &mut App) -> bool {
     };
     let q = app.pastes.collapse(&q);
     app.editor.set_text(&q);
+    app.taken_back = true;
     true
 }
 
@@ -76,6 +77,9 @@ fn press(app: &mut App, mut key: KeyEvent) {
         return;
     }
     app.typed_at = Instant::now();
+    if app.editor.is_empty() {
+        app.taken_back = false;
+    }
     if app.vim.enabled && key.code == KeyCode::Char('[') && key.modifiers == KeyModifiers::CONTROL {
         key = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
     }

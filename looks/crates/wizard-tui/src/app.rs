@@ -376,6 +376,8 @@ pub struct App {
     pub pending: Option<Pending>,
     /// Prompts typed while a turn runs, sent in order when it ends.
     pub queue: Vec<String>,
+    /// The composer holds a message taken back out of the queue, so it is newer than the rest.
+    pub taken_back: bool,
     pub turn_keys: agent_core::turn_keys::TurnKeys,
     pub editor: Editor,
     pub vim: crate::vim::VimState,
@@ -626,6 +628,7 @@ impl App {
             usage: Usage::default(),
             pending: None,
             queue: Vec::new(),
+            taken_back: false,
             turn_keys: Default::default(),
             editor: Editor::new(),
             vim: Default::default(),
@@ -1868,6 +1871,7 @@ impl App {
     /// A prompt from the composer: sent now, or queued behind the running turn.
     pub fn submit(&mut self, text: String) {
         let text = text.trim_end().to_string();
+        self.taken_back = false;
         if text.trim().is_empty() {
             // an empty Enter while something is queued sends it now, cutting in
             self.cut_in();
@@ -2561,7 +2565,11 @@ impl App {
         if !self.queue.is_empty() {
             let mut text = std::mem::take(&mut self.queue).join("\n\n");
             if !self.editor.is_empty() {
-                text = format!("{}\n\n{text}", self.editor.text());
+                // a message being changed was the last one queued, and goes back last
+                text = match std::mem::take(&mut self.taken_back) {
+                    true => format!("{text}\n\n{}", self.editor.text()),
+                    false => format!("{}\n\n{text}", self.editor.text()),
+                };
             }
             let text = self.pastes.collapse(&text);
             self.editor.set_text(&text);
