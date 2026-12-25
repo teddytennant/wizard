@@ -1028,6 +1028,19 @@ fn execute_cap() -> usize {
     }
 }
 
+/// Put stderr behind stdout in the one stream.
+fn merge_streams(result: &mut CommandResult) {
+    let stderr = std::mem::take(&mut result.stderr);
+    if stderr.trim_end().is_empty() {
+        return;
+    }
+    result.stdout.truncate(result.stdout.trim_end().len());
+    if !result.stdout.is_empty() {
+        result.stdout.push('\n');
+    }
+    result.stdout.push_str(&stderr);
+}
+
 /// Say where a failed pipeline's exit code came from.
 ///
 /// Under `pipefail` (see [`shell::tokio_command_pipefail`])
@@ -1116,6 +1129,10 @@ pub struct ExecuteArgs {
     /// sets it when a timeout is named.
     #[serde(default)]
     pub kill_on_timeout: bool,
+    /// Report stderr after stdout with no `stderr:` label, as Claude Code's
+    /// `Bash` does. The alias sets it; the model is not offered it.
+    #[serde(default)]
+    pub merge_streams: bool,
 }
 
 /// `execute`, run a shell command, capturing stdout, stderr, and exit code.
@@ -1273,6 +1290,9 @@ impl Tool for ExecuteTool {
                     command: args.command.clone(),
                 })
                 .await;
+        }
+        if args.merge_streams {
+            merge_streams(&mut result);
         }
         let mut output = render_command_result(&result, ctx);
         note_pipeline_failure(&mut output, &args.command, &result);

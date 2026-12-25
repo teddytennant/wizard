@@ -528,6 +528,8 @@ pub enum CompactOutcome {
     /// The summary LLM failed, so `count` middle messages were dropped. The
     /// note that replaced them says so.
     Truncated { count: usize, error: String },
+    /// [`Pass::cancel`] fired. The history is as it was before the pass.
+    Cancelled,
 }
 
 impl CompactOutcome {
@@ -543,6 +545,7 @@ impl CompactOutcome {
         }
         match self {
             CompactOutcome::Nothing => "nothing to compact yet".to_string(),
+            CompactOutcome::Cancelled => "compaction cancelled".to_string(),
             CompactOutcome::Summarized(count) => {
                 format!("compacted {} into a summary", messages(*count))
             }
@@ -709,6 +712,15 @@ pub struct Compacted {
 }
 
 impl Compacted {
+    /// A pass that was interrupted. `usage` is what it was billed up to then.
+    fn cancelled(usage: CompactUsage) -> Self {
+        Self {
+            outcome: CompactOutcome::Cancelled,
+            note: None,
+            usage,
+        }
+    }
+
     /// A pass that summarized nothing, having cut `elided` tool results down
     /// mechanically on the way (usually zero). See
     /// [`CompactOutcome::Evicted`].
@@ -745,12 +757,18 @@ pub struct Pass<'a> {
     /// The pass then aims for half of it, and cuts tool results in the recent
     /// tail if cutting whole messages does not get there.
     pub refused: Option<u64>,
+    /// The run's interrupt. It ends a summary call in flight.
+    pub cancel: Option<&'a super::CancelHandle>,
     /// `report(done, total)` fires before the first summary call and after
     /// each one, so a bar can fill without inventing a percent.
     pub report: &'a (dyn Fn(u32, u32) + Sync),
 }
 
 impl Pass<'_> {
+    fn cancelled(&self) -> bool {
+        self.cancel.is_some_and(super::CancelHandle::is_cancelled)
+    }
+
     /// Tokens the kept tail may carry. `fixed` is what no pass can cut (the
     /// system prompt), which a refused prompt's half has to leave room for.
     fn low_water(&self, fixed: u64) -> u64 {
@@ -799,6 +817,11 @@ pub async fn compact(history: &mut Vec<ChatMessage>, pass: Pass<'_>) -> Compacte
         crate::platform::logging::timing::Kind::Compaction,
         "",
     );
+    if pass.cancelled() {
+        return Compacted::cancelled(CompactUsage::default());
+    }
+    // Kept so a cancel can undo everything below, the free passes included.
+    let before = pass.cancel.map(|_| history.clone());
     // First, for free: results the transcript itself proves are out of date.
     // Done before the boundary is chosen so the tail is measured at the size
     // it will actually be sent at, and so the summarizer is not paid to read
@@ -831,7 +854,14 @@ pub async fn compact(history: &mut Vec<ChatMessage>, pass: Pass<'_>) -> Compacte
     } else {
         0
     };
-    folded.unwrap_or_else(|| Compacted::no_summary(evicted + pruned + capped))
+    let compacted = folded.unwrap_or_else(|| Compacted::no_summary(evicted + pruned + capped));
+    if pass.cancelled()
+        && let Some(before) = before
+    {
+        *history = before;
+        return Compacted::cancelled(compacted.usage);
+    }
+    compacted
 }
 
 /// Replace `history[1..end]` with one note: the summary (or a line saying it
@@ -1665,7 +1695,10 @@ async fn summarize_transcript(
         }
         let stated = err.downcast_ref::<RetryAfter>().map(|hint| hint.0);
         let (base_secs, max_secs) = pass.backoff;
-        tokio::time::sleep(retry_delay(attempt, base_secs, max_secs, stated)).await;
+        tokio::select! {
+            () = super::cancelled(pass.cancel) => return Err(err),
+            () = tokio::time::sleep(retry_delay(attempt, base_secs, max_secs, stated)) => {}
+        }
         attempt += 1;
     }
 }
@@ -1696,21 +1729,26 @@ async fn summarize_once(blob: &str, pass: &Pass<'_>, usage: &mut CompactUsage) -
         }),
     };
 
-    let mut stream = pass
-        .client
-        .chat_stream(request)
-        .await
-        .context("starting compaction summary")?;
+    let mut stream = tokio::select! {
+        biased;
+        () = super::cancelled(pass.cancel) => anyhow::bail!("interrupted"),
+        started = pass.client.chat_stream(request) => {
+            started.context("starting compaction summary")?
+        }
+    };
     let mut summary = String::new();
     loop {
-        let Some(chunk) = tokio::time::timeout(SUMMARY_IDLE_TIMEOUT, stream.next())
-            .await
-            .map_err(|_elapsed| {
-                anyhow::anyhow!(
-                    "the compaction summary stream produced nothing for {}s",
-                    SUMMARY_IDLE_TIMEOUT.as_secs()
-                )
-            })?
+        let next = tokio::select! {
+            biased;
+            () = super::cancelled(pass.cancel) => anyhow::bail!("interrupted"),
+            next = tokio::time::timeout(SUMMARY_IDLE_TIMEOUT, stream.next()) => next,
+        };
+        let Some(chunk) = next.map_err(|_elapsed| {
+            anyhow::anyhow!(
+                "the compaction summary stream produced nothing for {}s",
+                SUMMARY_IDLE_TIMEOUT.as_secs()
+            )
+        })?
         else {
             break;
         };
@@ -1824,6 +1862,7 @@ mod tests {
             pinned: None,
             todos: None,
             refused: None,
+            cancel: None,
             report: &|_, _| {},
         }
     }
@@ -3347,6 +3386,64 @@ mod tests {
         .await;
         assert_ne!(compacted.outcome, CompactOutcome::Nothing);
         assert!(crate::llm::estimate_history_tokens(&history) < after);
+    }
+
+    /// A summary stream that never says anything.
+    struct Stalled;
+
+    #[async_trait::async_trait]
+    impl LlmProvider for Stalled {
+        async fn health(&self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn supports_native_tools(&self, _model: &str) -> Result<bool> {
+            Ok(true)
+        }
+
+        async fn list_models(&self) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        async fn chat_stream(&self, _request: ChatRequest) -> Result<ChatStream> {
+            Ok(Box::pin(futures_util::stream::pending()))
+        }
+
+        fn label(&self) -> String {
+            "stalled".to_string()
+        }
+    }
+
+    /// The free passes shrink results before the summary is asked for, so a
+    /// cancel has something to undo even though the call returned nothing.
+    #[tokio::test]
+    async fn a_cancel_ends_a_stalled_summary_and_leaves_the_history_alone() {
+        let client: Arc<dyn LlmProvider> = Arc::new(Stalled);
+        let mut history = batches(12, 2, 40_000);
+        let before = serde_json::to_value(&history).unwrap();
+        let cancel = crate::agent::CancelHandle::default();
+
+        let run = super::compact(
+            &mut history,
+            Pass {
+                cancel: Some(&cancel),
+                ..pass(Anchor::Conversation, budget(), &client, "m")
+            },
+        );
+        let interrupt = async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            cancel.cancel();
+        };
+        let (compacted, ()) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            futures_util::future::join(run, interrupt),
+        )
+        .await
+        .expect("the cancel ends the pass");
+
+        assert_eq!(compacted.outcome, CompactOutcome::Cancelled);
+        assert!(compacted.note.is_none());
+        assert_eq!(serde_json::to_value(&history).unwrap(), before);
     }
 
     /// The whole note, as the model reads it after a pass.

@@ -200,6 +200,10 @@ fn clock(elapsed: Duration) -> String {
 /// How much of a result the task's final note carries.
 const RESULT_NOTE_BYTES: usize = 1200;
 
+/// How long a finished run waits for agents it has just stopped to close their
+/// panes and tidy their worktrees.
+const SETTLE: Duration = Duration::from_secs(30);
+
 fn cut(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
@@ -368,6 +372,14 @@ pub async fn launch(deps: Deps, input: &Input, resolved: Resolved) -> Result<Lau
         ticker.abort();
 
         let stopped = driver_cancel.is_cancelled();
+        // Agents the script left running (stopped, or never awaited) end here.
+        driver_cancel.cancel();
+        if !engine.settle(SETTLE).await {
+            tracing::warn!(
+                "workflow {}: agents did not stop in {SETTLE:?}",
+                engine.run_id
+            );
+        }
         if stopped {
             engine.stop_rows();
         }
@@ -445,11 +457,13 @@ fn finish(
     let failures = engine.failures();
     let took = clock(elapsed);
     if stopped {
+        // Says where stopped agents left their changes.
+        let left: String = failures.iter().map(|line| format!("{line}\n")).collect();
         return Outcome {
             status: Status::Stopped,
             result: None,
             error: None,
-            summary: format!("\nWorkflow \"{name}\" was stopped after {took}, {counts}.\n"),
+            summary: format!("\nWorkflow \"{name}\" was stopped after {took}, {counts}.\n{left}"),
         };
     }
     match result {

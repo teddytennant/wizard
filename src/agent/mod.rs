@@ -1666,6 +1666,7 @@ impl Agent {
             ),
             byte_threshold: self.config.compact_threshold_bytes,
         };
+        self.cancel.clear();
         let pass = context::Pass {
             anchor: context::Anchor::Conversation,
             budget,
@@ -1675,6 +1676,7 @@ impl Agent {
             pinned: None,
             todos: None,
             refused: None,
+            cancel: Some(&self.cancel),
             report: &|_, _| {},
         };
         let (summary, usage) = context::summarize(&span, &pass).await;
@@ -2651,6 +2653,8 @@ impl Agent {
     /// ([`Session::load_history`]). Nothing is removed from the file: the full
     /// pre-compact transcript remains earlier in the JSONL.
     pub async fn compact_now(&mut self) -> CompactOutcome {
+        // Between turns a raised flag is left over from the last one.
+        self.cancel.clear();
         self.compact_with(&|_, _| {}, "auto", None).await.0
     }
 
@@ -2661,6 +2665,7 @@ impl Agent {
         &mut self,
         report: &(dyn Fn(u32, u32) + Sync),
     ) -> CompactOutcome {
+        self.cancel.clear();
         self.compact_with(report, "manual", None).await.0
     }
 
@@ -2698,6 +2703,7 @@ impl Agent {
                 pinned: self.mission.as_deref(),
                 todos: (!todos.is_empty()).then(|| crate::tools::todo::render(&todos)),
                 refused,
+                cancel: Some(&self.cancel),
                 report,
             },
         )
@@ -2713,7 +2719,10 @@ impl Agent {
         {
             tracing::warn!("session append failed for compact note: {err}");
         }
-        if compacted.outcome != CompactOutcome::Nothing {
+        if !matches!(
+            compacted.outcome,
+            CompactOutcome::Nothing | CompactOutcome::Cancelled
+        ) {
             // The history just shrank: the last reported prompt size is stale
             // and must not re-trigger compaction on the next step. A pass that
             // cut nothing leaves it alone, the reading is still true, and

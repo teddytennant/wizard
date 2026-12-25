@@ -277,7 +277,10 @@ pub fn aliases(registry: &ToolRegistry) -> Vec<Arc<dyn Tool>> {
 
 fn map_bash(args: &Value) -> Result<Value, String> {
     let command = str_arg(args, "command").ok_or("command is required")?;
-    let mut mapped = json!({ "command": command });
+    // Claude's Bash gives one output, so `execute` is told not to label the
+    // streams. Taking the label out afterwards cannot tell it from a line the
+    // command printed.
+    let mut mapped = json!({ "command": command, "merge_streams": true });
     if let Some(ms) = args.get("timeout").and_then(Value::as_f64) {
         if ms <= 0.0 {
             return Err("timeout must be positive".to_string());
@@ -297,7 +300,7 @@ fn map_bash(args: &Value) -> Result<Value, String> {
 /// Claude's layout for a finished command: the two streams merged under no
 /// label, `Exit code N` on its own first line when the command failed, and a
 /// fixed line for a command that printed nothing. Wizard's `execute` reports
-/// the same facts in the other order (`exit code: N` last, a `stderr:` section).
+/// the exit code in the other order (`exit code: N` last).
 fn finish_bash(mut out: ToolOutput, _args: &Value) -> ToolOutput {
     const EMPTY: &str = "(command succeeded with no output)";
     if out.content == EMPTY {
@@ -324,23 +327,10 @@ fn finish_bash(mut out: ToolOutput, _args: &Value) -> ToolOutput {
     };
     let (code, trailer) = match ending {
         Some(parts) => parts,
-        None if out.is_error || !out.content.contains("stderr:") => return out,
-        None => (String::new(), None),
+        None => return out,
     };
-    let merged = if code.is_empty() {
-        out.content.as_str()
-    } else {
-        body
-    };
-    let merged = match merged.strip_prefix("stderr:\n") {
-        Some(rest) => rest.to_string(),
-        None => merged.replacen("\nstderr:\n", "\n", 1),
-    };
-    let mut text = String::new();
-    if !code.is_empty() {
-        text.push_str(&format!("Exit code {code}"));
-    }
-    for part in [Some(merged), trailer].into_iter().flatten() {
+    let mut text = format!("Exit code {code}");
+    for part in [Some(body.to_string()), trailer].into_iter().flatten() {
         if part.is_empty() {
             continue;
         }
@@ -571,25 +561,56 @@ mod tests {
         assert!(plain.get("kill_on_timeout").is_none());
     }
 
-    #[test]
-    fn bash_failures_lead_with_the_exit_code() {
+    /// What the model reads after `Bash` runs `command`.
+    #[cfg(unix)]
+    async fn ran(command: &str) -> ToolOutput {
+        let args = map_bash(&json!({ "command": command })).unwrap();
+        let ctx = ToolContext::new(std::env::temp_dir());
+        let out = crate::tools::shell::ExecuteTool
+            .execute(args.clone(), &ctx)
+            .await
+            .unwrap();
+        finish_bash(out, &args)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_failures_lead_with_the_exit_code() {
         // oracle: `echo out; echo err >&2; exit 3` through claude mcp serve and
         // through a model turn is "Exit code 3\nout\nerr"
-        let out = bash("out\nstderr:\nerr\nexit code: 3", true);
+        let out = ran("echo out; echo err >&2; exit 3").await;
         assert_eq!(out.content, "Exit code 3\nout\nerr");
         assert!(out.is_error);
-        assert_eq!(bash("exit code: 1", true).content, "Exit code 1");
+        assert_eq!(ran("exit 1").await.content, "Exit code 1");
         assert_eq!(
-            bash("stderr:\nbash: zz: command not found\nexit code: 127", true).content,
+            ran("echo 'bash: zz: command not found' >&2; exit 127")
+                .await
+                .content,
             "Exit code 127\nbash: zz: command not found"
         );
     }
 
-    #[test]
-    fn bash_merges_stderr_into_the_output() {
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_merges_stderr_into_the_output() {
         // oracle: `echo out; echo err >&2` is "out\nerr", no label
-        assert_eq!(bash("out\nstderr:\nerr", false).content, "out\nerr");
-        assert_eq!(bash("stderr:\nonly", false).content, "only");
+        assert_eq!(ran("echo out; echo err >&2").await.content, "out\nerr");
+        assert_eq!(ran("echo only >&2").await.content, "only");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_keeps_a_line_the_command_printed_that_reads_stderr() {
+        assert_eq!(
+            ran("printf 'a\\nstderr:\\nb\\n'").await.content,
+            "a\nstderr:\nb"
+        );
+        assert_eq!(
+            ran("printf 'stderr:\\nb\\n'; echo err >&2; exit 2")
+                .await
+                .content,
+            "Exit code 2\nstderr:\nb\nerr"
+        );
     }
 
     #[test]

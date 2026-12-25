@@ -1659,6 +1659,13 @@ async fn recover_overflow(
     for _ in 0..OVERFLOW_RETRIES {
         let before = crate::llm::estimate_history_tokens(host.history());
         host.compact(sink, Some(before)).await;
+        if policy
+            .cancel
+            .as_ref()
+            .is_some_and(super::CancelHandle::is_cancelled)
+        {
+            return Ok(retry::Climbed::Cancelled(None));
+        }
         if crate::llm::estimate_history_tokens(host.history()) >= before {
             return Err(refusal.context(format!(
                 "the provider refused the prompt as too long and compaction could not make it \
@@ -2371,7 +2378,8 @@ impl Host for TurnHost<'_> {
             sink.usage(used, Some(self.agent.billing())).await;
         }
         match &outcome {
-            super::CompactOutcome::Nothing => return,
+            // The turn stopping says so itself.
+            super::CompactOutcome::Nothing | super::CompactOutcome::Cancelled => return,
             // Success is informational; only a truncation (the summary LLM
             // genuinely failed) is an error.
             super::CompactOutcome::Summarized(_) | super::CompactOutcome::Evicted(_) => {
@@ -2663,6 +2671,9 @@ impl Agent {
                 }
             }
         }
+        // What a candidate is shown as history. The request, and the note
+        // routing may add behind it, both come after.
+        let before_request = self.history.len();
         if attachments.is_empty() {
             self.push(ChatMessage::user(input.clone()));
         } else {
@@ -2690,7 +2701,7 @@ impl Agent {
                 &input,
                 // The history as it stood *before* this request: it is already
                 // pushed, and a candidate must not read its own brief twice.
-                &self.history[..self.history.len() - 1],
+                &self.history[..before_request],
                 &self.client,
                 &self.model,
                 self.dispatcher.registry(),
@@ -2841,6 +2852,7 @@ impl Agent {
         }
         let pressure = self.context_pressure().await;
         let body = match &outcome {
+            crate::agent::CompactOutcome::Cancelled => outcome.describe(),
             crate::agent::CompactOutcome::Nothing => {
                 format!(
                     "{}; {}",
@@ -2877,7 +2889,7 @@ impl Agent {
             crate::agent::CompactOutcome::Truncated { .. } => {
                 sink.error(outcome.describe()).await;
             }
-            crate::agent::CompactOutcome::Nothing => {}
+            crate::agent::CompactOutcome::Nothing | crate::agent::CompactOutcome::Cancelled => {}
         }
         if outcome != crate::agent::CompactOutcome::Nothing {
             sink.turn_event(AgentEvent::ContextSize {

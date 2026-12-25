@@ -115,6 +115,7 @@ fn request_of(prompt: String, opts: &Value) -> Result<AgentRequest, String> {
         agent_type: option_str(opts, "agentType"),
         worktree,
         disallowed_tools,
+        cancel: Default::default(),
     })
 }
 

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 
-use super::engine::{AgentOutcome, AgentRequest, AgentRunner};
+use super::engine::{AgentOutcome, AgentRequest, AgentRunner, STOPPED};
 use super::structured::{self, StructuredOutputTool};
 use crate::agent::AgentEvent;
 use crate::agent::permissions::Rule;
@@ -127,6 +127,7 @@ impl SubagentRunner {
         let options = SpawnOptions {
             model: request.model.clone().or_else(|| self.binding.model()),
             breaker: self.binding.breaker().unwrap_or_default(),
+            cancel: Some(request.cancel.clone()),
             ..Default::default()
         };
         let run = subagent::next_run_id();
@@ -160,7 +161,7 @@ impl SubagentRunner {
                     .downcast_ref::<SubagentStop>()
                     .is_some_and(|stop| matches!(stop, SubagentStop::Cancelled { .. }));
                 return Ok(AgentOutcome::Failed(if cancelled {
-                    "stopped".to_string()
+                    STOPPED.to_string()
                 } else {
                     format!("{err:#}")
                 }));

@@ -29,6 +29,8 @@ struct Windowed {
     summary_failures: Mutex<VecDeque<u16>>,
     /// Fail every summary call with this status.
     summary_down: Option<u16>,
+    /// A summary call never answers.
+    summary_stalls: bool,
     replies: Mutex<VecDeque<Vec<ChatChunk>>>,
     calls: Mutex<Vec<Call>>,
 }
@@ -40,6 +42,7 @@ impl Windowed {
             claimed,
             summary_failures: Mutex::new(VecDeque::new()),
             summary_down: None,
+            summary_stalls: false,
             replies: Mutex::new(VecDeque::new()),
             calls: Mutex::new(Vec::new()),
         }
@@ -95,6 +98,9 @@ impl LlmProvider for Windowed {
                 ),
             )
             .into());
+        }
+        if summary && self.summary_stalls {
+            return Ok(futures_util::StreamExt::boxed(stream::pending()));
         }
         let chunks = if summary {
             let failure = self
@@ -332,6 +338,95 @@ async fn a_failed_summary_says_what_was_dropped_and_keeps_the_request() {
     assert!(
         provider.summary_calls() > 1,
         "a 500 is retried before giving up"
+    );
+}
+
+/// Start a turn whose compaction summary never answers, interrupt it, and
+/// return the history's messages before and after. The turn has to stop.
+async fn cancel_in_a_summary(provider: Windowed, steps: usize) -> (Vec<String>, Vec<String>) {
+    let tmp = TempDir::new();
+    let provider = Arc::new(provider);
+    let mut agent = agent_over(&tmp, Arc::clone(&provider));
+    agent.push(ChatMessage::user(REQUEST));
+    work(&mut agent, steps, 8_000);
+    let texts = |agent: &Agent| {
+        agent.history[1..]
+            .iter()
+            .map(|message| serde_json::to_string(&message.content).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = texts(&agent);
+
+    let cancel = agent.cancel_handle();
+    let watched = Arc::clone(&provider);
+    let interrupt = tokio::spawn(async move {
+        // Refused calls come back at once; wait for the one that stalls.
+        while !watched.calls().iter().any(|c| c.summary && !c.refused) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        cancel.cancel();
+    });
+    let (tx, mut rx) = mpsc::channel(256);
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let reason = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        agent.run_turn("carry on", tx),
+    )
+    .await
+    .expect("the cancel ends the turn")
+    .expect("a cancelled turn is not an error");
+    assert!(
+        interrupt.is_finished(),
+        "no summary call was made: {reason:?}"
+    );
+    drain.await.unwrap();
+
+    assert_eq!(reason, DoneReason::Stopped);
+    let answered = provider.calls();
+    let stalled = answered.iter().filter(|c| c.summary && !c.refused).count();
+    assert_eq!(stalled, 1, "no further summary call");
+    (before, texts(&agent))
+}
+
+#[tokio::test]
+async fn a_cancel_during_auto_compaction_stops_the_turn_with_the_history_whole() {
+    // No window, so the history's size in bytes is what starts the pass.
+    let mut provider = Windowed::new(None);
+    provider.summary_stalls = true;
+    let (before, after) = cancel_in_a_summary(provider, 16).await;
+    assert_eq!(&after[..before.len()], &before[..]);
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "only the new prompt was added"
+    );
+}
+
+/// The pass that answers a refused prompt is cancelled the same way, and the
+/// turn does not then report that compaction could not shrink the prompt.
+#[tokio::test]
+async fn a_cancel_while_recovering_an_overflow_stops_the_turn() {
+    let mut provider = Windowed::new(None);
+    provider.limit = AtomicU64::new(10_000);
+    provider.summary_stalls = true;
+    let (before, after) = cancel_in_a_summary(provider, 16).await;
+    assert_eq!(&after[..before.len()], &before[..]);
+}
+
+/// A flag left raised by an interrupted turn must not cancel a `/compact`.
+#[tokio::test]
+async fn compact_now_is_not_cancelled_by_the_last_turns_interrupt() {
+    let tmp = TempDir::new();
+    let mut agent = agent_over(&tmp, Arc::new(Windowed::new(Some(128_000))));
+    agent.push(ChatMessage::user(REQUEST));
+    work(&mut agent, 12, 2_000);
+    agent.cancel_handle().cancel();
+
+    let outcome = agent.compact_now().await;
+
+    assert!(
+        matches!(outcome, CompactOutcome::Summarized(_)),
+        "{outcome:?}"
     );
 }
 
