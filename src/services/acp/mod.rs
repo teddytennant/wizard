@@ -2105,16 +2105,9 @@ fn plan_verdict(
 ) -> PlanVerdict {
     match answer {
         Ok(response) => {
-            // The client may attach what the user typed, as `_meta.feedback`. On a turned down
-            // plan it is the reason; on an approved one it rides along with the approval.
-            let typed = response
-                .meta
-                .as_ref()
-                .and_then(|m| m.get("feedback"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|f| !f.is_empty())
-                .map(str::to_string);
+            // On a turned down plan the typed text is the reason; on an approved one it rides
+            // along with the approval.
+            let typed = typed_feedback(response.meta.as_ref());
             match response.outcome {
                 RequestPermissionOutcome::Selected(picked)
                     if picked.option_id.0.as_ref() == APPROVE_PLAN =>
@@ -2134,6 +2127,12 @@ fn plan_verdict(
     }
 }
 
+/// What the person typed beside their answer, which a client sends as `_meta.feedback`.
+fn typed_feedback(meta: Option<&Meta>) -> Option<String> {
+    let typed = meta?.get("feedback")?.as_str()?.trim();
+    (!typed.is_empty()).then(|| typed.to_string())
+}
+
 /// The client's answer to a tool approval. A client that errors cannot be
 /// asked, so the call is refused the way a headless run refuses it.
 fn tool_answer(
@@ -2144,7 +2143,10 @@ fn tool_answer(
             RequestPermissionOutcome::Selected(picked) => match picked.option_id.0.as_ref() {
                 ALLOW_ONCE => PermissionAnswer::Allow { remember: false },
                 ALLOW_ALWAYS => PermissionAnswer::Allow { remember: true },
-                _ => PermissionAnswer::Deny { feedback: None },
+                // With a reason the model reads it and goes on; without one the turn stops.
+                _ => PermissionAnswer::Deny {
+                    feedback: typed_feedback(response.meta.as_ref()),
+                },
             },
             _ => PermissionAnswer::Deny { feedback: None },
         },
@@ -2935,6 +2937,23 @@ mod tests {
         };
         assert!(plan_verdict(pick(APPROVE_PLAN)).approved);
         assert!(!plan_verdict(pick(KEEP_PLANNING)).approved);
+
+        // A tool turned down with a reason hands the model that reason.
+        let mut denied = pick(REJECT_ONCE).unwrap();
+        denied.meta = Some(Meta::from_iter([(
+            "feedback".to_string(),
+            json!(" use trash "),
+        )]));
+        assert_eq!(
+            tool_answer(Ok(denied)),
+            PermissionAnswer::Deny {
+                feedback: Some("use trash".to_string())
+            }
+        );
+        assert_eq!(
+            tool_answer(pick(REJECT_ONCE)),
+            PermissionAnswer::Deny { feedback: None }
+        );
         let mut typed = pick(KEEP_PLANNING).unwrap();
         let mut meta = Meta::new();
         meta.insert("feedback".to_string(), json!(" use tabs "));
