@@ -27,7 +27,8 @@ from .box import syscall
 from .store import LabError, home, unlock, write
 
 LIMIT, HEAVY = 200_000, 4 << 30  # files and bytes; past this a snapshot per step costs more than it is worth
-SKIP = ("objects", "worktrees", "modules", "lfs", "hooks")
+MAKING = "lab-apply"  # and in a .git, for one file at a time
+SKIP = ("objects", "worktrees", "modules", "lfs", "hooks", MAKING)
 SHARED = ("refs/", "hooks/", "logs/refs/", "packed-refs", "reftable/", "config", "info/", "description", "shallow", "rr-cache/")  # in a worktree, the main repository's
 OWN = ("config.worktree", "info/sparse-checkout")  # but these: the main repository's say nothing of its worktrees
 CONFIGS = ("config", "config.worktree")
@@ -277,6 +278,10 @@ class Files:
         if not (self.store / "exclude").exists() or (self.store / "exclude").read_text(errors="surrogateescape") != text:
             write(self.store / "exclude", text)
 
+    def never(self) -> list:
+        """The lab's own files, in a home directory. `ignore` says so too, but a .gitignore can take that back."""
+        return [f":(exclude,top,literal){home().relative_to(self.work)}"] if home().is_relative_to(self.work) and home() != self.work else []
+
     def tracks(self, folder: Path) -> bool:
         """Whether the project's git has any file of that folder."""
         env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_DIR": str(self.repo()[0]), "GIT_WORK_TREE": str(self.work)}
@@ -327,7 +332,7 @@ class Files:
         self.ignore()
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update(GIT_DIR=str(self.store), GIT_WORK_TREE=str(self.work))
-        listing = subprocess.Popen(["git", "-c", f"core.excludesFile={self.excluded('index')}", "ls-files", "-z", "--others", "--exclude-standard"], cwd=self.work, env=env,
+        listing = subprocess.Popen(["git", "-c", f"core.excludesFile={self.excluded('index')}", "ls-files", "-z", "--others", "--exclude-standard", "--", ".", *self.never()], cwd=self.work, env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         count, size, rest = 0, 0, b""
         while count <= LIMIT and size <= HEAVY and (chunk := listing.stdout.read(1 << 16)):
@@ -365,6 +370,7 @@ class Files:
         if index == "index":
             self.ignore()
             others = [f":(exclude,top,literal){path}" for path in self.worktrees()]
+            others += self.never()
         # Exit 1 is a file git cannot read or a nested repository with no commit: the rest is still added.
         self.git("add", "-A", "--ignore-errors", ".", f":(exclude,top){STAGE}", *others, work=work, index=index, ok=(0, 1, 128))
         if index == "index":
@@ -519,6 +525,7 @@ class Files:
         self.unpack(snap, dot)
         (dot / "objects/info").mkdir(parents=True, exist_ok=True)
         (dot / "refs").mkdir(exist_ok=True)
+        (dot / "hooks").mkdir(exist_ok=True)
         for name in CONFIGS:
             if (dot / name).is_file():
                 (dot / name).write_bytes(Files(dest).settle(name, (dot / name).read_bytes()))
@@ -752,3 +759,5 @@ class Files:
     def unstage(self):
         for root in {self.work, self.tmp, TMP}:
             shutil.rmtree(root / self.stage_of(root), ignore_errors=True)
+        for root in {*(self.repo() or ())}:
+            shutil.rmtree(root / MAKING, ignore_errors=True)

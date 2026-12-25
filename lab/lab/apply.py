@@ -15,7 +15,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from .files import CONFIGS, TMP, Changed, Files, exchange, git, git_dirs, hold, mode_of, named, shared, sight, through
+from .files import CONFIGS, MAKING, TMP, Changed, Files, exchange, git, git_dirs, hold, mode_of, named, shared, sight, through
 from .store import LabError, Run, runs
 
 PASSING = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "packed-refs", "gc.log", "gc.pid")  # handled below, or of no use to anyone else
@@ -482,7 +482,8 @@ def put(repo: tuple, name: str, content):
             target.rmdir()
         return
     target.parent.mkdir(parents=True, exist_ok=True)
-    temp = target.with_name(target.name + ".lab")
+    temp = root / MAKING / target.name  # `unstage` clears it away, should we be killed
+    temp.parent.mkdir(exist_ok=True)
     data, runs = content if isinstance(content, tuple) else (content, False)  # a hook, which may be one that is switched off
     temp.write_bytes(data)
     if runs:

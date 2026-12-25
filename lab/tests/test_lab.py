@@ -892,6 +892,17 @@ class Forking(Lab):
         self.env["HOME"] = str(self.root)
         self.lab("fork", "r1", "--at", "2", "--say", "$ echo two > two\n= x")
         self.lab("run", "= x")
+    def test_a_home_whose_gitignore_takes_all_back(self):
+        """Its last word is the project's own, and that must not put the lab's store into the snapshots."""
+        self.git("init", "-q")
+        (self.work / ".gitignore").write_text("*\n!a.txt\n!.wizard\n!.wizard/**\n")
+        for id in ("r1", "r2"):
+            self.lab("run", "$ echo more >> a.txt\n= x", LAB_HOME=str(self.work / ".wizard/lab"))
+            files = self.work / f".wizard/lab/runs/{id}/files.git"
+            tree = json.loads((files.parent / "head.json").read_text())["final"]["tree"]
+            self.assertNotIn("lab", subprocess.run(["git", "ls-tree", "-r", "--name-only", tree], cwd=files, capture_output=True, text=True, check=True, env={
+                **os.environ, "GIT_DIR": ".", "GIT_OBJECT_DIRECTORY": str(self.work / ".wizard/lab/objects")}).stdout)
+
         self.aged()
         self.lab("rm", "r3")
         self.assertEqual(self.lab("apply", "r2"), "A two\n")
@@ -1699,7 +1710,7 @@ class Applying(Lab):
         self.assertTrue((self.work / ".lab-apply/new/two").exists())
         self.assertEqual(self.git("status", "--short"), "")
         self.lab("apply", "r2")
-        self.assertFalse((self.work / ".lab-apply").exists())
+        self.assertFalse((self.work / ".lab-apply").exists() or (self.work / ".git/lab-apply").exists())
         self.assertEqual((self.work / ".gitignore").read_text(), "x\n")
 
     def test_ignored_files_are_not_written_over(self):
@@ -1738,6 +1749,7 @@ class Applying(Lab):
         self.git("checkout", "-q", "main")
         (self.work / "b").write_text("main\n")
         self.git("commit", "-qam", "main")
+        self.assertFalse((self.work / ".git/lab-apply").exists())
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "rebase", "side"], cwd=self.work, capture_output=True)
         self.assertIn("rebas", self.git("status"))
         self.forked("$ echo both > b; git add b; GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue 2>&1")
@@ -1750,6 +1762,8 @@ class Applying(Lab):
         self.forked(script)
         self.lab("apply", "r2")
         self.assertEqual(len(self.git("stash", "list").splitlines()), 2)
+        (self.work / ".git/lab-apply").mkdir()
+        (self.work / ".git/lab-apply/pre-commit").write_text("half")
         self.assertIn("+1", self.git("stash", "show", "-p", "stash@{1}"))
         self.lab("apply", "r2", "--undo")
         self.assertEqual(self.git("stash", "list"), "")
