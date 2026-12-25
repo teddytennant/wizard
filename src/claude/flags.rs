@@ -920,6 +920,17 @@ fn refuse_sign_in_words(task: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `wizard resume <id>` is `--resume <id>`. Beside a flag the subcommand would
+/// ignore, it stays a subcommand and is refused like one.
+fn resume_by_id(cli: &mut crate::cli::Cli) {
+    if let Some(crate::cli::Command::Resume { id: Some(id), .. }) = &cli.command
+        && cli.ignored_top_level_flags().is_empty()
+    {
+        cli.claude.resume_id = Some(id.clone());
+        cli.command = None;
+    }
+}
+
 /// Settle what the flags mean for the rest of the run: warn about the ones
 /// that cannot be honored, fold `-c` and `--resume-id` into `--resume`, turn
 /// the words after the flags into the prompt, and for `--print` read the
@@ -958,6 +969,7 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     {
         usage(format!("--json-schema {why}"));
     }
+    resume_by_id(cli);
     if cli.claude.continue_session || cli.claude.resume_id.is_some() {
         cli.resume = true;
     }
@@ -1598,6 +1610,14 @@ mod tests {
         use clap::Parser;
         let argv = crate::cli::normalize(args(list));
         crate::cli::Cli::try_parse_from(argv).expect("parses")
+    }
+
+    #[test]
+    fn the_resume_subcommand_takes_an_id() {
+        let mut cli = parse(&["wizard", "resume", "abc-123"]);
+        resume_by_id(&mut cli);
+        assert!(cli.command.is_none());
+        assert_eq!(cli.claude.resume_id.as_deref(), Some("abc-123"));
     }
 
     #[test]

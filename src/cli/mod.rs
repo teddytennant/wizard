@@ -579,6 +579,10 @@ pub enum Command {
     /// The Claude Code side is strictly read-only: ~/.claude is another
     /// program's live state and nothing here writes a byte of it.
     Resume {
+        /// The session to reopen, by id or name, as `--resume` takes it.
+        #[arg(value_name = "ID", conflicts_with = "claude")]
+        id: Option<String>,
+
         /// Take the conversation from Claude Code (~/.claude/projects/)
         /// rather than from Wizard's own sessions. With no other flag this
         /// lists what Claude Code recorded for this directory and asks which
@@ -2258,6 +2262,7 @@ mod tests {
         assert!(matches!(
             cli.command,
             Some(Command::Resume {
+                id: None,
                 claude: false,
                 session: None,
                 leaf: None,
