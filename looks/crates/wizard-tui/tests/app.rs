@@ -3727,6 +3727,25 @@ fn enter_on_an_empty_line_stops_a_reply_to_send_what_is_queued() {
 }
 
 #[test]
+fn a_queued_message_leaves_no_notes_about_itself() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    scrollback(&mut app);
+    for read in [false, true] {
+        app.on_event(Event::Steered {
+            text: "and this".into(),
+            read,
+        });
+    }
+    let said = scrollback(&mut app);
+    assert!(
+        !said.contains("Queued") && !said.contains("Read:"),
+        "{said}"
+    );
+}
+
+#[test]
 fn quitting_over_a_background_command_asks_once() {
     let ctrl = |app: &mut App, c| {
         keys::on_key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));

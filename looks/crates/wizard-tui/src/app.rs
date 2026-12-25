@@ -1021,10 +1021,15 @@ impl App {
                     );
                 }
             }
-            Event::Steered { text, read } => self.on_notice(
-                NoticeLevel::Info,
-                agent_core::subagents::steer_note(&text, read),
-            ),
+            // the message is in the transcript already: nothing more goes there
+            Event::Steered { read, .. } => {
+                let waiting = self.flash.as_ref().is_some_and(|(f, _)| f == QUEUED);
+                if !read && self.flash.is_none() {
+                    self.flash(QUEUED);
+                } else if read && waiting {
+                    self.flash = None;
+                }
+            }
             Event::Fatal(e) => {
                 self.flush_text(true);
                 self.gap(Block::Notice);
