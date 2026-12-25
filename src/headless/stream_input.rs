@@ -255,6 +255,9 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         let reason = match outcome {
             Ok(reason) => reason,
             Err(err) => {
+                if let Some(status) = crate::llm::error_status(&err) {
+                    returned.annotate("api_error_status", json!(status));
+                }
                 returned.event(AgentEvent::Error(format!("{err:#}")));
                 exit = 1;
                 DoneReason::CircuitBreaker

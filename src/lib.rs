@@ -63,7 +63,8 @@ pub async fn run(cli: cli::Cli) -> Result<i32> {
     let format = (cli.command.is_none() && !cli.gateway).then_some(cli.output_format);
     let outcome = dispatch(cli).await;
     if let (Err(err), Some(format)) = (&outcome, format) {
-        headless::output::write_failure(format, &llm::plain_error(err));
+        let status = llm::error_status(err);
+        headless::output::write_failure(format, &llm::plain_error(err), status);
     }
     outcome
 }

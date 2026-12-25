@@ -24,7 +24,7 @@ fn chunk(delta: Value, finish: Option<&str>) -> String {
     format!("data: {body}\n\n")
 }
 
-fn respond(mut stream: TcpStream) {
+fn respond(mut stream: TcpStream, refuse: Option<&'static str>) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone"));
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
@@ -42,6 +42,17 @@ fn respond(mut stream: TcpStream) {
     }
     let mut body = vec![0u8; length];
     let _ = reader.read_exact(&mut body);
+    if let Some(method) = refuse
+        && request_line.starts_with(method)
+    {
+        let json = r#"{"error":{"message":"bad key"}}"#;
+        let _ = write!(
+            stream,
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+            json.len()
+        );
+        return;
+    }
     if request_line.starts_with("GET") {
         let json = r#"{"object":"list","data":[{"id":"fake-model","object":"model","created":1}]}"#;
         let _ = write!(
@@ -114,11 +125,16 @@ fn respond(mut stream: TcpStream) {
 
 impl Mock {
     fn start() -> Self {
+        Self::refusing(None)
+    }
+
+    /// A server that answers 401 to requests of the `refuse` method.
+    fn refusing(refuse: Option<&'static str>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                std::thread::spawn(move || respond(stream));
+                std::thread::spawn(move || respond(stream, refuse));
             }
         });
         Self { port }
@@ -733,4 +749,17 @@ fn a_stream_json_line_that_is_not_json_is_named() {
         lines(&among).iter().any(|line| line["type"] == "result"),
         "the good line still ran"
     );
+}
+
+#[test]
+fn a_refused_key_gives_the_status_in_the_result() {
+    // At the start-up check, and at the model call after it passed.
+    for method in ["GET", "POST"] {
+        let mock = Mock::refusing(Some(method));
+        let home = Home::new(&mock);
+        let output = home.run(&["-p", "hello", "--output-format", "json"]);
+        let result = &lines(&output)[0];
+        assert_eq!(result["is_error"], true, "{method}: {result}");
+        assert_eq!(result["api_error_status"], 401, "{method}: {result}");
+    }
 }
