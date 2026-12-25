@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- A `claude` killed in the middle of a tool call is replaced at once, where Wizard showed an error and waited about 5 s to retry.
 - In the default TUI, a message ending in an `@word` that matches no file is sent with one Enter. It took two.
 - In the `text` field of a `-p` JSON result, what the model said before each tool call no longer runs into what it said next (`step 1.Let me do step 2.`).
 - `wizard setup` offers the ChatGPT subscription, as the first run does.

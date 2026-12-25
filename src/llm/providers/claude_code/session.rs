@@ -75,7 +75,7 @@ pub struct Session {
     /// `cache_creation` of the reply now streaming.
     cache_creation: Value,
     used: Instant,
-    /// Any of the reply to the last request has arrived.
+    /// The reply to the last request has started.
     heard: bool,
     /// The child's output has ended.
     gone: bool,
@@ -482,7 +482,6 @@ impl Session {
             };
             match event["type"].as_str() {
                 Some("stream_event") => {
-                    self.heard = true;
                     let inner = &event["event"];
                     if let Some(chunk) = delta_chunk(inner) {
                         if let (false, Some(message)) = (chunk.thinking, &chunk.message) {
@@ -493,6 +492,9 @@ impl Session {
                     // Only `message_start` says how long the cache writes are
                     // kept for.
                     if inner["type"] == "message_start" {
+                        // Not any event: the end of the reply that called a
+                        // tool is still in the pipe when its result goes in.
+                        self.heard = true;
                         self.model = super::message_model(inner);
                         if self.unread {
                             bail!(
@@ -784,6 +786,50 @@ mod tests {
             assert_eq!(text, "Plinth.");
             assert_eq!(fake.read("starts").lines().count(), round);
         }
+    }
+
+    /// The reply that made the call ends after Wizard has stopped reading,
+    /// so those lines are read with the answer to the result. They are no
+    /// sign that the child heard it.
+    #[tokio::test]
+    async fn a_child_killed_during_a_tool_call_is_replaced_at_once() {
+        let _serial = SERIAL.lock().await;
+        if std::process::Command::new("curl")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: the fake claude needs curl to reach the bridge");
+            return;
+        }
+        let stop = r#"{"type":"stream_event","event":{"type":"content_block_stop","index":0}}
+{"type":"stream_event","event":{"type":"message_stop"}}
+"#;
+        let fake = FakeClaude::signed_in();
+        fake.write("call-events", &format!("{CALL_EVENTS}{stop}"));
+        fake.write("call", CALL);
+        fake.write("events", EVENTS);
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+        let mut messages = vec![ChatMessage::user("What is in a, again?")];
+        let (_, last) = reply(&cli, &messages).await;
+        let calls = last.message.expect("the tool call").take_tool_calls();
+
+        let pid = fake.read("pids").trim().to_string();
+        let status = std::process::Command::new("kill")
+            .args(["-9", &pid])
+            .status()
+            .expect("kill");
+        assert!(status.success());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // the next child has nothing to call
+        fake.write("call-events", "");
+        fake.write("call", "");
+
+        messages.push(ChatMessage::assistant_turn("Reading.", Vec::new(), calls));
+        messages.push(ChatMessage::tool_result("toolu_1", "read_file", "plinth"));
+        let (text, _) = reply(&cli, &messages).await;
+        assert_eq!(text, "Plinth.");
+        assert_eq!(fake.read("starts").lines().count(), 2);
     }
 
     /// An order found in the output of a command is one the model does well to
