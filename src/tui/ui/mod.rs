@@ -1902,7 +1902,7 @@ pub(super) fn paint_images(
 /// aligned under its text column. A wide char that no longer fits wraps to
 /// the next line first; zero-width chars (combining marks) always stay
 /// with their base char.
-pub(super) fn wrap_lines(text: Text<'static>, width: usize) -> Vec<Line<'static>> {
+pub(crate) fn wrap_lines(text: Text<'static>, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
     let mut out: Vec<Line<'static>> = Vec::new();
     for line in text.lines {

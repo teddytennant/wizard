@@ -14,7 +14,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
 use crate::tui::theme::{self, Token};
-use crate::tui::ui::truncate_width;
+use crate::tui::ui::{truncate_width, wrap_lines};
 
 /// Ctrl-C on any screen: the whole wizard is over, not just the step. Esc is
 /// the step's own back button; this is the door. Raised as an error so it
@@ -35,6 +35,9 @@ impl std::error::Error for Interrupted {}
 /// a label plus its detail is cut mid-word, and the label alone is the
 /// answer.
 const DETAIL_MIN_WIDTH: u16 = 60;
+
+/// Fewer columns than this beside a label and its detail goes on the next line.
+const DETAIL_MIN_COLUMN: usize = 24;
 
 // The wizard paints with the same semantic tokens as the main TUI, so
 // `NO_COLOR`, `WIZARD_COLOR` and `WIZARD_THEME` mean here what they mean
@@ -287,8 +290,9 @@ fn next_key() -> Result<Option<KeyEvent>> {
 /// Compose the outer frame (header + bordered body + footer) and return the
 /// inner content area for the step to fill. The box is `rows` tall inside,
 /// as far as the screen allows, and the footer sits right under it, so four
-/// options are not a page of border with the keys at the bottom of it. Every
-/// line of chrome is cut to the width with `…`.
+/// options are not a page of border with the keys at the bottom of it. The
+/// subtitle wraps, since it says what to type and where it is stored; the
+/// title and footer are cut to the width with `…`.
 fn frame_body(
     frame: &mut ratatui::Frame,
     title: &str,
@@ -300,8 +304,18 @@ fn frame_body(
     // Too short for the chrome and one row inside it: the rows matter more
     // than the border, then than the subtitle and the keys.
     let tight = area.height < 7;
+    let width = area.width.saturating_sub(2) as usize;
+    let subtitle = wrap_lines(
+        Text::from(Line::styled(format!("  {subtitle}"), text_dim())),
+        width,
+    );
     let (head_height, foot_height, border) = match tight {
-        false => (3, 1, 2),
+        // the title, the subtitle's lines and a blank one, leaving the box
+        // and the keys their rows
+        false => {
+            let wanted = u16::try_from(subtitle.len() + 2).unwrap_or(u16::MAX);
+            (wanted.min(area.height - 4), 1, 2)
+        }
         true => (u16::from(area.height > 1), u16::from(area.height > 3), 0),
     };
     let box_height = u16::try_from(rows.max(1) + border)
@@ -314,19 +328,13 @@ fn frame_body(
         Constraint::Min(0),
     ])
     .areas(area);
-    let width = area.width.saturating_sub(2) as usize;
 
-    let header_lines = Text::from(vec![
-        Line::from(Span::styled(
-            truncate_width(&format!("  {title}"), width),
-            accent().add_modifier(Modifier::BOLD),
-        )),
-        Line::from(Span::styled(
-            truncate_width(&format!("  {subtitle}"), width),
-            text_dim(),
-        )),
-    ]);
-    frame.render_widget(Paragraph::new(header_lines), header);
+    let mut header_lines = vec![Line::from(Span::styled(
+        truncate_width(&format!("  {title}"), width),
+        accent().add_modifier(Modifier::BOLD),
+    ))];
+    header_lines.extend(subtitle);
+    frame.render_widget(Paragraph::new(Text::from(header_lines)), header);
 
     let mut block = Block::default()
         .borders(if tight { Borders::NONE } else { Borders::ALL })
@@ -359,23 +367,78 @@ fn list_window(count: usize, height: usize, selected: usize) -> std::ops::Range<
     start..start + height
 }
 
-/// One option row: the marker, the label, and the detail when the screen
-/// has room for it, cut to `width` with `…`.
-fn option_row(option: &Opt, active: bool, prefix: &str, width: u16) -> Line<'static> {
+/// One option: the marker, the label, and the detail when the screen has
+/// room for it, wrapped under itself when it does not fit on the row. A label
+/// too long for the screen is cut with `…`.
+fn option_lines(option: &Opt, active: bool, prefix: &str, width: u16) -> Vec<Line<'static>> {
     let marker = if active { "▸ " } else { "  " };
     let label_style = if active {
         accent().add_modifier(Modifier::BOLD)
     } else {
         text_dim()
     };
-    let mut spans = vec![
+    let mut head = Line::from(vec![
         Span::styled(format!(" {marker}{prefix}"), accent()),
         Span::styled(option.label.clone(), label_style),
-    ];
-    if !option.detail.is_empty() && width >= DETAIL_MIN_WIDTH {
-        spans.push(Span::styled(format!("   {}", option.detail), dim()));
+    ]);
+    if option.detail.is_empty() || width < DETAIL_MIN_WIDTH {
+        return vec![crate::tui::ui::truncate_line(head, width as usize)];
     }
-    crate::tui::ui::truncate_line(Line::from(spans), width as usize)
+    let width = width as usize;
+    let beside = head.width() + 3;
+    // a label that leaves no real column beside it has its detail below
+    let under = width.saturating_sub(beside) < DETAIL_MIN_COLUMN;
+    let column = if under { 5 + prefix.len() } else { beside };
+    let mut detail = wrap_lines(
+        Text::from(Line::styled(option.detail.clone(), dim())),
+        width.saturating_sub(column),
+    )
+    .into_iter();
+    if under {
+        head = crate::tui::ui::truncate_line(head, width);
+    } else if let Some(first) = detail.next() {
+        head.spans.push(Span::raw("   "));
+        head.spans.extend(first.spans);
+    }
+    let mut lines = vec![head];
+    lines.extend(detail.map(|mut line| {
+        line.spans.insert(0, Span::raw(" ".repeat(column)));
+        line
+    }));
+    lines
+}
+
+/// The lines of every option, and which of them each one covers.
+fn option_list(
+    options: &[Opt],
+    selected: usize,
+    prefix: impl Fn(usize) -> &'static str,
+    width: u16,
+) -> (Vec<Line<'static>>, Vec<std::ops::Range<usize>>) {
+    let mut lines = Vec::new();
+    let mut spans = Vec::with_capacity(options.len());
+    for (index, option) in options.iter().enumerate() {
+        let start = lines.len();
+        lines.extend(option_lines(
+            option,
+            index == selected,
+            prefix(index),
+            width,
+        ));
+        spans.push(start..lines.len());
+    }
+    (lines, spans)
+}
+
+/// The width inside the box on this screen, known before the box is drawn so
+/// it can be made tall enough for the wrapped rows.
+fn inner_width(frame: &ratatui::Frame) -> u16 {
+    let area = frame.area();
+    if area.height < 7 {
+        area.width
+    } else {
+        area.width.saturating_sub(2)
+    }
 }
 
 fn draw_select(
@@ -385,42 +448,39 @@ fn draw_select(
     options: &[Opt],
     selected: usize,
 ) {
+    let (lines, spans) = option_list(options, selected, |_| "", inner_width(frame));
     let inner = frame_body(
         frame,
         title,
         subtitle,
         "↑↓ move · enter select · esc back",
-        options.len(),
+        lines.len(),
     );
     // A list taller than the box scrolls with the selection; the last row
     // says how many are below rather than letting them fall off unseen.
     // The count takes the window's last row, so the window is asked to reach
     // one past the selection. A box of one row has no room to count.
     let height = inner.height as usize;
+    let chosen = spans.get(selected).cloned().unwrap_or(0..1);
     let reach = if height > 1 {
-        (selected + 1).min(options.len().saturating_sub(1))
+        chosen.end.min(lines.len().saturating_sub(1))
     } else {
-        selected
+        chosen.start
     };
-    let window = list_window(options.len(), height, reach);
-    let below = options.len() - window.end;
-    let mut lines = Vec::with_capacity(height);
-    for index in window.clone() {
-        if below > 0 && height > 1 && index + 1 == window.end {
-            lines.push(Line::from(Span::styled(
-                format!("     … {} more", below + 1),
-                dim(),
-            )));
-            break;
-        }
-        lines.push(option_row(
-            &options[index],
-            index == selected,
-            "",
-            inner.width,
-        ));
+    // never so far down that the selected label leaves the top
+    let reach = reach.min(chosen.start + height.saturating_sub(1));
+    let window = list_window(lines.len(), height, reach);
+    let count = window.end < lines.len() && height > 1;
+    let shown = window.end - usize::from(count);
+    let mut visible = lines[window.start..shown].to_vec();
+    if count {
+        let below = spans.iter().filter(|span| span.end > shown).count();
+        visible.push(Line::from(Span::styled(
+            format!("     … {below} more"),
+            dim(),
+        )));
     }
-    frame.render_widget(Paragraph::new(Text::from(lines)), inner);
+    frame.render_widget(Paragraph::new(Text::from(visible)), inner);
 }
 
 fn draw_multi_select(
@@ -431,29 +491,29 @@ fn draw_multi_select(
     checked: &[bool],
     selected: usize,
 ) {
+    let mark = |index: usize| {
+        if checked.get(index).copied().unwrap_or(false) {
+            "[x] "
+        } else {
+            "[ ] "
+        }
+    };
+    let (lines, spans) = option_list(options, selected, mark, inner_width(frame));
     let inner = frame_body(
         frame,
         title,
         subtitle,
         "↑↓ move · space toggle · enter confirm · esc skip",
-        options.len(),
+        lines.len(),
     );
-    let window = list_window(options.len(), inner.height as usize, selected);
-    let mut lines = Vec::with_capacity(inner.height as usize);
-    for index in window {
-        let box_ = if checked.get(index).copied().unwrap_or(false) {
-            "[x] "
-        } else {
-            "[ ] "
-        };
-        lines.push(option_row(
-            &options[index],
-            index == selected,
-            box_,
-            inner.width,
-        ));
-    }
-    frame.render_widget(Paragraph::new(Text::from(lines)), inner);
+    let height = inner.height as usize;
+    let chosen = spans.get(selected).cloned().unwrap_or(0..1);
+    let reach = chosen
+        .end
+        .saturating_sub(1)
+        .min(chosen.start + height.saturating_sub(1));
+    let window = list_window(lines.len(), height, reach);
+    frame.render_widget(Paragraph::new(Text::from(lines[window].to_vec())), inner);
 }
 
 fn draw_input(
@@ -662,7 +722,7 @@ mod tests {
             "Paste an API key",
             "Anthropic, OpenAI, xAI, Gemini and 11 more",
         );
-        let wide: String = option_row(&option, true, "", 100)
+        let wide: String = option_lines(&option, true, "", 100)[0]
             .spans
             .iter()
             .map(|span| span.content.as_ref())
@@ -671,7 +731,7 @@ mod tests {
             wide,
             " ▸ Paste an API key   Anthropic, OpenAI, xAI, Gemini and 11 more"
         );
-        let narrow: String = option_row(&option, true, "", 36)
+        let narrow: String = option_lines(&option, true, "", 36)[0]
             .spans
             .iter()
             .map(|span| span.content.as_ref())
@@ -681,12 +741,60 @@ mod tests {
             "Another OpenAI-compatible endpoint, with a very long label",
             "",
         );
-        let cut: String = option_row(&long, false, "", 30)
+        let cut: String = option_lines(&long, false, "", 30)[0]
             .spans
             .iter()
             .map(|span| span.content.as_ref())
             .collect();
         assert!(cut.ends_with('…'), "{cut:?}");
         assert!(cut.chars().count() <= 30, "{cut:?}");
+    }
+
+    /// The hints that say what to type and where a key goes are read whole
+    /// at 80 columns.
+    #[test]
+    fn nothing_to_act_on_is_cut_at_80_columns() {
+        let _pin = theme::pin(theme::minimal());
+        let options = vec![
+            Opt::new("First", "short"),
+            Opt::new(
+                "Claude subscription",
+                "Pro or Max, through Claude Code; sign in with `wizard --login claude`",
+            ),
+            Opt::new("Last", ""),
+        ];
+        let subtitle = "Paste your API key here. Stored locally in ~/.wizard/credentials.toml \
+                        (mode 0600), never in config.toml.";
+        let screen = |height: u16, selected: usize| {
+            let backend = ratatui::backend::TestBackend::new(80, height);
+            let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+            terminal
+                .draw(|frame| draw_select(frame, "t", subtitle, &options, selected))
+                .expect("draw");
+            let buffer = terminal.backend().buffer();
+            let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+            // words only, so a wrapped sentence reads as one
+            text.replace('│', " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let whole = screen(24, 1);
+        for said in [
+            "~/.wizard/credentials.toml (mode 0600), never in config.toml.",
+            "sign in with `wizard --login claude`",
+            "Last",
+        ] {
+            assert!(whole.contains(said), "{said}: {whole}");
+        }
+        assert!(!whole.contains('…'), "{whole}");
+        // a short screen still keeps the selected row on it, and counts the rest
+        for height in 1..12 {
+            for (selected, option) in options.iter().enumerate() {
+                let shown = screen(height, selected);
+                let label = &option.label;
+                assert!(shown.contains(&format!("▸ {label}")), "{height}: {shown}");
+            }
+        }
     }
 }

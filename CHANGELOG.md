@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- Setup wraps a hint that does not fit the screen, where 80 columns cut it off before the file or command it named.
 - `--input-format stream-json` without the matching output format exits 2, as other bad flags do, where it exited 1.
 - `wizard -c -p` says on stderr when there is no conversation here to continue and it starts a new one.
 - `/cost`, `/settings`, `wizard setup` and `wizard usage` name files where `WIZARD_HOME` puts them, where they said `~/.wizard/...`.
