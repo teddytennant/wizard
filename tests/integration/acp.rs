@@ -1160,6 +1160,12 @@ fn acp_advertises_the_commands_it_runs() {
 #[test]
 fn acp_ui_saves_the_look_wizard_starts_in() {
     let mut acp = AcpSession::start("ui");
+    let file = acp._home.0.join(".wizard/config.toml");
+    let mine = format!(
+        "# keep me\nsomething_new = 1\n{}",
+        std::fs::read_to_string(&file).expect("a config")
+    );
+    std::fs::write(&file, &mine).expect("write the config");
     let (stop, updates) = acp.prompt("/ui pi");
     assert_eq!(stop, "end_turn");
     let saved = said(&updates);
@@ -1167,6 +1173,11 @@ fn acp_ui_saves_the_look_wizard_starts_in() {
     let config = std::fs::read_to_string(acp._home.0.join(".wizard/config.toml"))
         .expect("the config is still there");
     assert!(config.contains("skin = \"pi\""), "{config}");
+    assert!(
+        config.starts_with(&mine),
+        "the rest was rewritten:\n{config}"
+    );
+    assert_eq!(config[mine.len()..].trim(), "[ui]\nskin = \"pi\"");
 
     let (_, updates) = acp.prompt("/ui pi");
     assert_eq!(said(&updates), "already on the pi look");
@@ -1697,7 +1708,10 @@ fn acp_leaving_ends_what_it_was_running() {
                 writeln!(acp.stdin, "{press}").expect("write notification");
                 while acp.next_frame("the backgrounded command")["id"] != 900 {}
             }
-            let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_string();
+            let pid = std::fs::read_to_string(&pidfile)
+                .unwrap()
+                .trim()
+                .to_string();
             let AcpSession {
                 stdin,
                 mut _server,

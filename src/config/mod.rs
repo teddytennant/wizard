@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod claude_env;
 pub mod defaults;
+mod edit;
 pub mod fast;
 pub mod flag_env;
 mod permission_mode;
@@ -1982,7 +1983,7 @@ impl Config {
     }
 
     /// Persist config to `~/.wizard/config.toml`, creating the directory if
-    /// needed.
+    /// needed. A file already there is edited, not rewritten: see [`edit`].
     ///
     /// Through the scratch-file-and-rename primitive, not `fs::write`, which
     /// truncates the target and then fills it. That window is short but this
@@ -1994,7 +1995,22 @@ impl Config {
     /// reader sees the whole old file or the whole new one.
     pub fn save(&self) -> Result<()> {
         let path = Self::path()?;
-        let raw = toml::to_string_pretty(&self.without_env()).context("serializing config")?;
+        // the file itself when it is a link, so the link stays one
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        let new = self.without_env();
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(old) => {
+                let raw = edit::merged(&old, &new)?;
+                if raw == old {
+                    return Ok(());
+                }
+                raw
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                toml::to_string_pretty(&new).context("serializing config")?
+            }
+            Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
+        };
         crate::platform::secrets::write_atomic(&path, raw.as_bytes())
             .with_context(|| format!("writing {}", path.display()))?;
         crate::ext::hooks::broadcast_detached(
