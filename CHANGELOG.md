@@ -12,7 +12,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Added
 
-- `wizard lab`: agent runs that can be replayed, forked from any step and bisected, each in private mounts that keep it off your files, and a bench that compares harnesses task by task with intervals. A harness is one JSON file, the agent can use the same commands on itself, and `lab search` tunes a harness for a model on some tasks and keeps the change only if tasks it hasn't seen agree. It is Python with nothing to install, and comes inside the binary ([docs/lab.md](docs/lab.md)).
+- `wizard lab`: agent runs that can be replayed, forked from any step onto a copy of the files as they were then, and bisected, and a bench that compares harnesses task by task with intervals. A harness is one JSON file, the agent can use the same commands on itself, and `lab search` tunes a harness for a model on some tasks and keeps the change only if tasks it hasn't seen agree. It is Python with nothing to install, and comes inside the binary ([docs/lab.md](docs/lab.md)).
 - `wizard sample` lets another program use any provider Wizard is set up with, one JSON line per request ([docs/sample.md](docs/sample.md)).
 - `wizard -p --harness FILE` runs a harness from the lab in the binary itself. `wizard core` is its logic on stdin and stdout, which `wizard lab verify` holds to the Python byte for byte.
 - `bench/hard`: 15 tasks in Go, C, Rust, Python and shell with hidden checks, and `bench/tasks`: the 76 small Python repairs from the harness comparison, now as folders ([bench/README.md](bench/README.md)).
