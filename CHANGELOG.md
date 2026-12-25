@@ -68,6 +68,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - A reply that breaks off half way is no longer answered with "Nothing answered".
 - `wizard doctor` says why a provider failed once, in plain words.
 - The retry line gives the reason a call failed, where it could say only "starting chat completion".
+- `wizard -p ""` is refused with exit 2, unless stdin brings the task.
 
 ## [2026.12.12] - 2026-12-12
 

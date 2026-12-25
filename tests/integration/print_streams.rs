@@ -1001,3 +1001,25 @@ fn a_stray_byte_does_not_end_a_stream_json_conversation() {
     assert_eq!(out.status.code(), Some(0));
     assert!(asked.contains("caf\u{fffd}"), "{asked}");
 }
+
+#[test]
+fn an_empty_prompt_is_refused_unless_stdin_brings_the_task() {
+    let mock = Mock::start(Vec::new());
+    let home = Home::new(&mock);
+    for args in [&["-p", ""][..], &["-p", "  "], &["--prompt", ""]] {
+        let out = home
+            .command(args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("binary runs");
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let err = text(&out.stderr);
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(err.contains("the prompt is empty"), "{err}");
+    }
+    assert_eq!(mock.calls(), 0);
+
+    let (out, asked) = piped(&["-p", ""], &[(0, b"say hi\n")]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(asked.contains("say hi"), "{asked}");
+}

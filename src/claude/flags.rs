@@ -975,6 +975,15 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
         }
         cli.prompt = Some(task);
     }
+    // `-p "$TASK"` with the variable unset: not a task, unless stdin has one.
+    let blank = cli
+        .prompt
+        .take_if(|prompt| prompt.trim().is_empty())
+        .is_some();
+    let refuse_blank = || {
+        eprintln!("wizard: the prompt is empty. Pass the task: wizard -p \"<task>\"");
+        std::process::exit(2);
+    };
     if cli.claude.print {
         // `--input-format stream-json` is a conversation: the headless runner
         // reads stdin itself, one turn per user message.
@@ -989,11 +998,17 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
                 };
             }
             if cli.prompt.is_none() {
+                if blank {
+                    refuse_blank();
+                }
                 anyhow::bail!(
                     "--print needs a prompt: pass it as an argument, with -p, or on stdin"
                 );
             }
         }
+    }
+    if blank && !cli.claude.print && cli.prompt.is_none() {
+        refuse_blank();
     }
     if let Some(name) = &cli.claude.worktree {
         let root = match &cli.cwd {
