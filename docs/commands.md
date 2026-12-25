@@ -24,7 +24,7 @@ tool ([below](#what-the-agent-may-run)).
 | `/compact` | Summarize older history into a progress note now, instead of waiting for the threshold ([usage.md](usage.md#compaction)) | yes |
 | `/rewind [turn [code\|conversation\|both\|summary]]` | Go back to before a turn: the code, the conversation, both (the default) or a summary from there; no argument opens the turn picker ([checkpoints.md](checkpoints.md)) | no |
 | `/resume [id]` | Reopen a past session; no argument opens the session picker | no |
-| `/resume-claude [id]` | Continue a conversation from Claude Code's history ([usage.md](usage.md#from-claude-code)) | no |
+| `/resume-claude` | Names `wizard resume --claude`, which continues a conversation from Claude Code's history ([usage.md](usage.md#from-claude-code)) | no |
 | `/btw <question>` | Ask a side question against the conversation without adding it to history. Works while a turn runs | no |
 | `/fork <task>` | Start a background side quest that inherits the whole conversation; its report comes back when it finishes. With no task it is `/branch` | no |
 | `/agents` | Browse the subagent roster; Enter pre-fills a delegation request | no |
@@ -62,9 +62,9 @@ is for that session only ([acp.md](acp.md)).
 | `/view [compact\|full]` | Keep a turn's latest commands and edits and fold its other tool calls into one line, or show them all; no argument flips it ([usage.md](usage.md#compact-view)) | no |
 | `/diff` | Toggle the git diff sidebar | yes |
 | `/todos` | Toggle the todo list above the composer | yes |
-| `/dashboard` | Toggle the session manager, the same view as `wizard agents` ([usage.md](usage.md#wizard-agents)) | yes |
+| `/dashboard` | Names `wizard agents`, which shows every running session ([usage.md](usage.md#wizard-agents)) | yes |
 | `/vim` | Toggle vim-style editing of the composer | yes |
-| `/settings` | Open the settings menu. `/setup` is the same | yes |
+| `/settings` | Says which command changes which setting; `wizard setup` in a shell asks about all of them | yes |
 
 ### Reports
 
@@ -127,7 +127,7 @@ These are other names for a Wizard command:
 | `/reset`, `/new` | `/clear` |
 | `/continue` | `/resume` |
 | `/undo`, `/checkpoint` | `/rewind` |
-| `/config` | `/settings` |
+| `/config`, `/setup` | `/settings` |
 | `/stats` | `/usage` |
 | `/checkup` | `/doctor` |
 | `/tasks` | `/bashes` |

@@ -182,24 +182,40 @@ fn usage(c: &SlashCommand) -> String {
     }
 }
 
-/// Commands that run when typed out and are in no `/` menu: other names for ones that are,
-/// and those a look leaves off.
-const UNLISTED: &[&str] = &[
-    "dashboard",
-    "exit",
-    "keys",
-    "last",
-    "login",
-    "new",
-    "providers",
-    "q",
-    "resume-claude",
-    "sessions",
-    "settings",
-    "setup",
-    "ui",
-    "undo",
+/// Commands that run when typed out and are in no `/` menu, mostly other names for ones that
+/// are, with what they do.
+const UNLISTED: &[(&str, &str)] = &[
+    ("config", "where wizard's settings are"),
+    ("continue", "open an earlier session"),
+    ("checkpoint", "go back to before an earlier message"),
+    ("dashboard", "how to see every running session"),
+    ("exit", "leave"),
+    ("keys", "what the keys do"),
+    ("last", "the whole session, nothing cut"),
+    ("login", "add a provider or sign in to one"),
+    ("new", "start a new session"),
+    ("providers", "switch provider"),
+    ("q", "leave"),
+    ("reset", "start a new session"),
+    (
+        "resume-claude",
+        "how to continue a Claude Code conversation",
+    ),
+    ("sessions", "open an earlier session"),
+    ("settings", "where wizard's settings are"),
+    ("setup", "where wizard's settings are"),
+    ("ui", "how the terminal looks"),
+    ("undo", "go back to before an earlier message"),
 ];
+
+/// What `word` does, when it is a command no menu lists. A menu shows it once it is typed in
+/// full, so that the row on top is what Enter runs.
+pub fn unlisted(word: &str) -> Option<&'static str> {
+    let row = UNLISTED
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(word));
+    row.map(|(_, does)| *does)
+}
 
 /// The word of a composer that holds only `/word`.
 pub fn bare_word(text: &str) -> Option<&str> {
@@ -225,7 +241,7 @@ pub fn menu_enter(typed: &str, chosen: &str, moved: bool, listed: bool) -> MenuE
     let chosen = chosen.to_lowercase();
     if moved || typed == chosen {
         MenuEnter::Chosen
-    } else if listed || UNLISTED.contains(&typed.as_str()) {
+    } else if listed || unlisted(&typed).is_some() {
         MenuEnter::Typed
     } else if chosen.starts_with(&typed) {
         MenuEnter::Chosen

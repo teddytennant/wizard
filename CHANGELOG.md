@@ -82,6 +82,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - A reply you interrupt is kept, marked as interrupted, so the model knows what it said and `--resume` shows it. It stayed on screen and was lost to the model and the session file.
 - `/provider add chatgpt`, `/login chatgpt` and `/login xai` sign in from the Wizard TUI. The URL is shown, the session stays usable while the browser is open, and Esc stops the wait. They said to run the command in the terminal. An editor is told to run `wizard --login`.
 - A command typed in full runs as typed. `/login` and Enter ran `/reload-plugins`, `/last` ran `/release-notes` and `/settings` ran `/privacy-settings`. A name the list only guessed at is now completed, not run, in the Wizard TUI and the claude, grok, opencode and pi looks.
+- `/settings`, `/setup`, `/dashboard` and `/resume-claude` name what to use instead in the Wizard TUI and the looks. They said they were part of the terminal UI, in the terminal UI.
 - In the Wizard TUI, Enter on an empty line while the model is writing stops the reply and sends the queued message. It said it was moving a command to the background when there was none.
 - The Wizard TUI's `/` menu keeps the selected row on screen in a very short terminal.
 - Quitting the Wizard TUI over a running background command says it will be killed and asks once more.

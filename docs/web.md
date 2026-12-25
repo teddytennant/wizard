@@ -32,7 +32,7 @@ Query a search backend and return a numbered markdown list of results (title, ur
 
 - **Arguments:** `query` (required), `count` (optional, default 5, clamped to 1–10)
 
-The default backend is `auto`: Grok's own web search when this machine has xAI credentials (an account sign-in from `/login xai`, a stored `xai` key, or `XAI_API_KEY`), and DuckDuckGo, which needs no key, otherwise. So `web_search` works on a fresh install with no `[web]` section at all, and gets Grok's cited results as soon as you sign in to xAI. A backend named explicitly is used as named. The **keyed** backends are what needs configuring: pick one, and paste an API key, during onboarding or any time via **`/settings` → Web search backend**. The picker writes `search_backend` to config and stores pasted keys in `~/.wizard/credentials.toml` (0600). Backends, selected by `search_backend` (case-insensitive):
+The default backend is `auto`: Grok's own web search when this machine has xAI credentials (an account sign-in from `/login xai`, a stored `xai` key, or `XAI_API_KEY`), and DuckDuckGo, which needs no key, otherwise. So `web_search` works on a fresh install with no `[web]` section at all, and gets Grok's cited results as soon as you sign in to xAI. A backend named explicitly is used as named. The **keyed** backends are what needs configuring: pick one, and paste an API key, during onboarding or any time with **`wizard setup`**. It writes `search_backend` to config and stores pasted keys in `~/.wizard/credentials.toml` (0600). Backends, selected by `search_backend` (case-insensitive):
 
 | Backend | Key needed | How |
 |---------|-----------|-----|
@@ -44,7 +44,7 @@ The default backend is `auto`: Grok's own web search when this machine has xAI c
 | `serper` | yes | Serper (Google) Search API (`X-API-KEY`) |
 | `grok` / `xai` | sign-in or key | xAI Grok web search via the Responses API server-side `web_search` tool |
 
-A key pasted via `/settings`/onboarding is stored under the backend name in `~/.wizard/credentials.toml` and read at call time. As a fallback (e.g. CI), `search_api_key_env` may name an environment variable holding the key instead; a stored key takes precedence.
+A key pasted there is stored under the backend name in `~/.wizard/credentials.toml` and read at call time. As a fallback (e.g. CI), `search_api_key_env` may name an environment variable holding the key instead; a stored key takes precedence.
 
 Search endpoints get their redirects walked by hand too, since these clients follow nothing on their own. A redirect that stays on the configured host (and does not downgrade `https` to `http`) is followed with the request replayed as-is; one that leaves the host is an error, so an API key in a header or a request body is never handed to a host you did not configure. Either way a `3xx` cannot be mistaken for a page with no results in it. The whole chain shares one 30-second budget, and the reply is read up to 2 MB and *refused* past that rather than truncated: a truncated search page parses to fewer results, or none, and would otherwise report success.
 
@@ -84,4 +84,4 @@ search_api_key_env = "BRAVE_API_KEY"  # optional env-var fallback when no key wa
 search_model = "grok-4.6"         # grok backend only: model that runs the search (default: a fast non-reasoning Grok)
 ```
 
-Every key is optional; a missing `[web]` section means the defaults above. Prefer `/settings` over editing this by hand: it also handles the API key. An ACP client can change the backend for one session with the `search_backend` config option (see [acp.md](acp.md)); that never writes the config.
+Every key is optional; a missing `[web]` section means the defaults above. Prefer `wizard setup` over editing this by hand: it also handles the API key. An ACP client can change the backend for one session with the `search_backend` config option (see [acp.md](acp.md)); that never writes the config.

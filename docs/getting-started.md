@@ -138,7 +138,7 @@ With no config, Wizard asks "How do you want to run Wizard?":
 
 Wizard writes `~/.wizard/config.toml` and opens the TUI. Esc goes back one screen; Ctrl-C quits without saving. While the transcript is empty, the card offers up to three starter prompts drawn from the directory: ↓ then Enter runs one.
 
-Everything else is under `/setup` (same as `/settings`) inside Wizard: providers, model, mode, interface, web search, the Telegram gateway and importing from Claude Code. `wizard --onboard` (or `wizard setup`) asks all of those questions from the shell, including the BYOM llama.cpp and Ollama providers.
+Inside Wizard, `/provider`, `/model`, `/effort`, `/mode` and `/ui` change their setting and save it. `wizard setup` (or `wizard --onboard`) asks about everything from the shell: providers, including the BYOM llama.cpp and Ollama ones, model, mode, interface, web search, the Telegram gateway and importing from Claude Code.
 
 `wizard -p "<task>"`, piped input, `wizard acp` and `wizard mcp-serve` never open onboarding. Without a config they exit with ``no config yet: run `wizard` once to pick a provider``, unless the run names `--provider` or is a sovereign, chat or continuous `-p` job, which runs on the defaults and the `WIZARD_*` environment. See [Headless runs](headless.md).
 
@@ -282,7 +282,7 @@ The keys most people change:
 
 ### Vim mode (`[ui]`)
 
-`/vim` (or `/settings → Vim mode`) toggles modal editing in the composer, and `vim = true` under `[ui]` makes it the default. The composer starts in INSERT; Esc switches to NORMAL, and the status bar shows the mode. Enter submits from INSERT or NORMAL. The keys follow Claude Code's:
+`/vim` toggles modal editing in the composer, and `vim = true` under `[ui]` makes it the default. The composer starts in INSERT; Esc switches to NORMAL, and the status bar shows the mode. Enter submits from INSERT or NORMAL. The keys follow Claude Code's:
 
 - Motions: `h j k l`, `w b e`, `W B E`, `0 ^ $`, `gg G`, `f F t T` with `;` and `,`, `%`, with counts.
 - Operators: `d c y` with a motion, doubled (`dd`), or a text object (`iw aw iW aW`, quotes, brackets).

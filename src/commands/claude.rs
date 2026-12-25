@@ -26,6 +26,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("undo", "rewind", ""),
     ("checkpoint", "rewind", ""),
     ("config", "settings", ""),
+    ("setup", "settings", ""),
     ("stats", "usage", ""),
     ("checkup", "doctor", ""),
     ("tasks", "bashes", ""),

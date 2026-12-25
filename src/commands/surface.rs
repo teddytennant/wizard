@@ -872,10 +872,22 @@ fn unavailable(name: &str, surface: Surface) -> String {
                                     and the client keeps this thread under the old one: start a \
                                     new thread instead"
             .to_string(),
-        (Surface::Acp, "resume" | "resume-claude") => format!(
-            "'/{name}' opens a session picker; reopen a past session from the client's thread \
-             history instead"
-        ),
+        (Surface::Acp, "resume") => "'/resume' opens a session picker; reopen a past session from \
+                                     the client's thread history instead"
+            .to_string(),
+        (Surface::Acp, "resume-claude") => "`wizard resume --claude` in a shell lists this \
+                                            directory's Claude Code conversations and continues \
+                                            the one you pick"
+            .to_string(),
+        (Surface::Acp, "dashboard") => {
+            "`wizard agents` in a shell shows every running Wizard session on this machine"
+                .to_string()
+        }
+        // The whole menu is in the interface this process draws itself.
+        (Surface::Acp, "settings") => "/provider, /model, /effort, /mode and /ui change their \
+                                       setting and save it. `wizard setup` in a shell asks about \
+                                       all of them, and they are kept in ~/.wizard/config.toml"
+            .to_string(),
         (Surface::Acp, "quit" | "exit") => {
             "'/quit' exits the terminal app. The client ends this server by closing the connection"
                 .to_string()
@@ -885,7 +897,7 @@ fn unavailable(name: &str, surface: Surface) -> String {
                                                            run it in the terminal, or use the \
                                                            Plugins page in Wizard GUI"
             .to_string(),
-        (Surface::Acp, "vim" | "view" | "dashboard" | "settings") => {
+        (Surface::Acp, "vim" | "view") => {
             format!("'/{name}' is part of the terminal UI; the client draws this session")
         }
         (_, other) => format!("'/{other}' does not run on this surface"),

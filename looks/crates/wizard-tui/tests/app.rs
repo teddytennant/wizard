@@ -3664,6 +3664,8 @@ fn a_command_typed_in_full_runs_as_typed_whatever_the_list_shows() {
 
     // opens the whole session, the TUI's own `/view`
     typed(&mut app, "/last");
+    let top = app.menu.as_ref().and_then(|m| m.selected()).unwrap();
+    assert_eq!(top.label, "/last", "the row on top is what Enter runs");
     key(&mut app, KeyCode::Enter);
     assert!(!sent(&mut rx).contains(&Request::Prompt("/release-notes".into())));
     app.view = None;

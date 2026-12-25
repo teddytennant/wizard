@@ -350,6 +350,22 @@ impl List {
                 .take(200)
                 .map(|(_, _, _, i, x)| (i, x))
                 .collect();
+            let there = |(i, _): &(Item, Vec<usize>)| i.value.eq_ignore_ascii_case(q);
+            let unlisted = match self.kind {
+                Kind::Slash if !self.shown.first().is_some_and(there) => {
+                    agent_core::commands::unlisted(q)
+                }
+                _ => None,
+            };
+            if let Some(does) = unlisted {
+                let item = Item {
+                    label: format!("/{ql}"),
+                    detail: does.to_string(),
+                    value: ql,
+                    takes_arg: false,
+                };
+                self.shown.insert(0, (item, (1..=q.len()).collect()));
+            }
         }
         self.sel = self.sel.min(self.shown.len().saturating_sub(1));
         if !q.is_empty() {

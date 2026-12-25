@@ -2051,7 +2051,7 @@ impl App {
                 }
                 true
             }
-            "clear" | "new" => {
+            "clear" | "new" | "reset" => {
                 if self.turn.is_some() {
                     self.flash("finish or stop the turn first (esc)");
                     return true;
@@ -2066,7 +2066,7 @@ impl App {
                 self.send(Request::NewSession);
                 true
             }
-            "resume" | "sessions" => {
+            "resume" | "sessions" | "continue" => {
                 self.send(Request::ListSessions);
                 let mut m = Menu::sessions(&self.sessions, &self.cwd);
                 m.loading = !self.sessions_loaded;
@@ -2122,7 +2122,7 @@ impl App {
                 self.pop_out();
                 true
             }
-            "rewind" | "undo" => {
+            "rewind" | "undo" | "checkpoint" => {
                 self.open_rewind();
                 true
             }

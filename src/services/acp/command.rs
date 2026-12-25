@@ -41,12 +41,12 @@ const ANSWER_CAP: usize = super::TOOL_OUTPUT_CAP * 4;
 
 /// The commands an ACP session advertises: every row of the table and every
 /// plugin command this surface runs, with the argument hint as the input hint.
-/// `/providers` is not listed: it parses as `/provider`, one command with an alias.
-pub(super) fn available_commands(cwd: &std::path::Path) -> Vec<AvailableCommand> {
+/// `/providers` is not listed: it parses as `/provider`, one command with an alias. `/login` is
+/// only for a client that can wait out a sign-in (`signs_in`).
+pub(super) fn available_commands(cwd: &std::path::Path, signs_in: bool) -> Vec<AvailableCommand> {
     let mut commands: Vec<AvailableCommand> = crate::commands::available(Surface::Acp)
         .into_iter()
-        // Only Wizard's own terminal can wait out a sign-in, and it lists `/login` itself.
-        .filter(|row| row.name != "login")
+        .filter(|row| signs_in || row.name != "login")
         .map(|row| {
             // What typing it while a turn runs does, so a client need not know the table.
             let mut meta = serde_json::Map::new();
@@ -640,7 +640,7 @@ impl CommandSurface for AcpSurface<'_> {
             Panel::Diff => diff_answer(&self.cwd).await,
             Panel::Todos => todos_answer(&self.agent.todos()),
             // Refused by the table before it gets here.
-            Panel::Dashboard => "'/dashboard' is part of the terminal UI".to_string(),
+            Panel::Dashboard => "`wizard agents` in a shell shows them".to_string(),
         };
         self.say(said);
     }
@@ -895,7 +895,7 @@ impl CommandSurface for BusySurface<'_> {
         let said = match panel {
             Panel::Diff => diff_answer(&self.cwd).await,
             Panel::Todos => todos_answer(&self.view.todos()),
-            Panel::Dashboard => "'/dashboard' is part of the terminal UI".to_string(),
+            Panel::Dashboard => "`wizard agents` in a shell shows them".to_string(),
         };
         self.say(said);
     }
@@ -929,7 +929,7 @@ mod tests {
 
     #[test]
     fn the_advertised_commands_are_what_acp_runs() {
-        let names: Vec<String> = available_commands(std::path::Path::new("/nonexistent"))
+        let names: Vec<String> = available_commands(std::path::Path::new("/nonexistent"), false)
             .into_iter()
             .map(|c| c.name)
             .collect();
@@ -957,7 +957,9 @@ mod tests {
                 "/{name} advertised: {names:?}"
             );
         }
-        let effort = available_commands(std::path::Path::new("/nonexistent"))
+        let own = available_commands(std::path::Path::new("/nonexistent"), true);
+        assert!(own.iter().any(|c| c.name == "login"));
+        let effort = available_commands(std::path::Path::new("/nonexistent"), false)
             .into_iter()
             .find(|c| c.name == "effort")
             .expect("effort");

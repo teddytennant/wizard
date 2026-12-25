@@ -281,7 +281,7 @@ pub async fn run(config: Config) -> Result<()> {
                         let id = response.session_id.clone();
                         responder.respond(response)?;
                         tell_config_problems(&new_session_state, &cx, &id)?;
-                        advertise_commands(&cx, id, &cwd)
+                        advertise_commands(&new_session_state, &cx, id, &cwd)
                     }
                     Err(err) => responder.respond_with_error(err),
                 }
@@ -314,7 +314,7 @@ pub async fn run(config: Config) -> Result<()> {
                     Ok(response) => {
                         responder.respond(response)?;
                         tell_config_problems(&load_session_state, &cx, &id)?;
-                        advertise_commands(&cx, id, &cwd)
+                        advertise_commands(&load_session_state, &cx, id, &cwd)
                     }
                     Err(err) => responder.respond_with_error(err),
                 }
@@ -854,11 +854,15 @@ fn tell_config_problems(
 /// `session/new` or `session/load` answer, so the client knows the session id
 /// it belongs to.
 fn advertise_commands(
+    state: &State,
     connection: &ConnectionTo<Client>,
     id: SessionId,
     cwd: &Path,
 ) -> Result<(), acp::Error> {
-    let update = AvailableCommandsUpdate::new(command::available_commands(cwd));
+    let update = AvailableCommandsUpdate::new(command::available_commands(
+        cwd,
+        state.signs_in.load(Ordering::Relaxed),
+    ));
     connection.send_notification(SessionNotification::new(
         id,
         SessionUpdate::AvailableCommandsUpdate(update),
@@ -1352,7 +1356,7 @@ async fn start_extensions(
         }
         entry.cwd.clone()
     };
-    advertise_commands(connection, session_id.clone(), &cwd)
+    advertise_commands(state, connection, session_id.clone(), &cwd)
 }
 
 async fn run_prompt(

@@ -44,8 +44,7 @@ The full looks add a few display commands of their own
 ([ui-skins.md](ui-skins.md#slash-commands-in-the-full-looks)).
 
 `/ui` writes `[ui] skin` to `~/.wizard/config.toml`, so the choice survives a restart. The first
-run starts in the Wizard TUI without asking, and the Interface row in `/settings` cycles the two the TUI
-draws. At startup the look comes from `[ui] skin`, then `WIZARD_SKIN`, then `wizard`; a blank
+run starts in the Wizard TUI without asking. At startup the look comes from `[ui] skin`, then `WIZARD_SKIN`, then `wizard`; a blank
 value counts as unset, and `rune`, the old name of `wizard`, still means `wizard`. Each
 look brings its own palette ([Color](#color)).
 
@@ -308,7 +307,7 @@ the model sees on its next turn, or right away if you are between turns. It show
 
 ## `wizard agents`
 
-`wizard agents` from the shell, or `/dashboard` in a session, lists every running Wizard session
+`wizard agents` from the shell lists every running Wizard session
 on the machine (each one writes a heartbeat to `~/.wizard/running/`). They are grouped under
 **Needs input**, **Working**, **Idle** and **Completed**; a failed session sorts under Completed,
 so read the row to tell a clean finish from a crash. ↑ and ↓ move, and on a terminal 80 columns or
@@ -388,9 +387,8 @@ wizard resume --claude --session 0f2a  # that session id (a unique prefix is eno
 wizard resume --claude --leaf <uuid>   # walk back from another branch of the session
 ```
 
-`/resume-claude` in the TUI opens the same list in the `/resume` picker. Picking one converts its
-history into a new session under `~/.wizard/sessions/` and continues it. `~/.claude` is only read,
-never written.
+Picking one converts its history into a new session under `~/.wizard/sessions/` and continues it.
+`~/.claude` is only read, never written.
 
 A Claude Code session file is a tree: editing or rewinding a prompt adds a second branch under the
 same parent. The import walks back from the tip Claude Code would resume from, so `--list` reports
