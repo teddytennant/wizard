@@ -3723,6 +3723,31 @@ fn enter_on_an_empty_line_stops_a_reply_to_send_what_is_queued() {
 }
 
 #[test]
+fn quitting_over_a_background_command_asks_once() {
+    let ctrl = |app: &mut App, c| {
+        keys::on_key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    };
+    let running = Event::Usage(agent_core::Usage {
+        background_tasks: 1,
+        ..Default::default()
+    });
+    let (mut first, _rx) = app();
+    first.on_event(running.clone());
+    first.submit("/quit".into());
+    assert!(!first.quit);
+    assert!(scrollback(&mut first).contains("background command"));
+    first.submit("/quit".into());
+    assert!(first.quit);
+
+    let (mut app, _rx) = app();
+    app.on_event(running);
+    ctrl(&mut app, 'd');
+    assert!(!app.quit);
+    ctrl(&mut app, 'd');
+    assert!(app.quit);
+}
+
+#[test]
 fn the_selected_row_of_the_list_stays_on_a_short_screen() {
     let (mut app, _rx) = app();
     ready_in(&mut app, "short");

@@ -391,6 +391,8 @@ pub struct App {
     /// A short message on the status line that goes away by itself.
     pub flash: Option<(String, Instant)>,
     pub quit_armed: Option<Instant>,
+    /// `/quit` has said what it would kill.
+    quit_warned: bool,
     pub focused: bool,
     pub quit: bool,
     /// Columns a row may use.
@@ -610,6 +612,7 @@ impl App {
             finder: None,
             flash: None,
             quit_armed: None,
+            quit_warned: false,
             focused: true,
             quit: false,
             cols: 79,
@@ -1995,7 +1998,16 @@ impl App {
         self.spoken = true;
     }
 
+    /// What leaving now would end, said before it does.
+    pub fn kills_on_quit(&self) -> String {
+        match self.usage.background_tasks {
+            1 => "quitting kills the background command that is still running".into(),
+            n => format!("quitting kills the {n} background commands that are still running"),
+        }
+    }
+
     pub fn start_prompt(&mut self, text: String) {
+        self.quit_warned = false;
         self.land_payout();
         self.echo_user(&text);
         // `!cmd` runs in wizard, under its permission rules, and stays in the conversation
@@ -2021,7 +2033,15 @@ impl App {
         let arg = it.next().unwrap_or("").trim();
         match name {
             "quit" | "exit" | "q" => {
-                self.quit = true;
+                if self.usage.background_tasks == 0 || self.quit_warned {
+                    self.quit = true;
+                } else {
+                    self.quit_warned = true;
+                    self.on_notice(
+                        NoticeLevel::Warn,
+                        format!("{}. /quit again to quit.", self.kills_on_quit()),
+                    );
+                }
                 true
             }
             "clear" | "new" => {

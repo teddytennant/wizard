@@ -1030,7 +1030,11 @@ fn footer(app: &App) -> Line {
             style::err(),
         )]
     } else if app.quit_armed.is_some() {
-        vec![span("ctrl+c again to quit", style::warn())]
+        let again = match app.usage.background_tasks {
+            0 => "ctrl+c again to quit".to_string(),
+            _ => format!("{} · ctrl+c again", app.kills_on_quit()),
+        };
+        vec![span(again, style::warn())]
     } else if let Some((f, _)) = &app.flash {
         vec![span(f.clone(), Style::default())]
     } else if app.plan_away() {

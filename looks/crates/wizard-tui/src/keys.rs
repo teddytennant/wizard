@@ -82,7 +82,7 @@ fn press(app: &mut App, mut key: KeyEvent) {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-    if !(ctrl && matches!(key.code, KeyCode::Char('c'))) {
+    if !(ctrl && matches!(key.code, KeyCode::Char('c' | 'd'))) {
         app.quit_armed = None;
     }
     if std::mem::take(&mut app.status) && key.code == KeyCode::Esc {
@@ -129,7 +129,12 @@ fn press(app: &mut App, mut key: KeyEvent) {
             return;
         }
         KeyCode::Char('d') if ctrl && app.editor.is_empty() => {
-            app.quit = true;
+            // with something to kill, it asks once, the way ctrl+c does
+            if app.usage.background_tasks > 0 && app.quit_armed.is_none() {
+                app.quit_armed = Some(Instant::now());
+            } else {
+                app.quit = true;
+            }
             return;
         }
         KeyCode::Esc => {
