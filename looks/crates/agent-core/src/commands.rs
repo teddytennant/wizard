@@ -120,6 +120,11 @@ pub fn during_turn(advertised: &[SlashCommand], text: &str) -> DuringTurn {
         .map_or(DuringTurn::Wait, |c| c.during_turn)
 }
 
+/// Whether `text` starts with a command wizard has: anything else is a message for the model.
+pub fn is_known(advertised: &[SlashCommand], text: &str) -> bool {
+    split(text).is_some_and(|(name, _)| advertised.iter().any(|c| c.name == name))
+}
+
 /// Take the messages out of a look's `queue` for a steer, and leave the commands in it. Wizard
 /// runs a line that starts with one of its commands as a command, which it does at the turn's
 /// end or beside the turn and never as something for the model to read. `text` is how a queued
@@ -129,10 +134,9 @@ pub fn take_messages<T>(
     queue: &mut Vec<T>,
     text: impl Fn(&T) -> &str,
 ) -> Vec<T> {
-    let (commands, messages) = std::mem::take(queue).into_iter().partition(|item| {
-        let line = text(item);
-        split(line).is_some_and(|(name, _)| advertised.iter().any(|c| c.name == name))
-    });
+    let (commands, messages) = std::mem::take(queue)
+        .into_iter()
+        .partition(|item| is_known(advertised, text(item)));
     *queue = commands;
     messages
 }

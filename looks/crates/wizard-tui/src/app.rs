@@ -1959,14 +1959,13 @@ impl App {
 
     /// The queued messages go to the running turn as soon as they can. A command the turn
     /// waits on moves to the background. A reply that is only being written is stopped, and
-    /// they go next. Anything else finishes first, and no further call of the step starts.
+    /// they go next. Anything else finishes first, and no further call of the step starts;
+    /// asked again, a model still thinking is stopped too.
     /// A `!` command or a `/` command has no model to read them: they follow it.
     fn cut_in(&mut self) {
-        let queued = self.queue.iter().any(|q| !is_command(q));
         // a second stop would be read as "end it now"
         let going = self.turn.as_ref().is_some_and(|t| !t.stopping);
-        let nothing = !queued && self.steering.is_empty();
-        if !going || nothing {
+        if !going || !self.waits() {
             return;
         }
         let own = self.turn.as_ref().is_some_and(|t| t.command);
@@ -1975,9 +1974,9 @@ impl App {
                 self.steer_queue();
             }
             self.background();
-        } else if self.writing() {
+        } else if self.sends_now() {
             self.interrupt();
-        } else if !own && queued {
+        } else if !own && self.message_queued() {
             self.steer_queue();
             self.send(Request::Background);
             self.flash(QUEUED);
@@ -1999,6 +1998,27 @@ impl App {
         self.turn
             .as_ref()
             .is_some_and(|t| !t.command && t.running.is_empty() && !t.text.trim().is_empty())
+    }
+
+    /// Enter on an empty line stops the model for what waits: its reply, or its thinking when
+    /// all that waits has been handed to it, which it reads only if there is a next step.
+    pub fn sends_now(&self) -> bool {
+        let model = self
+            .turn
+            .as_ref()
+            .is_some_and(|t| !t.command && t.running.is_empty());
+        self.waits() && (self.writing() || model && !self.message_queued())
+    }
+
+    /// A message waits for the model, here or handed to it and not read yet.
+    pub fn waits(&self) -> bool {
+        self.message_queued() || !self.steering.is_empty()
+    }
+
+    /// Commands wait in the same queue, for the turn to end.
+    pub fn message_queued(&self) -> bool {
+        let known = |q: &String| agent_core::commands::is_known(&self.commands, q);
+        !self.queue.iter().all(known)
     }
 
     /// ctrl+b: the command the turn waits on keeps running as a background task.

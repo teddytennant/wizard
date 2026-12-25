@@ -4043,6 +4043,46 @@ fn stopping_is_not_said_once_the_turn_has_ended() {
 }
 
 #[test]
+fn enter_again_stops_a_model_that_is_still_thinking() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::Commands(vec![agent_core::SlashCommand {
+        name: "cost".into(),
+        description: String::new(),
+        input_hint: String::new(),
+        during_turn: Default::default(),
+    }]));
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnStart);
+    app.on_event(Event::ThoughtDelta("hm".into()));
+    let footer = |app: &mut App| -> String {
+        app.flash = None;
+        let (rows, ..) = wizard_tui::live::build(app);
+        rows.iter().map(|l| l.text() + "\n").collect()
+    };
+    typed(&mut app, "/cost");
+    key(&mut app, KeyCode::Enter);
+    let said = footer(&mut app);
+    assert!(!said.contains("send queued"), "a command waits: {said}");
+    typed(&mut app, "now");
+    key(&mut app, KeyCode::Enter);
+    let said = footer(&mut app);
+    assert!(said.contains("send queued at the next step"), "{said}");
+    sent(&mut rx);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        sent(&mut rx),
+        [Request::Steer("now".into()), Request::Background]
+    );
+    let said = footer(&mut app);
+    assert!(said.contains("send queued now"), "{said}");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&mut rx), [Request::Cancel]);
+    key(&mut app, KeyCode::Enter);
+    assert!(sent(&mut rx).is_empty(), "stopped once");
+}
+
+#[test]
 fn a_queued_message_leaves_no_notes_about_itself() {
     let (mut app, _rx) = app();
     typed(&mut app, "first");

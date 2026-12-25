@@ -1125,11 +1125,9 @@ fn footer(app: &App) -> Line {
         } else if !app.editor.is_empty() {
             // with a draft in the composer `↵` queues it too, and sends nothing now
             esc.to_string()
-        } else if (app.command_running() || app.writing())
-            && !(app.queue.is_empty() && app.steering.is_empty())
-        {
+        } else if app.sends_now() || app.command_running() && app.waits() {
             format!("{SEND_QUEUED} now · {esc}")
-        } else if app.queue.is_empty() {
+        } else if !app.message_queued() {
             esc.to_string()
         } else {
             format!("{SEND_QUEUED} at the next step · {esc}")
