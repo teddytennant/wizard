@@ -1223,7 +1223,7 @@ pub fn ends_checked(history: &[ChatMessage], access: impl Fn(&str) -> Option<Too
     let passed = format!("Background task #{id} [exit 0]");
     results[at + 1..]
         .iter()
-        .any(|result| result.content.starts_with(&passed))
+        .any(|result| result.name == "task_output" && result.content.starts_with(&passed))
 }
 
 /// The task id an `execute` result names when the command went to the
@@ -2020,7 +2020,7 @@ mod tests {
         ]));
         assert!(ends_on(&[
             (run("cargo test 2>&1 | tail -5"), false),
-            (read, false)
+            (read.clone(), false)
         ]));
         assert!(ends_on(&[(run("make check >/dev/null"), false)]));
         assert!(ends_on(&[(
@@ -2072,6 +2072,16 @@ mod tests {
         assert!(waited("exit 0"), "a background check seen passing");
         assert!(!waited("exit 1"));
         assert!(!waited("running"));
+        // a file or any other tool can hold the line `task_output` answers with
+        assert!(!ends_checked(
+            &[
+                ChatMessage::assistant_turn("", vec![], vec![background.clone()]),
+                answered(&background, "Background task #1 started.", false),
+                ChatMessage::assistant_turn("", vec![], vec![read.clone()]),
+                answered(&read, "Background task #1 [exit 0]\nCHECK-OK", false),
+            ],
+            access
+        ));
 
         let foreground = ToolCall::new("execute", json!({"command": "./check.sh"}));
         let handed_over = "[still running after 120s; moved to background task #3. Output above \
