@@ -454,6 +454,44 @@ fn a_bad_json_schema_is_refused_before_anything_is_sent() {
     assert!(mock.requests.lock().unwrap().is_empty());
 }
 
+/// `wizard -p ... > answer.txt` on a full disk exited 0 with the answer gone.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_answer_that_cannot_be_written_is_said() {
+    for format in ["text", "json", "stream-json"] {
+        let mock = Mock::start(vec![Reply::Text("the answer")]);
+        let home = Home::new(&mock);
+        let full = std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .expect("/dev/full");
+        let out = home
+            .command(&["-p", "say hi", "--output-format", format])
+            .stdout(full)
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run");
+        assert_eq!(out.status.code(), Some(2), "{format}");
+        let err = text(&out.stderr);
+        assert!(err.contains("could not write to stdout"), "{format}: {err}");
+
+        // whoever stops reading (`| head`) is not an error
+        let mock = Mock::start(vec![Reply::Text("the answer")]);
+        let home = Home::new(&mock);
+        let mut child = home
+            .command(&["-p", "say hi", "--output-format", format])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        drop(child.stdout.take());
+        let out = child.wait_with_output().expect("exit");
+        assert_eq!(out.status.code(), Some(0), "{format}");
+        let err = text(&out.stderr);
+        assert!(!err.contains("stdout"), "{format}: {err}");
+    }
+}
+
 #[test]
 fn a_retried_stream_does_not_repeat_or_keep_the_partial_text() {
     let mock = Mock::start(vec![

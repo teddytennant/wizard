@@ -585,8 +585,8 @@ pub(crate) mod tests {
         // headless printer task, which drops the event receiver and stops the
         // run partway through. Reaching the end of this test is the assertion:
         // the writes are dropped, nothing unwinds.
-        write_chunk(&mut BrokenPipe, "a streamed delta", false);
-        write_chunk(&mut BrokenPipe, "[run finished: Completed]", true);
+        let _ = write_chunk(&mut BrokenPipe, "a streamed delta", false);
+        let _ = write_chunk(&mut BrokenPipe, "[run finished: Completed]", true);
 
         // The structured sinks write through the same kind of destination, and
         // must survive it far enough to run their own `finish`.

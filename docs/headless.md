@@ -20,7 +20,7 @@ All tests pass.
 
 That is the banner, the model's text before each tool call, dimmed reasoning, `→ tool {args}` / `← tool [ok]` one-liners (`[error]` on a failure, `[denied]` when a permission rule or hook refused the call), notices such as the completion review's verdict, retries, a `[finished]` line for each turn that another one follows, the trailer above, a busy spinner on terminals, and warnings such as project hooks or MCP servers that were skipped because the project is not trusted. ANSI codes appear only when stderr is a terminal and `NO_COLOR` is unset.
 
-When a run produces no answer (a failed call, a run stopped at a step limit after a tool call), stdout is empty and the exit code says why. A reply that a retry throws away is dropped, never printed. A reply cut short by a stop or a limit is still written, as far as it got. A run that ends in a hard error writes the reply it was holding to stderr instead. A closed stdout (`| head -1`) does not stop the run or change its exit code.
+When a run produces no answer (a failed call, a run stopped at a step limit after a tool call), stdout is empty and the exit code says why. A reply that a retry throws away is dropped, never printed. A reply cut short by a stop or a limit is still written, as far as it got. A run that ends in a hard error writes the reply it was holding to stderr instead. A closed stdout (`| head -1`) does not stop the run or change its exit code. Any other failure to write it (a full disk) is said on stderr and the exit code is 2.
 
 With `--loop` or `--continuous` the same rule holds: each turn's closing text is held until something else happens. A later turn (a rework after a review, the next cycle) moves it to stderr as progress, so stdout carries only the final turn's answer, at the end of the run.
 
@@ -119,7 +119,7 @@ The process exit code encodes why the run ended:
 |------|---------|
 | 0 | completed (or gracefully stopped via `.wizard/loop-control`) |
 | 1 | hard error (config, provider unreachable, ...) |
-| 2 | step budget exhausted: only when a positive `max_steps` caps the turn |
+| 2 | step budget exhausted (only when a positive `max_steps` caps the turn), or stdout could not be written |
 | 3 | circuit breaker |
 | 4 | `--max-hours` time limit |
 | 5 | a quality gate (`--gate`) was still failing when the run ended, whatever ended it (see [modes.md](modes.md#quality-gates)) |

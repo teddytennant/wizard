@@ -84,6 +84,13 @@ fn main() {
             1
         }
     };
+    let code = match wizard::platform::stdio::stdout_lost() {
+        Some(why) => {
+            eprintln!("error: could not write to stdout: {why}");
+            2
+        }
+        None => code,
+    };
     // Headless runs encode their outcome in the exit code (see
     // `wizard::headless::output::exit_code`); flush before exiting so structured
     // output is never cut off.
