@@ -6,6 +6,7 @@ has what is `old`, and if it has something else by now nothing is written at all
 import filecmp
 import hashlib
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -14,7 +15,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from .files import HOLDS, SHARED, TMP, Files, git_dirs, hold, mode_of, named, through
+from .files import HOLDS, SHARED, TMP, Changed, Files, exchange, git_dirs, hold, mode_of, named, sight, through
 from .store import LabError, Run, runs
 
 PASSING = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "packed-refs", "gc.log", "gc.pid")  # handled below, or of no use to anyone else
@@ -61,10 +62,41 @@ def git(own, *args, input=None, ok=(0,), objects=()) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_DIR=str(own), GIT_WORK_TREE=str(own), LC_ALL="C", GIT_ALTERNATE_OBJECT_DIRECTORIES=":".join(map(str, objects)))
     ran = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", *args], cwd=own, env=env,
-                         input=input and input.encode(errors="surrogateescape"), capture_output=True, pass_fds=HOLDS.get())
+                         input=input and input.encode(errors="surrogateescape"), capture_output=True, pass_fds=HOLDS.get(),
+                         start_new_session=True)  # what kills us and all we started lets it finish, or its lock on the repository would stay
     if ran.returncode not in ok:
         raise LabError(f"git {args[0]} failed on {own}: {ran.stderr.decode(errors='replace').strip()[-1000:]}")
     return ran.stdout.decode(errors="surrogateescape")
+
+
+def commits(git: Git) -> set:
+    """The ids of everything a repository needs, but for what those lead to."""
+    staged = (what.split()[1] for all in git.index.values() for what in all if not what.startswith("160000"))
+    stashed = (id for line in (git.stash or b"").splitlines() for id in re.match(rb"([0-9a-f]{40,}) ([0-9a-f]{40,} )?", line)[0].decode().split())
+    return {id for id in (*git.refs.values(), *staged, *stashed) if not id.startswith("refs/") and id.strip("0")}
+
+
+def missing(files: Files, snap: dict, now: dict, objects) -> str:
+    """Why git would not work in a copy of an earlier snapshot, "" if it would. A snapshot has the names of commits, and the project's git the commits."""
+    dirs = files.repo()
+    if "git" not in snap or snap["git"] == now.get("git"):
+        return ""
+    if not dirs:
+        return f"{files.work} was a git repository then, and is none now"
+    objects = [str(dirs[1] / "objects"), *objects]
+    if has_all(dirs[0], *(Git(files, state, objects) for state in (snap, now)), objects):
+        return ""
+    return f"git in {files.work} has since deleted commits or files that were in it then, as `git gc` does with what nothing refers to any more"
+
+
+def has_all(own: Path, want: Git, have: Git, objects=()) -> bool:
+    """Whether a repository that has all of `have` has all that `want` leads to."""
+    want, have = commits(want), commits(have)
+    try:
+        git(own, "rev-list", "--objects", "--quiet", "--stdin", input="".join([*(f"{id}\n" for id in want - have), *(f"^{id}\n" for id in have)]), objects=objects)
+    except LabError:
+        return False
+    return True
 
 
 def differ(a: dict, b: dict) -> set:
@@ -87,7 +119,7 @@ class Merge:
 
     def __init__(self, files: Files, old: dict, new: dict, now: dict, within=None, force=False, leave=False, objects=(), names=(), theirs=None):
         self.files, self.new, self.clash, self.elsewhere, self.come, self.go = files, new, [], [], {}, {}
-        self.trees, self.there = {}, {}
+        self.trees, self.there, self.seen, self.now = {}, {}, {}, now
         real = all("named" in state for state in (old, new, now))
         for part, name in (("tree", ""), ("tmp", "/tmp/"), *([("named", "/tmp/")] if real else [])):
             root = {"tree": files.work, "tmp": files.tmp, "named": TMP}[part]
@@ -106,10 +138,13 @@ class Merge:
                     self.clash += [name + path for path in want if path in since]
             for path in (theirs or {}).get(part, ()):
                 want.pop(path, None)
+            self.seen[part] = {path: sight(root / path) for path in want}  # and then that they are still as in `now`
             lost, self.there[part] = files.in_the_way(root, want)
             for path in self.there[part]:
                 del want[path]
             lost = {*lost, *(files.unsaved(part) & want.keys() if want else ())}
+            if part == "named" and want and files.pick(TMP, names) != now[part]:
+                raise Changed(f"{TMP}/{min(want)}")
             self.clash += [f"{name}{path} (not in any snapshot, so it would be lost)" for path in sorted(lost)]
             self.trees[part] = (root, want)
         self.repo = files.repo()
@@ -195,6 +230,8 @@ class Merge:
             shutil.copytree(in_fork(run, path), self.aside(path) / f".come{n}", symlinks=True, ignore=odd)
         if self.refs or self.index:
             bring(made, self.repo[1] / "objects")
+            if run and not has_all(self.repo[0], self.want, self.live):
+                raise LabError(f"git in {self.files.work} has deleted commits that those of {run.id} are built on, so nothing was written")
         for part, (root, want) in self.trees.items():
             self.files.stage(root, want, self.new[part], lambda path, part=part: mode(part, path))
             self.files.follow(part, want)
@@ -202,12 +239,17 @@ class Merge:
     def write(self, why: str):
         work = self.files.work
         for n, path in enumerate(self.go):  # first out of sight in one step, and `unstage` deletes them
-            os.rename(work / path, self.aside(path) / f".gone{n}")
-        for root, want in self.trees.values():
-            self.files.adopt(root, want)
+            os.rename(work / path, gone := self.aside(path) / f".gone{n}")
+            if content(gone, gone if Path(path).name == ".git" else None) != self.go[path]:
+                exchange(gone, work / path, False)
+                raise Changed(str(work / path))
+        for part, (root, want) in self.trees.items():
+            self.files.adopt(root, want, self.seen[part])
         for n, path in enumerate(self.come):
             (work / path).parent.mkdir(parents=True, exist_ok=True)
             os.rename(self.aside(path) / f".come{n}", work / path)
+        if self.refs or self.index or self.rest:
+            self.unmoved()
         if self.refs:
             self.write_refs(why)
         if self.index:
@@ -218,6 +260,17 @@ class Merge:
             git(self.repo[0], "update-index", "-z", "--index-info", input="".join(lines), objects=self.objects)
         for name in sorted(self.rest):
             put(self.repo, name, self.want.rest.get(name))
+
+    def unmoved(self):
+        """See that nobody has committed, staged or set anything since that this would write over."""
+        since = self.files.stored()
+        if since == self.now.get("git"):
+            return
+        since = Git(self.files, {"git": since} if since else {}, self.objects)
+        for part in ("refs", "index", "rest"):
+            for name in sorted(getattr(self, part)):
+                if getattr(since, part).get(name) != getattr(self.live, part).get(name):
+                    raise Changed({"refs": name_of(name), "index": f"what is staged of {name}", "rest": f".git/{name}"}[part])
 
     def write_refs(self, why: str):
         """Through git, so that each move is checked against what was read, and is in the reflog."""
@@ -318,10 +371,10 @@ def dot_of(path: Path) -> Path:
     return path if path.name == ".git" else path / ".git"
 
 
-def content(path: Path) -> str:
+def content(path: Path, dot: Path = None) -> str:
     """A hash of what a repository holds: files, branches, what is staged, settings. Not of how git keeps it, which changes
     when it only looks or tidies up."""
-    dot, seen = dot_of(path), hashlib.sha256()
+    dot, seen = dot or dot_of(path), hashlib.sha256()
     for folder, names, files in os.walk(path):
         names[:] = sorted(name for name in names if folder != str(dot) or name not in KEPT)
         for name in sorted([*files, *(name for name in names if os.path.islink(os.path.join(folder, name)))]):
@@ -509,7 +562,9 @@ def apply(run: Run, force=False, final: dict = None) -> list:
                 merge.write(f"lab apply {run.id}")
             except (Exception, KeyboardInterrupt) as error:  # whatever it is, a directory left in between would be worse
                 files.unstage()
-                take_back(run, *place)
+                take_back(run, *place, leave=isinstance(error, Changed))
+                if isinstance(error, Changed):
+                    raise LabError(f"{error} was changed while this was being applied, so that was taken back; `lab apply {run.id}` looks again") from None
                 why = "interrupted" if isinstance(error, KeyboardInterrupt) else str(error) if isinstance(error, (LabError, OSError)) else repr(error)
                 raise LabError(f"{why}\n{files.work} is as it was before") from None
             grown(parent, files)
@@ -562,6 +617,8 @@ def take_back(run: Run, parent: Run, files: Files, made: Path, objects: list, le
     run.update(applied={**applied, "under_way": True})
     try:
         merge.write(f"lab apply --undo {run.id}")
+    except Changed as error:
+        raise LabError(f"{error} was changed while this was being taken back. {files.work} is only partly put back: `lab apply {run.id} --undo` goes on with it") from None
     except (LabError, OSError) as error:
         raise LabError(f"{error}\n{files.work} is only partly put back: see to that, and `lab apply {run.id} --undo` goes on with it") from None
     files.unstage()

@@ -9,6 +9,7 @@ This keeps runs out of each other's way. It is not a security boundary: commands
 
 Every process a command leaves behind is adopted by the helper and killed when the run ends.
 """
+import errno
 import functools
 import json
 import os
@@ -93,12 +94,15 @@ def private_mounts() -> str:
     return ""
 
 
-# The helper's side, in its own process.
+@functools.cache
+def libc():
+    import ctypes
+    return ctypes.CDLL(None, use_errno=True)
+
 
 def syscall(name: str, *args):
     import ctypes
-    libc = ctypes.CDLL(None, use_errno=True)
-    if getattr(libc, name)(*args) != 0:
+    if getattr(libc(), name)(*args) != 0:
         code = ctypes.get_errno()
         raise OSError(code, f"{name}: {os.strerror(code)}")
 
@@ -107,6 +111,8 @@ def mount(source, target, kind=None, flags=0, options=None):
     encode = lambda s: None if s is None else os.fsencode(s)
     syscall("mount", encode(source), encode(target), encode(kind), flags, encode(options))
 
+
+# The helper's side, in its own process.
 
 BIND, REC, PRIVATE = 4096, 16384, 1 << 18
 
@@ -125,7 +131,10 @@ def overlay(target: str, lower: list, upper: str, work: str):
     for path in (target, upper, work):
         os.makedirs(path, exist_ok=True)
     escape = lambda p: p.replace("\\", "\\\\").replace(":", "\\:").replace(",", "\\,")
-    mount("overlay", target, "overlay", 0, f"lowerdir={':'.join(map(escape, lower))},upperdir={escape(upper)},workdir={escape(work)},userxattr")
+    options = f"lowerdir={':'.join(map(escape, lower))},upperdir={escape(upper)},workdir={escape(work)},userxattr"
+    if len(os.fsencode(options)) >= os.sysconf("SC_PAGE_SIZE"):
+        raise OSError(f"it is the {len(lower)}th fork of a fork, too many for the kernel to lay {target} over each other. Fork an earlier one")
+    mount("overlay", target, "overlay", 0, options)
 
 
 def arrange(setup: dict) -> dict:
@@ -284,6 +293,43 @@ def read(path: str, limit: int) -> dict:
     return {"size": size, "start": text[:limit], "end": (text + end.decode(errors="replace"))[-limit:]}
 
 
+def put(path: Path, data: bytes):
+    """Write a file whole or not at all: on a full disk it stays as it is. It keeps its mode, and a link stays one."""
+    path = Path(os.path.realpath(path))
+    if path.exists() and not os.access(path, os.W_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+    near = path.with_name(f".lab-edit-{os.getpid()}")
+    try:
+        near.unlink(missing_ok=True)
+        with open(os.open(near, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600 if path.exists() else 0o666), "wb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        if path.exists():
+            shutil.copymode(path, near)
+        os.replace(near, path)
+    except OSError as error:
+        near.unlink(missing_ok=True)
+        if error.errno not in (errno.EACCES, errno.EPERM, errno.EBUSY) or not path.exists():
+            raise
+        within(path, data)  # a folder that takes no new files, or a file that is mounted
+
+
+def within(path: Path, data: bytes):
+    """Write over a file in place. What needs more room comes first, so that a full disk is found while the old text is still there."""
+    with open(path, "r+b", buffering=0) as file:
+        size = os.fstat(file.fileno()).st_size
+        try:
+            for start, part in ((size, data[size:]), (0, data[:size])):
+                file.seek(start)
+                while part:
+                    part = part[file.write(part):]
+        except OSError:
+            file.truncate(size)
+            raise
+        file.truncate(len(data))
+
+
 def edit(ask: dict) -> dict:
     path, old, new = Path(ask["edit"]), ask["old"], ask["new"]
     try:
@@ -291,7 +337,7 @@ def edit(ask: dict) -> dict:
             if path.exists():
                 return {"error": "it already exists; give the text to replace in `old`"}
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(new.encode())
+            put(path, new.encode())
             return {"created": True}
         data = path.read_bytes().decode()
         if "\r\n" in data and "\r\n" not in old:
@@ -299,7 +345,7 @@ def edit(ask: dict) -> dict:
         found = data.count(old)
         if found != 1:
             return {"error": f"`old` appears {found} times in it, not once. " + ("Include more of the lines around it" if found else "Read the file again")}
-        path.write_bytes(data.replace(old, new).encode())
+        put(path, data.replace(old, new).encode())
         return {"created": False}
     except UnicodeDecodeError:
         return {"error": "it is not UTF-8 text"}

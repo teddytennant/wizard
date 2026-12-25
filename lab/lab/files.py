@@ -13,6 +13,7 @@ import fcntl
 import hashlib
 import io
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -22,6 +23,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+from .box import syscall
 from .store import LabError, home, unlock, write
 
 LIMIT, HEAVY = 200_000, 4 << 30  # files and bytes; past this a snapshot per step costs more than it is worth
@@ -148,6 +150,48 @@ def mode_of(path: Path):
     return stat.S_IMODE(mode) if stat.S_ISREG(mode) else None
 
 
+class Changed(LabError):
+    """Somebody wrote to a file between the look at it and the write."""
+
+
+def sight(path: Path):
+    """What gives away that a file was written to or replaced: its kind, size and time. None if there is no file."""
+    try:
+        was = os.lstat(path)
+    except OSError:
+        return None
+    return None if stat.S_ISDIR(was.st_mode) else (stat.S_IFMT(was.st_mode), was.st_size, was.st_mtime_ns)
+
+
+def exchange(made: Path, target: Path, both=True) -> bool:
+    """In one step, put `made` at `target` and what is there at `made`. Without `both` there must be nothing at `target`.
+    False if the file system or the C library can't do that."""
+    try:
+        syscall("renameat2", -100, os.fsencode(made), -100, os.fsencode(target), 2 if both else 1)
+    except (AttributeError, OSError) as error:
+        if isinstance(error, OSError) and error.errno not in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP):
+            raise
+        return False
+    return True
+
+
+def swap(made: Path, target: Path, was):
+    """Put `made` at `target`, where `sight` saw `was`. If there is something else by now, that stays."""
+    try:
+        if exchange(made, target, bool(was)):
+            if was and sight(made) != was:
+                exchange(made, target)
+                raise Changed(str(target))
+        elif sight(target) != was:
+            raise Changed(str(target))
+        else:
+            os.replace(made, target)
+    except (FileExistsError, FileNotFoundError):
+        if not os.path.lexists(made):
+            raise
+        raise Changed(str(target)) from None
+
+
 def like(mode: int, executable: bool) -> int:
     """The mode of a file, but whether it can be executed, which is all git knows of one."""
     return mode & 0o666 | ((mode & 0o444) >> 2 if executable else 0)
@@ -271,11 +315,30 @@ class Files:
         listing.wait()
         return count > LIMIT or size > HEAVY
 
+    def worktrees(self) -> list:
+        """The folders of this fork that are other worktrees of its repository. They name it by a path that is the original's to a git outside
+        of its mounts, which takes them for folders of the project with a stray .git in them."""
+        dirs, out = self.head.get("parent") and self.repo(), []
+        if not dirs:
+            return out
+        place = str(dirs[1] / "worktrees")
+        for folder in (place, *(layer["upper"] for layer in self.head.get("layers", ()) if layer["path"] == place)):
+            for entry in os.scandir(folder) if os.path.isdir(folder) else ():
+                try:
+                    work = Path(entry.path, "gitdir").read_text().strip().removesuffix("/.git")
+                except OSError:
+                    continue
+                if Path(work).is_relative_to(self.head["top"]) and (self.work / (path := os.path.relpath(work, self.head["top"])) / ".git").is_file():
+                    out.append(path)
+        return sorted(out)
+
     def tree(self, work: Path, index: str) -> str:
+        others = []
         if index == "index":
             self.ignore()
+            others = [f":(exclude,top,literal){path}" for path in self.worktrees()]
         # Exit 1 is a file git cannot read or a nested repository with no commit: the rest is still added.
-        self.git("add", "-A", "--ignore-errors", ".", f":(exclude,top){STAGE}", work=work, index=index, ok=(0, 1, 128))
+        self.git("add", "-A", "--ignore-errors", ".", f":(exclude,top){STAGE}", *others, work=work, index=index, ok=(0, 1, 128))
         if index == "index":
             self.forced()
         return self.git("write-tree", work=work, index=index).decode().strip()
@@ -299,12 +362,15 @@ class Files:
 
     def snapshot(self) -> dict:
         snap = {"tree": self.tree(self.work, "index"), "tmp": self.tree(self.tmp, "index-tmp")}
-        dirs = self.repo()
-        if dirs:
-            snap["git"] = self.git("hash-object", "-w", "--stdin", input=self.pack(*dirs)).decode().strip()
+        if self.repo():
+            snap["git"] = self.stored()
         if "named" in (self.head.get("start") or {}):
             snap["named"] = self.pick(self.tmp, named(self.head))
         return snap
+
+    def stored(self):
+        """The id of the repository as it is now, None if there is none."""
+        return self.git("hash-object", "-w", "--stdin", input=self.pack(*dirs)).decode().strip() if (dirs := self.repo()) else None
 
     def pack(self, own: Path, common: Path) -> bytes:
         """A repository without its objects, as a tar with nothing in it that varies between two equal ones."""
@@ -343,6 +409,10 @@ class Files:
                 if info.mode & 0o100:
                     path.chmod(path.stat().st_mode | 0o111)
 
+    def way_to(self, snap: dict) -> str:
+        """A command that writes out the files of a snapshot, for when it can't be forked."""
+        return f"GIT_OBJECT_DIRECTORY={shlex.quote(str(objects()))} git --git-dir={shlex.quote(str(self.store))} archive {snap['tree']} | tar -x -C DIR"
+
     def restore(self, snap: dict, now: dict, dest):
         """Write a snapshot of this run into the empty directories of another. `now` is a snapshot of this run as it is.
 
@@ -369,10 +439,14 @@ class Files:
         (dot / "refs").mkdir(exist_ok=True)
         if own != common:  # a worktree's copy is a repository by itself, and the main one may be bare
             self.git("config", "--file", str(dot / "config"), "core.bare", "false", work=None)
-        # The original's objects are mounted beside the fork: inside the box, their own path shows the fork's.
+        # The original's objects are mounted beside the fork: inside the box, their own path shows the fork's. Outside it is the other way
+        # around. The oldest come first: git follows each to those it names in turn, and gives up at five deep, but not for one it has.
         (dest.path / "objects").mkdir()
         lent = common / "objects/info/alternates"
-        (dot / "objects/info/alternates").write_text(f"{dest.path / 'objects'}\n" + (lent.read_text() if lent.exists() else ""))
+        lent = [os.path.join(common / "objects", line) for line in lent.read_text().splitlines()] if lent.exists() else []
+        if not common.is_relative_to(TMP) or any(map(common.is_relative_to, (home(), dest.head["top"]))):  # git complains of one that isn't there, as in a /tmp of its own
+            lent.append(str(common / "objects"))
+        write(dot / "objects/info/alternates", "".join(f"{path}\n" for path in dict.fromkeys([*lent, str(dest.path / "objects")])))
 
     def dress(self, tree: str, now: str, live: Path, into: Path):
         changed = {path for _, path in self.changes(tree, now)}
@@ -429,7 +503,7 @@ class Files:
     def loose(self, part="tree") -> tuple:
         """As of the last snapshot: the repositories inside the directory (or the /tmp), its empty folders, and the .git of each folder that
         became a repository since the first one. The files of those are still in the snapshots."""
-        inner, above, whose = [], set(), self.whose(part)
+        inner, above, whose = self.worktrees() if part == "tree" else [], set(), self.whose(part)
         root = whose["work"]
         for entry in self.git("ls-files", "-s", "-z", **whose).decode(errors="surrogateescape").split("\0"):
             what, _, path = entry.partition("\t")
@@ -443,7 +517,7 @@ class Files:
         folders = [p.rstrip("/") for p in others if p.endswith("/") and p != ".git/"]
         fresh = [p for p in folders if os.path.lexists(root / p / ".git")]  # one without a commit
         became = sorted(f"{p}/.git" for p in above if os.path.lexists(root / p / ".git"))
-        return inner + fresh, [p for p in folders if p not in fresh], became + ([".git"] if part == "tmp" and os.path.lexists(root / ".git") else [])
+        return sorted({*inner, *fresh}), [p for p in folders if p not in fresh], became + ([".git"] if part == "tmp" and os.path.lexists(root / ".git") else [])
 
     def diff(self, old: str, new: str) -> dict:
         """path -> (status, new mode, new id) for every file that differs between two trees. Repositories inside are left out."""
@@ -474,7 +548,8 @@ class Files:
     def unread(self) -> list:
         """The files the last snapshot does not have, or has otherwise: git may not read them, or they were written to since."""
         others = self.git("ls-files", "-z", "--others", "--exclude-standard").decode(errors="surrogateescape").split("\0")[:-1]
-        return sorted({path for path in others if not path.endswith("/")} | self.unsaved("tree"))
+        inner = tuple(f"{path}/" for path in self.worktrees())
+        return sorted({path for path in others if not path.endswith("/") and not path.startswith(inner)} | self.unsaved("tree"))
 
     def in_the_way(self, root: Path, todo: dict) -> tuple:
         """What writing `todo` would destroy that no snapshot has: ignored files, and folders or files where the other should go. And the
@@ -540,11 +615,28 @@ class Files:
             with self.saving():
                 self.git("update-index", "-z", "--index-info", **self.whose(part), input=entries(lines))
 
-    def adopt(self, root: Path, todo: dict):
-        """Put what `stage` prepared in place and delete what goes. Every file is the old one or the new one, whole, at any moment."""
-        for path in [path for path, what in todo.items() if what[0] == "D"]:
+    def adopt(self, root: Path, todo: dict, seen: dict):
+        """Put what `stage` prepared in place and delete what goes. Every file is the old one or the new one, whole, at any moment.
+
+        `seen` has what `sight` said of each before. One that somebody has written to since is left as they made it, and raises `Changed`.
+        """
+        for n, path in enumerate(path for path, what in todo.items() if what[0] == "D"):
             target = root / path
-            target.unlink(missing_ok=True)
+            if not seen[path] or not os.path.lexists(target):
+                continue
+            gone = self.staging(root) / f"gone-{n}"
+            try:
+                os.rename(target, gone)
+            except OSError as error:
+                if error.errno != errno.EXDEV:  # something else is mounted there
+                    raise
+                gone = target.with_name(f"{STAGE}-{target.name}")
+                os.rename(target, gone)
+            if sight(gone) != seen[path]:
+                if not exchange(gone, target, False) and not os.path.lexists(target):
+                    os.rename(gone, target)
+                raise Changed(str(target))
+            gone.unlink()
             for folder in target.parents:
                 if root == TMP or folder == root or not folder.is_dir() or any(folder.iterdir()):  # an empty folder in the real /tmp may be somebody's
                     break
@@ -552,19 +644,27 @@ class Files:
         for path in [path for path, what in todo.items() if what[0] != "D"]:
             target, made = root / path, root / self.stage_of(root) / "new" / path
             if target.is_dir() and not target.is_symlink():
-                shutil.rmtree(target)  # only empty folders are left in it, see in_the_way
+                for folder, _, files in os.walk(target, topdown=False):  # only empty folders are left in it, see in_the_way
+                    if files:
+                        raise Changed(os.path.join(folder, files[0]))
+                    os.rmdir(folder)
             target.parent.mkdir(parents=True, exist_ok=True)
             try:
-                os.replace(made, target)
+                swap(made, target, seen[path])
             except OSError as error:
                 if error.errno == errno.EBUSY:  # the file itself is: a path in /tmp that the run we are in was given
+                    if sight(target) != seen[path]:
+                        raise Changed(str(target)) from None
                     shutil.copyfile(made, target)
                     continue
                 if error.errno != errno.EXDEV:  # something else is mounted there
                     raise
                 near = target.with_name(f"{STAGE}-{target.name}")
                 shutil.copy2(made, near, follow_symlinks=False)
-                os.replace(near, target)
+                try:
+                    swap(near, target, seen[path])
+                finally:
+                    near.unlink(missing_ok=True)
 
     def unstage(self):
         for root in {self.work, self.tmp, TMP}:

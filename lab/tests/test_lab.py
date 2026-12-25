@@ -359,6 +359,40 @@ class Running(Lab):
         self.assertIn("No such file", said[5])
 
 
+    def test_an_edit_on_a_full_disk_changes_nothing(self):
+        script = """
+import os
+from pathlib import Path
+from lab import box
+box.isolate()
+box.mount("tmpfs", os.getcwd(), "tmpfs", 0, "size=1m")
+os.chdir(os.getcwd())
+text = "".join(f"{n}\\n" for n in range(50000))
+Path("f").write_text(text)
+Path("f").chmod(0o640)
+os.symlink("f", "link")
+try:
+    Path("fill").write_bytes(bytes(2 << 20))
+except OSError:
+    pass
+edit = lambda old, new, path="link": box.edit({"edit": os.path.abspath(path), "old": old, "new": new})
+print(edit("\\n7\\n", "\\n8\\n").get("error"), Path("f").read_text() == text)
+print(edit("", "x" * 9000, "new").get("error"), sorted(os.listdir()))
+try:  # what is left where the folder takes no second file
+    box.within(Path("f"), text.replace("7", "8" * 99).encode())
+except OSError as error:
+    print(error.strerror, Path("f").read_text() == text)
+box.within(Path("f"), text[:9].encode())
+print(Path("f").read_text() == text[:9])
+os.unlink("fill")
+box.within(Path("f"), text.encode())
+print(edit("\\n7\\n", "\\n8\\n"), Path("f").read_text() == text.replace("\\n7\\n", "\\n8\\n", 1), os.path.islink("link"), oct(os.stat("f").st_mode)[-3:], len(os.listdir()))
+"""
+        done = subprocess.run([sys.executable, "-c", script], cwd=self.work, env=self.env, capture_output=True, text=True)
+        full = "No space left on device"
+        self.assertEqual(done.stdout.splitlines(), [f"{full} True", f"{full} ['f', 'fill', 'link']", f"{full} True", "True", "{'created': False} True True 640 2"], done.stderr)
+
+
 class Stopping(Lab):
     def test_background_wait_and_stop(self):
         id = self.lab("run", "$ sleep 63.5\n= x", "--bg").strip()
@@ -1104,15 +1138,18 @@ class Applying(Lab):
     @contextmanager
     def cut_short(self, error, after):
         """The process gets `error` once it has put `after` files in place."""
-        real, count = os.replace, [0]
+        count = [0]
 
-        def replace(source, target):
-            if str(target).startswith(str(self.work)):
-                count[0] += 1
-                if count[0] == after + 1:
-                    raise error
-            real(source, target)
-        with mock.patch.dict(os.environ, LAB_HOME=str(self.root / "home")), mock.patch("os.replace", replace):
+        def counted(real):
+            def put(source, target, *more):
+                if str(target).startswith(str(self.work)):
+                    count[0] += 1
+                    if count[0] == after + 1:
+                        raise error
+                return real(source, target, *more)
+            return put
+        with mock.patch.dict(os.environ, LAB_HOME=str(self.root / "home")), mock.patch("os.replace", counted(os.replace)), \
+                mock.patch.object(files, "exchange", counted(files.exchange)):
             yield store.Run("r2")
 
     def test_a_run_that_went_on_is_applied_again(self):
@@ -1222,7 +1259,7 @@ class Applying(Lab):
         inner = lambda: [(self.work / name / ".git/config").exists() for name in ("sub", "in/sub")]
         seen = lambda: {**self.seen(), "stash": self.git("stash", "list", "--format=%gs %H"), "inner": inner(),
                         "named": {str(p.relative_to(shared)): p.read_text() for p in shared.rglob("*") if p.is_file()}}
-        before, real_git, real_replace, real_rename = seen(), apply.git, os.replace, os.rename
+        before, real_git, real_replace, real_rename, real_exchange = seen(), apply.git, os.replace, os.rename, files.exchange
         writes = {"update-ref", "symbolic-ref", "update-index"}
         with mock.patch.dict(os.environ, LAB_HOME=str(self.root / "home")):
             apply.apply(store.Run("r2"))
@@ -1241,6 +1278,7 @@ class Applying(Lab):
                         return real(*args, **more)
                     return call
                 with mock.patch.object(apply, "git", tick(real_git, lambda own, name, *_: name in writes)), \
+                        mock.patch.object(files, "exchange", tick(real_exchange, lambda *_: True)), \
                         mock.patch("os.replace", tick(real_replace, lambda _, to: str(to).startswith((str(self.work), str(shared))))), \
                         mock.patch("os.rename", tick(real_rename, lambda _, to: str(to).startswith((str(self.work), str(shared))))):
                     try:
@@ -1307,6 +1345,116 @@ class Applying(Lab):
         done = subprocess.run([sys.executable, "-c", code], env={**self.env, "SCRIPT": script, "W": str(self.work)}, capture_output=True, text=True)
         self.assertEqual(done.stdout.split(), ["2", "mine", "mine", "a.txt", "b", "2", "mine", "mine"], done.stderr)
         self.assertIn("not applied", done.stderr)
+
+    def test_a_step_whose_commits_are_gone(self):
+        """The project has them, and git deletes what nothing refers to. A fork without them would have a git that fails at everything."""
+        self.git("config", "user.name", "t")
+        self.git("config", "user.email", "t@t")
+        self.lab("run", "$ echo b2 > b; git add -A; git commit -qm second\n$ echo c2 > c; git add c; git stash -q\n$ true\n= x")
+        self.lab("fork", "r1", "--at", "2", "--say", "$ git checkout -qb feature; git commit -q --allow-empty -m third\n= y")
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.lab("fork", "r1", "--at", "3", "--no-run")  # only the reflog has them now
+        self.git("stash", "drop", "-q")
+        self.git("reflog", "expire", "--expire=now", "--all")
+        self.git("gc", "-q", "--prune=now")
+        for step in ("2", "3"):
+            self.lab("fork", "r1", "--at", step, "--no-run", code=2)
+            self.assertIn("has since deleted commits", self.err)
+        self.lab("fork", "r1", "--at", "1", "--no-run")
+        self.lab("apply", "r2", code=2)
+        self.assertIn("built on, so nothing was written", self.err)
+        self.assertNotIn("feature", self.git("branch"))
+        shutil.rmtree(self.work / ".git")
+        self.lab("fork", "r1", "--at", "2", "--no-run", code=2)
+        self.assertIn("is none now", self.err)
+        shutil.rmtree(self.work)
+        self.lab("fork", "r1", "--at", "2", "--no-run", code=2, cwd=self.root)
+        self.assertIn("is gone", self.err)
+        (self.root / "out").mkdir()
+        subprocess.run(["bash", "-c", self.err.partition("the files it had: ")[2].replace("-C DIR", f"-C {self.root}/out")], check=True)
+        self.assertEqual((self.root / "out/b").read_text(), "b2\n")
+
+    def test_git_works_in_the_files_of_a_fork(self):
+        """Where `fork --no-run` says they are, however many forks deep: git gives up on repositories that borrow from each other at five."""
+        self.lab("run", "= x")
+        for n in range(1, 9):
+            self.lab("fork", f"r{n}", "--say", f"$ git -c user.name=t -c user.email=t@t commit -q --allow-empty -m n{n}; git status --short 2>&1\n= y")
+        self.assertIn("[no output]", [line for line in (self.root / "home/runs/r9/log.jsonl").read_text().splitlines() if '"result"' in line][-1])
+        done = subprocess.run(["git", "log", "--format=%s"], cwd=self.root / "home/runs/r9/files", capture_output=True, text=True)
+        self.assertEqual((done.stdout.split(), done.stderr), ([*(f"n{n}" for n in range(8, 0, -1)), "first"], ""))
+
+    def test_a_worktree_the_fork_made_stays_there(self):
+        self.forked("$ git worktree add -qb side in/side; echo n > in/side/n; echo top > top")
+        self.lab("fork", "r2", "--say", "$ cat in/side/n; git -C in/side status --short; git worktree list\n= x")
+        self.assertRegex(self.results("r3")[-1], r"^n\n\?\? n\n.*\[main\]\n.*in/side.*\[side\]\n")
+        self.assertRegex(self.lab("apply", "r2"), r"^A top\nA branch side \(\w+\)\n$")
+        self.assertEqual(self.err.count("\n"), 1, self.err)
+        self.assertIn("in/side is a repository of its own", self.err)
+        self.assertEqual(self.git("status", "--short"), "?? top\n")
+
+    def test_a_link_in_tmp_that_the_task_names(self):
+        shared = Path(tempfile.mkdtemp(dir="/tmp", prefix="labnamed"))
+        self.addCleanup(shutil.rmtree, shared)
+        (shared / "real").write_text("old\n")
+        (shared / "link").symlink_to(shared / "real")
+        (shared / "nowhere").symlink_to(shared / "none")
+        look = lambda: (os.path.islink(shared / "link"), (shared / "real").read_text(), os.readlink(shared / "nowhere"))
+        self.lab("run", f"$ cat {shared}/link; echo {shared}/nowhere\n= x")
+        before = look()
+        self.lab("fork", "r1", "--say", f"$ echo new >> {shared}/link\n= x")
+        self.lab("fork", "r1", "--say", "= x")
+        self.assertEqual(self.lab("apply", "r3"), "nothing to change\n")
+        self.assertEqual(look(), before)
+        self.assertEqual(self.lab("apply", "r2"), f"M {shared}/real\n")
+        self.assertEqual(look(), (True, "old\nnew\n", before[2]))
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(look(), before)
+
+    def test_what_is_written_meanwhile_is_kept(self):
+        """Somebody writes, saves or deletes a file, or commits, while `apply` or `--undo` puts its files in place."""
+        self.git("config", "user.name", "t")
+        self.git("config", "user.email", "t@t")
+        self.forked("$ echo theirs > a.txt; echo theirs > b; rm c; echo theirs > new; git commit -qam theirs; git config x.y theirs")
+        kept, noticed, real = self.root / "kept", 0, files.exchange
+        write = lambda name: lambda: (self.work / name).write_text("mine\n")
+        ways = {**{name: write(name) for name in ("a.txt", "b", "c", "new")}, "save": lambda: os.replace(shutil.copy(__file__, self.work / "saved"), self.work / "b"),
+                "delete": (self.work / "b").unlink, "commit": lambda: self.git("commit", "-q", "--allow-empty", "-m", "mine"), "config": lambda: self.git("config", "x.y", "mine")}
+        found = {"save": lambda: (self.work / "b").read_text() == Path(__file__).read_text(), "delete": lambda: not (self.work / "b").exists(),
+                 "commit": lambda: self.git("log", "-1", "--format=%s") == "mine\n", "config": lambda: self.git("config", "x.y") == "mine\n"}
+        with mock.patch.dict(os.environ, LAB_HOME=str(self.root / "home")):
+            for work in (apply.apply, apply.undo):
+                if work is apply.undo:
+                    apply.apply(store.Run("r2"))
+                was, before = store.Run("r2").head.get("applied"), self.seen()
+                shutil.copytree(self.work, kept)
+                for supported in (True, False):  # by the disk, to put two files in each other's place
+                    for way, act in ways.items():
+                        for at in range(3):
+                            left, said = [at], ""
+
+                            def exchange(*args):
+                                left[0] -= 1
+                                if left[0] == -1:
+                                    act()
+                                return supported and real(*args)
+                            with self.subTest(work=work.__name__, supported=supported, way=way, at=at), mock.patch.object(files, "exchange", exchange):
+                                try:
+                                    work(store.Run("r2"))
+                                except store.LabError as error:
+                                    said = str(error)
+                                self.assertLess(left[0], 0)
+                                self.assertTrue(found.get(way, lambda: (self.work / way).read_text() == "mine\n")())
+                                if said and work is apply.apply:
+                                    self.assertIn("so that was taken back", said)
+                                    for path, data in before["files"].items():
+                                        self.assertTrue(path in (way, "b" if way in ("save", "delete") else "") or (self.work / path).read_bytes() == data, path)
+                                    self.assertEqual(store.Run("r2").head["applied"], was)
+                            noticed += bool(said)
+                            shutil.rmtree(self.work)
+                            shutil.copytree(kept, self.work)
+                            store.Run("r2").update(applied=was)
+                shutil.rmtree(kept)
+        self.assertGreater(noticed, 40)
 
     @unittest.skipIf(os.geteuid() == 0, "root can read any file")
     def test_a_file_it_cannot_read_is_not_written_over(self):
@@ -1897,7 +2045,7 @@ class Measuring(Lab):
         out = self.lab("bench", "--tasks", tasks, "--harness", "slow=cmd:(sleep 77; echo late > late) & sleep 77", "-n", "1", "--max-time", "1s")
         self.assertIn("0/1 passed", out)
         self.assertLess(time.monotonic() - start, 30)
-        self.assertNotIn("sleep\x0077", self.processes())
+        self.assertNotIn("sleep\x0077\x00", self.processes())
         polite = search.outside(tasks / "t0", "m", """trap 'echo "{\\"total_cost_usd\\":0.5}"; exit 1' TERM; sleep 78 & wait""", max_secs=1)
         self.assertEqual((polite["status"], polite["usd"]), ("out of time", 0.5))
         out = self.lab("bench", "--tasks", tasks, "--harness", "mute=cmd:cat > /dev/null", "-n", "1")
@@ -1923,7 +2071,7 @@ class Measuring(Lab):
             self.until(lambda: self.processes().count("sleep\x0079") == 2, "the agent")
             proc.send_signal(sign)
             proc.communicate()
-            self.until(lambda: "sleep\x0079" not in self.processes(), "it to be gone")
+            self.until(lambda: "sleep\x0079\x00" not in self.processes(), "it to be gone")
 
     def test_told_to_stop_over_and_over(self):
         """The signals that come while it is cleaning up must not end that."""
@@ -1933,7 +2081,7 @@ class Measuring(Lab):
             self.until(lambda: self.processes().count("sleep\x0083") > 50, "the commands")
             while proc.poll() is None:
                 proc.send_signal(signal.SIGTERM)
-            self.assertNotIn("sleep\x0083", self.processes())
+            self.assertNotIn("sleep\x0083\x00", self.processes())
 
     def processes(self):
         out = []

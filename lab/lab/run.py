@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from . import core
+from .apply import missing
 from .box import Box, private_mounts
 from .files import TMP, Files, checkout, git_dirs
 from .files import named as named_in
@@ -347,8 +348,9 @@ def shim():
 
 
 def named(text: str) -> list:
-    """The paths in /tmp a text mentions."""
-    return sorted({os.path.normpath(p.rstrip(".")) for p in re.findall(r"/tmp/[^\s'\"`;|&<>()$*?,:\\]+", text)} - {"/tmp"})
+    """The paths in /tmp a text mentions, and where one is a link, what it leads to if that is there as well."""
+    found = {os.path.normpath(p.rstrip(".")) for p in re.findall(r"/tmp/[^\s'\"`;|&<>()$*?,:\\]+", text)} - {"/tmp"}
+    return sorted(found | {real for path in found if os.path.islink(path) and (real := os.path.realpath(path)).startswith("/tmp/")})
 
 
 def create(task: str, dir: str, model: str, spec: dict, provider="", plain=False, check="", max_usd=0.0, max_secs=0.0) -> Run:
@@ -387,11 +389,12 @@ def own_copies(run: Run):
                 (mine / name).unlink()  # where one was mounted that has since been deleted
         start = {**start, "named": files.pick(mine, [name for name in names if "final" in parent or os.path.lexists(TMP / name)])}
     shared = [name for name in names if (TMP / name).is_dir()]
-    outside = [name for name in names if name not in had and (TMP / name).is_file() and not any(Path(name).is_relative_to(folder) for folder in shared)]
+    outside = [name for name in names if name not in had and ((TMP / name).is_file() or (TMP / name).is_symlink()) and name not in shared and not any(Path(name).is_relative_to(folder) for folder in shared)]
     new = [name for name in outside if not (mine / name).exists() or not (mine / name).stat().st_size]  # an empty one is where the original was mounted
     for name in new:
         (mine / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(TMP / name, mine / name)
+        (mine / name).unlink(missing_ok=True)
+        shutil.copy2(TMP / name, mine / name, follow_symlinks=False)
     if "named" in start:
         start = {**start, "named": files.pick(mine, new, start["named"])}
     if start != run.head["start"] or set(names) - set(had):
@@ -406,15 +409,20 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
         raise LabError(f"{parent.id} can't be forked: {parent.head['why_plain'] or 'it ran without private mounts'}")
     if not parent.head["snapshots"]:
         raise LabError(f"{parent.id} has no file snapshots ({parent.head['top']} is too large for them), so it can't be forked")
-    files = Files(parent)
-    now = files.save()
     if at is None:
         cut = next((i for i in range(len(log) - 1, -1, -1) if log[i]["kind"] not in ("end", "check")), 0) + 1
-        snap = now
+        snap = parent.head.get("final") or next((e["snap"] for e in reversed(log) if e["kind"] == "sample"), None)
     else:
         cut, snap = next(((i, e["snap"]) for i, e in enumerate(log) if e["kind"] == "sample" and e["step"] == at), (None, None))
         if cut is None:
             raise LabError(f"{parent.id} has no step {at} (it has {sum(e['kind'] == 'sample' for e in log)})")
+    files = Files(parent)
+    if not files.work.is_dir():
+        raise LabError(f"{files.work} is gone, so {parent.id} can't be forked" + (f". This writes out the files it had: {files.way_to(snap)}" if snap else ""))
+    now = files.save()
+    snap = now if at is None else snap
+    if lost := missing(files, snap, now, parent.head.get("lent", {}).values()):
+        raise LabError(f"{parent.id} can't be forked at step {at}: {lost}. This writes out the files of that step: {files.way_to(snap)}")
     head = {**{k: parent.head[k] for k in ("dir", "top", "provider", "private", "snapshots", "why_plain", "max_usd", "max_secs", "named", "copied", "hide", "check") if k in parent.head}, **limits}
     model = model or parent.head["model"]
     log = log[:cut]
