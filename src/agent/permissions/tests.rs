@@ -597,6 +597,30 @@ fn the_offer_names_a_rule_that_covers_what_was_asked() {
     );
 }
 
+/// Git's own options before the subcommand are no reason to offer all of git.
+#[test]
+fn an_offer_finds_the_subcommand_behind_git_options() {
+    for (command, rule) in [
+        ("git -C sub commit -m x", "Bash(git -C sub commit:*)"),
+        (
+            "git --no-pager -c user.name=a commit -m x",
+            "Bash(git --no-pager -c user.name=a commit:*)",
+        ),
+        (
+            "git --exec-path=/x commit -m x",
+            "Bash(git --exec-path=/x commit -m x)",
+        ),
+        ("docker -H host run img", "Bash(docker -H host run img)"),
+    ] {
+        let mut p = named_default(&[]);
+        let offered = offer("execute", &json!({ "command": command }), &p.cwd).unwrap();
+        assert_eq!(offered.rules, [rule]);
+        p.allow_rule(&offered.rules[0], "prompt");
+        assert_eq!(run(&p, command), Decision::Allow, "{command}");
+        assert!(is_ask(&run(&p, "git -C sub push")), "{command}");
+    }
+}
+
 #[test]
 fn an_offered_rule_then_allows_the_command() {
     let mut p = named_default(&[]);

@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- "Always allow" for `git -C dir commit` offers that and no more, where it offered `git:*`, push included. A command whose subcommand cannot be told is offered as it is.
 - A wait for a background task that you stop with Esc reads as stopped, live and after a resume, where it said `used task output`.
 - In the default TUI, a call to a tool the turn did not offer says `not offered`, where it said `denied` though nobody had denied it.
 - The context gauge counts the tool definitions when it has to estimate, so it no longer drops after `/compact` or a resume and jumps back on the next turn.
