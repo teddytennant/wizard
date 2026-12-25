@@ -166,6 +166,8 @@ pub struct Core {
     /// Texts handed to the running turn (`_wizard/steer`) that it has not read yet. The
     /// ones still here when it ends are sent as prompts, before the queue.
     steers: VecDeque<String>,
+    /// Wizard is getting something ready that a cancel can stop.
+    loading: bool,
     subagents: Vec<Subagent>,
     session_cwds: HashMap<String, String>,
     /// This one only lists the sessions, and opens none.
@@ -211,6 +213,7 @@ impl Core {
             replay: None,
             queue: VecDeque::new(),
             steers: VecDeque::new(),
+            loading: false,
             subagents: Vec::new(),
             session_cwds: HashMap::new(),
             lists: false,
@@ -415,6 +418,12 @@ impl Core {
                     self.queue.push_back((cmd, true));
                     self.pump();
                 }
+            }
+            // a cancel while the session waits for a model is for that wait, and what was
+            // typed meanwhile still goes once the session is there
+            Request::Cancel if self.loading => {
+                self.loading = false;
+                self.notify("_wizard/stop_loading", json!({}));
             }
             Request::Cancel => {
                 // ACP: a cancel answers every open question as cancelled
@@ -878,6 +887,14 @@ impl Core {
                     format!("Signing in to {who}; your browser should open."),
                 );
                 self.emit(Event::SigningIn(true));
+            }
+            "_wizard/loading" => {
+                let text = str_of(&params, "text").to_string();
+                self.loading = !text.is_empty();
+                if params.get("start").and_then(Value::as_bool) == Some(true) {
+                    self.notice(NoticeLevel::Info, text.clone());
+                }
+                self.emit(Event::Loading(text));
             }
             "_wizard/auth_url" => {
                 let url = str_of(&params, "url");

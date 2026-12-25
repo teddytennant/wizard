@@ -1077,7 +1077,7 @@ impl App {
                 }
             }
             Event::Notice { level, text } => self.on_notice(*level, text),
-            Event::SigningIn(_) => {}
+            Event::SigningIn(_) | Event::Loading(_) => {}
             Event::Fatal(text) => {
                 self.reply.end();
                 self.asks.clear();

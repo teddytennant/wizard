@@ -3981,6 +3981,27 @@ fn enter_still_cuts_in_once_the_reply_that_was_thought_about_streams() {
 }
 
 #[test]
+fn a_model_download_is_shown_and_esc_or_ctrl_c_stops_it() {
+    for (code, mods) in [
+        (KeyCode::Esc, KeyModifiers::NONE),
+        (KeyCode::Char('c'), KeyModifiers::CONTROL),
+    ] {
+        let (mut app, mut rx) = app();
+        typed(&mut app, "hello");
+        key(&mut app, KeyCode::Enter);
+        app.on_event(Event::Loading("qwen: 1.2 GB of 20.0 GB (6%)".into()));
+        let (rows, ..) = wizard_tui::live::build(&mut app);
+        let live: String = rows.iter().map(|l| l.text() + "\n").collect();
+        assert!(live.contains("1.2 GB of 20.0 GB (6%) · esc stops it"), "{live}");
+        sent(&mut rx);
+        keys::on_key(&mut app, KeyEvent::new(code, mods));
+        assert_eq!(sent(&mut rx), [Request::Cancel]);
+        let turn = app.turn.as_ref().expect("what was typed still waits");
+        assert!(!turn.stopping);
+    }
+}
+
+#[test]
 fn a_queued_message_leaves_no_notes_about_itself() {
     let (mut app, _rx) = app();
     typed(&mut app, "first");

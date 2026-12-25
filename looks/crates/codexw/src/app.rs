@@ -526,7 +526,7 @@ impl<W: Write> App<W> {
                     self.send_queued();
                 }
             }
-            Event::SigningIn(_) => {}
+            Event::SigningIn(_) | Event::Loading(_) => {}
             Event::Fatal(_) => {
                 for c in self.log.apply(&ev) {
                     self.push_cell(c);

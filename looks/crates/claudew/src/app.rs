@@ -1273,7 +1273,7 @@ impl App {
                     }
                 }
             }
-            Event::SigningIn(_) => {}
+            Event::SigningIn(_) | Event::Loading(_) => {}
             // wizard is gone: nothing is running any more, and nothing typed can reach it
             Event::Fatal(e) => {
                 self.busy = None;

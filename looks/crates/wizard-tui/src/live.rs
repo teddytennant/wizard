@@ -66,6 +66,14 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
             ),
         ]));
     }
+    if let Some(wait) = &app.loading {
+        bottom.push(Line::blank());
+        let said = Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span(format!("{wait} · esc stops it"), style::dim()),
+        ]);
+        bottom.extend(text::wrap(&said, cols, INDENT));
+    }
     for row in agent_core::subagents::lines(&app.subagents, cols.saturating_sub(INDENT)) {
         bottom.push(Line::new(vec![
             plain(" ".repeat(INDENT)),

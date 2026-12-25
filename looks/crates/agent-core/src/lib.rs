@@ -451,6 +451,10 @@ pub enum Event {
     /// What became of a [`Request::Steer`]: accepted and waiting (`read` false), then read by
     /// the agent, at this point in the turn. A steer the turn ended too soon to read is sent
     /// as the next prompt, and is `read` when that turn starts.
+    /// What the backend is waiting for before it can answer, and how far that has got: a
+    /// local model on its way. It replaces the line before it, and an empty one ends it.
+    /// [`Request::Cancel`] gives up on it.
+    Loading(String),
     Steered {
         text: String,
         read: bool,

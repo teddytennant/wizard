@@ -48,8 +48,8 @@ pub async fn download_gguf(tier: &GgufModel, dest: &Path, progress: &dyn Progres
     let mut offset = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
 
     progress.status(&format!(
-        "downloading {} ({}) — several GB, one-time…",
-        tier.file, tier.name
+        "downloading {} ({}), about {} GB, one-time…",
+        tier.file, tier.name, tier.approx_gb
     ));
 
     let http = reqwest::Client::builder()

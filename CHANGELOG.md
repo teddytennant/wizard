@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- The Wizard TUI shows a local model being downloaded or pulled, with its size and how far it has got, where the screen showed nothing. Esc or Ctrl+C stops it and keeps what was downloaded.
 - In the default TUI, Enter on an empty line stops a streaming reply and sends what you queued, also when you first pressed it while the model was still thinking. It did nothing then. Messages the stopped turn never read now go together, in order.
 - On macOS, a file `/rewind` put back kept its old modification time, so `make` and `cargo` could take what they had built for up to date, and a forked session was as old as the one it came from, so `-c` opened another.
 - QuickJS, which runs `plugin.js` plugins and workflow scripts, is updated for its use-after-free fixes (RUSTSEC-2026-0709). A script that ran out of its time inside a promise callback is now stopped with the reason.

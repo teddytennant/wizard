@@ -209,6 +209,17 @@ fn steers_a_turn_never_read_are_one_prompt_in_order() {
 }
 
 #[test]
+fn a_cancel_while_a_model_loads_stops_the_wait_and_keeps_what_was_typed() {
+    let mut run = ready();
+    run.line(&json!({"jsonrpc":"2.0","method":"_wizard/loading",
+        "params":{"text":"pulling qwen","start":true}}));
+    assert!(run.events.contains(&Event::Loading("pulling qwen".into())));
+    run.request(Request::Cancel);
+    assert_eq!(run.sent.last().unwrap()["method"], "_wizard/stop_loading");
+    assert!(!run.sent.iter().any(|m| m["method"] == "session/cancel"));
+}
+
+#[test]
 fn a_steer_with_no_model_turn_to_read_it_is_a_prompt() {
     let mut run = ready();
     run.request(Request::Steer("hello".into()));

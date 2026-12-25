@@ -130,10 +130,10 @@ fn serve_connection(stream: TcpStream, chats: Chats) {
         }
         // Drain the body so the next request on this connection starts at a
         // request line rather than in the middle of JSON.
-        let mut body = Vec::new();
+        let mut request = Vec::new();
         if let Some(len) = headers.get("content-length").and_then(|v| v.parse().ok()) {
-            body = vec![0u8; len];
-            if reader.read_exact(&mut body).is_err() {
+            request = vec![0u8; len];
+            if reader.read_exact(&mut request).is_err() {
                 return;
             }
         }
@@ -161,7 +161,7 @@ fn serve_connection(stream: TcpStream, chats: Chats) {
                 chats
                     .lock()
                     .expect("chats lock")
-                    .push(String::from_utf8_lossy(&body).into_owned());
+                    .push(String::from_utf8_lossy(&request).into_owned());
                 "{\"message\":{\"role\":\"assistant\",\"content\":\"the model answered\"},\
                   \"done\":false}\n\
                  {\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\
@@ -170,6 +170,16 @@ fn serve_connection(stream: TcpStream, chats: Chats) {
             }
             _ => String::new(),
         };
+        // a pull of this one starts and never goes on
+        if path == "/api/pull" && String::from_utf8_lossy(&request).contains("stuck") {
+            let _ = writer.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n\
+                  {\"status\":\"pulling manifest\"}\n",
+            );
+            let _ = writer.flush();
+            std::thread::sleep(REPLY_TIMEOUT * 2);
+            return;
+        }
         let status = if body.is_empty() {
             "404 Not Found"
         } else {
@@ -708,6 +718,47 @@ fn new_session_in(
         serde_json::json!({"cwd": cwd, "mcpServers": []}),
     );
     (server, stdin, lines, session)
+}
+
+/// A model that has to be downloaded first is said to the client, which can give up on it and
+/// still gets its session.
+#[test]
+fn acp_tells_the_client_about_a_download_and_stops_it_when_asked() {
+    let home = TempDir::new();
+    write_config(&home.0, spawn_fake_ollama());
+    let path = home.0.join(".wizard").join("config.toml");
+    let config = std::fs::read_to_string(&path).expect("config");
+    std::fs::write(&path, config.replace("fake-model:test", "stuck:test")).expect("config");
+    let (_server, mut stdin, lines) = initialized_server(&home);
+    let new = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "session/new",
+        "params": {"cwd": home.0, "mcpServers": []}});
+    writeln!(stdin, "{new}").expect("write request");
+
+    let next = || -> serde_json::Value {
+        let line = lines.recv_timeout(REPLY_TIMEOUT).expect("a line in time");
+        serde_json::from_str(&line).expect("JSON-RPC")
+    };
+    loop {
+        let message = next();
+        assert_ne!(message["id"], 2, "answered while it was downloading");
+        if message["method"] == "_wizard/loading" && message["params"]["text"] == "pulling manifest"
+        {
+            break;
+        }
+    }
+    let stop = serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/stop_loading", "params": {}});
+    writeln!(stdin, "{stop}").expect("write notification");
+    let mut told = false;
+    loop {
+        let message = next();
+        let text = message["params"]["text"].as_str().unwrap_or_default();
+        told |= text.starts_with("stopped getting the local model ready");
+        if message["id"] == 2 {
+            assert!(message["result"]["sessionId"].is_string(), "{message}");
+            break;
+        }
+    }
+    assert!(told);
 }
 
 /// A mistyped `active_provider` falls back to another provider, and the

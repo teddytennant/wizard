@@ -132,6 +132,7 @@ pub async fn run(config: Config) -> Result<()> {
         config: std::sync::RwLock::new(Arc::new(config)),
         handoff: std::sync::Mutex::new(Handoff::from_env()),
         sign_in: std::sync::Mutex::new(None),
+        loading: std::sync::Mutex::new(None),
         mcp: OnceCell::new(),
         sessions: Mutex::new(HashMap::new()),
         next_call_id: Arc::new(AtomicU64::new(0)),
@@ -276,15 +277,22 @@ pub async fn run(config: Config) -> Result<()> {
                         cx: ConnectionTo<Client>| {
                 let cwd = args.cwd.clone();
                 new_session_state.keep_connection(&cx);
-                match open_session(&new_session_state, args).await {
-                    Ok(response) => {
-                        let id = response.session_id.clone();
-                        responder.respond(response)?;
-                        tell_config_problems(&new_session_state, &cx, &id, &cwd)?;
-                        advertise_commands(&new_session_state, &cx, id, &cwd)
+                // Off the dispatch loop: a local model may be downloading in
+                // here, and the client has to be able to stop that.
+                let state = Arc::clone(&new_session_state);
+                let connection = cx.clone();
+                cx.spawn(async move {
+                    match watched(&state, &connection, open_session(&state, args)).await {
+                        Ok(response) => {
+                            let id = response.session_id.clone();
+                            responder.respond(response)?;
+                            tell_config_problems(&state, &connection, &id, &cwd)?;
+                            advertise_commands(&state, &connection, id, &cwd)
+                        }
+                        Err(err) => responder.respond_with_error(err),
                     }
-                    Err(err) => responder.respond_with_error(err),
-                }
+                })?;
+                Ok(())
             },
             acp::on_receive_request!(),
         )
@@ -310,14 +318,20 @@ pub async fn run(config: Config) -> Result<()> {
                 let id = args.session_id.clone();
                 let cwd = args.cwd.clone();
                 load_session_state.keep_connection(&cx);
-                match load_session(&load_session_state, args, &cx).await {
-                    Ok(response) => {
-                        responder.respond(response)?;
-                        tell_config_problems(&load_session_state, &cx, &id, &cwd)?;
-                        advertise_commands(&load_session_state, &cx, id, &cwd)
+                let state = Arc::clone(&load_session_state);
+                let connection = cx.clone();
+                cx.spawn(async move {
+                    let load = load_session(&state, args, &connection);
+                    match watched(&state, &connection, load).await {
+                        Ok(response) => {
+                            responder.respond(response)?;
+                            tell_config_problems(&state, &connection, &id, &cwd)?;
+                            advertise_commands(&state, &connection, id, &cwd)
+                        }
+                        Err(err) => responder.respond_with_error(err),
                     }
-                    Err(err) => responder.respond_with_error(err),
-                }
+                })?;
+                Ok(())
             },
             acp::on_receive_request!(),
         )
@@ -381,6 +395,15 @@ pub async fn run(config: Config) -> Result<()> {
                     let steer = id.and_then(|id| sessions.get(id)?.steer.as_ref());
                     if let (Some(text), Some(inbox)) = (text, steer) {
                         inbox.push(FROM_USER, text);
+                    }
+                } else if message.method == STOP_LOADING_METHOD {
+                    let stop = steer_state
+                        .loading
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take();
+                    if let Some(stop) = stop {
+                        stop.notify_one();
                     }
                 } else if message.method == CANCEL_SIGN_IN_METHOD {
                     let waiting = steer_state
@@ -540,6 +563,8 @@ struct State {
     handoff: std::sync::Mutex<Option<Handoff>>,
     /// Cancels the OAuth sign-in in flight, if any, so a newer one can bind
     /// the callback port.
+    /// Stops what the session being opened is waiting for.
+    loading: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
     sign_in: std::sync::Mutex<Option<llm::oauth_callback::Canceller>>,
     /// Shared by all sessions. The `/resume` listing connection never needs tools.
     mcp: OnceCell<McpManager>,
@@ -750,6 +775,10 @@ struct Busy {
 
 /// The notification a client sends with what the user typed while a turn runs.
 const STEER_METHOD: &str = "_wizard/steer";
+/// What a session that is being opened waits for, `{"text", "start"}`; an empty text ends it.
+const LOADING_METHOD: &str = "_wizard/loading";
+/// The user will not wait for it.
+const STOP_LOADING_METHOD: &str = "_wizard/stop_loading";
 /// The extension notification that ends the sign-in wait in flight.
 const CANCEL_SIGN_IN_METHOD: &str = "_wizard/cancel_sign_in";
 /// The extension notification that asks the client to sign in:
@@ -905,6 +934,28 @@ fn advertise_commands(
         id,
         SessionUpdate::AvailableCommandsUpdate(update),
     ))
+}
+
+/// Run the opening of a session, telling the client what it waits for.
+async fn watched<T>(
+    state: &State,
+    connection: &ConnectionTo<Client>,
+    open: impl std::future::Future<Output = T>,
+) -> T {
+    let stop = Arc::new(tokio::sync::Notify::new());
+    *state.loading.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&stop));
+    let connection = connection.clone();
+    let report = Arc::new(move |text: &str, start: bool| {
+        let params = serde_json::json!({ "text": text, "start": start });
+        let sent = UntypedMessage::new(LOADING_METHOD, params)
+            .and_then(|message| connection.send_notification(message));
+        if let Err(err) = sent {
+            tracing::warn!("acp: loading update failed: {err}");
+        }
+    });
+    crate::platform::progress::WATCHER
+        .scope(crate::platform::progress::Watcher { report, stop }, open)
+        .await
 }
 
 async fn open_session(

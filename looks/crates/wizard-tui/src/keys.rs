@@ -114,6 +114,13 @@ fn press(app: &mut App, mut key: KeyEvent) {
     if crate::modal::key(app, key) {
         return;
     }
+    // a wait for a model comes before the turn behind it, which has not begun
+    if app.loading.is_some() && (key.code == KeyCode::Esc || ctrl && key.code == KeyCode::Char('c'))
+    {
+        app.loading = None;
+        app.send(agent_core::Request::Cancel);
+        return;
+    }
     match key.code {
         KeyCode::Char('c') if ctrl => {
             // while a turn runs, ctrl+c stops it, first and whatever else is on screen
