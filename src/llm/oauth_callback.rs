@@ -1059,6 +1059,7 @@ mod tests {
 
     fn spec() -> PasteSpec {
         PasteSpec {
+            channel: PasteChannel::Stdin,
             callback_path: "/callback",
             state: "s7".to_string(),
         }
@@ -1092,6 +1093,7 @@ mod tests {
     #[test]
     fn a_pasted_path_is_replaced_by_the_providers_own() {
         let spec = PasteSpec {
+            channel: PasteChannel::Stdin,
             callback_path: "/auth/callback",
             state: "s7".to_string(),
         };
