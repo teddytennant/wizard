@@ -33,6 +33,8 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- On macOS, a file `/rewind` put back kept its old modification time, so `make` and `cargo` could take what they had built for up to date, and a forked session was as old as the one it came from, so `-c` opened another.
+- QuickJS, which runs `plugin.js` plugins and workflow scripts, is updated for its use-after-free fixes (RUSTSEC-2026-0709). A script that ran out of its time inside a promise callback is now stopped with the reason.
 - Editing a file on a full disk no longer cuts it short: `edit_file`, `write_file` and `apply_patch` leave it as it was and say why. When there was no room for a second copy, they used to write over the only one.
 - A running command shows its last three lines under it in the default TUI.
 - When a provider refuses you, the advice fits its kind. A Claude, ChatGPT, xAI or Cursor subscription was told to replace a key it doesn't have. `/provider add <name> <key>` now also gives a configured provider a new key, your own endpoint included, where it said `no provider called`.
