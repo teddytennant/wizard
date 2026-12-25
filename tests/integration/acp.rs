@@ -1480,6 +1480,32 @@ fn acp_background_moves_the_running_command_to_a_task() {
     );
 }
 
+/// A client that opted in hears that a background command ended without asking, with no turn
+/// running to carry the news.
+#[test]
+fn acp_says_when_a_background_command_ends() {
+    let meta = serde_json::json!({"wizard": {"tasks": true}});
+    let mut acp = AcpSession::start_with("tasks", meta);
+    let frame = serde_json::json!({"jsonrpc": "2.0", "id": 900, "method": "session/prompt", "params": {
+        "sessionId": acp.session_id,
+        "prompt": [{"type": "text", "text": "sleep 2; exit 3"}],
+        "_meta": {"wizard": {"shell": true}},
+    }});
+    writeln!(acp.stdin, "{frame}").expect("write prompt");
+    assert_eq!(acp.update("tool_call")["kind"], "execute");
+    let press = serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/background",
+        "params": {"sessionId": acp.session_id}});
+    writeln!(acp.stdin, "{press}").expect("write notification");
+    let ended = loop {
+        let value = acp.next_frame("the task's end");
+        if value["method"] == "_wizard/tasks" && value["params"]["ended"][0].is_object() {
+            break value["params"].clone();
+        }
+    };
+    assert_eq!(ended["running"], 0, "{ended}");
+    assert_eq!(ended["ended"][0]["status"], "exit 3", "{ended}");
+}
+
 /// What typing a command while a turn runs does is the table's: `/status` answers at once with the
 /// turn still going, `/effort` is held until the turn ends, `/compact` is for the client to queue.
 #[test]

@@ -40,7 +40,7 @@
 //!
 //! `wizard acp` calls [`run`].
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -140,6 +140,7 @@ pub async fn run(config: Config) -> Result<()> {
         answer_unknown: std::sync::atomic::AtomicBool::new(false),
         subagent_rows: std::sync::atomic::AtomicBool::new(false),
         questions: std::sync::atomic::AtomicBool::new(false),
+        task_news: std::sync::atomic::AtomicBool::new(false),
         prompting: std::sync::Mutex::new(None),
     });
     if refresh_due {
@@ -204,6 +205,9 @@ pub async fn run(config: Config) -> Result<()> {
                 init_state
                     .subagent_rows
                     .store(asked("subagents"), Ordering::Relaxed);
+                if asked("tasks") && !init_state.task_news.swap(true, Ordering::Relaxed) {
+                    watch_tasks(Arc::clone(&init_state));
+                }
                 if asked("questions") && !init_state.questions.swap(true, Ordering::Relaxed) {
                     listen_to_extensions(Arc::clone(&init_state));
                 }
@@ -488,6 +492,8 @@ struct State {
     answer_unknown: std::sync::atomic::AtomicBool,
     /// The client asked the same way (`wizard.subagents`) to be told about subagent runs.
     subagent_rows: std::sync::atomic::AtomicBool,
+    /// The client asked (`wizard.tasks`) to be told when background commands start and end.
+    task_news: std::sync::atomic::AtomicBool,
     /// The client asked (`wizard.questions`) to be put the `interview` tool's
     /// questions and pi extensions' dialogs. Other clients have them declined.
     questions: std::sync::atomic::AtomicBool,
@@ -615,6 +621,8 @@ struct SessionEntry {
     board: Arc<subagents::Board>,
     /// What the commands typed during a turn use; see [`Busy`].
     busy: Busy,
+    /// The agent's background commands, as [`watch_tasks`] last found them.
+    tasks: Option<Arc<crate::tools::tasks::TaskRegistry>>,
 }
 
 /// What a session keeps for the commands typed while a turn holds its agent.
@@ -635,6 +643,64 @@ const BACKGROUND_METHOD: &str = "_wizard/background";
 /// What a pi extension's `sendUserMessage` is sent as: the client takes the text as a message
 /// the user typed, queued behind a running turn as in the terminal.
 const MESSAGE_METHOD: &str = "_wizard/message";
+/// How many background commands a session is running and which have just ended:
+/// `{"sessionId", "running": 1, "ended": [{"id": 1, "command": "make", "status": "exit 0"}]}`.
+const TASKS_METHOD: &str = "_wizard/tasks";
+
+/// Tell the client about each session's background commands as they change. Nothing else
+/// reaches a client between turns, so it would go on showing one that had ended.
+fn watch_tasks(state: Arc<State>) {
+    tokio::spawn(async move {
+        // per session: how many ran at the last look, and the ends already told
+        let mut seen: HashMap<String, (usize, HashSet<u32>)> = HashMap::new();
+        let mut every = tokio::time::interval(std::time::Duration::from_millis(500));
+        loop {
+            every.tick().await;
+            let connection = state
+                .connection
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let Some(connection) = connection else {
+                continue;
+            };
+            let mut news = Vec::new();
+            for (id, entry) in state.sessions.lock().await.iter_mut() {
+                // a turn holds the agent; the registry it had before the turn still holds
+                if let Ok(agent) = entry.agent.try_lock() {
+                    entry.tasks = Some(agent.view().tasks);
+                }
+                let Some(tasks) = &entry.tasks else {
+                    continue;
+                };
+                let (ran, told) = seen.entry(id.to_string()).or_default();
+                let all = tasks.list();
+                let running = all.iter().filter(|t| !t.status.is_finished()).count();
+                let ended: Vec<Value> = all
+                    .iter()
+                    .filter(|t| t.status.is_finished() && told.insert(t.id))
+                    .map(|t| {
+                        serde_json::json!({"id": t.id, "command": t.command,
+                                           "status": t.status.describe()})
+                    })
+                    .collect();
+                if running != *ran || !ended.is_empty() {
+                    *ran = running;
+                    news.push(serde_json::json!(
+                        {"sessionId": id, "running": running, "ended": ended}
+                    ));
+                }
+            }
+            for params in news {
+                let sent = UntypedMessage::new(TASKS_METHOD, params)
+                    .and_then(|message| connection.send_notification(message));
+                if let Err(err) = sent {
+                    tracing::warn!("acp: task update failed: {err}");
+                }
+            }
+        }
+    });
+}
 
 /// Send a session's subagent rows; see [`subagents`].
 fn send_rows(connection: &ConnectionTo<Client>, session: &SessionId, rows: Value) {
@@ -699,6 +765,7 @@ async fn open_session(
             steer: None,
             board: Arc::default(),
             busy: Busy::default(),
+            tasks: None,
         },
     );
     Ok(NewSessionResponse::new(session_id).config_options(options))
@@ -940,6 +1007,7 @@ async fn load_session(
             steer: None,
             board: Arc::default(),
             busy: Busy::default(),
+            tasks: None,
         },
     );
 

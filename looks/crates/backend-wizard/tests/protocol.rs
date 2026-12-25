@@ -385,6 +385,34 @@ fn a_failed_call_that_was_said_is_not_said_again() {
     assert!(run.events.contains(&Event::TurnEnd(StopReason::Error)));
 }
 
+#[test]
+fn a_background_task_that_ends_is_said_and_leaves_the_count() {
+    let mut run = ready();
+    drain(&mut run);
+    let tasks = |running: u64, ended: serde_json::Value| {
+        json!({"jsonrpc":"2.0","method":"_wizard/tasks",
+               "params":{"sessionId":"s1","running":running,"ended":ended}})
+    };
+    run.line(&tasks(1, json!([])));
+    run.line(&tasks(
+        0,
+        json!([{"id":1,"command":"make\nmake check","status":"exit 2"}]),
+    ));
+    let counts: Vec<usize> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Usage(u) => Some(u.background_tasks),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(counts, [1, 0]);
+    assert!(run.events.contains(&Event::Notice {
+        level: NoticeLevel::Info,
+        text: "background task 1 ended: exit 2 · make".into()
+    }));
+}
+
 /// An elision line is a notice, an error is a warning: the chunk's `_meta.wizard.level` says which,
 /// and an older wizard that sends neither field still gets a warning.
 #[test]

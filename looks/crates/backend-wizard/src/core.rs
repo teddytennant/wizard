@@ -146,6 +146,8 @@ pub struct Core {
     tools: HashMap<String, ToolCall>,
     turn: Option<Turn>,
     probe: Option<String>,
+    /// The last `/status` answer, which a change in background commands updates.
+    usage: agent_core::Usage,
     /// A session switch asked for while the hidden usage probe ran: made once it ends.
     /// `Some(None)` is a new session.
     switch_after_probe: Option<Option<String>>,
@@ -192,6 +194,7 @@ impl Core {
             session: None,
             options: Vec::new(),
             served_by: None,
+            usage: Default::default(),
             commands: Vec::new(),
             custom: Vec::new(),
             tools: HashMap::new(),
@@ -303,7 +306,7 @@ impl Core {
                 "protocolVersion": 1,
                 "clientCapabilities": {},
                 "clientInfo": {"name": "wizard", "version": env!("CARGO_PKG_VERSION")},
-                "_meta": {"wizard": {"unknownCommands": self.answer_unknown, "subagents": true, "questions": true}},
+                "_meta": {"wizard": {"unknownCommands": self.answer_unknown, "subagents": true, "questions": true, "tasks": true}},
             }),
             Pending::Initialize,
         );
@@ -830,6 +833,9 @@ impl Core {
                 self.subagents = wire::subagents(&params);
                 self.emit(Event::Subagents(self.subagents.clone()));
             }
+            "_wizard/tasks" if self.session.as_deref() == Some(str_of(&params, "sessionId")) => {
+                self.on_tasks(&params);
+            }
             // a pi extension called `sendUserMessage`
             "_wizard/message" if self.session.as_deref() == Some(str_of(&params, "sessionId")) => {
                 let text = str_of(&params, "text");
@@ -842,6 +848,31 @@ impl Core {
                 self.notice(NoticeLevel::Warn, format!("Sign in to continue: {url}"));
             }
             _ => {}
+        }
+    }
+
+    /// The session's background commands changed: the count to show, and a line for each
+    /// that ended.
+    fn on_tasks(&mut self, params: &Value) {
+        for task in params
+            .get("ended")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let id = task.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let command = str_of(task, "command").lines().next().unwrap_or("");
+            let status = str_of(task, "status");
+            self.notice(
+                NoticeLevel::Info,
+                format!("background task {id} ended: {status} · {command}"),
+            );
+        }
+        self.usage.background_tasks =
+            params.get("running").and_then(Value::as_u64).unwrap_or(0) as usize;
+        // the status answer that is on its way counts them too
+        if self.probe.is_none() {
+            self.emit(Event::Usage(self.usage.clone()));
         }
     }
 
@@ -1094,6 +1125,7 @@ impl Core {
                 let text = self.probe.take().unwrap_or_default();
                 if err.is_none() {
                     if let Some(u) = wire::parse_usage(&text) {
+                        self.usage = u.clone();
                         self.emit(Event::Usage(u));
                     }
                 }
@@ -1104,6 +1136,7 @@ impl Core {
 
     fn enter_session(&mut self, result: &Value) {
         self.served_by = None;
+        self.usage = Default::default();
         self.prompts.clear();
         self.rewind_turns.clear();
         if let Some(o) = result.get("configOptions").and_then(Value::as_array) {
@@ -1152,6 +1185,7 @@ impl Core {
         self.emit(Event::TurnEnd(reason));
         if matches!(command.as_deref(), Some("status" | "cost")) {
             if let Some(u) = wire::parse_usage(&text) {
+                self.usage = u.clone();
                 self.emit(Event::Usage(u));
             }
         }
