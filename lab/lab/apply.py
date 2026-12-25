@@ -441,7 +441,7 @@ def apply(run: Run, force=False, final: dict = None) -> list:
         merge.come = {path: content(mine / path) for path in made_in(run) if not os.path.lexists(files.work / path) and dot_of(mine / path).is_dir()}
         lost = [path for path in merge.clash if "not in any snapshot" in path]
         stop_at(lost, f"{files.work} has files in the way", "move them first")
-        stop_at(merge.elsewhere, "another worktree is on a branch this would move", "check out something else there first")
+        stop_at(merge.elsewhere, "another worktree is on a branch this would move", f"check out something else there, then `lab apply {run.id}`")
         if merge.clash:
             other = [f"{status} {path}" for status, path in Merge(files, old, final, now, force=True, objects=objects).changes() if (status, path) not in merge.changes()]
             stop_at(merge.clash, f"{files.work} has changed since {run.id} was forked",
@@ -502,7 +502,7 @@ def take_back(run: Run, parent: Run, files: Files, made: Path, objects: list, le
                 merge.go[path] = was
             elif not leave:
                 merge.clash.append(f"{path} (a repository, so delete it yourself if nothing in it is worth keeping)")
-    stop_at(merge.elsewhere, "another worktree is on a branch this would move", "check out something else there first")
+    stop_at(merge.elsewhere, "another worktree is on a branch this would move", f"check out something else there, then `lab apply {run.id} --undo`")
     stop_at(merge.clash, f"{files.work} has changed since {run.id} was applied",
             f"put those back by hand (`lab show {run.id} --diff` has what {run.id} changed), or commit what you have and use git")
     modes = applied.get("private", {})
