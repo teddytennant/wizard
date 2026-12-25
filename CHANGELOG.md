@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- On a Claude subscription, two messages sent one after the other ran together: `fix a.rs` and `go on` read `fix a.rsgo on`.
 - Ctrl-C or Esc stops a compaction at once, in the Wizard TUI, `-p` and editors, and `/compact` can be stopped the same way. The summary call ran to the end first. The conversation is left as it was.
 - Stopping a workflow ends its agents properly. Their panes stayed at "running" and their worktrees were left behind; unchanged worktrees are now removed, and the report says where changed ones are.
 - A background subagent ended by a provider error reports how many steps it ran and what it last said, where it reported 0 steps and nothing.

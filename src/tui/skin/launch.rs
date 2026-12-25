@@ -67,10 +67,11 @@ pub async fn run(
     };
     #[cfg(unix)]
     let _interrupts = IgnoreInterrupts::during(&mut cmd);
+    let signals = Signals::listen()?;
     let mut child = cmd
         .spawn()
         .with_context(|| format!("starting {name} ({})", program.display()))?;
-    wait(&mut child).await
+    signals.wait(&mut child).await
 }
 
 /// The `statusLine` a trusted project's settings add to the user's, as JSON, for
@@ -88,38 +89,62 @@ fn project_status_line(project: &Path) -> Option<String> {
         .then(|| approved.to_string())
 }
 
-/// Wait for the look. SIGTERM or SIGHUP sent to this process goes on to the
-/// look, which puts the terminal back before it exits; this process then
-/// exits like the signal. Left to their default, they killed `wizard` and
-/// left the look drawing on a terminal the shell had taken back.
+/// SIGTERM and SIGHUP sent to this process go on to the look, which puts the
+/// terminal back before it exits; this process then exits like the signal.
+/// Left to their default, they killed `wizard` and left the look drawing on a
+/// terminal the shell had taken back. Made before the look is started, or one
+/// that comes in between is lost.
 #[cfg(unix)]
-async fn wait(child: &mut tokio::process::Child) -> Result<i32> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut term = signal(SignalKind::terminate()).context("listening for SIGTERM")?;
-    let mut hup = signal(SignalKind::hangup()).context("listening for SIGHUP")?;
-    let mut forwarded = None;
-    loop {
-        let signo = tokio::select! {
-            status = child.wait() => {
-                let status = status.context("waiting for the look")?;
-                return Ok(forwarded.map_or_else(|| exit_code(status), |signo| 128 + signo));
+struct Signals {
+    term: tokio::signal::unix::Signal,
+    hup: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl Signals {
+    fn listen() -> Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self {
+            term: signal(SignalKind::terminate()).context("listening for SIGTERM")?,
+            hup: signal(SignalKind::hangup()).context("listening for SIGHUP")?,
+        })
+    }
+
+    /// Wait for the look to end, and give its exit code.
+    async fn wait(mut self, child: &mut tokio::process::Child) -> Result<i32> {
+        let mut forwarded = None;
+        loop {
+            let signo = tokio::select! {
+                status = child.wait() => {
+                    let status = status.context("waiting for the look")?;
+                    return Ok(forwarded.map_or_else(|| exit_code(status), |signo| 128 + signo));
+                }
+                _ = self.term.recv() => libc::SIGTERM,
+                _ = self.hup.recv() => libc::SIGHUP,
+            };
+            if let Some(pid) = child.id() {
+                // SAFETY: a signal to the child this process started and still waits on.
+                unsafe { libc::kill(pid as libc::pid_t, signo) };
             }
-            _ = term.recv() => libc::SIGTERM,
-            _ = hup.recv() => libc::SIGHUP,
-        };
-        if let Some(pid) = child.id() {
-            // SAFETY: a signal to the child this process started and still waits on.
-            unsafe { libc::kill(pid as libc::pid_t, signo) };
+            forwarded = Some(signo);
         }
-        forwarded = Some(signo);
     }
 }
 
 #[cfg(not(unix))]
-async fn wait(child: &mut tokio::process::Child) -> Result<i32> {
-    Ok(exit_code(
-        child.wait().await.context("waiting for the look")?,
-    ))
+struct Signals;
+
+#[cfg(not(unix))]
+impl Signals {
+    fn listen() -> Result<Self> {
+        Ok(Self)
+    }
+
+    async fn wait(self, child: &mut tokio::process::Child) -> Result<i32> {
+        Ok(exit_code(
+            child.wait().await.context("waiting for the look")?,
+        ))
+    }
 }
 
 fn exit_code(status: std::process::ExitStatus) -> i32 {

@@ -1055,6 +1055,20 @@ fn flags_that_would_be_dropped_are_named() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{said}");
     assert!(said.contains("Nonsense is not a built-in tool"), "{said}");
+
+    // What a run offers is known by name.
+    let out = home.run(&["-p", "say hi", "--output-format", "stream-json"]);
+    let init = &lines(&out)[0];
+    let tools: Vec<&str> = init["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(tools.len() > 10, "{init}");
+    let out = home.run(&["-p", "say hi", "--tools", &tools.join(",")]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!said.contains("not a built-in tool"), "{said}");
     assert!(!said.contains("Read is not"), "{said}");
 }
 
