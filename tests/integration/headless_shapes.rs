@@ -1135,3 +1135,12 @@ fn a_task_in_plain_words_runs_without_a_terminal() {
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "done");
 }
+
+#[test]
+fn doctor_shows_a_bad_config_once() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    std::fs::write(home.0.join(".wizard/config.toml"), "mode = \n").expect("config");
+    let said = String::from_utf8_lossy(&home.run(&["doctor"]).stdout).into_owned();
+    assert_eq!(said.matches("TOML parse error").count(), 1, "{said}");
+}

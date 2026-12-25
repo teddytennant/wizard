@@ -938,7 +938,9 @@ pub async fn run_checks(project_root: &Path) -> Vec<Check> {
 
     // Config first: later checks reuse it when it loads.
     let config_path = Config::path().unwrap_or_else(|_| PathBuf::from("~/.wizard/config.toml"));
-    checks.push(check_config_file(&config_path));
+    let config = check_config_file(&config_path);
+    let config_parses = config.status != Status::Fail;
+    checks.push(config);
 
     checks.push(check_settings_files(
         &Config::load().unwrap_or_default(),
@@ -981,10 +983,11 @@ pub async fn run_checks(project_root: &Path) -> Vec<Check> {
             checks.extend(check_gateway(&config));
             checks.push(check_system_prompt(config.mode));
         }
-        Err(err) => checks.push(Check::fail(
-            "providers",
-            format!("config unusable: {err:#}"),
-        )),
+        // a file that does not parse has been shown once, above
+        Err(err) => checks.push(match config_parses {
+            true => Check::fail("providers", format!("config unusable: {err:#}")),
+            false => Check::skip("providers", "not checked until config.toml parses"),
+        }),
     }
 
     if let Ok(path) = crate::platform::credentials::path() {
