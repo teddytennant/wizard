@@ -216,6 +216,8 @@ Wizard opens the browser, catches the callback on localhost, stores the tokens i
 
 `wizard --login chatgpt` (or `/login chatgpt` in the TUI, or the "ChatGPT subscription" row of `/provider add`) signs in to OpenAI's Codex backend (not the public API), stores tokens in `~/.wizard/chatgpt_oauth.json` (mode 0600) and adds a `chatgptoauth` provider and switches to it. Once signed in, `/provider add` lists it as found. A 403 or a failed exchange usually means the plan isn't eligible.
 
+In the TUI the sign-in waits in the background: the URL is printed in case no browser opens, the session stays usable, and Esc or a second `/login` ends the wait. It gives up after five minutes. An editor that drives `wizard acp` cannot run it and is told to use `wizard --login chatgpt` in a shell. The same goes for xAI.
+
 ### Using a Claude subscription
 
 **Add provider… → Claude (subscription)** in `/provider` runs Wizard on a Claude Pro or Max plan. It needs [Claude Code](https://code.claude.com/docs/en/setup) 2.1.0 or newer, installed and signed in. If `claude` is missing, Wizard shows Anthropic's install command and asks before running it; if it's signed out, Wizard starts `claude auth login`. `wizard --login claude` repeats that.

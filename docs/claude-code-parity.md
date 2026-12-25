@@ -200,7 +200,7 @@ the per-surface refusals cover them like any other command. Bodies are in `src/c
 `views.rs`, `loop_cmd.rs`, `session_cmds.rs`, `misc.rs`, `cloud.rs`).
 
 Present under the same name, Wizard's own: `/agents`, `/btw`, `/clear`, `/compact`, `/cost`, `/diff`, `/doctor`,
-`/effort` (`low medium high xhigh`), `/exit`, `/goal`, `/help`, `/login` (no argument signs in to xAI), `/memory`,
+`/effort` (`low medium high xhigh`), `/exit`, `/goal`, `/help`, `/login` (no argument opens the provider list; `/login xai` and `/login chatgpt` sign in), `/memory`,
 `/model`, `/plan`, `/quit` (also `/q`), `/resume`, `/rewind`, `/status`, `/usage`, `/vim`.
 
 ### Aliases
