@@ -175,3 +175,32 @@ fn stdout_is_the_result_alone_when_the_run_names_claude() {
         panic!("{err}: {stdout}");
     });
 }
+
+/// A pipe that stays open and silent is left alone. The thread still reading it
+/// held stdin's lock, which the check of the install then waited for.
+#[test]
+fn an_open_silent_stdin_does_not_hold_the_run_up() {
+    let home = Home::new("silent", ANSWER, ANSWER);
+    let mut wizard = home
+        .command()
+        .args(["say hi", "--provider", "claude"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let held = wizard.stdin.take();
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = wizard.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(30) {
+            let _ = wizard.kill();
+            panic!("still waiting on stdin after 30s");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    drop(held);
+    assert!(status.success(), "{status}");
+}

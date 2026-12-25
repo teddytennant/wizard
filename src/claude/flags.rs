@@ -1236,6 +1236,22 @@ const STDIN_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// More than any model's context holds, and where `yes | wizard -p` stops.
 const STDIN_LIMIT: usize = 10 * 1024 * 1024;
 
+/// Stdin without the lock of [`std::io::stdin`]. The thread reading a pipe
+/// that stays open never returns, and would hold that lock for the whole run.
+fn unlocked_stdin() -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    let owned = {
+        use std::os::fd::AsFd;
+        std::io::stdin().as_fd().try_clone_to_owned()?
+    };
+    #[cfg(windows)]
+    let owned = {
+        use std::os::windows::io::AsHandle;
+        std::io::stdin().as_handle().try_clone_to_owned()?
+    };
+    Ok(owned.into())
+}
+
 /// Everything piped to `-p`. Once a byte has arrived this reads until the pipe
 /// closes, however long that takes. With a prompt to go on with, a pipe that
 /// stays open and silent for [`STDIN_WAIT`] (inherited from a parent that never
@@ -1245,9 +1261,12 @@ fn read_piped_stdin(has_prompt: bool) -> anyhow::Result<String> {
     use std::io::Read;
     use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 
+    // none to read when fd 0 is closed
+    let Ok(mut stdin) = unlocked_stdin() else {
+        return Ok(String::new());
+    };
     let (tx, rx) = sync_channel(1);
     std::thread::spawn(move || {
-        let mut stdin = std::io::stdin().lock();
         let mut buffer = [0u8; 64 * 1024];
         loop {
             let chunk = match stdin.read(&mut buffer) {

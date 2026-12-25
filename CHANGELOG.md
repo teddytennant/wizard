@@ -112,6 +112,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - A settings file that does not parse no longer drops its rules without a word. It is named with line and column by `-p`, in the Wizard TUI and editors, and by `wizard doctor`, and so is a rule or list in a valid file that cannot be understood. When the file is yours or an administrator's, a headless run does not start. A project's file is warned about. A bad `--settings` or `--disallowedTools` value exits 2.
 - A reason typed when denying a tool (Tab in the Wizard TUI) reaches the model, which goes on with it. It was thrown away and the turn stopped.
 - In the Wizard TUI and the looks, a `--disallowedTools`, `--allowedTools`, `--tools` or other flag over 4096 characters was dropped without a word, so a command it refused ran. Flags are handed to the look whole, through a private file when they are long.
+- `sleep 60 | wizard -p "task"` went on without stdin, as it said, and then could hang until the pipe closed.
 
 ## [2026.12.12] - 2026-12-12
 
