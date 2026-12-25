@@ -409,3 +409,32 @@ fn a_command_typed_in_full_runs_on_the_first_enter() {
         }
     }
 }
+
+/// The message after `wizard acp` died waited for a response for ever.
+#[test]
+fn after_wizard_dies_a_message_stays_in_the_box_and_nothing_waits() {
+    let mut h = common::Harness::home(120, 36);
+    h.event(agent_core::Event::Fatal(
+        "wizard acp exited (exit status: 1)".into(),
+    ));
+    let screen = h.text();
+    assert!(screen.contains("wizard acp exited"), "{screen}");
+    assert!(screen.contains("wizard --resume"), "{screen}");
+    h.sent();
+    h.type_str("hello");
+    h.key(
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    );
+    assert!(h.sent().is_empty());
+    assert!(!h.app.busy());
+    assert_eq!(h.app.ed.text(), "hello");
+    // nor does a command that only wizard answers
+    h.app.ed.set_text("");
+    h.type_str("/compact");
+    h.key(
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    );
+    assert!(h.sent().is_empty());
+}

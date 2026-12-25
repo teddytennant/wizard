@@ -195,6 +195,8 @@ pub struct App {
     pub popup_for: String,
     pub popup_closed: bool,
     pub queue: Vec<String>,
+    /// Wizard is gone: nothing sent from here on would be answered.
+    pub dead: bool,
     /// Prompts typed this run, newest last, for the history panel.
     pub history: Vec<String>,
 
@@ -297,6 +299,7 @@ impl App {
             popup_for: String::new(),
             popup_closed: false,
             queue: Vec::new(),
+            dead: false,
             history: hist,
             turn: Turn::default(),
             todo: TodoPane::default(),
@@ -711,6 +714,20 @@ impl App {
                 self.asks.clear();
                 self.tr.apply(&ev);
                 self.turn = Turn::default();
+                self.dead = true;
+                // the welcome screen has nowhere to say it
+                self.home.picker = None;
+                self.enter_session();
+                self.tr.apply(&Event::Notice {
+                    level: NoticeLevel::Warn,
+                    text: self.how_to_go_on(),
+                });
+                // nothing will send what was queued: it goes back to be copied or kept
+                if !self.queue.is_empty() {
+                    let mut waiting = std::mem::take(&mut self.queue);
+                    waiting.extend((!self.ed.is_empty()).then(|| self.ed.text().to_string()));
+                    self.ed.set_text(&waiting.join("\n\n"));
+                }
                 return;
             }
             Event::Notice { text, .. } if is_retry_notice(text) && self.busy() => {
@@ -804,6 +821,10 @@ impl App {
     /// Send a prompt now (the caller has checked the turn is idle, or wants it queued by the
     /// backend). Records the user message, history and the turn clock.
     pub fn send_prompt(&mut self, text: String) {
+        if self.refused_as_dead() {
+            self.ed.set_text(&text);
+            return;
+        }
         self.enter_session();
         self.tr.push_user(&text);
         self.view.on_send(self.tr.messages.len());
@@ -842,6 +863,23 @@ impl App {
         self.dispatch(text);
     }
 
+    pub fn how_to_go_on(&self) -> String {
+        let resume = match self.tr.session_id.as_str() {
+            "" => "start `wizard` again".to_string(),
+            id => format!("`wizard --resume {id}` goes on from here"),
+        };
+        format!("wizard is not running: ctrl+c twice to quit, then {resume}")
+    }
+
+    /// Says why nothing more goes to wizard. False while it runs.
+    pub fn refused_as_dead(&mut self) -> bool {
+        if self.dead {
+            self.toast(self.how_to_go_on());
+            self.dirty = true;
+        }
+        self.dead
+    }
+
     pub fn dispatch(&mut self, text: String) {
         if let Some((name, args)) = agent_core::commands::split(&text) {
             if crate::commands::is_known(self, name) || agent_core::provider_flow::opens(&text) {
@@ -867,6 +905,9 @@ impl App {
     }
 
     pub fn open_resume(&mut self) {
+        if self.refused_as_dead() {
+            return;
+        }
         self.send(Request::ListSessions);
         let p = crate::ui::dialogs::ResumePicker {
             loading: true,
@@ -881,6 +922,9 @@ impl App {
     }
 
     pub fn new_session(&mut self) {
+        if self.refused_as_dead() {
+            return;
+        }
         if self.busy() {
             self.toast("Cancel the turn first");
             return;

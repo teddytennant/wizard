@@ -187,6 +187,8 @@ pub struct App<W: Write> {
     image_sends: Vec<(String, String)>,
     /// What went to wizard for each unread steer above the composer.
     sent_steers: Vec<String>,
+    /// Wizard is gone: nothing sent from here on would be answered.
+    pub(crate) dead: bool,
     image_note_shown: bool,
     /// Parks the key reader while an external program owns the terminal.
     pub input_ctl: Option<tuikit::input::InputControl>,
@@ -301,6 +303,7 @@ impl<W: Write> App<W> {
             raw_output: false,
             image_sends: Vec::new(),
             sent_steers: Vec::new(),
+            dead: false,
             image_note_shown: false,
             input_ctl: None,
             exit: ExitInfo::default(),
@@ -532,6 +535,18 @@ impl<W: Write> App<W> {
                     self.push_cell(c);
                 }
                 self.set_running(false);
+                self.dead = true;
+                // nothing will send what was waiting: it goes back to be copied or kept
+                let mut waiting: Vec<String> = self.pane.steers.drain(..).collect();
+                waiting.append(&mut self.pane.queued);
+                self.sent_steers.clear();
+                if !waiting.is_empty() {
+                    let draft = self.pane.composer.text().to_string();
+                    waiting.extend((!draft.is_empty()).then_some(draft));
+                    self.pane.composer.set_text(&waiting.join("\n\n"));
+                }
+                let text = self.how_to_go_on();
+                self.push_cell(Box::new(InfoCell { text, hint: None }));
             }
             Event::TextDelta(d) => {
                 self.last_assistant_text.push_str(d);
@@ -751,6 +766,9 @@ impl<W: Write> App<W> {
 
     /// Send text to the backend as a new turn and show it as a user cell.
     pub fn submit_prompt(&mut self, text: String) {
+        if self.dead {
+            return self.not_sent(&text);
+        }
         // Sending something returns the owned transcript to the latest row (Codex
         // `owned_transcript.rs`).
         self.transcript.jump_to_latest();
@@ -761,6 +779,22 @@ impl<W: Write> App<W> {
         let send = self.outgoing(&text);
         // The status row waits for the backend's `TurnStart`, as Codex waits for its server.
         let _ = self.tx.send(Request::Prompt(send));
+    }
+
+    /// The message goes back to the composer: there is no wizard to send it to.
+    pub(crate) fn not_sent(&mut self, text: &str) {
+        self.pane.composer.set_text(text);
+        let text = self.how_to_go_on();
+        self.push_cell(Box::new(ErrorCell { text }));
+        self.request_draw();
+    }
+
+    fn how_to_go_on(&self) -> String {
+        let resume = match self.session_id.as_str() {
+            "" => "start `wizard` again".to_string(),
+            id => format!("`wizard --resume {id}` goes on from here"),
+        };
+        format!("wizard is not running: ctrl+c to quit, then {resume}")
     }
 
     // ---- images -------------------------------------------------------------------------------

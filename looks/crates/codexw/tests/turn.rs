@@ -127,9 +127,35 @@ fn a_moved_command_is_not_said_to_have_run() {
         ..moved_command()
     }));
     h.app.on_backend(Event::Tool(moved_command()));
-    h.app.on_backend(Event::TurnEnd(agent_core::StopReason::EndTurn));
+    h.app
+        .on_backend(Event::TurnEnd(agent_core::StopReason::EndTurn));
     h.draw();
     let screen = h.screen.text();
     assert!(screen.contains("In background as task 1: make"), "{screen}");
     assert!(!screen.contains("Ran make"), "{screen}");
+}
+
+/// The message after `wizard acp` died was shown as sent, and nothing came of it.
+#[test]
+fn after_wizard_dies_a_message_stays_in_the_composer() {
+    let mut h = harness(100, 30, 0);
+    running(&mut h);
+    h.type_str("queued");
+    h.key(KeyCode::Tab);
+    h.app
+        .on_backend(Event::Fatal("wizard acp exited (exit status: 1)".into()));
+    h.draw();
+    let screen = h.screen.text();
+    assert!(screen.contains("wizard is not running"), "{screen}");
+    h.sent();
+    h.key(KeyCode::Enter);
+    h.draw();
+    assert!(h.sent().is_empty());
+    let screen = h.screen.text();
+    assert!(screen.contains("› queued"), "{screen}");
+    assert_eq!(
+        screen.matches("wizard is not running").count(),
+        2,
+        "{screen}"
+    );
 }

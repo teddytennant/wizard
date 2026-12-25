@@ -83,7 +83,18 @@ impl<W: Write> App<W> {
             return Outcome::Done;
         }
         let extras = extras();
-        match agent_core::commands::resolve(name, &extras) {
+        let found = agent_core::commands::resolve(name, &extras);
+        // with wizard gone only what this look answers alone still works
+        if self.dead
+            && !matches!(
+                found,
+                Command::Shared(Shared::Exit | Shared::Help | Shared::Export)
+            )
+        {
+            self.not_sent(text);
+            return Outcome::Done;
+        }
+        match found {
             Command::Shared(Shared::Exit) => return Outcome::Quit,
             Command::Shared(Shared::Clear) => self.clear_and_new(),
             Command::Shared(Shared::Help) => self.show_help(),

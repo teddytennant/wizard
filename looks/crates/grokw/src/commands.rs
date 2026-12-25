@@ -365,7 +365,18 @@ fn forward(app: &mut App, text: String) {
 /// typed.
 pub fn run(app: &mut App, name: &str, args: &str) {
     app.dirty = true;
-    match resolve(name, &extras()) {
+    let found = resolve(name, &extras());
+    // with wizard gone only what this look answers alone still works
+    let alone = matches!(
+        found,
+        Command::Shared(Shared::Exit | Shared::Help | Shared::Export)
+    );
+    let typed = format!("/{name} {args}");
+    if !alone && app.refused_as_dead() {
+        app.ed.set_text(typed.trim_end());
+        return;
+    }
+    match found {
         Command::Shared(Shared::Clear) => app.new_session(),
         Command::Shared(Shared::Exit) => app.quit_now(),
         Command::Shared(Shared::Help) => {
