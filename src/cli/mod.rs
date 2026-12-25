@@ -747,7 +747,7 @@ pub enum Command {
 /// `--output-format` values for headless (`-p`) runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum OutputFormat {
-    /// Human-readable streaming output (the default).
+    /// The answer, written once when the run ends (the default).
     #[default]
     Text,
     /// One final JSON object summarizing the whole run.
@@ -1290,6 +1290,25 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("wizard").chain(args.iter().copied()))
+    }
+
+    /// `text` writes the answer once, so no help may call it streaming.
+    #[test]
+    fn the_text_format_is_not_described_as_streaming() {
+        let command = Cli::command();
+        let format = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "output_format")
+            .expect("--output-format");
+        let said: Vec<String> = format
+            .get_possible_values()
+            .iter()
+            .filter_map(|value| value.get_help().map(ToString::to_string))
+            .collect();
+        assert!(
+            said.iter().all(|help| !help.contains("streaming")),
+            "{said:?}"
+        );
     }
 
     #[test]

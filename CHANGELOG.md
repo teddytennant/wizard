@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- `--help` calls `--output-format text` what it is, the answer written once when the run ends. It also called it streaming output.
 - A `-p` run stopped before the first token reports the time it waited in `duration_api_ms`, where it said 0, and a `total_cost_usd` of 0 no longer prints as `-0.0`.
 - Esc during a `PreToolUse` hook ends the hook and what it started, as its timeout now does, and the call is reported as not run. It said the call may have run partly or fully.
 - Esc keeps what a command had printed when something it started with `setsid` still holds its output open. The screen and the model got none of it.
