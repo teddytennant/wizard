@@ -537,7 +537,7 @@ impl<W: Write> App<W> {
                 self.set_running(false);
                 self.dead = true;
                 // nothing will send what was waiting: it goes back to be copied or kept
-                let mut waiting: Vec<String> = self.pane.steers.drain(..).collect();
+                let mut waiting: Vec<String> = std::mem::take(&mut self.pane.steers);
                 waiting.append(&mut self.pane.queued);
                 self.sent_steers.clear();
                 if !waiting.is_empty() {
