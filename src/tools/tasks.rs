@@ -133,6 +133,8 @@ struct TaskEntry {
     reported: bool,
     /// Signals the monitor to kill the child. Consumed on first kill.
     kill: Option<oneshot::Sender<()>>,
+    /// The child's process group, until the child is reaped.
+    pid: Option<u32>,
     started: Instant,
     finished: Option<Instant>,
     /// Present when the task is a `Monitor`: its stdout lines are events.
@@ -214,6 +216,7 @@ impl TaskRegistry {
                 output: TailBuffer::with_cap(OUTPUT_CAP_BYTES),
                 reported: false,
                 kill: None,
+                pid: None,
                 started: Instant::now(),
                 finished: None,
                 monitor: None,
@@ -365,8 +368,10 @@ impl TaskRegistry {
         let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
         if let Some(entry) = self.lock().get_mut(&id) {
             entry.kill = Some(kill_tx);
+            entry.pid = child.id();
         }
 
+        let reaper = crate::platform::process::Reaper::watch(child.id());
         let registry = Arc::clone(self);
         tokio::spawn(async move {
             // Wait for exit, kill request, or timeout. The wait future is
@@ -380,6 +385,8 @@ impl TaskRegistry {
                 };
                 tokio::pin!(wait);
                 tokio::select! {
+                    // a kill already asked for is what ended it
+                    biased;
                     _ = &mut kill_rx => None,
                     res = &mut wait => Some(res),
                 }
@@ -401,6 +408,12 @@ impl TaskRegistry {
                     TaskStatus::TimedOut
                 }
             };
+            // Ended: what it left running is left alone, and its pid can be
+            // another process's from here on.
+            drop(reaper);
+            if let Some(entry) = registry.lock().get_mut(&id) {
+                entry.pid = None;
+            }
             // Let the readers capture whatever output is still buffered
             // before the task becomes drainable.
             for reader in readers {
@@ -522,13 +535,18 @@ impl TaskRegistry {
     /// Kill every running task (agent shutdown). The children also carry
     /// `kill_on_drop`, this makes the teardown explicit and immediate.
     pub fn kill_all(&self) {
-        let senders: Vec<oneshot::Sender<()>> = self
+        let running: Vec<(oneshot::Sender<()>, Option<u32>)> = self
             .lock()
             .values_mut()
-            .filter_map(|entry| entry.kill.take())
+            .filter_map(|entry| Some((entry.kill.take()?, entry.pid)))
             .collect();
-        for sender in senders {
+        for (sender, pid) in running {
             let _ = sender.send(());
+            // Signalled here too: the monitor may never run again, when this is
+            // the last thing before the process exits.
+            if let Some(pid) = pid {
+                crate::platform::process::kill_tree(pid);
+            }
         }
     }
 

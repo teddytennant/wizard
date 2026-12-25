@@ -1669,6 +1669,88 @@ fn acp_background_moves_the_running_command_to_a_task() {
     );
 }
 
+/// A client that goes, by closing stdin or by a signal, takes what its sessions were running
+/// with it: a background command, or the command of a turn still running. A `wizard acp` that
+/// is killed outright does too, a little later.
+#[cfg(unix)]
+#[test]
+fn acp_leaving_ends_what_it_was_running() {
+    let gone = |pid: &str| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .map_or_else(|_| !alive(pid), |stat| stat.contains(") Z "))
+    };
+    for background in [true, false] {
+        for leave in ["eof", "TERM", "HUP", "KILL"] {
+            let mut acp = AcpSession::start(&format!("leave-{leave}-{background}"));
+            let pidfile = acp._home.0.join("pid");
+            let frame = serde_json::json!({"jsonrpc": "2.0", "id": 900, "method": "session/prompt", "params": {
+                "sessionId": acp.session_id,
+                "prompt": [{"type": "text", "text": "sleep 120 & echo $! > pid.tmp; mv pid.tmp pid; wait"}],
+                "_meta": {"wizard": {"shell": true}},
+            }});
+            writeln!(acp.stdin, "{frame}").expect("write prompt");
+            assert_eq!(acp.update("tool_call")["kind"], "execute");
+            wait_until("the command to start", || pidfile.exists());
+            if background {
+                let press = serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/background",
+                    "params": {"sessionId": acp.session_id}});
+                writeln!(acp.stdin, "{press}").expect("write notification");
+                while acp.next_frame("the backgrounded command")["id"] != 900 {}
+            }
+            let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_string();
+            let AcpSession {
+                stdin,
+                mut _server,
+                _home,
+                ..
+            } = acp;
+            let server = _server.0.id().to_string();
+            if leave == "eof" {
+                drop(stdin);
+            } else {
+                signal(leave, &server);
+            }
+            wait_until("wizard acp to exit", || {
+                _server.0.try_wait().unwrap().is_some()
+            });
+            let left = format!("{leave}, background: {background}: the command is still running");
+            if leave == "KILL" {
+                wait_until(&left, || gone(&pid));
+            } else {
+                // ended before wizard was, not some time after
+                let ended = gone(&pid);
+                if !ended {
+                    signal("KILL", &pid);
+                }
+                assert!(ended, "{left}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn signal(name: &str, pid: &str) {
+    let _ = Command::new("kill").args(["-s", name, pid]).status();
+}
+
+#[cfg(unix)]
+fn alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-s", "0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(unix)]
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + REPLY_TIMEOUT;
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A client that opted in hears that a background command ended without asking, with no turn
 /// running to carry the news.
 #[test]

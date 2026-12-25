@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- Closing the terminal, or anything else that ends `wizard acp`, ends its background commands, background subagents and the turn still running. They could go on with nobody left to read them. After a `kill -9` of `wizard acp` they end about a second later, where they ran on.
 - A command that moves to the background says so on its row in every look, `in background as task 1`, with no time beside it. It read as finished, with the note at the end of the output where a long one hid it.
 - In the grok and codex looks, after `wizard acp` dies a message stays in the composer and the screen says how to go on. The grok look showed `Waiting for response…` for ever, and nothing at all on its welcome screen; the codex look showed the message as sent.
 - When a model does not start and `--fallback-model` names another, the notice says why once, in words, where it printed the response body as JSON, or the URL and the error three times over.

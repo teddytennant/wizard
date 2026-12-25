@@ -186,20 +186,44 @@ pub fn exit_with_parent() {
 /// signal it. The shell looks once a second, stops by itself when the group
 /// has ended first, and never signals a group it has not seen go with its
 /// parent.
-pub fn reap_group_with(parent: u32, leader: u32) {
+pub fn reap_group_with(parent: u32, leader: u32) -> Option<std::process::Child> {
     #[cfg(unix)]
     {
         const SCRIPT: &str = "while kill -s 0 \"$1\" 2>/dev/null && kill -s 0 -- \"-$2\" 2>/dev/null; do sleep 1; done; kill -s 0 \"$1\" 2>/dev/null || kill -s KILL -- \"-$2\" 2>/dev/null";
-        let _ = std::process::Command::new("sh")
+        std::process::Command::new("sh")
             .args(["-c", SCRIPT, "sh", &parent.to_string(), &leader.to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .own_process_group()
-            .spawn();
+            .spawn()
+            .ok()
     }
     #[cfg(not(unix))]
-    let _ = (parent, leader);
+    {
+        let _ = (parent, leader);
+        None
+    }
+}
+
+/// [`reap_group_with`] this process, for as long as this is held. Drop it once
+/// the command has ended or been killed: what it leaves running from then on
+/// is not this process's to signal.
+pub struct Reaper(Option<std::process::Child>);
+
+impl Reaper {
+    pub fn watch(leader: Option<u32>) -> Self {
+        Self(leader.and_then(|leader| reap_group_with(std::process::id(), leader)))
+    }
+}
+
+impl Drop for Reaper {
+    fn drop(&mut self) {
+        if let Some(mut shell) = self.0.take() {
+            kill_group(shell.id());
+            let _ = shell.wait();
+        }
+    }
 }
 
 /// SIGKILL every process in the group led by `leader`.

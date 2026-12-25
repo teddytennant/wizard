@@ -106,6 +106,10 @@ pub fn forget_cached_models(names: &[String]) {
 /// command output does not flood the transcript.
 const TOOL_OUTPUT_CAP: usize = 8_192;
 
+/// The longest leaving waits for what the sessions run to end. Under the 5 seconds the
+/// looks give `wizard acp` before they kill it.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// How long a sign-in waits for the new provider's model list.
 const CATALOG_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -455,6 +459,8 @@ pub async fn run(config: Config) -> Result<()> {
         result = serve => result.context("acp stdio loop"),
         () = terminated() => Ok(()),
     };
+    // `serve` is gone, and with it any turn that was still running.
+    stop_sessions(&exit_state).await;
     discard_unused_sessions(&exit_state).await;
     outcome
 }
@@ -477,6 +483,29 @@ async fn terminated() {
         }
     }
     std::future::pending::<()>().await
+}
+
+/// End what every session left running: its background commands and subagents.
+/// The process exits next, and nothing would own them.
+async fn stop_sessions(state: &State) {
+    let agents: Vec<_> = {
+        let sessions = state.sessions.lock().await;
+        for entry in sessions.values() {
+            entry.cancel.cancel();
+        }
+        sessions.values().map(|e| Arc::clone(&e.agent)).collect()
+    };
+    let stop = async {
+        futures_util::future::join_all(
+            agents
+                .iter()
+                .map(async |agent| agent.lock().await.stop_background().await),
+        )
+        .await;
+        // a moment for what was only told to stop: a subagent's own subagents
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    let _ = tokio::time::timeout(STOP_WAIT, stop).await;
 }
 
 /// Delete the session files this connection created and never prompted.

@@ -62,7 +62,7 @@ The agent keeps working while the task runs.
   ```
 
 - The TUI, the `text` headless format, and `stream-json` (a `task_finished` line) each report a finished task; the `json` format does not, it only carries the run summary
-- All still-running tasks are killed when the agent shuts down, with everything they started. A headless run waits for that before it exits. A service started inside a foreground command with `nohup <cmd> > log 2>&1 &` is not a task and is left alone
+- All still-running tasks are killed when the agent shuts down, with everything they started. A headless run and `wizard acp` wait for that before they exit. A Wizard killed with `kill -9` cannot wait: a small `sh` beside each command ends its process group about a second later, and only what left the group with `setsid` goes on. A service started inside a foreground command with `nohup <cmd> > log 2>&1 &` is not a task and is left alone
 - In a `-p` run, a reply that finishes while tasks or background subagents are still running does not end the run. The first time, the model is told what is still running: finish again to wait, `task_kill` what it does not need, and start a server that must outlive the run with `nohup`. A second finish waits until one of them finishes (or a monitor prints), hands the model the note, and goes on, the way `claude -p` does, so the model does not poll. The run's deadline and a signal still end the wait
 
 The spawn still flows through the regular tool dispatch pipeline, so `pre_tool_use`/`post_tool_use` hooks apply to it like any other `execute` call.

@@ -468,6 +468,22 @@ impl SubagentTaskRegistry {
         self.finished.notify_waiters();
     }
 
+    /// [`kill_all`](Self::kill_all), then wait until the aborted runs have
+    /// been dropped, which is what ends the commands they were running, or
+    /// until `grace` runs out. For a caller about to exit the process.
+    pub async fn stop_all(&self, grace: std::time::Duration) {
+        let handles: Vec<_> = self
+            .lock()
+            .values_mut()
+            .filter_map(|entry| entry.handle.take())
+            .collect();
+        for handle in &handles {
+            handle.abort();
+        }
+        self.kill_all();
+        let _ = tokio::time::timeout(grace, futures_util::future::join_all(handles)).await;
+    }
+
     /// Finished subagent runs not yet reported, each returned exactly once,
     /// ordered by id. The outcome stays queryable via [`Self::get`] after.
     pub fn drain_completed(&self) -> Vec<SubagentTaskResult> {

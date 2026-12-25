@@ -53,7 +53,7 @@ use tokio::sync::mpsc;
 
 use super::{ConsoleAccess, Tool, ToolContext, ToolError, ToolOutput, parse_args};
 use crate::agent::{AgentEvent, ConsoleGate, ConsoleInput};
-use crate::platform::process::ProcessGroupExt;
+use crate::platform::process::{ProcessGroupExt, Reaper};
 use crate::platform::shell;
 
 pub use crate::config::DEFAULT_FOREGROUND_SECS;
@@ -380,11 +380,17 @@ impl Pipe {
 /// binary running. Disarmed as soon as the child has exited or changed hands:
 /// from then on the group may hold a service the command started with `nohup`
 /// to outlive it, and that must not be signalled.
-struct TreeGuard(Option<u32>);
+struct TreeGuard(Option<u32>, Option<Reaper>);
 
 impl TreeGuard {
+    fn new(leader: Option<u32>) -> Self {
+        // the drop below never runs if this process is killed outright
+        Self(leader, Some(Reaper::watch(leader)))
+    }
+
     fn disarm(&mut self) {
         self.0 = None;
+        self.1 = None;
     }
 }
 
@@ -536,7 +542,7 @@ async fn run_capturing(
         source: anyhow::Error::new(err).context("failed to spawn process"),
     })?;
 
-    let mut guard = TreeGuard(child.id());
+    let mut guard = TreeGuard::new(child.id());
     let recent = live.map(|_| Arc::new(Mutex::new(Recent::default())));
     let stdout = Pipe::new(child.stdout.take(), recent.clone());
     let stderr = Pipe::new(child.stderr.take(), recent.clone());
@@ -769,7 +775,7 @@ pub(crate) async fn run_command_interactive(
         source: anyhow::Error::new(err).context("failed to spawn process"),
     })?;
 
-    let mut guard = TreeGuard(child.id());
+    let mut guard = TreeGuard::new(child.id());
     // Held for the life of the command; dropping it is what sends EOF.
     let mut stdin = child.stdin.take();
     let (sink, mut chunks) = mpsc::channel::<(Stream, Vec<u8>)>(64);

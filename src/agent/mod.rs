@@ -1852,14 +1852,17 @@ impl Agent {
     }
 
     /// Kill the background commands and subagents this agent started and
-    /// wait, briefly, until the commands are gone.
+    /// wait, briefly, until they are gone.
     ///
     /// Dropping the agent only asks for the kill. A headless run exits right
     /// after, so without this wait the commands would carry on with nothing
     /// left to read them.
     pub async fn stop_background(&self) {
-        self.ctx.subagents.kill_all();
-        self.ctx.tasks.stop_all(Duration::from_secs(2)).await;
+        let grace = Duration::from_secs(2);
+        tokio::join!(
+            self.ctx.subagents.stop_all(grace),
+            self.ctx.tasks.stop_all(grace),
+        );
     }
 
     /// `/clear`: drop everything but the system prompt and start a fresh
