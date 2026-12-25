@@ -2501,6 +2501,25 @@ class Measuring(Lab):
         self.assertEqual(spec.read_text(), before)
 
 
+class Kernel(unittest.TestCase):
+    """What lab/codegen/check.py lets a generated kernel do."""
+
+    def test_the_rules(self):
+        sys.path.insert(0, str(HERE.parent / "codegen"))
+        import check
+        source = check.KERNEL.read_text(encoding="utf-8")
+        check.rules(source)
+        for line in ("""let _u = "https://x"; static mut X: u8 = 0;""", "use std as s; use s::fs;", "std::/**/fs::read(x)", "std:: fs ::read(x)", "use std::{fmt, io::{self, Read}};",
+                     "use std::{self as s};", "include_str![\"x\"]", "include!(\"x\")", "#[cfg_attr(all(), path = \"x\")] mod x;", "static X: Mutex<u8> = Mutex::new(0);",
+                     "static N: AtomicU8 = AtomicU8::new(0);", "extern crate libc;", "use libc::read;", "println!(\"x\");", "std::env!(\"HOME\")", "'\"'; std::fs::read(x); '\"'",
+                     "r#\"\"\"#; std::thread::spawn(f)", "/* /* */ */ std::process::exit(0)", "#[path = \"x\"] use x;", "include_str!(\"/etc/passwd\")", "Box::leak(x)"):
+            with self.assertRaises(store.LabError, msg=line):
+                check.rules(f"{source}\n{line}\n")
+        for line in ("""// std::fs and unsafe""", """let _ = "std::fs::read(x) println!()";""", """let _ = r#"use libc; " Mutex"#;""", "/* extern /* asm */ */", "use std::{fmt, collections::{BTreeMap, HashMap}};",
+                     "fn f<'a>(x: &'a str, c: char) -> &'a str { if c != '\\'' && c != '\"' { x } else { x } }"):
+            check.rules(f"{source}\n{line}\n")
+
+
 class Protocol(Lab):
     """The Agent Client Protocol, as an editor speaks it."""
 

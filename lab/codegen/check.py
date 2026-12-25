@@ -23,22 +23,80 @@ from lab import core, verify  # noqa: E402
 from lab.store import LabError  # noqa: E402
 
 KERNEL = ROOT / "src/agent/kernel.rs"
-# It reads what a model and its commands wrote, so a mistake must not become a memory error, and it is a pure function.
-BANNED = {"unsafe": r"\bunsafe\b", "IO, clocks, threads and processes": r"\bstd::(\{[^;]*\b)?(fs|io|net|env|process|thread|time|os)\b|\basm!",
-          # It is a function of the log. The clock plays the same logs again, so what is kept between them would only fool it.
-          "state outside State": r"\b(Mutex|RwLock|Atomic\w+|OnceLock|thread_local|mpsc)\b|\bstatic\s+mut\b",
-          "crates other than anyhow and sha2": r"\bextern\s+crate\b|#\[link", "turning off the checks": r"#!?\[path|\bcfg!?\("}
 FILES = {"../../lab/lab/default.json", "../../lab/lab/system.md"}
+# What the kernel may use of what could do more than compute: anything else has to be added here first. It is a function of the
+# log, so no IO, and no state outside `State`: the clock plays the same logs again, and what is kept between them would only fool
+# it. That there is no `unsafe` rustc sees to, with `forbid(unsafe_code)` on the module here and in Wizard.
+CRATES = {"anyhow", "sha2"}
+MODULES = {"array", "ascii", "borrow", "boxed", "cell", "char", "cmp", "collections", "convert", "default", "error", "f64", "fmt", "hash", "hint", "iter", "marker",
+           "mem", "num", "ops", "option", "rc", "result", "simd", "slice", "str", "string", "sync", "vec", *(f"{sign}{bits}" for sign in "iu" for bits in (8, 16, 32, 64, 128, "size"))}
+MACROS = {"anyhow", "assert", "assert_eq", "assert_ne", "bail", "concat", "debug_assert", "debug_assert_eq", "debug_assert_ne", "ensure", "format", "include_str",
+          "macro_rules", "matches", "panic", "stringify", "todo", "unimplemented", "unreachable", "vec", "write", "writeln"}
+ATTRIBUTES = {"allow", "cold", "default", "derive", "expect", "inline", "must_use", "repr", "rustfmt", "track_caller"}
+STATE = r"\b(static\s+mut|thread_local|Mutex|RwLock|Condvar|Barrier|Once\w*|Atomic\w*|atomic|mpsc|mpmc|Arc|Weak|leak)\b"
+TOKEN = re.compile(r"""//[^\n]* | /\* | b?r(\#*)".*?"\1 | b?"(?:\\.|[^"\\])*" | b?'(?:\\[^']+|\\'|[^'\\])' """, re.S | re.X)
+
+
+def bare(source: str) -> str:
+    """Rust without its comments, and with nothing in its strings but for what `include_str!` is given."""
+    out, at = [], 0
+    while found := TOKEN.search(source, at):
+        out.append(source[at:found.start()])
+        at, token = found.end(), found.group()
+        if token == "/*":
+            depth = 1
+            while depth and (mark := re.compile(r"/\*|\*/").search(source, at)):
+                depth, at = depth + (1 if mark.group() == "/*" else -1), mark.end()
+            token = " "
+        elif token.startswith("//"):
+            token = " "
+        elif not re.search(r"\binclude_str\s*!\s*[(\[{]\s*$", "".join(out[-3:])):
+            token = "0"  # a value, as good as any
+        out.append(token)
+    return re.sub(r"\s*::\s*", "::", re.sub(r"\s+", " ", "".join(out) + source[at:])).replace("r#", "")
+
+
+def uses(tree: str) -> list:
+    """The first name of each path in what follows `std::`: `a::b` or `{a::b, c::{d, e}}`."""
+    if not tree.startswith("{"):
+        return [re.match(r"\w*", tree).group()]
+    out, depth, start = [], 0, 1
+    for i, c in enumerate(tree):
+        depth += (c == "{") - (c == "}")
+        if depth == 1 and c == "," or not depth:
+            out += [re.match(r"\s*(\w*)", tree[start:i]).group(1)] if tree[start:i].strip() else []
+            start = i + 1
+        if not depth:
+            return out
+    return out
 
 
 def rules(source: str):
-    code = re.sub(r"\s*::\s*", "::", re.sub(r"//[^\n]*", "", source))
-    for what, pattern in BANNED.items():
-        if found := re.search(pattern, code):
-            raise LabError(f"kernel.rs may not have {what}: `{found.group()}`")
-    for name in re.findall(r"include(?:_str|_bytes)?!\s*\(([^)]*)\)", code):
-        if name.strip().strip('"') not in FILES:
-            raise LabError(f"kernel.rs may include only {' and '.join(sorted(FILES))}, not {name}")
+    code = bare(source)
+
+    def refuse(what, found):
+        raise LabError(f"kernel.rs may not have {what}: `{found}`")
+    if found := re.search(STATE, code):
+        refuse("state outside State", found.group())
+    if found := re.search(r"\bextern\b|\basm\b|\bmod\b", code):
+        refuse("other code than its own", found.group())
+    for found in re.finditer(r"\b(std|core|alloc)\b(::)?", code):
+        names = uses(code[found.end():]) if found[2] else [""]
+        if wrong := [name for name in names if name not in MODULES]:
+            refuse("more of the standard library than MODULES in check.py", f"{found[1]}::{wrong[0]}")
+    for found in re.finditer(r"\buse (?:::)?(\w+)", code):  # what is not std is a crate, or a name of its own
+        if found[1] not in {"std", "core", "alloc", "self", *CRATES} and not re.search(rf"\b(enum|struct|trait) {found[1]}\b", code):
+            refuse("crates other than " + " and ".join(sorted(CRATES)), found.group())
+    own = set(re.findall(r"\bmacro_rules ?! ?(\w+)", code))
+    for found in re.finditer(r"\b(\w+) ?! ?[(\[{]", code):
+        if found[1] not in MACROS | own | {"if", "while", "match", "return", "in"}:
+            refuse("macros other than MACROS in check.py", f"{found[1]}!")
+    for found in re.finditer(r"#!? ?\[ ?(\w+)", code):
+        if found[1] not in ATTRIBUTES:
+            refuse("attributes other than ATTRIBUTES in check.py", found.group())
+    for found in re.finditer(r"\binclude_str ?! ?[(\[{]([^)\]}]*)", code):
+        if found[1].strip().strip('"') not in FILES:
+            raise LabError(f"kernel.rs may include only {' and '.join(sorted(FILES))}, not {found[1]}")
 
 
 def build(root: Path = ROOT) -> Path:

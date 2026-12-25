@@ -10,6 +10,7 @@ use kernel::{Json, State, canonical, lower};
 
 #[path = "../../src/agent/kernel.rs"]
 #[allow(warnings)]
+#[forbid(unsafe_code)]
 mod kernel;
 mod replay;
 

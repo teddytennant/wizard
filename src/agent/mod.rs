@@ -21,6 +21,7 @@ pub mod images;
 pub mod instructions;
 // Written by lab/codegen for speed, not for reading.
 #[allow(warnings, clippy::all)]
+#[forbid(unsafe_code)]
 pub mod kernel;
 #[cfg(test)]
 #[path = "../../lab/codegen/replay.rs"]
