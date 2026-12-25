@@ -1550,14 +1550,28 @@ impl Agent {
 
     /// Tokens that will load into the next model call: the backend's last
     /// reported prompt size when known, otherwise a char/4 estimate of the
-    /// current history (used right after `/clear` or compaction, when the
+    /// current history and of the tools sent beside it (used right after `/clear` or compaction, when the
     /// real count is stale). This is the number the TUI status bar shows,
     /// *not* the session-lifetime sum of every past prompt.
     pub fn context_tokens(&self) -> u64 {
         match self.usage.last_prompt_tokens() {
             Some(n) => n,
-            None => crate::llm::estimate_history_tokens(&self.history),
+            None => crate::llm::estimate_history_tokens(&self.history) + self.tool_tokens(),
         }
+    }
+
+    /// The definitions of the tools a request carries, at the same estimate. Without native
+    /// tool calls they are written into the system prompt, and counted with it.
+    fn tool_tokens(&self) -> u64 {
+        let specs = match self.native_tools {
+            true => self.dispatcher.registry().advertised_specs(),
+            false => Vec::new(),
+        };
+        if specs.is_empty() {
+            return 0;
+        }
+        let chars = serde_json::to_string(&specs).map_or(0, |json| json.len());
+        crate::llm::estimate_tokens_from_chars(chars)
     }
 
     /// Live fill of the next model call against the provider window, measured

@@ -2284,8 +2284,8 @@ async fn prompt_tokens_near_the_context_window_trigger_compaction() {
     // estimate of the remaining history (not the pre-compact 850).
     assert_eq!(
         agent.context_tokens(),
-        crate::llm::estimate_history_tokens(agent.history()),
-        "post-compact meter uses the remaining-history estimate"
+        crate::llm::estimate_history_tokens(agent.history()) + agent.tool_tokens(),
+        "post-compact meter uses the remaining-history estimate, not the stale report"
     );
 
     // The summarization request carried the extended preservation
@@ -2475,6 +2475,23 @@ async fn compact_now_is_a_noop_with_little_history() {
     agent.history.push(ChatMessage::user("hi"));
     let outcome = agent.compact_now().await;
     assert_eq!(outcome, CompactOutcome::Nothing);
+}
+
+/// With no prompt size from the provider yet, after a compaction say, the tool definitions that
+/// go with every request count too.
+#[test]
+fn an_estimated_context_counts_the_tool_definitions() {
+    let tmp = TempDir::new();
+    let registry = ToolRegistry::with_native_tools();
+    let agent = test_agent_with(&tmp, ScriptedProvider::new(Vec::new()), Vec::new(), registry);
+    let tools = serde_json::to_string(&agent.dispatcher.registry().advertised_specs())
+        .expect("specs");
+    let history = crate::llm::estimate_history_tokens(agent.history());
+    assert!(tools.len() > 500, "a real set of tools: {tools}");
+    assert_eq!(
+        agent.context_tokens(),
+        history + crate::llm::estimate_tokens_from_chars(tools.len())
+    );
 }
 
 #[tokio::test]
