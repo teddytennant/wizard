@@ -583,13 +583,13 @@ impl TaskRegistry {
 /// Kill a background task's whole process tree and reap the child.
 ///
 /// Background children are spawned as their own process-group leaders, so the
-/// SIGKILL goes to the whole group: the shell may fork the command rather than
+/// SIGKILL goes to everything below it: the shell may fork the command rather than
 /// exec it (dash does), and killing only the shell would leave a grandchild
 /// running, holding the output pipes open, which blocks the monitor until the
 /// orphan exits.
 async fn kill_tree(child: &mut tokio::process::Child) {
     if let Some(pid) = child.id() {
-        crate::platform::process::kill_group(pid);
+        crate::platform::process::kill_tree(pid);
     }
     let _ = child.start_kill();
     // Reaped by polling rather than `wait`: off Linux, `wait` needs a SIGCHLD

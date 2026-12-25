@@ -1,10 +1,8 @@
-//! The processes wizard runs its tools in, so that a stop reaches them.
+//! The processes wizard runs its tools in, so that none outlives a wizard that had to be killed.
 //!
-//! Wizard starts each command as a child of its own that leads a process group, and does not
-//! end it when the turn is cancelled. What `ps` shows of it is not the command that was asked
-//! for (`sh -c` becomes the program it runs, without quotes or environment), so a tool is
-//! known by where it is in the process tree and by when it came, never by its text. Wizard's
-//! MCP servers stay in wizard's own group and are never touched.
+//! Wizard starts each command as a child of its own that leads a process group, and ends it
+//! when the turn is cancelled. A killed wizard ends nothing. Its MCP servers stay in its own
+//! group and are never touched.
 
 use std::collections::HashSet;
 use std::process::Stdio;
@@ -112,55 +110,16 @@ pub async fn tree(wizard: i32) -> Vec<Proc> {
     }
 }
 
-/// The processes of wizard's tools: its children that lead a group, but for those in `keep`,
-/// and everything below them, whatever group that is in.
-pub fn of_tools(tree: &[Proc], wizard: i32, keep: &HashSet<Id>) -> Vec<Proc> {
-    let leads = |p: &&Proc| p.ppid == wizard && p.pgid == p.pid && !keep.contains(&p.id());
+/// The processes of wizard's tools: its children that lead a group, and everything below them,
+/// whatever group that is in.
+pub fn of_tools(tree: &[Proc], wizard: i32) -> Vec<Proc> {
+    let leads = |p: &&Proc| p.ppid == wizard && p.pgid == p.pid;
     let mut out = Vec::new();
     for tool in tree.iter().filter(leads) {
         out.push(tool.clone());
         out.extend(below(tree, tool.pid));
     }
     out
-}
-
-/// What wizard runs while no tool does: tasks it keeps in the background, a model server.
-///
-/// A tool's process can be there before its call has been read here, so one look is not
-/// enough. Something is known to be no tool's when it was there at two looks in a row, a
-/// second or more apart, with no tool running at either or in between.
-#[derive(Debug, Default)]
-pub struct Background {
-    keep: HashSet<Id>,
-    seen: HashSet<Id>,
-}
-
-impl Background {
-    /// A tool started: what was seen since the last one may be its.
-    pub fn tool_started(&mut self) {
-        self.seen.clear();
-    }
-
-    /// A look, with no tool running.
-    pub fn look(&mut self, tree: &[Proc], wizard: i32) {
-        let now: HashSet<Id> = tree
-            .iter()
-            .filter(|p| p.ppid == wizard && p.pgid == p.pid)
-            .map(Proc::id)
-            .collect();
-        self.keep.retain(|id| now.contains(id));
-        self.keep.extend(now.intersection(&self.seen).cloned());
-        self.seen = now;
-    }
-
-    /// Whether another look would tell anything.
-    pub fn settled(&self) -> bool {
-        self.keep == self.seen
-    }
-
-    pub fn known(&self) -> &HashSet<Id> {
-        &self.keep
-    }
 }
 
 fn signal(target: i32, sig: i32) -> bool {
@@ -293,36 +252,7 @@ mod tests {
     fn a_tool_is_all_below_it_and_nothing_else() {
         let tree = below(&rows(), 100);
         assert_eq!(pids(&tree), [110, 111, 120, 121, 130, 131, 132]);
-        let keep = HashSet::from([p(120, 100, 120).id()]);
-        assert_eq!(pids(&of_tools(&tree, 100, &keep)), [130, 131, 132]);
-        // a new process with a kept one's pid is not that one
-        let keep = HashSet::from([(120, "earlier".to_string())]);
-        assert_eq!(
-            pids(&of_tools(&tree, 100, &keep)),
-            [120, 121, 130, 131, 132]
-        );
-    }
-
-    #[test]
-    fn background_is_what_two_looks_saw_with_no_tool_between() {
-        let (task, tool) = (p(120, 100, 120), p(130, 100, 130));
-        let mut b = Background::default();
-        b.look(std::slice::from_ref(&task), 100);
-        assert!(
-            b.known().is_empty() && !b.settled(),
-            "one look is not enough"
-        );
-        b.look(std::slice::from_ref(&task), 100);
-        assert!(b.known().contains(&task.id()) && b.settled());
-        // a look between a tool's process and its call being read
-        b.look(&[task.clone(), tool.clone()], 100);
-        b.tool_started();
-        b.look(&[task.clone(), tool.clone()], 100);
-        assert!(!b.known().contains(&tool.id()), "it is the tool's");
-        assert!(b.known().contains(&task.id()), "and that is still not");
-        // one that has ended is forgotten
-        b.look(&[], 100);
-        assert!(b.known().is_empty());
+        assert_eq!(pids(&of_tools(&tree, 100)), [120, 121, 130, 131, 132]);
     }
 
     #[test]

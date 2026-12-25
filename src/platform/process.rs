@@ -226,6 +226,85 @@ pub fn kill_group(leader: u32) {
     }
 }
 
+/// SIGKILL the group led by `leader` and every process below it, one that left the group
+/// (`setsid`, a shell with job control) included. For a command somebody stopped: one that
+/// ended by itself may leave a service behind on purpose.
+pub fn kill_tree(leader: u32) {
+    #[cfg(unix)]
+    {
+        // Stopped, the group cannot start more while the rest is looked for.
+        // SAFETY: as in `kill_group`.
+        unsafe { libc::kill(-(leader as i32), libc::SIGSTOP) };
+        let below = descendants(leader);
+        kill_group(leader);
+        for pid in below {
+            // SAFETY: as in `kill_group`. One that leads a group takes it along.
+            unsafe {
+                if libc::getpgid(pid) == pid {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    kill_group(leader);
+}
+
+/// The processes below `root`, parents first.
+#[cfg(unix)]
+fn descendants(root: u32) -> Vec<i32> {
+    let parents = parents();
+    let mut found = vec![root as i32];
+    let mut at = 0;
+    while let Some(&parent) = found.get(at) {
+        found.extend(parents.iter().filter(|p| p.1 == parent).map(|p| p.0));
+        at += 1;
+    }
+    found.split_off(1)
+}
+
+/// Every process and its parent.
+#[cfg(target_os = "linux")]
+fn parents() -> Vec<(i32, i32)> {
+    let parent = |pid: i32| -> Option<i32> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // the name in brackets can hold spaces and brackets
+        stat.rsplit_once(')')?
+            .1
+            .split_whitespace()
+            .nth(1)?
+            .parse()
+            .ok()
+    };
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter_map(|pid| Some((pid, parent(pid)?)))
+        .collect()
+}
+
+/// Every process and its parent.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn parents() -> Vec<(i32, i32)> {
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid="])
+        .stdin(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace().map(|field| field.parse().ok());
+            Some((fields.next()??, fields.next()??))
+        })
+        .collect()
+}
+
 /// SIGTERM the group led by `leader`, falling back to the single process when
 /// there is no such group.
 ///
@@ -441,6 +520,35 @@ mod tests {
             "the grandchild outlived the group kill and wrote {}",
             marker.display()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_kill_reaches_what_left_the_group() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("pid");
+        // job control gives the `sleep` a group of its own
+        let script = format!("set -m; sleep 300 & echo $! > '{}'; wait", file.display());
+        let mut shell = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .process_group(0)
+            .spawn()
+            .expect("spawn");
+        let left = (0..500)
+            .find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::fs::read_to_string(&file)
+                    .ok()?
+                    .trim()
+                    .parse::<i32>()
+                    .ok()
+            })
+            .expect("the sleep starts");
+        assert_eq!(unsafe { libc::getpgid(left) }, left);
+        kill_tree(shell.id());
+        let _ = shell.wait();
+        assert!(wait_until_ended(left, std::time::Duration::from_secs(5)));
     }
 
     /// Gone, or a zombie nobody has reaped.

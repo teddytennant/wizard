@@ -36,15 +36,10 @@
 //!   a blank line between them), and a `Cancel` keeps it: stopping a turn after steering it means "read this now".
 //! * **Subagents.** The backend asks wizard for `_wizard/subagents` in `initialize` and
 //!   passes each one on as `Subagents`, again every second while a row's clock runs.
-//! * **Interrupts.** `session/cancel` only lands at the next stream or tool
-//!   boundary, so a running `sleep 40` would go on for 40 seconds. 300 ms after
-//!   a `Cancel` the backend kills the process groups of the `execute` tools that
-//!   are still running (wizard starts each as `sh -c <command>` in a group of
-//!   its own; MCP servers are not touched), which makes the tool fail and the
-//!   turn end. If the turn is still open `WIZARD_CANCEL_GRACE_MS` (10 s) after
-//!   the cancel, or a second `Cancel` comes three seconds after the first, wizard
-//!   is killed and started again on the same session (`History`, `Ready`, then a
-//!   `Notice(Warn)` saying so).
+//! * **Interrupts.** `session/cancel` ends the turn and the commands it runs. If the turn is
+//!   still open `WIZARD_CANCEL_GRACE_MS` (10 s) after the cancel, or a second `Cancel` comes
+//!   three seconds after the first, wizard is killed with everything it runs and started again
+//!   on the same session (`History`, `Ready`, then a `Notice(Warn)` saying so).
 //! * **Output bytes** are decoded lossily line by line; a stray non-UTF-8 byte
 //!   does not end the session.
 //! * **Edits.** wizard sends no diff blocks, so `ToolCall::diff` is rebuilt from
@@ -58,7 +53,7 @@ pub mod core;
 pub mod tools;
 pub mod wire;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -217,24 +212,14 @@ fn cancel_grace() -> Duration {
         .map_or(Duration::from_secs(10), Duration::from_millis)
 }
 
-/// Pause between `session/cancel` and killing the running tool, so wizard has seen the cancel
-/// before the tool fails and cannot go on to start the next one.
-const TOOL_KILL_DELAY: Duration = Duration::from_millis(300);
 /// A second interrupt this long after the first one forces the restart.
 const FORCE_AFTER: Duration = Duration::from_secs(3);
 
-/// Between looks at what wizard runs while no tool does (see [`tools::Background`]). Off Linux
-/// a look is a `ps` of everything.
-const LOOK_EVERY: Duration = if cfg!(target_os = "linux") {
-    Duration::from_secs(1)
-} else {
-    Duration::from_secs(5)
-};
 /// The least time between two cancels of one turn.
 const CANCEL_EVERY: Duration = Duration::from_millis(150);
-/// Between looks for something new to stop, until a turn that was cancelled ends: the agent
-/// may start its command again before it sees the cancel.
-const SWEEP_EVERY: Duration = Duration::from_secs(1);
+/// Between cancels of a turn that says nothing: wizard forgets one that it reads before the
+/// turn begins.
+const CANCEL_AGAIN: Duration = Duration::from_secs(1);
 
 /// The child process and the tasks that feed it.
 struct Proc {
@@ -357,13 +342,9 @@ impl WizardBackend {
 }
 
 /// Between the core and the frontend: turns [`Action`]s into writes and events, and keeps what
-/// an interrupt needs to know about the tools that are running.
+/// an interrupt needs to know.
 struct Link {
     ev_tx: UnboundedSender<Event>,
-    /// Every tool call that has started and not finished, by id.
-    running: HashSet<String>,
-    /// What wizard runs that is no tool's.
-    background: tools::Background,
     /// The model said or did something since this was last cleared.
     heard: bool,
     /// A `TurnEnd` went out since this was last cleared.
@@ -405,23 +386,7 @@ impl Link {
                         e,
                         Event::TextDelta(_) | Event::ThoughtDelta(_) | Event::Tool(_)
                     );
-                    match &e {
-                        Event::Tool(call) => match call.status {
-                            agent_core::ToolStatus::Pending | agent_core::ToolStatus::Running => {
-                                if self.running.insert(call.id.clone()) {
-                                    self.background.tool_started();
-                                }
-                            }
-                            _ => {
-                                self.running.remove(&call.id);
-                            }
-                        },
-                        Event::TurnEnd(_) => {
-                            self.running.clear();
-                            self.turn_ended = true;
-                        }
-                        _ => {}
-                    }
+                    self.turn_ended |= matches!(e, Event::TurnEnd(_));
                     let ready = matches!(e, Event::Ready { .. });
                     // Before the event, so the status is there when the frontend wakes for it.
                     // `Ready` says so even with nothing changed: it is the first word from a
@@ -456,45 +421,11 @@ enum End {
     Restart,
 }
 
-/// Where an interrupt is: `Cancel` was sent at `at`, the tools were killed if `killed`.
+/// A `Cancel` whose turn has not ended.
 struct Interrupt {
     at: Instant,
-    killed: bool,
-    /// When to look for more to stop.
-    sweep: Instant,
     /// When the cancel was last sent.
     sent: Instant,
-    /// The tools' processes, found when the cancel was sent: later their parent may be gone,
-    /// and nothing would lead to them.
-    found: Vec<tools::Proc>,
-    /// Those that are being ended.
-    ending: Vec<tools::Proc>,
-}
-
-impl Interrupt {
-    /// Look again, and end everything found that is not being ended yet. What will not end is
-    /// said: the turn shows as stopped.
-    async fn stop(&mut self, wizard: Option<u32>, link: &Link) {
-        self.found.extend(running_tools(wizard, link).await);
-        let mut new: Vec<tools::Proc> = Vec::new();
-        for p in std::mem::take(&mut self.found) {
-            if !self.ending.contains(&p) && !new.contains(&p) {
-                new.push(p);
-            }
-        }
-        if new.is_empty() {
-            return;
-        }
-        self.ending.extend(new.iter().cloned());
-        let group = wizard.map_or(0, |w| tools::group_of(w as i32));
-        let tx = link.ev_tx.clone();
-        tokio::spawn(async move {
-            let left = tools::end(new, group).await;
-            if !left.is_empty() {
-                let _ = tx.send(not_ended(&left));
-            }
-        });
-    }
 }
 
 fn not_ended(left: &[tools::Proc]) -> Event {
@@ -513,7 +444,7 @@ async fn all_tools(wizard: Option<u32>) -> (Vec<tools::Proc>, i32) {
     let Some(w) = wizard.map(|w| w as i32) else {
         return (Vec::new(), 0);
     };
-    let all = tools::of_tools(&tools::tree(w).await, w, &HashSet::new());
+    let all = tools::of_tools(&tools::tree(w).await, w);
     (all, tools::group_of(w))
 }
 
@@ -569,16 +500,6 @@ async fn list_sessions(bin: OsString, cwd: PathBuf) -> Vec<Event> {
     said
 }
 
-/// The processes of the tools that are running now.
-async fn running_tools(wizard: Option<u32>, link: &Link) -> Vec<tools::Proc> {
-    match wizard.map(|w| w as i32) {
-        Some(w) if !link.running.is_empty() => {
-            tools::of_tools(&tools::tree(w).await, w, link.background.known())
-        }
-        _ => Vec::new(),
-    }
-}
-
 /// The wizard that lists the sessions. It ends with this.
 struct Lister(tokio::task::JoinHandle<Vec<Event>>);
 
@@ -616,15 +537,10 @@ async fn serve(
         return End::Dead;
     }
     let mut cancel: Option<Interrupt> = None;
-    let mut look: Option<Instant> = None;
     loop {
-        let wake = cancel.as_ref().map(|c| {
-            if c.killed {
-                (c.at + grace).min(c.sweep)
-            } else {
-                c.at + TOOL_KILL_DELAY
-            }
-        });
+        let wake = cancel
+            .as_ref()
+            .map(|c| (c.at + grace).min(c.sent + CANCEL_AGAIN));
         tokio::select! {
             r = req_rx.recv() => match r {
                 Some(Request::Shutdown) | None => return End::Shutdown,
@@ -639,26 +555,16 @@ async fn serve(
                 }
                 Some(Request::Cancel) => {
                     let active = core.turn_active();
-                    let found = match &cancel {
-                        None if active => running_tools(p.child.id(), link).await,
-                        _ => Vec::new(),
-                    };
                     let acts = core.on_request(Request::Cancel);
                     if !link.dispatch(p, acts) {
                         return End::Dead;
                     }
                     match &cancel {
                         None if active => {
-                            cancel = Some(Interrupt {
-                                at: Instant::now(),
-                                killed: false,
-                                sweep: Instant::now() + SWEEP_EVERY,
-                                sent: Instant::now(),
-                                found,
-                                ending: Vec::new(),
-                            });
+                            let now = Instant::now();
+                            cancel = Some(Interrupt { at: now, sent: now });
                         }
-                        Some(c) if c.killed && c.at.elapsed() >= FORCE_AFTER => {
+                        Some(c) if c.at.elapsed() >= FORCE_AFTER => {
                             return End::Restart;
                         }
                         _ => {}
@@ -693,18 +599,12 @@ async fn serve(
                 }
             },
             _ = sleep_until_opt(wake) => match cancel.as_mut() {
-                Some(c) if !c.killed => {
-                    c.killed = true;
-                    c.stop(p.child.id(), link).await;
-                }
                 Some(c) if c.at.elapsed() < grace => {
-                    c.sweep = Instant::now() + SWEEP_EVERY;
                     c.sent = Instant::now();
                     let acts = core.cancel_again();
                     if !link.dispatch(p, acts) {
                         return End::Dead;
                     }
-                    c.stop(p.child.id(), link).await;
                 }
                 Some(_) => return End::Restart,
                 None => {}
@@ -728,16 +628,6 @@ async fn serve(
                 }
                 continue;
             }
-            _ = sleep_until_opt(look) => {
-                look = None;
-                if let Some(w) = p.child.id().filter(|_| link.running.is_empty()) {
-                    link.background.look(&tools::tree(w as i32).await, w as i32);
-                    if !link.background.settled() {
-                        look = Some(Instant::now() + LOOK_EVERY);
-                    }
-                }
-                continue;
-            }
         }
         // the turn goes on: it may have begun after the cancel was read
         let goes_on = std::mem::take(&mut link.heard) && !link.turn_ended;
@@ -750,15 +640,8 @@ async fn serve(
                 }
             }
         }
-        if link.turn_ended {
-            link.turn_ended = false;
-            // wizard can end the turn first and leave behind what its command started
-            if let Some(mut c) = cancel.take() {
-                c.stop(p.child.id(), link).await;
-            }
-        }
-        if look.is_none() && link.running.is_empty() {
-            look = Some(Instant::now() + LOOK_EVERY);
+        if std::mem::take(&mut link.turn_ended) {
+            cancel = None;
         }
     }
 }
@@ -776,9 +659,7 @@ async fn run(
     let grace = cancel_grace();
     let mut link = Link {
         ev_tx,
-        running: HashSet::new(),
         heard: false,
-        background: tools::Background::default(),
         turn_ended: false,
         after_ready: None,
         status: Default::default(),
@@ -809,12 +690,10 @@ async fn run(
                 if !left.is_empty() {
                     let _ = link.ev_tx.send(not_ended(&left));
                 }
-                link.background = tools::Background::default();
                 let session = core.session_id().map(str::to_string);
                 match launch(&bin, &cwd) {
                     Ok(np) => {
                         p = np;
-                        link.running.clear();
                         link.turn_ended = false;
                         link.after_ready = Some(
                             "wizard did not stop after the interrupt, so it was restarted and the session reloaded"

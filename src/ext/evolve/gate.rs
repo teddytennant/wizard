@@ -211,7 +211,7 @@ impl GroupKillGuard {
 impl Drop for GroupKillGuard {
     fn drop(&mut self) {
         if let Some(pid) = self.0.take() {
-            crate::platform::process::kill_group(pid);
+            crate::platform::process::kill_tree(pid);
         }
     }
 }

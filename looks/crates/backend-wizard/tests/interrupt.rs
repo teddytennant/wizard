@@ -1,14 +1,17 @@
-//! An interrupt must stop the running tool, and a turn that will not end must not leave the
-//! frontend busy forever. Uses a fake `wizard` that ignores `session/cancel`, like a wizard whose
-//! tool or provider stream does not return. Its own test binary: it sets `WIZARD_BIN`.
+//! A turn that will not end must not leave the frontend busy forever, nor what it runs behind.
+//! Uses a fake `wizard` that ignores `session/cancel`, like one whose tool or provider stream
+//! does not return. Its own test binary: it sets `WIZARD_BIN`.
 
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use agent_core::*;
 use backend_wizard::WizardBackend;
 use tokio::time::timeout;
 
+/// The tool starts `kid` in a session of its own and becomes a `sleep`; `task` is a background
+/// task. Each leaves its pid in a file.
 const FAKE: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then echo 'wizard 1.2.3'; exit 0; fi
 while IFS= read -r line; do
@@ -18,20 +21,42 @@ while IFS= read -r line; do
     *'"session/new"'*|*'"session/load"'*)
       echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"s1\",\"configOptions\":[]}}" ;;
     *'"session/prompt"'*)
-      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"execute","kind":"execute","status":"in_progress","rawInput":{"command":"sleep 31; echo openw-interrupt-test"}}}}'
-      # wizard runs a tool as `sh -c <command>` in a group of its own
-      setsid sh -c 'sleep 31; echo openw-interrupt-test' &
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"execute","kind":"execute","status":"in_progress","rawInput":{"command":"sleep 301"}}}}'
+      setsid sleep 303 >/dev/null 2>&1 & echo $! > task
+      setsid sh -c 'setsid sleep 302 & echo $! > kid; echo $$ > cmd; exec sleep 301' >/dev/null 2>&1 &
       ;;
   esac
 done
 "#;
 
-fn alive() -> bool {
-    std::process::Command::new("pgrep")
-        .args(["-f", "sleep 31; echo openw-interrupt-test"])
+const NAMES: [&str; 3] = ["task", "kid", "cmd"];
+
+fn pid(dir: &Path, name: &str) -> Option<i32> {
+    let text = std::fs::read_to_string(dir.join(name)).ok()?;
+    text.trim().parse().ok()
+}
+
+/// Running, and not just waiting to be reaped.
+fn alive(pid: i32) -> bool {
+    let ps = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+        .unwrap();
+    let stat = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+    !stat.is_empty() && !stat.starts_with('Z')
+}
+
+/// The three pids, once they are all there.
+async fn pids(dir: &Path) -> Vec<i32> {
+    let started = Instant::now();
+    loop {
+        let found: Vec<i32> = NAMES.iter().filter_map(|name| pid(dir, name)).collect();
+        if found.len() == NAMES.len() {
+            return found;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "no tool");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 async fn next(h: &mut BackendHandle) -> Event {
@@ -42,7 +67,7 @@ async fn next(h: &mut BackendHandle) -> Event {
 }
 
 #[tokio::test]
-async fn cancel_kills_the_tool_and_a_stuck_turn_restarts_wizard() {
+async fn a_stuck_turn_restarts_wizard_and_leaves_nothing_running() {
     let dir = std::env::temp_dir().join(format!("openw-interrupt-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -61,18 +86,11 @@ async fn cancel_kills_the_tool_and_a_stuck_turn_restarts_wizard() {
             break;
         }
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(alive(), "the fake tool did not start");
+    let ran = pids(&dir).await;
+    assert!(ran.iter().all(|p| alive(*p)));
 
     let t0 = Instant::now();
     h.tx.send(Request::Cancel).unwrap();
-    while alive() {
-        assert!(
-            t0.elapsed() < Duration::from_secs(4),
-            "tool outlived the cancel"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
 
     // The fake never ends the turn; once the grace is over wizard is started again on the same
     // session and the frontend hears about it.
@@ -96,20 +114,17 @@ async fn cancel_kills_the_tool_and_a_stuck_turn_restarts_wizard() {
         t0.elapsed() >= Duration::from_millis(2400),
         "restarted too early"
     );
+    // its background task too: nothing would own it any more
+    assert!(!ran.iter().any(|p| alive(*p)), "orphaned by the restart");
 
-    // The new wizard takes prompts again.
-    h.tx.send(Request::Prompt("again".into())).unwrap();
-    loop {
-        if let Event::TurnStart = next(&mut h).await {
-            break;
-        }
+    // The new wizard takes prompts again, and one that quits leaves nothing either.
+    for name in NAMES {
+        std::fs::remove_file(dir.join(name)).unwrap();
     }
+    h.tx.send(Request::Prompt("again".into())).unwrap();
+    let ran = pids(&dir).await;
     h.tx.send(Request::Shutdown).unwrap();
-    drop(h);
-    // Nothing of the fake's tool is left behind.
-    tokio::time::sleep(Duration::from_millis(1800)).await;
-    let _ = std::process::Command::new("pkill")
-        .args(["-f", "sleep 31; echo openw-interrupt-test"])
-        .status();
+    while h.rx.recv().await.is_some() {}
+    assert!(!ran.iter().any(|p| alive(*p)), "outlived the look");
     let _ = std::fs::remove_dir_all(&dir);
 }

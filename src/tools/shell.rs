@@ -391,17 +391,16 @@ impl TreeGuard {
 impl Drop for TreeGuard {
     fn drop(&mut self) {
         if let Some(leader) = self.0 {
-            crate::platform::process::kill_group(leader);
+            crate::platform::process::kill_tree(leader);
         }
     }
 }
 
-/// SIGKILL `child`'s whole process group and reap it. Mirrors
-/// `tasks::kill_tree`: the shell may fork the command rather than exec it, and
-/// killing only the shell would leave grandchildren running.
-async fn kill_group(child: &mut tokio::process::Child) {
+/// SIGKILL `child` with everything it started, and reap it. The shell may fork the command
+/// rather than exec it, so killing only the shell would leave the command running.
+async fn kill_tree(child: &mut tokio::process::Child) {
     if let Some(pid) = child.id() {
-        crate::platform::process::kill_group(pid);
+        crate::platform::process::kill_tree(pid);
     }
     let _ = child.kill().await;
 }
@@ -469,7 +468,7 @@ pub(crate) async fn run_command_with(
 /// exact complaint [`ToolContext::cancel`](crate::tools::ToolContext::cancel)
 /// exists to answer. Dropping the future would not do either, `kill_on_drop`
 /// reaps the shell and leaves whatever it forked, so the cancel arm has to be
-/// inside, where [`kill_group`] is.
+/// inside, where [`kill_tree`] is.
 ///
 /// The git/search/scripted callers pass no handle: they run short commands
 /// whose result is the whole point of the call.
@@ -529,7 +528,7 @@ async fn run_capturing(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         // Own process group so a timeout kill reaches the whole tree (see
-        // `kill_group`).
+        // `kill_tree`).
         .own_process_group();
 
     let mut child = command.spawn().map_err(|err| ToolError::Execution {
@@ -558,7 +557,7 @@ async fn run_capturing(
     let exited = tokio::select! {
         biased;
         () = crate::agent::cancelled(cancel) => {
-            kill_group(&mut child).await;
+            kill_tree(&mut child).await;
             guard.disarm();
             let (stdout, stderr) =
                 tokio::join!(stdout.finish(DRAIN_GRACE), stderr.finish(DRAIN_GRACE));
@@ -625,7 +624,7 @@ async fn run_capturing(
             })
         }
         OnTimeout::Kill => {
-            kill_group(&mut child).await;
+            kill_tree(&mut child).await;
             let (stdout, stderr) =
                 tokio::join!(stdout.finish(DRAIN_GRACE), stderr.finish(DRAIN_GRACE));
             Ok(CommandResult {
@@ -1005,7 +1004,7 @@ pub(crate) async fn run_command_interactive(
     }
 
     if !exited {
-        kill_group(&mut child).await;
+        kill_tree(&mut child).await;
     }
     // Whatever the pipes still hold belongs both on screen and in the result,
     // so the user and the model do not end up with different readings of what
