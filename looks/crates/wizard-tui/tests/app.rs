@@ -3869,3 +3869,26 @@ fn a_turn_too_quick_to_time_shows_no_time() {
     let said = scrollback(&mut app);
     assert!(!said.contains("0.0s"), "{said}");
 }
+
+#[test]
+fn the_header_keeps_the_end_of_a_long_path_at_any_width() {
+    let (mut app, _rx) = app();
+    app.version = "2026.1.2".into();
+    app.cwd = "/srv/first-directory-name-number-one/and-another-long-one/the-project".into();
+    // it is written before the terminal has been asked how wide it is
+    app.commit_header();
+    for cols in [40, 60, 100] {
+        let header = app.commits.clone();
+        let mut screen = Screen::new(&mut app, cols, 12);
+        let rows = screen.rows(&mut app);
+        app.commits = header;
+        let row = rows
+            .iter()
+            .find(|r| r.contains("wizard 2026.1.2"))
+            .unwrap_or_else(|| panic!("no header at {cols}: {rows:#?}"));
+        assert!(
+            row.trim_end().ends_with("one/the-project"),
+            "{cols}: {row:?}"
+        );
+    }
+}
