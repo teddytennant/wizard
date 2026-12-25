@@ -63,6 +63,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - `wizard -p` reads a pipe until it closes. A producer that took over 3 seconds, or one byte that was not UTF-8, lost the whole input without a word. A pipe that stays silent is left after 3 seconds and said, and more than 10 MB is refused.
 - When `wizard acp` dies under the Wizard TUI, it says how to go on and Ctrl-C quits. The next message waited for the model forever.
 - The Wizard TUI says when a background command ends and how, and its footer stops counting it.
+- `wizard --print` at a terminal no longer leaves the spinner line above the answer.
 
 ## [2026.12.12] - 2026-12-12
 

@@ -138,6 +138,7 @@ impl TurnSpinner {
         if !self.enabled || self.visible.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.bar.reset();
         self.bar.set_draw_target(ProgressDrawTarget::stderr());
         self.bar.enable_steady_tick(TICK_INTERVAL);
     }
@@ -149,6 +150,8 @@ impl TurnSpinner {
             return;
         }
         self.bar.disable_steady_tick();
+        // Only finishing erases the line: a new draw target leaves it there.
+        self.bar.finish_and_clear();
         self.bar.set_draw_target(ProgressDrawTarget::hidden());
     }
 
