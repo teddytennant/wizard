@@ -227,33 +227,6 @@ impl ClaudeFlags {
         (!text.trim().is_empty()).then_some(text)
     }
 
-    /// Flags that were accepted and cannot be honored in this run, as a
-    /// stderr line each. The session flags work everywhere; these three only
-    /// have a meaning for a headless run, so they are reported only when the
-    /// terminal UI is about to open.
-    pub fn unsupported(&self) -> Vec<String> {
-        use std::io::IsTerminal;
-        let mut out = Vec::new();
-        if self.print || !std::io::stdout().is_terminal() {
-            return out;
-        }
-        let mut say = |flag: &str| {
-            out.push(format!(
-                "wizard: {flag} only applies to headless runs (-p with no terminal); ignored"
-            ));
-        };
-        if self.no_session_persistence {
-            say("--no-session-persistence");
-        }
-        if self.fallback_model.is_some() {
-            say("--fallback-model");
-        }
-        if self.max_budget_usd.is_some() {
-            say("--max-budget-usd");
-        }
-        out
-    }
-
     /// The models `--fallback-model` names, in the order to try them.
     pub fn fallback_models(&self) -> Vec<String> {
         use std::io::IsTerminal;
@@ -449,6 +422,9 @@ impl ClaudeFlags {
             flag(env::TOOLS, list.join(&SEP.to_string()).into());
         }
         published.extend(unsafe { crate::claude::key_helper::export() });
+        // What the `wizard` above a look set for itself, so its `wizard acp`
+        // keeps the same from commands.
+        published.extend(crate::cli::run_flags::hidden());
         crate::platform::shell::hide_env(published);
         for (name, value) in
             crate::config::claude_env::publish(&|name: &str| std::env::var(name).ok())
@@ -915,9 +891,6 @@ fn refuse_sign_in_words(task: &[String]) -> anyhow::Result<()> {
 /// prompt (or extra context) from stdin.
 pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     use std::io::IsTerminal;
-    for line in cli.claude.unsupported() {
-        eprintln!("{line}");
-    }
     // before anything is sent: an answer to a schema nobody can check is money lost
     if let Some(text) = &cli.claude.json_schema
         && let Err(why) = crate::claude::stream::schema::parse(text)
@@ -1528,16 +1501,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_only_flags_are_named_when_the_terminal_ui_would_open() {
-        let flags = ClaudeFlags {
-            max_budget_usd: Some(1.0),
-            no_session_persistence: true,
-            ..ClaudeFlags::default()
-        };
-        // Under `cargo test` stdout is not a terminal, so the headless path
-        // is the one in force and nothing is reported.
-        assert!(flags.unsupported().is_empty());
-        assert!(ClaudeFlags::default().unsupported().is_empty());
+    fn fallback_models_are_split_in_order() {
         let models = ClaudeFlags {
             fallback_model: Some("a, b,,c".into()),
             ..ClaudeFlags::default()

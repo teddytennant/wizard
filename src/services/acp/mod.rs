@@ -467,7 +467,15 @@ async fn sign_in(
     if let Some(previous) = previous {
         previous.cancel();
     }
-    let config = auth::authenticate(args, connection, &state.config(), cancel).await?;
+    // From the file, so this run's flags are not saved with the sign-in.
+    let saved = Config::load().map_err(internal)?;
+    let mut config = auth::authenticate(args, connection, &saved, cancel).await?;
+    if let Some(cli) = crate::cli::run_flags::cli() {
+        let mut cli = cli.clone();
+        // the provider just signed in to is the person's pick
+        cli.claude.model = None;
+        config.apply_cli(&cli);
+    }
     refresh_catalog(state, &config).await;
     *state.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(config);
     Ok(())
@@ -839,6 +847,13 @@ fn tell_config_problems(
         connection.send_notification(SessionNotification::new(
             id.clone(),
             wizard_chunk(&warning, "warning"),
+        ))?;
+    }
+    let ignored = crate::cli::run_flags::args().and_then(crate::cli::terminal::ignored_notice);
+    if let Some(ignored) = ignored {
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            wizard_chunk(&ignored, "info"),
         ))?;
     }
     for key in Config::unknown_keys() {

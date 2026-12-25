@@ -15,6 +15,9 @@ fn main() {
     // A child of `wizard-tui` leaves when its parent does, even by `kill -9`.
     // Before the runtime: it edits the environment.
     wizard::platform::process::exit_with_parent();
+    // The flags a `wizard` above a look handed down, out of the environment
+    // before anything is started. SAFETY: no other threads yet.
+    unsafe { wizard::cli::run_flags::take_env() };
     // The clock for `--timing` starts here; nothing is written unless the
     // flag, the config or the environment turns it on.
     wizard::platform::logging::timing::begin();

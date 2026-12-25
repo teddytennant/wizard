@@ -2,6 +2,9 @@
 //!
 //! Flags per `docs/architecture.md` (CLI section) and `docs/modes.md`.
 
+pub mod run_flags;
+pub mod terminal;
+
 use std::path::PathBuf;
 
 use clap::Parser;
@@ -1109,7 +1112,16 @@ pub fn parse() -> Cli {
 ///
 /// What follows `lab` is the Python package's own command line, so none of it
 /// is rewritten: its `-v` is not `--version`.
-pub(crate) fn normalize(mut argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+pub(crate) fn normalize(argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let (argv, warnings) = rewrite(argv);
+    for warning in warnings {
+        eprintln!("{warning}");
+    }
+    argv
+}
+
+/// [`normalize`], handing back the warnings instead of printing them.
+fn rewrite(mut argv: Vec<std::ffi::OsString>) -> (Vec<std::ffi::OsString>, Vec<String>) {
     use clap::CommandFactory;
     let theirs = after_lab(&argv).map(|at| argv.split_off(at));
     let command = Cli::command();
@@ -1134,16 +1146,13 @@ pub(crate) fn normalize(mut argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsSt
         .map(|sub| sub.get_name().to_string())
         .collect();
     let (argv, warnings) = crate::claude::flags::strip_unsupported(argv, known_flag);
-    for warning in warnings {
-        eprintln!("{warning}");
-    }
     let mut argv = crate::claude::flags::normalize_args(argv, known_flag, &subcommands);
     if let Some(theirs) = theirs {
         // `clap` takes the first `--` for itself, so it gets one of its own.
         argv.push("--".into());
         argv.extend(theirs);
     }
-    argv
+    (argv, warnings)
 }
 
 /// Where the arguments of `wizard lab` start, when `argv` runs it. Only

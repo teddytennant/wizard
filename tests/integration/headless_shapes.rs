@@ -782,3 +782,94 @@ fn a_state_dir_that_cannot_be_read_is_not_called_a_first_run() {
     assert!(!said.contains("no config yet"), "{said}");
     assert!(!output.status.success());
 }
+
+/// `wizard` hands its command line to the look, and the look's `wizard acp` has
+/// to run on it: the model and effort, and above all the deny rules.
+#[cfg(unix)]
+#[test]
+fn a_looks_acp_runs_on_the_flags_of_the_wizard_that_started_it() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let flags = serde_json::json!({"hidden": [], "args": [
+        "wizard", "--model", "run-model", "--effort", "low",
+        "--disallowedTools", "Bash(echo:*)", "--gate", "true",
+    ]});
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
+        .arg("acp")
+        .env("HOME", &home.0)
+        .env("WIZARD_HOME", home.0.join(".wizard"))
+        .env("CLAUDE_CONFIG_DIR", home.0.join(".claude"))
+        .env("WIZARD_RUN_FLAGS", flags.to_string())
+        .env_remove("WIZARD_MODEL")
+        .current_dir(&home.0)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("wizard acp starts");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout")).lines();
+    let mut heard = String::new();
+    let mut request = |id: u64, method: &str, params: Value| -> Value {
+        let frame =
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(stdin, "{frame}").expect("write");
+        loop {
+            let line = stdout.next().expect("a reply").expect("readable");
+            heard.push_str(&line);
+            let value: Value = serde_json::from_str(&line).expect("json");
+            if value["id"] == id && value.get("method").is_none() {
+                return value;
+            }
+        }
+    };
+    request(
+        1,
+        "initialize",
+        serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    let session = request(
+        2,
+        "session/new",
+        serde_json::json!({"cwd": home.0, "mcpServers": []}),
+    );
+    let id = session["result"]["sessionId"].clone();
+    let current = |answer: &Value, option: &str| {
+        answer["result"]["configOptions"]
+            .as_array()
+            .and_then(|all| all.iter().find(|o| o["id"] == option))
+            .map(|o| o["currentValue"].clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(current(&session, "model"), "fake/run-model", "{session}");
+    assert_eq!(current(&session, "thought_level"), "low", "{session}");
+    request(
+        3,
+        "session/prompt",
+        serde_json::json!({"sessionId": id, "prompt": [{"type": "text", "text": "echo hi"}]}),
+    );
+    // Picking a default writes that setting and none of the run's.
+    request(
+        4,
+        "session/set_config_option",
+        serde_json::json!({"sessionId": id, "configId": "thought_level", "value": "high",
+            "_meta": {"wizard": {"saveDefault": true}}}),
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let log = std::fs::read_dir(home.sessions())
+        .expect("sessions")
+        .flatten()
+        .find(|entry| entry.path().extension().is_some_and(|e| e == "jsonl"))
+        .map(|entry| std::fs::read_to_string(entry.path()).expect("session"))
+        .expect("a session file");
+    assert!(log.contains("has been denied"), "{log}");
+    assert!(
+        heard.contains("--gate only works with -p"),
+        "an ignored flag is named: {heard}"
+    );
+    let config = std::fs::read_to_string(home.0.join(".wizard/config.toml")).expect("config");
+    assert!(config.contains("reasoning_effort = \"high\""), "{config}");
+    assert!(!config.contains("run-model"), "{config}");
+}

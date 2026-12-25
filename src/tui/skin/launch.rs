@@ -10,9 +10,9 @@ use anyhow::{Context, Result, bail};
 
 use super::Skin;
 use super::handoff::{self, Handoff};
-use crate::agent::permissions::PermissionMode;
 use crate::claude::statusline::PROJECT_ENV as PROJECT_STATUS_LINE;
 use crate::claude::trust::{self, Gate};
+use crate::cli::run_flags;
 use crate::platform::process::{DieWithParentExt, PARENT_ENV};
 
 /// The looks run this binary as `wizard acp`, and read its path from here.
@@ -26,8 +26,7 @@ pub async fn run(
     skin: Skin,
     args: &[String],
     handoff: Option<&Handoff>,
-    provider: Option<&str>,
-    permission_mode: Option<PermissionMode>,
+    flags: Option<&str>,
 ) -> Result<i32> {
     let name = skin.companion_bin();
     let wizard = std::env::current_exe().context("finding this wizard binary")?;
@@ -49,15 +48,12 @@ pub async fn run(
     // The look must not see WIZARD_SKIN: its own `wizard acp` children would
     // inherit it, and the choice it already made is the one being run.
     cmd.env_remove(super::ENV_SKIN);
-    // `--provider` is for this run, so the look's `wizard acp` has to be told.
-    match provider {
-        Some(name) => cmd.env(super::ENV_PROVIDER, name),
-        None => cmd.env_remove(super::ENV_PROVIDER),
+    // The flags of this run, for the look's `wizard acp`.
+    match flags {
+        Some(flags) => cmd.env(run_flags::ENV, flags),
+        None => cmd.env_remove(run_flags::ENV),
     };
-    match permission_mode {
-        Some(mode) => cmd.env(super::ENV_PERMISSION_MODE, mode.as_str()),
-        None => cmd.env_remove(super::ENV_PERMISSION_MODE),
-    };
+    cmd.env_remove(run_flags::PERMISSION_MODE_ENV);
     match handoff {
         Some(handoff) => cmd.env(handoff::ENV, handoff.to_env()),
         None => cmd.env_remove(handoff::ENV),
@@ -274,7 +270,7 @@ mod tests {
         let _search = pin_search(dir.path());
         let args = ["--prompt".to_string(), "hi there".to_string()];
         assert_eq!(
-            run(Skin::Pi, &args, None, None, None)
+            run(Skin::Pi, &args, None, None)
                 .await
                 .expect("the look runs"),
             7
@@ -282,14 +278,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_runs_provider_reaches_the_look_and_a_stale_one_does_not() {
+    async fn the_runs_flags_reach_the_look_and_stale_ones_do_not() {
         let dir = tempfile::tempdir().expect("tempdir");
         let look = dir.path().join("wizard-ui-claude");
         let seen = dir.path().join("seen");
         std::fs::write(
             &look,
             format!(
-                "#!/bin/sh\nprintf %s \"$WIZARD_RUN_PROVIDER\" > {}\n",
+                "#!/bin/sh\nprintf %s \"$WIZARD_RUN_FLAGS\" > {}\n",
                 seen.display()
             ),
         )
@@ -297,38 +293,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&look, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let _search = pin_search(dir.path());
-        run(Skin::Claude, &[], None, Some("claude"), None)
+        let flags = run_flags::to_env(["wizard", "--model", "m"].map(Into::into));
+        run(Skin::Claude, &[], None, Some(&flags))
             .await
             .expect("the look runs");
-        assert_eq!(std::fs::read_to_string(&seen).expect("written"), "claude");
-        run(Skin::Claude, &[], None, None, None)
-            .await
-            .expect("the look runs");
-        assert_eq!(std::fs::read_to_string(&seen).expect("written"), "");
-    }
-
-    #[tokio::test]
-    async fn the_runs_permission_mode_reaches_the_look() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let look = dir.path().join("wizard-ui-claude");
-        let seen = dir.path().join("seen");
-        std::fs::write(
-            &look,
-            format!(
-                "#!/bin/sh\nprintf %s \"$WIZARD_RUN_PERMISSION_MODE\" > {}\n",
-                seen.display()
-            ),
-        )
-        .expect("write the look");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&look, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        let _search = pin_search(dir.path());
-        let mode = Some(PermissionMode::Default);
-        run(Skin::Claude, &[], None, None, mode)
-            .await
-            .expect("the look runs");
-        assert_eq!(std::fs::read_to_string(&seen).expect("written"), "default");
-        run(Skin::Claude, &[], None, None, None)
+        assert_eq!(std::fs::read_to_string(&seen).expect("written"), flags);
+        run(Skin::Claude, &[], None, None)
             .await
             .expect("the look runs");
         assert_eq!(std::fs::read_to_string(&seen).expect("written"), "");
@@ -359,7 +329,7 @@ mod tests {
             plan: false,
             omakase: false,
         };
-        run(Skin::Pi, &[], Some(&handoff), None, None)
+        run(Skin::Pi, &[], Some(&handoff), None)
             .await
             .expect("the look runs");
         let seen = std::fs::read_to_string(&seen).expect("the look wrote it");
@@ -370,7 +340,7 @@ mod tests {
     async fn a_missing_look_names_where_it_should_be() {
         let dir = tempfile::tempdir().expect("tempdir");
         let _search = pin_search(dir.path());
-        let err = run(Skin::Grok, &[], None, None, None)
+        let err = run(Skin::Grok, &[], None, None)
             .await
             .expect_err("nothing is installed");
         assert!(format!("{err:#}").contains("wizard-ui-grok"), "{err:#}");

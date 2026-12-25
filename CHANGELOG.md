@@ -93,6 +93,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - The `result` of `-p --output-format json` and `stream-json` gives the HTTP status in `api_error_status` when the provider answered with one. It was always `null`.
 - A `WIZARD_HOME` that is a file or cannot be read is said as that, where it said there was no config yet.
 - Setup and the model pickers offer Fable 5.2, Opus 5.6, Sonnet 5.6 and Haiku 5.5, and OpenRouter defaults to Sonnet 5.6. Configs that name older models keep them.
+- The Wizard TUI and the other looks run on the flags `wizard` was started with. `--disallowedTools` and `--allowedTools` were dropped, so a denied command ran, and so were `--model`, `--effort`, `--max-turns` and the rest, and `effortLevel` from Claude settings on a fresh start. A flag only a headless run can use (`--gate`, `--max-hours`, `--max-budget-usd`, ...) is named. A pick of a model or effort saves that pick and nothing a flag set.
 
 ## [2026.12.12] - 2026-12-12
 

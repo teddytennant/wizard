@@ -43,6 +43,7 @@ use super::term::{
     run_setup_suspended, setup_terminal,
 };
 use super::{AgentRebuild, App, AppAction, INTERRUPT_GRACE};
+use crate::tui::skin::handoff::Overlay;
 
 /// Genie-mode entry point: set up the terminal (raw mode + alternate
 /// screen), build the agent stack (LLM provider, registry with scripted +
@@ -67,7 +68,12 @@ pub async fn run_tui(
     }
 
     // Back from a full look: its model and mode, plan mode, and its conversation below.
-    let handed_over = handoff.as_ref().map(|handoff| handoff.overlay(&mut config));
+    let file = crate::config::Config::load().ok();
+    if let Some(handoff) = &handoff {
+        handoff.apply(&mut config);
+    }
+    // neither the handed values nor this run's flags belong in config.toml
+    let handed_over = file.map(|file| Overlay::between(file, config.clone()));
     let handed_plan = handoff.as_ref().is_some_and(|handoff| handoff.plan);
     let handed_omakase = handoff.as_ref().is_some_and(|handoff| handoff.omakase);
     let resume = match handoff.and_then(|handoff| handoff.session) {
@@ -177,6 +183,9 @@ pub async fn run_tui(
     app.plan_mode |= handed_plan || handed_omakase;
     app.omakase |= handed_omakase;
     app.handed_over = handed_over;
+    if let Some(line) = crate::cli::terminal::ignored_notice(std::env::args_os()) {
+        app.notice(format!("wizard: {line}"));
+    }
     app.project_root = project_root.clone();
     if let Some(home) = std::env::var_os("HOME") {
         app.load_claude_input(std::path::Path::new(&home), &project_root);
