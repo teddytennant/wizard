@@ -1003,6 +1003,15 @@ fn a_silent_pipe_is_said_and_left_behind() {
 }
 
 #[test]
+fn a_late_pipe_is_waited_for_when_it_is_the_only_prompt() {
+    let (out, asked) = piped(&["-p"], &[(4500, b"say hi\n")]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(asked.contains("say hi"), "{asked}");
+    let err = text(&out.stderr);
+    assert!(err.contains("waiting for stdin to close"), "{err}");
+}
+
+#[test]
 fn a_pipe_with_no_end_is_refused() {
     let flood = vec![b'y'; 11 * 1024 * 1024];
     let (out, asked) = piped(&["-p", "say hi"], &[(0, &flood)]);

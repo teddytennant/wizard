@@ -978,7 +978,8 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
         // reads stdin itself, one turn per user message.
         if cli.claude.input_format != Some(InputFormat::StreamJson) {
             if !std::io::stdin().is_terminal() {
-                let piped = read_piped_stdin()?;
+                // with no other prompt stdin is the task, so there is nothing to go on with
+                let piped = read_piped_stdin(cli.prompt.is_some())?;
                 let piped = Some(piped).filter(|text| !text.trim().is_empty());
                 cli.prompt = match (piped, cli.prompt.take()) {
                     (Some(piped), Some(prompt)) => Some(format!("{piped}\n\n{prompt}")),
@@ -1101,9 +1102,10 @@ const STDIN_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const STDIN_LIMIT: usize = 10 * 1024 * 1024;
 
 /// Everything piped to `-p`. Once a byte has arrived this reads until the pipe
-/// closes, however long that takes. A pipe that stays open and silent for
-/// [`STDIN_WAIT`] (inherited from a parent that never writes) is left alone.
-fn read_piped_stdin() -> anyhow::Result<String> {
+/// closes, however long that takes. With a prompt to go on with, a pipe that
+/// stays open and silent for [`STDIN_WAIT`] (inherited from a parent that never
+/// writes) is left alone.
+fn read_piped_stdin(has_prompt: bool) -> anyhow::Result<String> {
     use crate::platform::stdio::eprint_line;
     use std::io::Read;
     use std::sync::mpsc::{RecvTimeoutError, sync_channel};
@@ -1124,8 +1126,17 @@ fn read_piped_stdin() -> anyhow::Result<String> {
         }
     });
     let began = std::time::Instant::now();
+    let mut told = false;
     let mut next = match rx.recv_timeout(STDIN_WAIT) {
         Ok(chunk) => chunk,
+        Err(RecvTimeoutError::Timeout) if !has_prompt => {
+            eprint_line("wizard: waiting for stdin to close");
+            told = true;
+            match rx.recv() {
+                Ok(chunk) => chunk,
+                Err(_) => return Ok(String::new()),
+            }
+        }
         Err(RecvTimeoutError::Timeout) => {
             eprint_line(
                 "wizard: nothing on stdin after 3s; going on without it \
@@ -1136,7 +1147,6 @@ fn read_piped_stdin() -> anyhow::Result<String> {
         Err(RecvTimeoutError::Disconnected) => return Ok(String::new()),
     };
     let mut bytes = Vec::new();
-    let mut told = false;
     loop {
         match next {
             Ok(chunk) if chunk.is_empty() => break,
