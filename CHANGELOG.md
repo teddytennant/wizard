@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- A reason typed with a denial (Tab) reached the model but was never in the transcript. It is under the denied call now, live and after a resume.
 - `duration_api_ms` in a `-p` result counts only the time spent waiting for model replies. It added up the time since each step began, so tools, gates and reviews were counted and it could be longer than the run.
 - `deny` and `ask` rules in a Claude Code settings file do nothing until permissions are on, and nothing said so. Wizard now names the file and how to turn them on, once, and in `wizard doctor` and `/permissions`.
 - With rules set and no permission mode named, calls no rule matches run without asking, but the footer said `ask` (`manual mode on` in the claude look) and `/permissions` disagreed. The looks, `/permissions`, hooks and the `-p` init event now say `bypassPermissions`, and Shift+Tab from there asks first.

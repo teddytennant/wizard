@@ -85,6 +85,30 @@ pub enum ToolKind {
 /// success or a refusal.
 pub const INTERRUPTED_OUTPUT: &str = "interrupted before it finished";
 
+/// Whether a failed call was turned down, by the user or by a rule, rather than
+/// having gone wrong. Read from what it answered, so a replayed session says
+/// the same as the live one did.
+pub fn denied(output: &str) -> bool {
+    [
+        "The user doesn't want to proceed with this tool use.",
+        "Claude requested permissions to ",
+        "Auto mode refused ",
+    ]
+    .iter()
+    .any(|start| output.starts_with(start))
+        || (output.starts_with("Permission to use ") && output.contains(" has been denied"))
+}
+
+/// What the user typed when turning a call down.
+pub fn denial_reason(output: &str) -> Option<&str> {
+    let said = output
+        .strip_prefix("The user doesn't want to proceed with this tool use.")?
+        .split_once("the user said:\n")?
+        .1
+        .trim();
+    (!said.is_empty()).then_some(said)
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolStatus {

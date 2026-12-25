@@ -4032,3 +4032,39 @@ fn a_loaded_session_says_why_a_call_did_not_run() {
     }
     assert!(!sb.contains("want to proceed"), "{sb}");
 }
+
+#[test]
+fn a_reason_typed_with_a_denial_is_under_the_call() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "clean up");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::Permission(agent_core::PermissionRequest {
+        id: "p".into(),
+        tool: "Bash".into(),
+        title: "rm -rf build".into(),
+        ..Default::default()
+    }));
+    arm(&mut app);
+    key(&mut app, KeyCode::Tab);
+    typed(&mut app, "keep the build");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::Tool(agent_core::ToolCall {
+        id: "1".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "rm -rf build".into(),
+        status: agent_core::ToolStatus::Failed,
+        output: Some(
+            "The user doesn't want to proceed with this tool use. The tool use was rejected. \
+             To tell you how to proceed, the user said:\nkeep the build"
+                .into(),
+        ),
+        ..Default::default()
+    }));
+    end_turn(&mut app);
+    let sb = scrollback(&mut app);
+    assert!(
+        sb.contains("denied") && sb.contains("keep the build"),
+        "{sb}"
+    );
+}
