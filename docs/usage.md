@@ -414,8 +414,10 @@ as a success.
 - **Status bar:** how many tokens the next call will put in context (`12.3k tok`): the last
   reported prompt size, or an estimate of the remaining history after `/clear` or `/compact`.
   It is not a session total.
-- **`/cost`:** the session's prompt and completion totals. With `usd_per_mtok_in` and
-  `usd_per_mtok_out` set on the active provider it prices them; otherwise it says how to set them.
+- **`/cost`:** the session's prompt and completion totals, and what they cost. The price comes
+  from `usd_per_mtok_in` and `usd_per_mtok_out` on the active provider, or from the list price when
+  neither is set; a model with no list price, or one you host, gets a line saying how to set the
+  rates instead. Calls made on another model are priced as that model's.
   When the session reasoned it names that too: `2100 completion tokens (2000 of them reasoning)`.
 - **Headless:** the last line on stderr has the run's prompt and completion tokens
   ([headless.md](headless.md)).
