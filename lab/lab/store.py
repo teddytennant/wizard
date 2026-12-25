@@ -47,6 +47,10 @@ def unlock(file):
     fcntl.flock(file, fcntl.LOCK_UN)
 
 
+class Busy(LabError):
+    """Another process has the run in hand."""
+
+
 class Run:
     def __init__(self, id: str, root: Path = None):
         if not re.fullmatch(r"r[1-9][0-9]*", id):
@@ -116,7 +120,7 @@ class Run:
         else:
             self.lock.close()
             self.lock = None
-            raise LabError(f"{self.id} is running; `lab wait {self.id}` or `lab stop {self.id}` first")
+            raise Busy(f"{self.id} is running; `lab wait {self.id}` or `lab stop {self.id}` first")
         try:
             self.whole()
         except LabError:

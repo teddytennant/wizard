@@ -341,6 +341,25 @@ class Stopping(Lab):
         self.assertEqual(alive("sleep\x0063.5"), [])
         self.assertIn("heard you", self.lab("say", id, "= x"))  # what was said before the stop comes first, then this
 
+    def test_two_say_something_at_once(self):
+        """Whoever is second is heard by the run the first one woke."""
+        self.lab("run", "= x")
+        both = [self.start("say", "r1", f"$ echo {n}; sleep 0.5\n= y") for n in (1, 2)]
+        for proc in both:
+            _, err = proc.communicate()
+            self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(sum(e["kind"] == "user" for e in self.log("r1")), 3)
+
+    def test_time_that_was_cut_off_counts(self):
+        out = self.lab("run", "$ sleep 30\n= x", "--max-time", "1", code=1)
+        self.assertIn("`lab say r1 'go on'` continues it", out)
+        proc = self.start("run", "$ touch go; sleep 31\n= x")
+        self.until((self.work / "go").exists, "the command")
+        time.sleep(1)
+        proc.send_signal(2)
+        proc.communicate()
+        self.assertGreater(self.info("show", "r2")["secs"], 0.9)
+
     def test_say_reaches_a_running_run(self):
         id = self.lab("run", "$ touch go; sleep 1\n$ echo not this\n= x", "--bg").strip()
         self.until((self.work / "go").exists, "the first command")
@@ -953,6 +972,44 @@ class Applying(Lab):
             self.assertEqual(fork.returncode, 0, err)
         self.assertEqual([self.results(id)[0].split("\n")[0] for id in ("r2", "r3")], ["of the module"] * 2)
 
+    def test_commits_in_a_submodule_come_along(self):
+        """Or the branch would name a commit nobody has once the fork is deleted."""
+        lib = self.root / "lib"
+        lib.mkdir()
+        self.git("init", "-q", cwd=lib)
+        self.git("commit", "-qm", "one", "--allow-empty", cwd=lib)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "mod")
+        self.git("clone", "-q", str(lib), "own")  # one with a .git of its own
+        self.git("add", ".")
+        self.git("commit", "-qm", "with mod")
+        commit = "git -c user.name=t -c user.email=t@t commit -qm"
+        self.lab("run", "= x")
+        self.lab("fork", "r1", "--say", f"$ for r in mod own; do (cd $r; echo l > l; git add l; {commit} two); done; git add mod own; {commit} bump\n= x")
+        self.lab("apply", "r2")
+        self.assertIn("mod is a repository of its own, so it was left as it is", self.err)
+        self.lab("rm", "r2", "r1")
+        for name in ("mod", "own"):
+            named = self.git("ls-tree", "HEAD", name).split()[2]
+            self.assertEqual(self.git("log", "-1", "--format=%s", named, cwd=self.work / name), "two\n")
+        self.git("submodule", "update", "mod")
+        self.assertTrue((self.work / "mod/l").exists())
+
+    def test_what_git_ignores_is_named(self):
+        (self.work / ".gitignore").write_text("*.env\n/cache/\n/quiet/\n")
+        for name in ("a.env", "same.env", "cache/x", "quiet/x"):
+            (self.work / name).parent.mkdir(exist_ok=True)
+            (self.work / name).write_text("1\n")
+        self.forked("$ echo 2 > a.env; echo 2 > new.env; echo 2 > cache/x; cat quiet/x")
+        self.lab("apply", "r2")
+        self.assertIn(f"were left in {self.root}/home/runs/r2: a.env, new.env, cache/\n", self.err)
+
+    def test_the_way_out_says_what_it_costs(self):
+        self.forked("$ echo fork > b\n$ echo x > $T/scratch")
+        (self.work / "b").write_text("mine\n")
+        (self.work / "c").write_text("mine too\n")
+        self.lab("apply", "r2", code=2)
+        self.assertIn("It also undoes what else was done here: M c", self.err)
+
     def test_killed_at_every_write(self):
         """Before each thing it writes in turn, the process is gone. `apply` and `--undo` both get out of all of it."""
         self.git("branch", "old")
@@ -1194,18 +1251,33 @@ class Applying(Lab):
         self.assertEqual((self.git("log", "--format=%s"), before), ("with dist\nfirst\n", "ignored\n"))
         self.assertFalse((self.work / "keep.gen").exists())
 
-    def test_the_rest_of_the_repository_is_there(self):
-        """A private /tmp must not make git say that what is beside the directory was deleted."""
+    def test_a_run_below_the_top_of_its_repository(self):
+        """It is one of the whole repository: what a copy does beside its directory stays in the copy, and comes along."""
         pkg = self.work / "pkg"
         pkg.mkdir()
         (pkg / "b").write_text("b\n")
         self.git("add", ".")
         self.git("commit", "-qm", "x")
-        self.lab("run", "$ git status --short; cat ../a.txt\n= x", "--dir", str(pkg))
-        self.lab("fork", "r1", "--say", "$ echo c > b; git status --short; cat ../a.txt\n= x")
-        self.assertTrue(self.results("r1")[0].startswith("hello\n"), self.results("r1"))
-        self.assertTrue(self.results("r2")[-1].startswith(" M b\nhello\n"), self.results("r2"))
-        self.assertEqual((pkg / "b").read_text(), "b\n")
+        self.lab("run", "$ git status --short; cat ../a.txt; pwd\n= x", "--dir", pkg)
+        self.assertTrue(self.results("r1")[0].startswith(f"hello\n{pkg}\n"), self.results("r1"))
+        self.lab("fork", "r1", "--say", "$ echo c > b; echo more >> ../a.txt; git -c user.name=t -c user.email=t@t commit -qam y; git status --short; pwd\n= x")
+        self.assertTrue(self.results("r2")[-1].startswith(f"{pkg}\n"), self.results("r2"))
+        self.assertEqual(((pkg / "b").read_text(), (self.work / "a.txt").read_text()), ("b\n", "hello\n"))
+        self.assertIn("M a.txt\nM pkg/b\n", self.lab("apply", "r2"))
+        self.assertEqual((self.git("log", "-1", "--format=%s"), self.git("status", "--short")), ("y\n", ""))
+
+    def test_a_directory_its_repository_ignores(self):
+        """A home directory kept in git ignores all but a few files, and what is below is no less work for that."""
+        (self.work / ".gitignore").write_text("*\n")
+        (self.work / "sub").mkdir()
+        (self.work / "sub/f").write_text("one\n")
+        self.lab("run", "$ git status 2>&1 | head -1\n= x", "--dir", self.work / "sub")
+        self.assertIn("not a git repository", self.results("r1")[0])
+        (self.work / "sub/f").write_text("mine\n")
+        self.lab("fork", "r1", "--at", "1", "--say", "$ cat f; echo new > g; git init -q; git add g\n= x")
+        self.assertIn("one\n", self.results("r2")[-1])
+        self.lab("apply", "r2")
+        self.assertEqual(((self.work / "sub/f").read_text(), (self.work / "sub/g").read_text()), ("mine\n", "new\n"))
 
     def test_what_the_check_leaves_is_not_the_runs(self):
         self.lab("run", "= x")
@@ -1213,8 +1285,8 @@ class Applying(Lab):
         self.assertNotIn("still in", self.lab("apply", "r2"))
         self.assertFalse((self.work / "left").exists())
 
-    def test_what_is_ignored_from_above(self):
-        """Below the top of a repository, and by the lists that are in no .gitignore."""
+    def test_what_is_ignored(self):
+        """By patterns for a folder, and by the lists that are in no .gitignore."""
         (self.work / ".gitignore").write_text("__pycache__/\n/pkg/node_modules\npkg/**/deep\n/node\n*.log\n!pkg/keep.log\n")
         (self.work / ".git/info/exclude").write_text("pkg/local\n")
         pkg = self.work / "pkg"
@@ -1229,22 +1301,12 @@ class Applying(Lab):
         tree = self.log("r1")[1]["snap"]["tree"]
         listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", tree], cwd=self.root, capture_output=True, text=True,
                                 env={**os.environ, "GIT_DIR": str(self.root / "home/runs/r1/files.git"), "GIT_OBJECT_DIRECTORY": str(self.root / "home/objects")}).stdout
-        self.assertEqual(listed.split(), ["calc.py", "keep.log", "node/x"])
+        self.assertEqual([path for path in listed.split() if path.startswith("pkg")], ["pkg/calc.py", "pkg/keep.log", "pkg/node/x"])
         self.lab("fork", "r1", "--say", "$ echo 2 > calc.py; echo 2 > __pycache__/x; cat node_modules/x $T/x.log\n= y", **more)
         self.assertIn("1\nlog", self.results("r2")[-1])
         (pkg / "__pycache__/x").write_text("mine\n")
         self.lab("apply", "r2", **more)
         self.assertEqual(((pkg / "calc.py").read_text(), (pkg / "__pycache__/x").read_text()), ("2\n", "mine\n"))
-
-    def test_a_pattern_from_above(self):
-        """What git makes of these, compared with it on 4000 random ones when this was written."""
-        for pattern, inside, want in (
-            ("*.log", "a", ["*.log"]), ("build/", "a/b", ["build/"]), ("/a/out", "a", ["/out"]), ("/b/out", "a", []), ("a/", "a", ["a/"]), ("/a", "a", []),
-            ("**/x/y", "x", ["/**/x/y", "/y"]), ("a/**/deep/", "a/b", ["/**/deep/"]), ("a/*", "a", []), ("a/**", "a", []), ("a/*/*", "a", ["/*/*"]),
-            ("[!a]/x", "b", ["/x"]), ("[^b]/x", "b", []), ("\\a/x", "a", ["/x"]), ("!/a/keep", "a", ["!/keep"]), ("!/?/**", "b/a", ["!/**"]), ("# a/b", "a", ["# a/b"]),
-        ):
-            got = files.narrowed(pattern, tuple(inside.split("/")))
-            self.assertEqual(sorted(set(got)), sorted(want), (pattern, inside))
 
     def test_files_keep_what_git_forgets(self):
         (self.work / ".gitattributes").write_text("* text=auto\n")
@@ -1504,6 +1566,21 @@ class Measuring(Lab):
     def test_a_harness_that_overflows_has_failed(self):
         tasks = self.make(2, "! context")
         self.assertIn("0/2 passed", self.lab("bench", "--tasks", tasks, "-n", "1"))
+
+    def test_an_interrupted_bench(self):
+        tasks = self.root / "tasks"
+        for name, script in (("fast", "= x"), ("slow", "$ sleep 32\n= x")):
+            (tasks / name).mkdir(parents=True)
+            (tasks / name / "task.md").write_text(script)
+            (tasks / name / "check.sh").write_text("true\n")
+        proc = self.start("bench", "--tasks", tasks, "-n", "1", "--log", self.root / "log")
+        self.until(lambda: (self.root / "log").exists() and (self.root / "log").read_text() and alive("sleep\x0032"), "one trial to end")
+        proc.send_signal(2)
+        self.assertIn("the same command goes on where this was", proc.communicate()[1])
+        self.assertEqual({run["status"] for run in map(json.loads, self.lab("ls", "--json").splitlines())}, {"done", "stopped"})
+        (tasks / "fast/check.sh").write_text("true # now\n")
+        self.lab("bench", "--tasks", tasks, "-n", "1", "--only", "fast", "--log", self.root / "log")
+        self.assertIn("1 of the 1 trials in", self.err)
 
     def test_trials_without_an_answer_are_left_out_in_pairs(self):
         tasks = self.make(22, "$ echo good >> x\n= x")

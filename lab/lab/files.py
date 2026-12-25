@@ -1,4 +1,4 @@
-"""Snapshots of a run's directory, one per step, in a git object store that all runs share.
+"""Snapshots of the project a run is on, one per step, in a git object store that all runs share.
 
 Git is only the storage: it dedupes, across runs too, and its index makes the second `add` of a big tree cheap. The project's own `.git` is
 saved beside the tree (everything but the objects, which a fork borrows), so `git log`, the branch and the staged changes are
@@ -9,11 +9,9 @@ there now, copy-on-write. Ignored is what the project's git ignores: a file it t
 """
 import errno
 import fcntl
-import fnmatch
 import hashlib
 import io
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -46,21 +44,32 @@ def hold(fd: int):
         unlock(fd)
 
 
-def git_dirs(work: Path, up=True):
-    """The directory with this checkout's HEAD and index, and the one with its objects, which differ in a worktree. With `up`,
-    also a repository that `work` is somewhere inside of."""
-    for folder in (work, *work.parents) if up else (work,):
-        dot = folder / ".git"
-        try:
-            if dot.is_file():
-                own = (folder / dot.read_text().split("gitdir:", 1)[1].strip()).resolve()
-                common = own / "commondir"
-                return own, ((own / common.read_text().strip()).resolve() if common.exists() else own)
-            if (dot / "HEAD").is_file():
-                return dot, dot
-        except (OSError, IndexError):
-            continue
+def git_dirs(work: Path):
+    """The directory with this checkout's HEAD and index, and the one with its objects, which differ in a worktree. None if `work` is not the
+    top of one."""
+    dot = work / ".git"
+    try:
+        if dot.is_file():
+            own = (work / dot.read_text().split("gitdir:", 1)[1].strip()).resolve()
+            common = own / "commondir"
+            return own, ((own / common.read_text().strip()).resolve() if common.exists() else own)
+        if (dot / "HEAD").is_file():
+            return dot, dot
+    except (OSError, IndexError):
+        pass
     return None
+
+
+def checkout(work: Path) -> Path:
+    """The top of the repository a directory is in. A run is one of the whole repository, or its commits would be of files no snapshot has.
+    The directory itself if it is in none, or in one that ignores it, as a home directory kept in git does. The lab's own copies for trials are
+    never part of what the lab's home happens to be in."""
+    top = next((folder for folder in (work, *work.parents) if git_dirs(folder)), work)
+    if top == work or work.is_relative_to(home()) and not top.is_relative_to(home()):
+        return work
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k.startswith("GIT_CONFIG")}
+    asked = subprocess.run(["git", "check-ignore", "-q", "--no-index", str(work)], cwd=top, env=env, capture_output=True)
+    return work if asked.returncode == 0 else top
 
 
 def objects() -> Path:
@@ -123,36 +132,6 @@ def like(mode: int, executable: bool) -> int:
     return mode & 0o666 | ((mode & 0o444) >> 2 if executable else 0)
 
 
-def fits(pattern: str, name: str) -> bool:
-    """Whether one part of a .gitignore pattern matches one folder name."""
-    return fnmatch.fnmatchcase(name, re.sub(r"\\(.)", r"[\1]", pattern).replace("[^", "[!"))
-
-
-def rests(parts: list, inside: tuple) -> list:
-    """What is left of a pattern for the folder `inside` the one it was written for. `**` may stand for any part of the way."""
-    if not inside or not parts:
-        return [parts]
-    if parts[0] == "**":
-        return rests(parts[1:], inside) + rests(parts, inside[1:])
-    return rests(parts[1:], inside[1:]) if fits(parts[0], inside[0]) else []
-
-
-def narrowed(text: str, inside: tuple) -> list:
-    """The lines of a .gitignore, as they would read in the folder `inside` its own."""
-    out = []
-    for line in text.splitlines():
-        turn = "!" * line.startswith("!")
-        pattern = line[len(turn):]
-        if not inside or not pattern or line.startswith("#") or "/" not in pattern.rstrip().rstrip("/"):
-            out.append(line)
-            continue
-        for rest in rests(pattern.removeprefix("/").split("/"), inside):
-            left = [part.strip() for part in rest if part != "**"]
-            if rest and (turn or left not in ([], [""], ["*"])):  # or it ignores the folder itself, or all in it, and then the work there is no less work
-                out.append(f"{turn}/{'/'.join(rest)}")
-    return out
-
-
 class Files:
     """The files of one run: its directory, its /tmp and its repository."""
 
@@ -165,10 +144,8 @@ class Files:
             write(self.store / "info/attributes", RAW)
 
     def repo(self):
-        """(own, common) as `git_dirs` gives them, or None. A fork has its own copy."""
-        if self.head.get("git"):
-            return (Path(self.head["git"]),) * 2
-        return git_dirs(self.work, up=not self.head.get("parent") and not self.head.get("ceiling"))
+        """(own, common) as `git_dirs` gives them, or None."""
+        return git_dirs(self.work)
 
     def git(self, *args, work="work", index="index", input=None, ok=(0,)) -> bytes:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -187,32 +164,26 @@ class Files:
         return str(self.store / "exclude") if index == "index" else os.devnull
 
     def ignore(self):
-        """Write that down: the user's own list, the repository's, and what the .gitignore files above the directory say about it."""
-        top, dirs, lines = Path(self.head["dir"]), self.repo(), []
+        """Write that down: the user's own list and the repository's."""
+        dirs, text = self.repo(), ""
         if self.everywhere is None:
             env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k.startswith("GIT_CONFIG")}, **({"GIT_DIR": str(dirs[0])} if dirs else {})}
             named = subprocess.run(["git", "config", "--path", "--get", "core.excludesFile"], cwd="/", env=env, capture_output=True).stdout.rstrip(b"\n")
             self.everywhere = Path(os.fsdecode(named) or Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config", "git/ignore"))
-        above = [folder for folder in reversed(top.parents) if folder.is_relative_to(self.root())]
-        for path, inside in ((self.everywhere, ()), *([(dirs[1] / "info/exclude", self.inside())] if dirs else ()),
-                             *((folder / ".gitignore", top.relative_to(folder).parts) for folder in above)):
+        for path in (self.everywhere, *([dirs[1] / "info/exclude"] if dirs else ())):
             try:
-                lines += narrowed(path.read_text(errors="surrogateescape"), inside)
+                text += path.read_text(errors="surrogateescape") + "\n"
             except OSError:
                 pass  # most have none
         if home().is_relative_to(self.work):  # a run in the home directory must not snapshot its own snapshots
-            lines.append(f"/{home().relative_to(self.work)}")
-        text = "".join(f"{line}\n" for line in lines)
+            text += f"/{home().relative_to(self.work)}\n"
         if not (self.store / "exclude").exists() or (self.store / "exclude").read_text(errors="surrogateescape") != text:
             write(self.store / "exclude", text)
 
-    def root(self) -> Path:
-        """The top of the checkout the directory is in, by the name the run knows it by. The directory itself if it is in none."""
-        top = Path(self.head["dir"])
-        return next((folder for folder in (top, *top.parents) if os.path.lexists(folder / ".git")), top) if self.repo() else top
-
-    def inside(self) -> tuple:
-        return Path(self.head["dir"]).relative_to(self.root()).parts
+    def tracks(self, folder: Path) -> bool:
+        """Whether the project's git has any file of that folder."""
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_DIR": str(self.repo()[0]), "GIT_WORK_TREE": str(self.work)}
+        return bool(subprocess.run(["git", "ls-files", "--", str(folder)], cwd=self.work, env=env, capture_output=True).stdout)
 
     def forced(self):
         """Add the files the project tracks though they are ignored: a dist/ that is committed, what was added with `git add -f`."""
@@ -224,8 +195,7 @@ class Files:
         if not self.tracked or self.tracked[0] != (was.st_ino, was.st_mtime_ns, was.st_size):
             env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_DIR": str(dirs[0]), "GIT_WORK_TREE": str(dirs[0])}
             listed = subprocess.run(["git", "ls-files", "-z"], cwd=dirs[0], env=env, capture_output=True).stdout.decode(errors="surrogateescape").split("\0")[:-1]
-            start = "".join(f"{part}/" for part in self.inside())
-            self.tracked = (was.st_ino, was.st_mtime_ns, was.st_size), {path.removeprefix(start) for path in listed if path.startswith(start)}
+            self.tracked = (was.st_ino, was.st_mtime_ns, was.st_size), set(listed)
         missing, here, laid = self.tracked[1] - set(self.git("ls-files", "-z").decode(errors="surrogateescape").split("\0")), [], []
         for path in sorted(missing):
             layer = next((layer for layer in self.head.get("layers", ()) if path.startswith(layer["path"] + "/")), None)
@@ -341,8 +311,7 @@ class Files:
         if "git" not in snap:
             return
         own, common = self.repo()
-        inside = os.path.lexists(self.work / ".git")
-        dot = work / ".git" if inside else dest.path / "git"
+        dot = work / ".git"
         with tarfile.open(fileobj=io.BytesIO(self.git("cat-file", "blob", snap["git"], work=None))) as tar:
             tar.extractall(dot, filter="data")
         (dot / "objects/info").mkdir(parents=True, exist_ok=True)
@@ -357,8 +326,6 @@ class Files:
         (dest.path / "objects").mkdir()
         lent = common / "objects/info/alternates"
         (dot / "objects/info/alternates").write_text(f"{dest.path / 'objects'}\n" + (lent.read_text() if lent.exists() else ""))
-        if not inside:  # the copy goes where the repository is, somewhere above the directory
-            dest.update(git=str(dot), git_at=self.head.get("git_at") or str(own))
 
     def dress(self, tree: str, now: str, live: Path, into: Path):
         changed = {path for _, path in self.changes(tree, now)}

@@ -67,14 +67,15 @@ def out_of_sight(task: Path) -> list:
     return [str(task.resolve().parent), str(home() / "tasks")]
 
 
-def trial(task: Path, model: str, spec: dict, source, provider="", **limits) -> dict:
-    """One run of one task in a fresh copy of its files, checked."""
+def trial(task: Path, model: str, spec: dict, source, live: set, **limits) -> dict:
+    """One run of one task in a fresh copy of its files, checked. Its driver is in `live` meanwhile."""
     work = copy(task)
-    run = create((task / "task.md").read_text().strip(), str(work), model, spec, provider, **limits)
-    run.update(trial=task.name, ceiling=True, hide=out_of_sight(task))
-    answers = run.path / "task"  # beside the run's files, where its own /tmp can't hide it
+    run = create((task / "task.md").read_text().strip(), str(work), model, spec, **limits)
+    run.update(trial=task.name, hide=out_of_sight(task))
+    driver, answers = None, run.path / "task"  # beside the run's files, where its own /tmp can't hide it
     try:
         with Driver(run, source) as driver:
+            live.add(driver)
             if driver.drive() not in ("model error", "stopped"):
                 if run.head["private"]:
                     driver.box.reveal(str(task.resolve()), str(answers))
@@ -84,6 +85,7 @@ def trial(task: Path, model: str, spec: dict, source, provider="", **limits) -> 
     except LabError as error:  # one box that died is one trial lost, not the whole night's
         return {**run.info(), "status": "lab error", "error": str(error), "trial": task.name}
     finally:
+        live.discard(driver)
         shutil.rmtree(answers, ignore_errors=True)
     return {**run.info(), "trial": task.name}
 
@@ -166,7 +168,7 @@ class Kept:
                 file.write(json.dumps({"key": key, **row}, ensure_ascii=False) + "\n")
 
 
-BROKEN = ("model error", "lab error")
+BROKEN = ("model error", "lab error", "stopped")
 
 
 def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report, budget=0.0, seed=0, log=None, **limits) -> list:
@@ -186,7 +188,10 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
             for arm in rng.sample(list(arms), len(arms)):
                 order.append((path, arm, k, kept.key(path.name, digests[path], compiled[arm], k, *([twin[arm]] if twin[arm] else []))))
     spent, guard = [sum(kept.rows[key]["usd"] or 0 for *_, key in order if key in kept.rows)], threading.Lock()
-    failed = threading.Event()
+    failed, live = threading.Event(), set()
+    others = len(kept.rows) - sum(key in kept.rows for *_, key in order)
+    if others:
+        report({"note": f"{others} of the {len(kept.rows)} trials in {log} are of other tasks, harnesses, models or limits than these"})
 
     def one(path, arm, k, key):
         if key in kept.rows:
@@ -197,7 +202,7 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
             return None
         spec = arms[arm]
         try:
-            info = {**(outside(path, model, spec, **limits) if isinstance(spec, str) else trial(path, model, spec, source, **limits)), "arm": arm, "k": k}
+            info = {**(outside(path, model, spec, **limits) if isinstance(spec, str) else trial(path, model, spec, source, live, **limits)), "arm": arm, "k": k}
             kept.add(key, info)
         except BaseException:  # not the model's doing, so it would go the same way with all the others
             failed.set()
@@ -207,18 +212,24 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
         report(info)
         return info
 
-    rows = [row for _, row in together([lambda job=job: one(*job) for job in order], jobs) if row]
+    try:
+        rows = [row for _, row in together([lambda job=job: one(*job) for job in order], jobs) if row]
+    except BaseException:
+        failed.set()
+        limit = time.monotonic() + 15
+        while live and time.monotonic() < limit:
+            for driver in list(live):
+                driver.cancel()
+            time.sleep(0.1)  # let each write down that it was stopped
+        raise
     broken = [r for r in rows if r["status"] in BROKEN]
     if len(broken) * 10 > len(rows):
         raise LabError(f"{len(broken)} of {len(rows)} trials never got an answer, so there is no result. {broken[0]['id']}: {broken[0]['error']}")
     out = {(r["trial"], r["k"]) for r in broken}
     if out:
-        report({"left_out": sum((r["trial"], r["k"]) in out for r in rows), "errors": [r["id"] for r in broken]})
+        report({"note": f"{sum((r['trial'], r['k']) in out for r in rows)} trials left out, the ones without an answer from the model and those they were to be "
+                        f"compared with: {', '.join([r['id'] for r in broken][:5])}"})
     return [r for r in rows if (r["trial"], r["k"]) not in out]
-
-
-def left_out(info: dict) -> str:
-    return f"{info['left_out']} trials left out, the ones without an answer from the model and those they were to be compared with: {', '.join(info['errors'][:5])}"
 
 
 def by_task(rows: list, arm: str, key) -> dict:
@@ -315,8 +326,8 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
     paid = []  # what every trial cost, those left out of the comparison too
 
     def heard(info):
-        if "left_out" in info:
-            say(left_out(info))
+        if "note" in info:
+            say(info["note"])
         else:
             paid.append(info["usd"] or 0)
             report(info)

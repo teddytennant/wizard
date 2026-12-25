@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import core
 from .box import Box, private_mounts
-from .files import Files, git_dirs
+from .files import Files, checkout, git_dirs
 from .model import Refused, timed
 from .store import LabError, Run, clean, home, python, unlock, write
 
@@ -48,13 +48,16 @@ class Driver:
         self.max_usd, self.max_secs = run.head.get("max_usd", 0), run.head.get("max_secs", 0)
         self.queue = {}  # what others left for this run, by its file, waiting for the calls in progress to be answered
         self.stop, self.box = threading.Event(), None
+        if "top" not in run.head:  # made by `wizard -p --harness`, which takes no snapshots and has no use for it
+            top = str(checkout(Path(run.head["dir"])))
+            run.update(top=top, files=top)
         self.work = Path(run.head["files"])
         self.files = Files(run) if run.head["snapshots"] else None
 
     def __enter__(self):
         self.run.acquire()
         try:
-            self.log = self.run.log()
+            self.log, self.since = self.run.log(), time.monotonic()
             self.state = core.State(self.run.harness, self.run.head, self.log)
             info = self.run.info(self.log)
             self.usd = self.paid = info["own_usd"]  # the limit is on what this goes on to spend
@@ -66,10 +69,8 @@ class Driver:
             scratch = ".lab-output" if any(Path(path).is_relative_to("/tmp/lab") for path in head["named"]) else "lab"  # the task's own, not ours
             self.scratch = f"/tmp/{scratch}" if head["private"] else str(self.run.path / "tmp" / scratch)
             (self.run.path / "tmp" / scratch).mkdir(exist_ok=True)
-            above = {"GIT_CEILING_DIRECTORIES": os.path.dirname(head["dir"])} if head.get("ceiling") else {}  # not the repository the lab's home is in
-            repo = {head["git_at"]: head["git"]} if head.get("git") else {}
-            self.box = Box(head["dir"], head["files"], self.run.path / "tmp", head.get("layers", ()), head["private"], {**head.get("lent", {}), **self.shared(), **repo}, head.get("hide", ()), {
-                **above,
+            self.box = Box(head["dir"], head["top"], head["files"], self.run.path / "tmp", head.get("layers", ()), head["private"], {**head.get("lent", {}), **self.shared()}, head.get("hide", ()), {
+                **({} if git_dirs(self.work) else {"GIT_CEILING_DIRECTORIES": os.path.dirname(head["top"])}),  # see `checkout`
                 "LAB_RUN": self.run.id, "LAB_HOME": str(home()), "LAB_DEPTH": str(int(os.environ.get("LAB_DEPTH", 0)) + 1),
                 "PATH": f"{home() / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                 "PAGER": "cat", "GIT_PAGER": "cat", "TERM": "dumb"})
@@ -91,12 +92,9 @@ class Driver:
                     copy.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(path, copy)
                 del paths[path]
-        for path in map(str, git_dirs(self.work, up=not self.run.head.get("ceiling")) or () if not self.run.head.get("parent") else ()):  # it may be somewhere else
+        for path in map(str, git_dirs(self.work) or () if not self.run.head.get("parent") else ()):  # it may be somewhere else
             if path.startswith("/tmp/"):
                 paths[path] = path
-        top = str(self.files.root()) if self.files else "/tmp"
-        if top.startswith("/tmp/") and top != self.run.head["dir"]:  # or git would say that all the rest of the repository was deleted
-            paths[top] = top
         return paths
 
     def hand_over(self):
@@ -120,6 +118,7 @@ class Driver:
             self.box.proc.send_signal(signal.SIGTERM)
 
     def add(self, event: dict):
+        self.since = time.monotonic()
         self.run.append(event)
         self.log.append(event)
         self.state.add(event)
@@ -136,22 +135,24 @@ class Driver:
 
     def drive(self) -> str:
         """Run until the model is done or something stops it. Returns the status."""
+        lost = 0
         try:
             if self.log and self.log[-1]["kind"] not in ("user", "end", "check"):
                 self.settle("Interrupted. It may have run in part.")
             while (status := self.step()) is None:
                 pass
         except KeyboardInterrupt:
+            lost = self.lost()
             status = "stopped" if self.stop.is_set() or self.left() > 0 else "out of time"
         except Refused as error:
             status = "out of context" if error.kind == "context" else "model error"
-            self.add({"kind": "end", "status": status, "why": str(error)})
+            self.add({"kind": "end", "status": status, "why": str(error), "secs": self.lost()})
             if status == "model error":
                 return status
             if self.files:
                 self.run.update(final=self.files.save())
             return status
-        self.add({"kind": "end", "status": status})
+        self.add({"kind": "end", "status": status, **({"secs": lost} if lost else {})})
         if self.run.head["private"] and not self.run.head.get("parent"):
             self.hand_over()
         if self.files:
@@ -173,6 +174,10 @@ class Driver:
 
     def left(self) -> float:
         return self.started + self.max_secs - time.monotonic() if self.max_secs else float("inf")
+
+    def lost(self) -> float:
+        """What the reply or the command that was cut off has taken, which nothing else in the log says."""
+        return round(time.monotonic() - self.since, 1)
 
     def step(self):
         if self.stop.is_set():
@@ -356,11 +361,16 @@ def create(task: str, dir: str, model: str, spec: dict, provider="", plain=False
     task = clean(task)
     why = "asked to run without private mounts" if plain else private_mounts()
     harness = core.lower(spec, model)
-    run = Run.create({"dir": str(work), "files": str(work), "model": model, "provider": provider, "private": not why, "snapshots": True, "why_plain": why,
+    top = checkout(work)
+    run = Run.create({"dir": str(work), "top": str(top), "files": str(top), "model": model, "provider": provider, "private": not why, "snapshots": True, "why_plain": why,
                       "max_usd": max_usd, "max_secs": max_secs, "check": check,
-                      "named": [p for p in named(f"{task}\n{check}") if not Path(p).is_relative_to(work)]},
+                      "named": [p for p in named(f"{task}\n{check}") if not Path(p).is_relative_to(top)]},
                      core.plain(harness) if why else harness, [{"kind": "user", "text": task}] if task else [])
-    if Files(run).too_big():
+    big = Files(run).too_big()
+    if big and top != work and not Files(run).tracks(work.relative_to(top)):  # a new project in a home directory that happens to be a repository
+        run.update(top=str(work), files=str(work))
+        big = Files(run).too_big()
+    if big:
         run.update(snapshots=False)
     return run
 
@@ -372,7 +382,7 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
     if not parent.head["private"]:
         raise LabError(f"{parent.id} can't be forked: {parent.head['why_plain'] or 'it ran without private mounts'}")
     if not parent.head["snapshots"]:
-        raise LabError(f"{parent.id} has no file snapshots ({parent.head['dir']} is too large for them), so it can't be forked")
+        raise LabError(f"{parent.id} has no file snapshots ({parent.head['top']} is too large for them), so it can't be forked")
     files = Files(parent)
     now = files.save()
     if at is None:
@@ -382,7 +392,7 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
         cut, snap = next(((i, e["snap"]) for i, e in enumerate(log) if e["kind"] == "sample" and e["step"] == at), (None, None))
         if cut is None:
             raise LabError(f"{parent.id} has no step {at} (it has {sum(e['kind'] == 'sample' for e in log)})")
-    head = {**{k: parent.head[k] for k in ("dir", "provider", "private", "snapshots", "why_plain", "max_usd", "max_secs", "named", "hide", "ceiling") if k in parent.head}, **limits}
+    head = {**{k: parent.head[k] for k in ("dir", "top", "provider", "private", "snapshots", "why_plain", "max_usd", "max_secs", "named", "hide", "check") if k in parent.head}, **limits}
     model = model or parent.head["model"]
     log = log[:cut]
     harness, first = core.lower({**parent.harness, **(changes or {})}, model), sum(e["kind"] == "sample" for e in log) + 1
@@ -409,6 +419,7 @@ def fill(run: Run, parent: Run, files: Files, snap: dict, now: dict, log: list, 
     work = run.path / "files"
     run.update(files=str(work))
     files.restore(snap, now, run)
+    (work / Path(run.head["dir"]).relative_to(run.head["top"])).mkdir(parents=True, exist_ok=True)
     # The projects' objects this fork reads, by the path each is mounted at: its parent's, and those its parent read.
     lent = {**parent.head.get("lent", {}), str(run.path / "objects"): str(files.repo()[1] / "objects")} if "git" in snap else {}
     run.update(layers=layers(parent, files, run), lent=lent)
@@ -436,7 +447,7 @@ def layers(parent: Run, files: Files, run: Run) -> list:
     files are copied."""
     out, above = [], {l["path"]: l for l in parent.head.get("layers", ())}
     paths = {path: Path(parent.head["files"]) / path for path in {p.rstrip("/") for p in files.ignored()} | {*files.loose()[0], *files.loose()[2]} | set(above)}
-    top = Path(parent.head["dir"])
+    top = Path(parent.head["top"])
     while around := next((path for path in paths if home().is_relative_to(top / path)), None):  # home is mounted as it is, see box.py
         source = paths.pop(around)
         if top / around != home():

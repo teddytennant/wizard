@@ -30,9 +30,9 @@ MOST = 1 << 30  # bytes a command may print before it is killed: `yes` fills a d
 class Box:
     """The driver's side."""
 
-    def __init__(self, dir: str, files: str, tmp: Path, layers=(), private=True, mounts=None, hide=(), env=None):
+    def __init__(self, dir: str, top: str, files: str, tmp: Path, layers=(), private=True, mounts=None, hide=(), env=None):
         self.dir, self.tmp, self.private = dir, tmp, private
-        setup = {"dir": dir, "files": files, "tmp": str(tmp), "layers": list(layers), "private": private, "mounts": mounts or {}, "hide": list(hide)}
+        setup = {"dir": dir, "top": top, "files": files, "tmp": str(tmp), "layers": list(layers), "private": private, "mounts": mounts or {}, "hide": list(hide)}
         self.proc = subprocess.Popen(python("from lab.box import serve; serve()"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      env={**os.environ, **(env or {})}, start_new_session=True, text=True)
         ready = self.ask(setup)
@@ -134,14 +134,14 @@ def arrange(setup: dict) -> dict:
     hidden = {path: os.open(path, os.O_PATH) for path in setup["hide"] if os.path.isdir(path)}
     # Folders the new /tmp would hide are held open and mounted back.
     home = os.environ["LAB_HOME"]
-    keep = dict(sorted({**setup["mounts"], home: home, setup["dir"]: setup["files"]}.items(), key=lambda item: len(item[0])))
+    keep = dict(sorted({**setup["mounts"], home: home, setup["top"]: setup["files"]}.items(), key=lambda item: len(item[0])))
     held = {target: os.open(source, os.O_PATH) for target, source in keep.items()}
     for layer in setup["layers"]:
         if os.path.isdir(layer["lower"][-1]):
             overlay(os.path.join(setup["files"], layer["path"]), layer["lower"], layer["upper"], layer["work"])
     mount(setup["tmp"], "/tmp", None, BIND | REC)
     for target, fd in held.items():
-        if target != keep[target] or target.startswith("/tmp/") or target == home and setup["files"] != setup["dir"] and Path(home).is_relative_to(setup["dir"]):
+        if target != keep[target] or target.startswith("/tmp/") or target == home and setup["files"] != setup["top"] and Path(home).is_relative_to(setup["top"]):
             source = f"/proc/self/fd/{fd}"
             if os.path.isdir(source):
                 os.makedirs(target, exist_ok=True)
@@ -151,7 +151,7 @@ def arrange(setup: dict) -> dict:
             mount(source, target, None, BIND | REC)
         os.close(fd)
     for path in setup["hide"]:
-        cover(path, setup["dir"])
+        cover(path, setup["top"])
     return hidden
 
 

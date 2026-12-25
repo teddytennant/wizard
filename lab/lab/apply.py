@@ -3,9 +3,11 @@
 Both are the same three-way merge, of files, branches and staged changes alike: what is `new` goes in where the directory still
 has what is `old`, and if it has something else by now nothing is written at all.
 """
+import filecmp
 import hashlib
 import io
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -14,7 +16,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from .files import HOLDS, SHARED, STAGE, Files, hold, mode_of
+from .files import HOLDS, SHARED, STAGE, Files, git_dirs, hold, mode_of, through
 from .store import LabError, Run, runs
 
 PASSING = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "packed-refs", "gc.log", "gc.pid")  # handled below, or of no use to anyone else
@@ -91,7 +93,8 @@ class Merge:
                     want = {path: what for path, what in want.items() if path in mine}
                 if leave:
                     want = {path: what for path, what in want.items() if path not in since}
-                self.clash += [name + path for path in want if path in since]
+                if part == "tree":  # in a /tmp nobody else sees, the last one to write is right
+                    self.clash += [path for path in want if path in since]
             lost = {*files.in_the_way(root, want), *(files.unsaved(part) & want.keys() if want else ())}
             self.clash += [f"{name}{path} (not in any snapshot, so it would be lost)" for path in sorted(lost)]
             self.trees[part] = (root, want)
@@ -226,6 +229,12 @@ def regular(path) -> bool:
         return False
 
 
+def same(a: Path, b: Path) -> bool:
+    if a.is_symlink() or b.is_symlink():
+        return a.is_symlink() and b.is_symlink() and os.readlink(a) == os.readlink(b)
+    return regular(a) and regular(b) and filecmp.cmp(a, b, shallow=False)
+
+
 def odd(folder: str, names: list) -> list:
     """What can't be copied: the sockets and pipes that git and others keep beside their files."""
     paths = {name: os.path.join(folder, name) for name in names}
@@ -235,7 +244,7 @@ def odd(folder: str, names: list) -> list:
 def made_in(run: Run) -> list:
     """The repositories a fork did not have when it started. No snapshot has them, and what else is in the fork's directory comes without them."""
     there = {layer["path"] for layer in run.head.get("layers", ())}
-    own = os.path.lexists(Path(run.head["files"], ".git")) and (run.head.get("git") or "git" not in run.head["start"])
+    own = os.path.lexists(Path(run.head["files"], ".git")) and "git" not in run.head["start"]
     inner, _, became = Files(run).loose()
     return [path for path in (*inner, *became) if path not in there] + ([".git"] if own else [])
 
@@ -266,6 +275,40 @@ def content(path: Path) -> str:
     for asked in (("ls-files", "-s", "-z"), ("for-each-ref", "--format=%(refname) %(objectname) %(symref)"), STASHES):
         seen.update(git(dot, *asked, ok=(0, 128)).encode(errors="surrogateescape") + b"\0")
     return seen.hexdigest()
+
+
+def some(names: list, most=5) -> str:
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
+
+
+def inner_commits(run: Run, files: Files) -> list:
+    """The repositories inside that were there before, and at a commit a fork made and they don't have: (path, their .git as the fork has changed it, the original's
+    as `git_dirs` gives it, the commit). A submodule has its .git in that of the project."""
+    out, over = [], {layer["path"]: layer for layer in run.head.get("layers", ())}
+    ours, theirs = files.repo(), Files(run).repo()
+    for path in files.loose()[0]:
+        dirs = git_dirs(files.work / path)
+        if not dirs or path not in over:
+            continue
+        for top, layer in ((files.work / path, over[path]), *([(ours[1] / "modules", over.get(str(theirs[1] / "modules")))] if ours and theirs else [])):
+            if layer and dirs[1].is_relative_to(top):
+                rel = dirs[1].relative_to(top)
+                read = lambda name: found.read_text().strip() if (found := through(layer, str(rel / name))) and found.is_file() else ""
+                id = read("HEAD")
+                if id.startswith("ref: "):
+                    name = id.removeprefix("ref: ")
+                    id = read(name) or next((line.split(" ")[0] for line in read("packed-refs").splitlines() if line.endswith(f" {name}")), "")
+                made = Path(layer["upper"], rel)
+                if id and through({"upper": str(made), "lower": []}, "objects") and not git(dirs[0], "cat-file", "-t", id, ok=(0, 128)):
+                    out.append((path, made, dirs, id))
+                break
+    return out
+
+
+def held_for(run: Run, files: Files) -> dict:
+    """The ones that have a commit from that fork by now, and their .git."""
+    inside = {path: git_dirs(files.work / path) for path in files.loose()[0]}
+    return {path: dirs for path, dirs in inside.items() if dirs and git(dirs[0], "for-each-ref", f"refs/lab/{run.id}")}
 
 
 def bring(made: Path, into: Path):
@@ -305,6 +348,9 @@ def held(files: Files):
         fd = os.open(files.work, os.O_RDONLY)
     except OSError as error:
         raise LabError(f"{files.work}: {error.strerror}") from None
+    if not os.access(files.work, os.W_OK):
+        os.close(fd)
+        raise LabError(f"{files.work} can't be written to")
     try:
         with hold(fd):
             files.unstage()  # of one that was killed
@@ -364,8 +410,14 @@ def apply(run: Run, force=False) -> list:
         merge.come = {path: content(mine / path) for path in made_in(run) if not os.path.lexists(files.work / path) and dot_of(mine / path).is_dir()}
         lost = [path for path in merge.clash if "not in any snapshot" in path]
         stop_at(lost, f"{files.work} has files in the way", "move them first")
-        stop_at(merge.clash, f"{files.work} has changed since {run.id} was forked",
-                f"`lab apply {run.id} --force` makes the files exactly {run.id}'s, and `--undo` can take that back")
+        if merge.clash:
+            other = [f"{status} {path}" for status, path in Merge(files, old, final, now, force=True, objects=objects).changes() if (status, path) not in merge.changes()]
+            stop_at(merge.clash, f"{files.work} has changed since {run.id} was forked",
+                    f"`lab apply {run.id} --force` makes the files exactly {run.id}'s, and `--undo` can take that back" +
+                    (f". It also undoes what else was done here: {some(other)}" if other else ""))
+        for _, theirs, dirs, id in inner_commits(run, files):  # before the commit that names them
+            bring(theirs / "objects", dirs[1] / "objects")
+            git(dirs[0], "update-ref", f"refs/lab/{run.id}", id)
         if not merge.empty():
             applied = {"before": now, "old": old, "final": final, "force": force, "prior": prior, "private": merge.private(), "repos": merge.come}
             merge.prepare(made, lambda part, path: mode_of((mine if part == "tree" else run.path / "tmp") / path), mine)
@@ -402,6 +454,8 @@ def undo(run: Run) -> list:
                 if run.head["applied"].get("under_way"):
                     raise LabError(f"interrupted halfway: `lab apply {run.id} --undo` goes on with it") from None
                 raise
+        for dirs in held_for(run, place[1]).values():
+            git(dirs[0], "update-ref", "-d", f"refs/lab/{run.id}")
         return [(status, path) for path, status in changes.items()]
 
 
@@ -444,13 +498,19 @@ def halfway(run: Run):
 
 def left(run: Run) -> list:
     """What `apply` leaves where it is: work in repositories that were there before, each with a history of its own, and what it can't read."""
-    inner, _, became = Files(Run(run.head["parent"])).loose()
-    out = []
+    files = Files(Run(run.head["parent"]))
+    inner, _, became = files.loose()
+    out, commits, unseen = [], held_for(run, files), []
     for layer in run.head.get("layers", ()):
         upper = Path(layer["upper"])
-        if layer["path"] in inner and any(".git" not in path.relative_to(upper).parts and not path.is_dir() for path in upper.rglob("*")) \
+        if layer["path"] in commits:
+            out.append(f"{layer['path']} is a repository of its own, so it was left as it is. What {run.id} committed in it is there as refs/lab/{run.id} "
+                       f"(`git -C {shlex.quote(str(files.work / layer['path']))} checkout refs/lab/{run.id}`), and what it didn't commit is in {upper}")
+        elif layer["path"] in inner and any(".git" not in path.relative_to(upper).parts and not path.is_dir() for path in upper.rglob("*")) \
                 or layer["path"] in became and (upper / "objects").is_dir():
-            out.append(f"{layer['path']} is a repository of its own, so what {run.id} changed and committed in it is still in {upper}")
+            out.append(f"{layer['path']} is a repository of its own, so what {run.id} changed in it is still in {upper}")
+        elif layer["path"] not in (*inner, *became) and not os.path.isabs(layer["path"]) and any(upper.iterdir() if upper.is_dir() else ()):
+            unseen.append(layer["path"] + "/")
     mine, brought, applied = Path(run.head["files"]), {}, run.head.get("applied")
     while applied:
         brought = {**applied.get("repos", {}), **brought}
@@ -459,6 +519,10 @@ def left(run: Run) -> list:
         if path not in brought or path != ".git" and content(mine / path) != brought[path]:  # the rest of a .git is merged once it is there
             out.append(f"there was a {path} already, so the repository {run.id} made is still in {mine / path}" if path.endswith(".git") else
                        f"{path} is a repository of its own, so what {run.id} changed in it is still in {mine / path}")
+    there = {layer["path"] for layer in run.head.get("layers", ())}
+    unseen += [path for path in Files(run).ignored() if path.rstrip("/") not in there and not same(mine / path, files.work / path)]
+    if unseen:
+        out.append(f"git ignores these, so they were left in {run.path}: {some(sorted(unseen, key=lambda path: (path.endswith('/'), path)))}")
     if "git" in run.head["start"] and "git" not in run.head["final"]:
         out.append(f"{run.id} deleted .git, and here it stays")
     return out + [f"{path} could not be read, or was written to after {run.id} ended, so it is still in {mine / path}" for path in Files(run).unread()]

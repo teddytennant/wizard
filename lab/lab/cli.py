@@ -36,7 +36,7 @@ from .attempts import Attempts, attempt, bisect, depth_left
 from .files import Files, prune
 from .model import Wizard
 from .run import Driver, asked, count, create, fork, named, span, watch
-from .store import LabError, Run, home, runs, write
+from .store import Busy, LabError, Run, home, runs, write
 
 WORKED, FAILED, BROKE = 0, 1, 2
 
@@ -175,6 +175,8 @@ def tell(args, info: dict, extra=()):
     print(summary(info))
     for line in extra:
         print(line)
+    if info["status"] in ("stopped", "out of steps", "out of money", "out of time") and not info["copies"]:
+        print(f"`lab say {info['id']} 'go on'` continues it")
     if info["error"] and info["status"] != "out of context":
         print(f"lab: {info['error']}\n`lab say {info['id']} 'go on'` picks it up again", file=sys.stderr)
     elif info["passed"] is False and not info.get("copies"):  # each copy has its own
@@ -269,7 +271,7 @@ def several(args, parent: Run, n: int, changes=None) -> tuple:
 
 
 def outcome(winner, infos: list) -> list:
-    lines = [f"  {summary(i)}" + ("  <- kept" if winner and i["id"] == winner["id"] else "") for i in infos]
+    lines = [f"  {summary(i)}" + ("  <- kept" if winner and i["id"] == winner["id"] else f"  {first_line(i['error'])}" if i["error"] else "") for i in infos]
     if winner and "unapplied" not in winner:
         names = [f"{status} {path}" for status, path in winner["changed"]]
         if sum(bool(i["passed"]) for i in infos) > 1:
@@ -309,7 +311,7 @@ def cmd_run(args) -> int:
                     **({"why": str(failure)} if failure else {})})
         if failure:
             raise failure
-        if status not in ("stopped", "not applied"):
+        if status not in ("stopped", "not applied") and any(i["passed"] is not None for i in infos):  # or there was nothing to check
             run.append({"kind": "check", "command": args.check, "exit": 0 if winner else 1, "text": "", "secs": 0.0})
     finally:
         run.release()
@@ -362,6 +364,7 @@ def cmd_fork(args) -> int:
     changes = {**(spec_file(args.harness) if args.harness else {}), **settings(args.set)}
     if not args.at and not args.say and parent.info()["status"] == "done":
         raise LabError(f"{parent.id} is done, so a fork from its end has nothing to do: give it --say TEXT, or an earlier step with --at")
+    args.check = args.check or parent.head.get("check", "")
     children = [fork(parent, args.at, args.say or "", changes, args.model or "", **limits(args)) for _ in range(args.n)]
     if args.no_run:
         print("\n".join(json.dumps(c.info()) if args.json else f"{c.id}  {c.head['files']}" for c in children))
@@ -385,19 +388,22 @@ def cmd_fork(args) -> int:
 
 def cmd_say(args) -> int:
     run, words = Run(args.id), task_text(args.text)
+    if not run.running():
+        run.update(named=sorted({*run.head["named"], *named(words), *named(args.check)}), **limits(args))
+        try:
+            return one(args, run, words)
+        except Busy:
+            pass  # somebody else was quicker, and their agent can hear this too
+    if run.info()["status"] == "open":
+        raise LabError(f"{run.id} is open in an interface; write it there, or close that first")
+    run.leave({"kind": "user", "text": words})
+    deadline = time.monotonic() + 1
+    while run.running() and time.monotonic() < deadline:
+        time.sleep(0.05)
     if run.running():
-        if run.info()["status"] == "open":
-            raise LabError(f"{run.id} is open in an interface; write it there, or close that first")
-        run.leave({"kind": "user", "text": words})
-        deadline = time.monotonic() + 1
-        while run.running() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if run.running():
-            print(f"{run.id} will read it after the step or check it is on")
-            return WORKED
-        words = ""  # it ended just now; what was left for it is read when it goes on
-    run.update(named=sorted({*run.head["named"], *named(words), *named(args.check)}), **limits(args))
-    return one(args, run, words)
+        print(f"{run.id} will read it after the step or check it is on")
+        return WORKED
+    return one(args, run)  # it ended just now; what was left for it is read when it goes on
 
 
 # Looking
@@ -775,14 +781,17 @@ def cmd_bench(args) -> int:
     paths, provider = search.tasks(args.tasks, args.only or ()), source(args, args.provider or "")
 
     def report(info):
-        if "left_out" in info:
-            print(search.left_out(info), file=sys.stderr)
+        if "note" in info:
+            print(info["note"], file=sys.stderr)
         elif args.json:
             print(json.dumps(info, ensure_ascii=False), flush=True)
         else:
             trial_line(args, info)
     try:
         rows = search.bench(paths, arms, model, provider, args.n, args.jobs, report, args.budget, log=args.log, **limits(args))
+    except KeyboardInterrupt:
+        print("stopped" + (f"; the same command goes on where this was, with the trials in {args.log}" if args.log else ", and without --log nothing of it is kept"), file=sys.stderr)
+        raise
     finally:
         provider.close()
     if args.json:
@@ -856,10 +865,10 @@ def parser() -> argparse.ArgumentParser:
         return p
 
     say = argparse.ArgumentParser(add_help=False)
-    say.add_argument("--json", action="store_true", help="print the result as JSON")
+    say.add_argument("--json", action="store_true", help="print the result as JSON, one object a line where there are several")
     drive = argparse.ArgumentParser(add_help=False, parents=[say])
-    drive.add_argument("--check", metavar="CMD", default="", help="a command that exits 0 if the work is right, run when the agent is done (for `say`: the run's last one)")
-    drive.add_argument("--max-usd", metavar="USD", type=number(float, 0), help="stop a run once it has spent this much; `say` starts a new count")
+    drive.add_argument("--check", metavar="CMD", default="", help="a command that exits 0 if the work is right, run when the agent is done (for `say` and `fork`: the run's last one)")
+    drive.add_argument("--max-usd", metavar="USD", type=number(float, 0.01), help="stop a run once it has spent this much; `say` starts a new count")
     drive.add_argument("--max-time", metavar="TIME", type=duration, help="stop a run after this long (90s, 10m, 2h)")
     drive.add_argument("-v", "--verbose", action="store_true", help="steps on stderr as they happen (the default on a terminal)")
     drive.add_argument("-q", "--quiet", action="store_true", help="no steps on stderr")
@@ -909,7 +918,7 @@ def parser() -> argparse.ArgumentParser:
     p = command("diff", cmd_diff, "Where two runs part, and how their files differ in the end.", say)
     p.add_argument("a")
     p.add_argument("b")
-    p.add_argument("--stat", action="store_true", help="only name the files")
+    p.add_argument("--stat", action="store_true", help="name the files that differ, without the patch")
     p = command("replay", cmd_replay, "Rebuild every request of a run from its log and compare with what was sent. With a change, show the first request it alters.", change, alter)
     p.add_argument("id")
     p = command("wait", cmd_wait, "Wait for runs to end and print how each went.", say)
@@ -942,7 +951,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--harness", metavar="FILE", action="append", help="one per arm, the first is the base: a spec, `default`, or NAME=cmd:COMMAND for another agent (the task is on its stdin)")
     p.add_argument("--only", metavar="TASK", action="append", help="just this task")
     p.add_argument("-n", type=number(int, 1), default=3, help="runs of each task under each harness (3)")
-    p.add_argument("--budget", type=number(float, 0), default=0.0, metavar="USD", help="start no more runs once this much is spent, the ones in --log included")
+    p.add_argument("--budget", type=number(float, 0.01), default=0.0, metavar="USD", help="start no more runs once this much is spent, the ones in --log included")
     p.add_argument("--log", type=Path, metavar="FILE", help="keep each finished trial here, and don't run the ones that are in it again")
     p = command("search", cmd_search, 'Find what a model does best with, from the choices in the spec\'s "space", and write it into the spec if held-out tasks agree.',
                 drive, which, where, many)
@@ -950,7 +959,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--tasks", metavar="DIR", required=True)
     p.add_argument("--only", metavar="TASK", action="append", help="just this task")
     p.add_argument("-n", type=number(int, 1), default=4, help="runs of each held-out task (4)")
-    p.add_argument("--budget", type=number(float, 0), default=0.0, metavar="USD", help="spend about this much at most, the runs in --log included")
+    p.add_argument("--budget", type=number(float, 0.01), default=0.0, metavar="USD", help="spend about this much at most, the runs in --log included")
     p.add_argument("--log", type=Path, metavar="FILE", help="keep each finished trial here, and don't run the ones that are in it again")
     p = command("verify", cmd_verify, "Check that another implementation of the harness takes the same next action after every event of recorded and made-up logs.")
     p.add_argument("ids", nargs="*", metavar="ID", help="recorded runs (default: all)")
