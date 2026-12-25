@@ -38,7 +38,7 @@ def clean(words: str) -> str:
 def write(path: Path, content: str):
     """Replace a file in one step, so a reader sees the old one or the new one."""
     temp = path.with_name(f".{path.name}.{os.getpid()}.{time.monotonic_ns()}")
-    temp.write_text(content)
+    temp.write_text(content, errors="surrogateescape")
     os.replace(temp, path)
 
 

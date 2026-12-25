@@ -21,6 +21,8 @@ PASSING = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "packed
 
 KEPT = ("index", "objects", "refs", "logs", "reftable", *PASSING[1:])  # of a .git: what git says better itself, or keeps only for its own use
 
+STASHES = ("log", "-g", "--format=%H %gs", "refs/stash", "--")  # the ones below the first are only in its log
+
 
 class Git:
     """A snapshot of a .git, read by git itself: branches and tags, HEAD, the staged state of every file, and its other files."""
@@ -47,6 +49,8 @@ class Git:
                 name = str(path.relative_to(place))
                 if name == "logs/refs/stash":
                     self.stash = path.read_bytes()
+                elif name == "reftable" and "refs/stash" in self.refs:  # has no such file
+                    self.stash = git(place, *STASHES).encode(errors="surrogateescape")
                 elif path.is_file() and name not in PASSING and not name.startswith(("refs/", "logs/", "reftable/", "objects/", "sharedindex.")):
                     self.rest[name] = path.read_bytes()
 
@@ -197,7 +201,13 @@ class Merge:
         if taken_out:
             git(own, "update-ref", "-m", why, "--stdin", input=taken_out, objects=self.objects)
         if "refs/stash" in self.refs and "refs/stash" in goal:  # the stashes below the first are only in its log
-            put(self.repo, "logs/refs/stash", self.want.stash)
+            if not (self.repo[1] / "reftable").is_dir():
+                put(self.repo, "logs/refs/stash", self.want.stash)
+                return
+            git(own, "update-ref", "-d", "refs/stash")
+            for line in reversed(self.want.stash.decode(errors="surrogateescape").splitlines()):
+                id, _, words = line.partition(" ")
+                git(own, "stash", "store", "-m", words, id, objects=self.objects)
 
 
 def name_of(ref: str) -> str:
@@ -253,10 +263,8 @@ def content(path: Path) -> str:
                     while part := file.read(1 << 20):
                         seen.update(part)
             seen.update(b"\0")
-    for asked in (("ls-files", "-s", "-z"), ("for-each-ref", "--format=%(refname) %(objectname) %(symref)")):
+    for asked in (("ls-files", "-s", "-z"), ("for-each-ref", "--format=%(refname) %(objectname) %(symref)"), STASHES):
         seen.update(git(dot, *asked, ok=(0, 128)).encode(errors="surrogateescape") + b"\0")
-    stash = dot / "logs/refs/stash"  # those below the first are nowhere else
-    seen.update(stash.read_bytes() if stash.exists() else b"")
     return seen.hexdigest()
 
 
@@ -309,6 +317,9 @@ def held(files: Files):
 
 
 def parts(run: Run) -> tuple:
+    end = next((e for e in reversed(run.log()) if e["kind"] == "end"), {})
+    if end.get("copies") and not end.get("kept"):
+        raise LabError(f"{run.id}'s work is in its copies, and none was kept: `lab ls` has them, and `lab apply` brings in the one you name")
     if not run.head.get("parent"):
         raise LabError(f"{run.id} worked in {run.head['dir']} itself, so its changes are already there")
     if "final" not in run.head:
