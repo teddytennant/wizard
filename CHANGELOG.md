@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- Esc keeps what a command had printed when something it started with `setsid` still holds its output open. The screen and the model got none of it.
 - `/ui`, sign-ins, setup, `/provider` and the other commands that save `config.toml` change their own keys in it. They rewrote the file whole, which deleted its comments and unknown keys and wrote every default out.
 - Closing the terminal, or anything else that ends `wizard acp`, ends its background commands, background subagents and the turn still running. They could go on with nobody left to read them. After a `kill -9` of `wizard acp` they end about a second later, where they ran on.
 - A command that moves to the background says so on its row in every look, `in background as task 1`, with no time beside it. It read as finished, with the note at the end of the output where a long one hid it.
@@ -40,7 +41,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - When a model does not start and `--fallback-model` names another, the notice says why once, in words, where it printed the response body as JSON, or the URL and the error three times over.
 - A `claude` child left idle ends after 15 minutes, and one whose turn was stopped at a tool after two hours. The limit was only looked at on the next call, so an idle window kept its child for days.
 - A tool the model calls by one of Claude's names (`Write`, `Edit`, `Bash` and the rest) is drawn as Wizard's own tool in every look, so approving a `Write` shows what it writes.
-- Esc in the looks no longer kills a background task or a background subagent's command that the same turn started. Wizard stops the turn's own commands itself, with everything they started, where the looks guessed from the process tree.
+- Esc in the looks no longer kills a background task or a background subagent's command that the same turn started. Wizard stops the turn's own commands itself, with everything they started short of what left on purpose (`setsid`), where the looks guessed from the process tree.
 - With `WIZARD_HOME` set, `/permissions`, `/hooks`, `/doctor`, setup errors and the other messages that name a config file name it where it is, not under `~/.wizard`.
 - With `WIZARD_HOME` set, the looks read sessions, custom commands, skills, subagents and settings from there. The claude, codex and opencode looks read them from `~/.wizard`.
 - When `wizard acp` dies, the opencode and claude looks say how to go on, `wizard --resume <id>`, as the others do. The claude look said to run `wizard setup` whatever had gone wrong.

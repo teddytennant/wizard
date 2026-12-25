@@ -81,6 +81,12 @@ const SIGPIPE_STATUS: i32 = 128 + 13;
 /// killed). Bounds a stray descendant holding a pipe open.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
+/// The same for a command that was killed with everything it started: whoever
+/// still holds a pipe left its group on purpose and will not close it. Well under
+/// the turn's own grace after an interrupt, or the two race and what the command
+/// printed is thrown away with the call.
+const KILLED_DRAIN_GRACE: Duration = Duration::from_millis(500);
+
 /// How quiet a command has to go, after output that did not end in a newline,
 /// before an attended console treats it as a question rather than as work.
 ///
@@ -491,7 +497,8 @@ pub(crate) async fn run_command_cancellable(
     Ok(result)
 }
 
-pub(crate) const INTERRUPTED: &str = "interrupted by the user before it finished; it may have run partly";
+pub(crate) const INTERRUPTED: &str =
+    "interrupted by the user before it finished; it may have run partly";
 
 fn interrupted(tool: &str, printed: &str) -> ToolError {
     let printed = match printed {
@@ -566,7 +573,7 @@ async fn run_capturing(
             kill_tree(&mut child).await;
             guard.disarm();
             let (stdout, stderr) =
-                tokio::join!(stdout.finish(DRAIN_GRACE), stderr.finish(DRAIN_GRACE));
+                tokio::join!(stdout.finish(KILLED_DRAIN_GRACE), stderr.finish(KILLED_DRAIN_GRACE));
             return Ok(CommandResult {
                 stdout,
                 stderr,
@@ -631,8 +638,10 @@ async fn run_capturing(
         }
         OnTimeout::Kill => {
             kill_tree(&mut child).await;
-            let (stdout, stderr) =
-                tokio::join!(stdout.finish(DRAIN_GRACE), stderr.finish(DRAIN_GRACE));
+            let (stdout, stderr) = tokio::join!(
+                stdout.finish(KILLED_DRAIN_GRACE),
+                stderr.finish(KILLED_DRAIN_GRACE)
+            );
             Ok(CommandResult {
                 stdout,
                 stderr,
@@ -1015,7 +1024,12 @@ pub(crate) async fn run_command_interactive(
     // Whatever the pipes still hold belongs both on screen and in the result,
     // so the user and the model do not end up with different readings of what
     // the command said. Bounded, for the same reason `Pipe::finish` is.
-    let _ = tokio::time::timeout(DRAIN_GRACE, async {
+    let grace = if exited {
+        DRAIN_GRACE
+    } else {
+        KILLED_DRAIN_GRACE
+    };
+    let _ = tokio::time::timeout(grace, async {
         while let Some((which, bytes)) = chunks.recv().await {
             match which {
                 Stream::Out => stdout.append(&bytes),
@@ -2627,6 +2641,54 @@ mod tests {
         assert!(format!("{:#}", anyhow::Error::new(err)).contains("interrupted by the user"));
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(gone(child).await, "the forked sleep outlived the interrupt");
+    }
+
+    /// Something that left the group (`setsid`, double-forked) holds the pipe on
+    /// past the kill. Waiting for it as long as the turn waits for a call lost
+    /// everything the command had printed.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_interrupt_does_not_wait_for_what_left_the_group_holding_the_pipe() {
+        for console in [ConsoleAccess::None, ConsoleAccess::Interactive] {
+            let tmp = TempDir::new();
+            let cancel = crate::agent::CancelHandle::default();
+            let (events, mut seen) = tokio::sync::mpsc::channel(64);
+            let ctx = ToolContext {
+                cancel: Some(cancel.clone()),
+                console,
+                events: Some(events),
+                ..tmp.ctx()
+            };
+            let left = tmp.0.join("left.pid");
+            let interrupt = async {
+                let left = pid_in(&left).await;
+                cancel.cancel();
+                (left, Instant::now())
+            };
+            let drain = async { while seen.recv().await.is_some() {} };
+            let run = async {
+                let result = ExecuteTool
+                    .execute(
+                        json!({ "command": "echo hello; (setsid sh -c 'echo $$ > left.pid; exec sleep 30' &); sleep 30" }),
+                        &ctx,
+                    )
+                    .await;
+                let ended = Instant::now();
+                drop(ctx);
+                (result, ended)
+            };
+            let ((result, ended), (left, cancelled), ()) = tokio::join!(run, interrupt, drain);
+            // SAFETY: plain kill of the process this test started.
+            unsafe { libc::kill(left, libc::SIGKILL) };
+            let err = format!("{:#}", anyhow::Error::new(result.expect_err("stopped")));
+            assert!(err.contains("hello"), "{console:?}: {err}");
+            // the turn gives a call 2 s before it drops it
+            let waited = ended - cancelled;
+            assert!(
+                waited < Duration::from_millis(1500),
+                "{console:?}: {waited:?}"
+            );
+        }
     }
 
     #[cfg(unix)]
