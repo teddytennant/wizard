@@ -649,6 +649,33 @@ fn new_session_in(
     (server, stdin, lines, session)
 }
 
+/// A mistyped `active_provider` falls back to another provider, and the
+/// session says so before anything is sent.
+#[test]
+fn acp_says_when_the_active_provider_is_not_configured() {
+    let home = TempDir::new();
+    write_config(&home.0, spawn_fake_ollama());
+    let path = home.0.join(".wizard").join("config.toml");
+    let config = std::fs::read_to_string(&path).expect("config");
+    std::fs::write(&path, format!("active_provider = \"fkae\"\n{config}")).expect("config");
+
+    let (_server, _stdin, lines, _session) = new_session_in(&home);
+    let update = loop {
+        let line = lines.recv_timeout(REPLY_TIMEOUT).expect("a warning");
+        let value: serde_json::Value = serde_json::from_str(&line).expect("a JSON frame");
+        let update = value["params"]["update"].clone();
+        if update["sessionUpdate"] == "agent_message_chunk" {
+            break update;
+        }
+    };
+    assert_eq!(
+        update["content"]["text"],
+        "[wizard] active_provider \"fkae\" is not a provider in config.toml, using \"fake\" \
+         (there are: fake)"
+    );
+    assert_eq!(update["_meta"]["wizard"]["level"], "warning");
+}
+
 /// A provider whose sign-in is gone still gets its session, and the first
 /// prompt is answered with what is wrong and how to fix it. `session/new`
 /// used to fail there, which left a look with a dead screen: no session, so

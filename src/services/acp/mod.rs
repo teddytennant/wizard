@@ -141,7 +141,7 @@ pub async fn run(config: Config) -> Result<()> {
         answer_unknown: std::sync::atomic::AtomicBool::new(false),
         subagent_rows: std::sync::atomic::AtomicBool::new(false),
         questions: std::sync::atomic::AtomicBool::new(false),
-        told_unknown_keys: std::sync::atomic::AtomicBool::new(false),
+        told_config_problems: std::sync::atomic::AtomicBool::new(false),
         task_news: std::sync::atomic::AtomicBool::new(false),
         prompting: std::sync::Mutex::new(None),
     });
@@ -263,7 +263,7 @@ pub async fn run(config: Config) -> Result<()> {
                     Ok(response) => {
                         let id = response.session_id.clone();
                         responder.respond(response)?;
-                        tell_unknown_keys(&new_session_state, &cx, &id)?;
+                        tell_config_problems(&new_session_state, &cx, &id)?;
                         advertise_commands(&cx, id, &cwd)
                     }
                     Err(err) => responder.respond_with_error(err),
@@ -296,6 +296,7 @@ pub async fn run(config: Config) -> Result<()> {
                 match load_session(&load_session_state, args, &cx).await {
                     Ok(response) => {
                         responder.respond(response)?;
+                        tell_config_problems(&load_session_state, &cx, &id)?;
                         advertise_commands(&cx, id, &cwd)
                     }
                     Err(err) => responder.respond_with_error(err),
@@ -495,8 +496,8 @@ struct State {
     answer_unknown: std::sync::atomic::AtomicBool,
     /// The client asked the same way (`wizard.subagents`) to be told about subagent runs.
     subagent_rows: std::sync::atomic::AtomicBool,
-    /// [`tell_unknown_keys`] has run.
-    told_unknown_keys: std::sync::atomic::AtomicBool,
+    /// [`tell_config_problems`] has run.
+    told_config_problems: std::sync::atomic::AtomicBool,
     /// The client asked (`wizard.tasks`) to be told when background commands start and end.
     task_news: std::sync::atomic::AtomicBool,
     /// The client asked (`wizard.questions`) to be put the `interview` tool's
@@ -764,15 +765,21 @@ fn send_rows(connection: &ConnectionTo<Client>, session: &SessionId, rows: Value
     }
 }
 
-/// Name the keys in `config.toml` that nothing reads, once, in the first new
-/// session.
-fn tell_unknown_keys(
+/// Say what is wrong with `config.toml` (a provider that does not exist, keys
+/// nothing reads), once, in the first session, before anything is sent.
+fn tell_config_problems(
     state: &State,
     connection: &ConnectionTo<Client>,
     id: &SessionId,
 ) -> Result<(), acp::Error> {
-    if state.told_unknown_keys.swap(true, Ordering::Relaxed) {
+    if state.told_config_problems.swap(true, Ordering::Relaxed) {
         return Ok(());
+    }
+    if let Some(warning) = state.config().active_provider_warning() {
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            wizard_chunk(&warning, "warning"),
+        ))?;
     }
     for key in Config::unknown_keys() {
         connection.send_notification(SessionNotification::new(
