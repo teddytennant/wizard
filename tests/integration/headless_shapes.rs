@@ -616,6 +616,19 @@ fn stream_json_input_needs_stream_json_output() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("requires output-format=stream-json"));
 }
 
+#[test]
+fn continuing_nothing_is_said() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let said = |args: &[&str]| {
+        let out = home.run(args);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        String::from_utf8_lossy(&out.stderr).contains("no conversation here to continue")
+    };
+    assert!(said(&["-c", "-p", "hello"]));
+    assert!(!said(&["-c", "-p", "hello again"]));
+}
+
 fn bash_result(values: &[Value]) -> (bool, String) {
     let result = values
         .iter()

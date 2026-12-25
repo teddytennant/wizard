@@ -1206,7 +1206,14 @@ fn choose_session(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
             Some(dir) => dir.clone(),
             None => std::env::current_dir()?,
         };
-        tell_about_claude_sessions(&root);
+        let told = tell_about_claude_sessions(&root);
+        // A script that meant to go on with a conversation has to hear that
+        // there was none.
+        if !told && (cli.claude.print || cli.prompt.is_some()) && nothing_to_continue(&root)? {
+            crate::platform::stdio::eprint_line(
+                "wizard: no conversation here to continue; starting a new one",
+            );
+        }
     }
     if request.is_empty() {
         return Ok(());
@@ -1225,9 +1232,21 @@ fn choose_session(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether `--continue` from `root` would find no conversation.
+fn nothing_to_continue(root: &std::path::Path) -> anyhow::Result<bool> {
+    // sessions are per project, and are matched against the current directory
+    let here = std::env::current_dir()?;
+    std::env::set_current_dir(root)?;
+    let latest = crate::config::Config::sessions_dir()
+        .and_then(|dir| crate::agent::session::Session::open_latest(&dir));
+    std::env::set_current_dir(here)?;
+    Ok(latest.is_ok_and(|latest| latest.is_none()))
+}
+
 /// `--resume` with nothing of Wizard's to reopen here: say what Claude Code
 /// recorded for this directory, since that is the history a switcher means.
-fn tell_about_claude_sessions(root: &std::path::Path) {
+/// Whether it said anything.
+fn tell_about_claude_sessions(root: &std::path::Path) -> bool {
     let here = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let has_wizard_session = crate::config::Config::sessions_dir().is_ok_and(|dir| {
         crate::agent::session::files_newest_first(&dir)
@@ -1242,10 +1261,10 @@ fn tell_about_claude_sessions(root: &std::path::Path) {
             })
     });
     if has_wizard_session {
-        return;
+        return false;
     }
     let Some(projects) = crate::claude::import::claude_projects_dir() else {
-        return;
+        return false;
     };
     // The newest few only: this runs before the session opens, and a project
     // can have thousands.
@@ -1258,7 +1277,7 @@ fn tell_about_claude_sessions(root: &std::path::Path) {
         .take(5)
         .collect();
     if rows.is_empty() {
-        return;
+        return false;
     }
     crate::platform::stdio::eprint_line(
         "wizard: no Wizard session here to resume; Claude Code's newest for this directory:",
@@ -1269,6 +1288,7 @@ fn tell_about_claude_sessions(root: &std::path::Path) {
     crate::platform::stdio::eprint_line(
         "`wizard resume --claude` continues one (`--list` shows them all).",
     );
+    true
 }
 
 /// How long `-p` waits for the first byte of a pipe, and then for a pipe that
