@@ -892,3 +892,44 @@ fn the_named_mode_says_what_an_unmatched_call_gets() {
     assert_eq!(rules.reported_mode(), PermissionMode::Default);
     assert!(rules.asks_first());
 }
+
+#[test]
+fn a_deny_rule_sees_what_find_a_function_and_a_fed_shell_run() {
+    let p = policy(PermissionMode::BypassPermissions, &[], &[], &["Bash(rm:*)"]);
+    let denied = |command: &str| matches!(run(&p, command), Decision::Deny(_));
+    for command in [
+        "find . -name x -exec rm {} +",
+        "find . -exec rm -f {} \\;",
+        "find . -execdir rm {} +",
+        "find . -ok rm {} \\;",
+        "find . -okdir /bin/rm {} \\;",
+        "find . -exec echo {} \\; -exec rm {} \\;",
+        "find . -exec sh -c 'rm \"$1\"' _ {} \\;",
+        "f(){ rm x; }; f",
+        "f () { rm x; }; f",
+        "f(){rm x;}; f",
+        "function f { rm x; }; f",
+        "bash <<< 'rm x'",
+        "sh<<<\"rm x\"",
+        "bash -s <<< 'echo a; rm x'",
+        "bash <<EOF\nrm x\nEOF",
+        "bash <<-'EOF'\n\trm x\nEOF",
+        "bash<<EOF\nrm x\nEOF",
+    ] {
+        assert!(denied(command), "{command}");
+    }
+    for command in [
+        "echo \"find -exec rm\"",
+        "find . -name rm",
+        "find . -exec echo rm {} +",
+        "grep -e '-exec' rm",
+        "cat <<< 'rm x'",
+        "echo 'f(){ rm x; }'",
+    ] {
+        assert!(!denied(command), "{command}");
+    }
+    let asks = policy(PermissionMode::BypassPermissions, &[], &["Bash(rm:*)"], &[]);
+    for command in ["find . -exec rm {} +", "f(){ rm x; }; f", "bash <<< 'rm x'"] {
+        assert!(matches!(run(&asks, command), Decision::Ask(_)), "{command}");
+    }
+}

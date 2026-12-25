@@ -49,7 +49,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - `duration_api_ms` in a `-p` result counts only the time spent waiting for model replies. It added up the time since each step began, so tools, gates and reviews were counted and it could be longer than the run. A reply you interrupt counts too, where it read 0.
 - `deny` and `ask` rules in a Claude Code settings file do nothing until permissions are on, and nothing said so. Wizard now names the file and how to turn them on, once, and in `wizard doctor` and `/permissions`.
 - With rules set and no permission mode named, calls no rule matches run without asking, but the footer said `ask` (`manual mode on` in the claude look) and `/permissions` disagreed. The looks, `/permissions`, hooks and the `-p` init event now say `bypassPermissions`, and Shift+Tab from there asks first. The init event, hooks and `/permissions` say it with no rules set too.
-- `deny` and `ask` rules such as `Bash(rm:*)` now match `/bin/rm`, `bash -c 'rm x'` and `eval rm x`.
+- `deny` and `ask` rules such as `Bash(rm:*)` now match `/bin/rm`, `bash -c 'rm x'`, `eval rm x`, `find -exec rm`, `bash <<< 'rm x'` and `rm` inside a function.
 - The count of hidden output lines under a command says when more was cut than it counts.
 - A `--session-id` that cannot name a session, such as `a/b`, exits 2 like other usage errors.
 - A resumed session and the `/resume` list show a `!` command as you typed it, with its output under it, not in `<bash-input>` tags.
