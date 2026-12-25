@@ -290,6 +290,14 @@ impl PermissionPrompt {
         }
     }
 
+    /// How long "always" is, in the confirmation's words.
+    fn lasts(&self) -> &str {
+        match self.req.kept.as_str() {
+            "" | "this session" => "for the rest of the session",
+            saved => saved,
+        }
+    }
+
     fn patterns(&self) -> Vec<String> {
         self.req
             .rule
@@ -555,20 +563,11 @@ impl PermissionPrompt {
                 y += 2;
                 let p = self.patterns();
                 if p.is_empty() || (p.len() == 1 && p[0] == "*") {
-                    let t = format!(
-                        "This will allow {} for the rest of the session",
-                        self.req.tool
-                    );
+                    let t = format!("This will allow {} {}", self.req.tool, self.lasts());
                     put_str(buf, x, y, &t, text(theme.text_muted), content);
                 } else {
-                    put_str(
-                        buf,
-                        x,
-                        y,
-                        "This will allow the following patterns for the rest of the session",
-                        text(theme.text_muted),
-                        content,
-                    );
+                    let t = format!("This will allow the following patterns {}", self.lasts());
+                    put_str(buf, x, y, &t, text(theme.text_muted), content);
                     y += 2;
                     for pat in &p {
                         put_str(buf, x, y, &format!("- {pat}"), text(theme.text), content);
@@ -1125,6 +1124,7 @@ mod tests {
             input: serde_json::json!({"command": "cargo test"}),
             diff: None,
             rule: rule.into(),
+            kept: String::new(),
         }
     }
 

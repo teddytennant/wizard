@@ -220,6 +220,10 @@ pub struct PermissionRequest {
     /// Empty when the backend has no such rule, in which case the frontend hides the option.
     #[serde(default)]
     pub rule: String,
+    /// How long the rule lasts, for the option's text: `this session` or
+    /// `saved in .claude/settings.local.json`. Empty when the backend does not say.
+    #[serde(default)]
+    pub kept: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]

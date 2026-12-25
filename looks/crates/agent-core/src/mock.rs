@@ -490,6 +490,7 @@ async fn scenario(
                     input: input.clone(),
                     diff: None,
                     rule: "docs.rs".into(),
+                    kept: String::new(),
                 },
                 tool(
                     "pf",
@@ -512,6 +513,7 @@ async fn scenario(
                     input: input.clone(),
                     diff: None,
                     rule: "mcp__brave".into(),
+                    kept: String::new(),
                 },
                 tool(
                     "pm",
@@ -551,6 +553,7 @@ async fn scenario(
                     input: serde_json::json!({"file_path": "docs/NEW.md"}),
                     diff: Some(diff),
                     rule: "edits this session".into(),
+                    kept: String::new(),
                 },
                 c,
             )
@@ -565,6 +568,7 @@ async fn scenario(
                     input: input.clone(),
                     diff: None,
                     rule: "/etc/**".into(),
+                    kept: String::new(),
                 },
                 tool(
                     "pr",
@@ -587,6 +591,7 @@ async fn scenario(
                     input: input.clone(),
                     diff: None,
                     rule: String::new(),
+                    kept: String::new(),
                 },
                 tool(
                     "pg",
@@ -609,6 +614,7 @@ async fn scenario(
                     input: input.clone(),
                     diff: None,
                     rule: "cargo test *".into(),
+                    kept: String::new(),
                 },
                 tool(
                     "pb",
@@ -647,6 +653,7 @@ async fn scenario(
                     input: serde_json::json!({"file_path": "src/main.rs"}),
                     diff: Some(diff),
                     rule: "src/**".into(),
+                    kept: String::new(),
                 },
                 c,
             )
@@ -813,6 +820,7 @@ async fn scenario(
             input,
             diff: None,
             rule: String::new(),
+            kept: String::new(),
         }));
         match decisions.lock().await.recv().await {
             Some((_, true, answers)) => {
@@ -860,6 +868,7 @@ async fn scenario(
             input,
             diff: None,
             rule: String::new(),
+            kept: String::new(),
         }));
         match decisions.lock().await.recv().await {
             Some((_, true, _)) => {

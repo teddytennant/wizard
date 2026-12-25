@@ -38,6 +38,7 @@ fn bash_request() -> PermissionRequest {
         input: json!({"command": "touch approved.txt && echo created"}),
         diff: None,
         rule: "touch approved.txt".into(),
+        kept: String::new(),
     }
 }
 
@@ -461,6 +462,7 @@ fn patch_approval_has_two_blank_rows_and_ctrl_a_shows_the_diff() {
             new: "fn main() {\n    println!(\"hello\");\n}\n".into(),
         }),
         rule: "src/**".into(),
+        kept: String::new(),
     };
     h.app.on_backend(Event::Permission(req));
     h.draw();

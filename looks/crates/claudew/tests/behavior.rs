@@ -652,6 +652,7 @@ fn a_finished_plan_asks_and_the_answer_goes_back() {
         input: serde_json::json!({ "plan": "1. Add `// entry point` to main.rs." }),
         diff: None,
         rule: String::new(),
+        kept: String::new(),
     }));
     let screen = hn.render().plain();
     assert!(screen.contains("Ready to code?"), "{screen}");
@@ -685,6 +686,7 @@ fn ask_about_plan(hn: &mut Harness) {
         input: serde_json::json!({ "plan": "1. Add the comment.", "plan_file": ".wizard/plan.md" }),
         diff: None,
         rule: String::new(),
+        kept: String::new(),
     }));
     hn.sent();
 }
@@ -1005,6 +1007,7 @@ fn esc_on_a_plan_keeps_the_effort_notice() {
         input: serde_json::json!({ "plan": "1. x" }),
         diff: None,
         rule: String::new(),
+        kept: String::new(),
     }));
     hn.press(KeyCode::Esc);
     hn.event(Event::TurnEnd(StopReason::Cancelled));

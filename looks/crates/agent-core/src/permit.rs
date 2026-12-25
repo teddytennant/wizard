@@ -212,6 +212,10 @@ pub fn choices(request: &PermissionRequest) -> Vec<(Answer, char, String)> {
         } else {
             format!("{} {rule}", Answer::Always.label())
         };
+        let label = match request.kept.as_str() {
+            "" => label,
+            kept => format!("{label} ({kept})"),
+        };
         all.push((Answer::Always, 'a', label));
     }
     all.push((Answer::Deny, 'n', Answer::Deny.label().to_string()));
@@ -258,6 +262,19 @@ mod tests {
         assert_eq!(marks.iter().filter(|m| **m == Mark::Del).count(), 1);
         assert_eq!(rows.len(), 6, "{rows:?}");
         assert_eq!((rows[2].line, rows[2].text.as_str()), (4, "d"));
+    }
+
+    #[test]
+    fn the_always_choice_says_how_long_it_lasts() {
+        let request = PermissionRequest {
+            rule: "git commit:*".into(),
+            kept: "saved in .claude/settings.local.json".into(),
+            ..PermissionRequest::default()
+        };
+        assert_eq!(
+            choices(&request)[1].2,
+            "always allow git commit:* (saved in .claude/settings.local.json)"
+        );
     }
 
     #[test]

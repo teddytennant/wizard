@@ -461,6 +461,7 @@ fn bash_perm() -> agent_core::PermissionRequest {
         input: serde_json::json!({"command": "ls -la && wc -l util.py"}),
         diff: None,
         rule: "ls *\nwc *".into(),
+        kept: String::new(),
     }
 }
 
@@ -477,6 +478,7 @@ fn edit_perm() -> agent_core::PermissionRequest {
             new: "def add(a, b):\n    return a + b\n\n\ndef greet(name):\n    return \"hi \" + name\n".into(),
         }),
         rule: "util.py".into(),
+kept: String::new(),
     }
 }
 

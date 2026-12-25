@@ -1594,6 +1594,51 @@ fn finish(scan: &mut Scan, redirect: &mut Option<char>, out: &mut Vec<Word>) -> 
     Some(())
 }
 
+/// Programs that run other code: a shell, an interpreter, another machine. A
+/// rule for `bash:*` or `python:*` is a rule for anything at all.
+const RUNNERS: [&str; 17] = [
+    "sh", "bash", "zsh", "fish", "dash", "ksh", "eval", "source", ".", "ssh", "su", "python",
+    "python3", "node", "perl", "ruby", "parallel",
+];
+
+/// Wrappers [`program_words`] looks past.
+const RUNS_WHAT_FOLLOWS: [&str; 14] = [
+    "builtin", "coproc", "nohup", "time", "command", "setsid", "env", "exec", "nice", "timeout",
+    "stdbuf", "ionice", "xargs", "sudo",
+];
+
+/// `/bin/rm` is `rm`.
+fn program_name(word: &str) -> &str {
+    let word = word.trim_start_matches(['(', '{']);
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+/// True when what one subcommand does is in its arguments and not its first
+/// word, so no rule may cover more than the text that was approved.
+pub fn runs_another(cmd: &str) -> bool {
+    let first = bare_words(cmd)
+        .into_iter()
+        .find(|word| !is_assignment(word))
+        .unwrap_or_default();
+    let first = program_name(&first);
+    if RUNS_WHAT_FOLLOWS.contains(&first) || first == "doas" {
+        return true;
+    }
+    let words = program_words(cmd);
+    let program = words.first().map_or("", |word| program_name(word));
+    RUNNERS.contains(&program)
+        || (program == "find"
+            && words
+                .iter()
+                .any(|word| matches!(word.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")))
+}
+
+/// True when one subcommand is `rm` with anything to remove.
+pub fn removes(cmd: &str) -> bool {
+    let words = program_words(cmd);
+    words.len() > 1 && program_name(&words[0]) == "rm"
+}
+
 /// True when one subcommand throws work away with no way back: a recursive
 /// or forced `rm`, `git reset --hard`, a forced `git clean` or `git push`,
 /// `find -delete`, and the disk tools. `sudo`, `xargs` and the other wrappers

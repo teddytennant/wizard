@@ -535,6 +535,43 @@ fn the_offer_names_a_rule_that_covers_what_was_asked() {
         ["Bash(mkdir:*)", "Bash(git add:*)"]
     );
     assert!(bash("echo 'oops").is_none());
+    for exact in [
+        "rm q",
+        "/bin/rm q",
+        "sudo rm zz",
+        "sudo ls /root",
+        "bash -c ls",
+        "sh build.sh",
+        "eval ls",
+        "python -c 'import os'",
+        "node -e 1",
+        "ssh host uptime",
+        "timeout 5 cargo test",
+        "env FOO=1 make",
+        "find . -exec touch {} ;",
+    ] {
+        let parts = if exact.ends_with(';') {
+            "find . -exec touch {} \\;"
+        } else {
+            exact
+        };
+        let offered = bash(parts).unwrap_or_else(|| panic!("no offer for {exact}"));
+        assert_eq!(offered.rules, [format!("Bash({parts})")], "{exact}");
+    }
+    assert!(
+        bash("sudo rm *").is_none(),
+        "a star would read as a pattern"
+    );
+    assert_eq!(bash("rm q").unwrap().scope, Scope::Session);
+    let kept = bash("cargo test").unwrap();
+    assert_eq!(kept.scope, Scope::Project);
+    assert!(
+        kept.label
+            .ends_with("(saved in .claude/settings.local.json)"),
+        "{}",
+        kept.label
+    );
+
     let fetch = offer("web_fetch", &json!({"url": "https://example.com/a?b"}), cwd).unwrap();
     assert_eq!(fetch.rules, ["WebFetch(domain:example.com)"]);
     let edit = offer("edit_file", &json!({"path": "a"}), cwd).unwrap();
