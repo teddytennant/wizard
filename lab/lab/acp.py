@@ -100,6 +100,7 @@ class Session:
             if shell:
                 output = driver.tool_bash({"command": words}, f"user-{len(driver.log)}")[0]
                 driver.add({"kind": "user", "text": f"I ran `{words}`:\n{output}"})
+                driver.ended("done")
                 self.prompting = False
                 self.say("agent_message_chunk", output)
                 return {"stopReason": "end_turn"}
@@ -208,6 +209,8 @@ class Server:
 
     def prompt(self, params: dict) -> dict:
         session = self.session(params)
+        if not isinstance(params["prompt"], list) or not all(isinstance(block, dict) for block in params["prompt"]):
+            raise Missing("prompt to be a list of objects")
         words = "\n".join(b.get("text") or b.get("uri", "") for b in params["prompt"]).strip()
         if not words:
             raise RpcError("the message is empty")

@@ -149,12 +149,12 @@ class Driver:
             status = "stopped" if self.stop.is_set() or self.left() > 0 else "out of time"
         except Refused as error:
             status = "out of context" if error.kind == "context" else "model error"
-            self.add({"kind": "end", "status": status, "why": str(error), "secs": self.lost()})
-            self.hand_over()
-            if self.files:
-                self.run.update(final=self.files.save())
-            return status
-        self.add({"kind": "end", "status": status, **({"secs": lost} if lost else {})})
+            return self.ended(status, why=str(error), secs=self.lost())
+        return self.ended(status, **({"secs": lost} if lost else {}))
+
+    def ended(self, status: str, **more) -> str:
+        """Close a turn: what the files are now is the run's result until it goes on."""
+        self.add({"kind": "end", "status": status, **more})
         self.hand_over()
         if self.files:
             self.run.update(final=self.files.save())
@@ -348,8 +348,8 @@ def shim():
 
 
 def named(text: str) -> list:
-    """The paths in /tmp a text mentions, and where one is a link, what it leads to if that is there as well."""
-    found = {os.path.normpath(p.rstrip(".")) for p in re.findall(r"/tmp/[^\s'\"`;|&<>()$*?,:\\]+", text)} - {"/tmp"}
+    """The paths in /tmp a text mentions, and where one is a link, what it leads to if that is there as well. Not /var/tmp/x or ./tmp/x, but -I/tmp/x."""
+    found = {os.path.normpath(p.rstrip(".")) for p in re.findall(r"(?:(?<![\w.~}\-])|(?<=(?<![\w\-])-\w))/tmp/[^\s'\"`;|&<>()$*?,:\\]+", text)} - {"/tmp"}
     return sorted(found | {real for path in found if os.path.islink(path) and (real := os.path.realpath(path)).startswith("/tmp/")})
 
 
