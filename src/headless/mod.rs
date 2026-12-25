@@ -339,6 +339,26 @@ fn cycle_wait_secs(
     (wait, streak)
 }
 
+/// What to print and what to stamp for the pause after a cycle. A configured
+/// pause also follows cycles that did change the tree.
+fn pause_words(
+    before: Option<&TreeStamp>,
+    after: Option<&TreeStamp>,
+    wait_secs: u64,
+) -> (String, String) {
+    if matches!((before, after), (Some(a), Some(b)) if a == b) {
+        (
+            format!("nothing changed; waiting {wait_secs}s"),
+            format!("idle pause ({wait_secs}s)"),
+        )
+    } else {
+        (
+            format!("waiting {wait_secs}s"),
+            format!("pause ({wait_secs}s)"),
+        )
+    }
+}
+
 /// Record a failed cycle in the mission and decide whether a perpetual run
 /// survives it. `Some((prompt, wait))` continues; `None` gives up.
 ///
@@ -1488,14 +1508,14 @@ impl Run {
         );
         self.idle_streak = new_idle;
         if wait_secs > 0 {
+            let (said, phase) = pause_words(cycle_stamp.as_ref(), after_stamp.as_ref(), wait_secs);
             if self.text_mode {
-                self.spinner
-                    .println(&format!("[nothing changed; waiting {wait_secs}s]"));
+                self.spinner.println(&format!("[{said}]"));
             }
             stamp(
                 self.mission_state.as_mut(),
                 &self.project_root,
-                format!("cycle {iteration}: idle pause ({wait_secs}s)"),
+                format!("cycle {iteration}: {phase}"),
             );
             match wait_awake(
                 &self.project_root,
@@ -2476,6 +2496,31 @@ mod tests {
             (180, 1),
             "cycle_pause_secs is a floor"
         );
+    }
+
+    #[test]
+    fn a_pause_says_nothing_changed_only_when_nothing_did() {
+        let a = TreeStamp {
+            head: "h".into(),
+            porcelain: String::new(),
+        };
+        let b = TreeStamp {
+            head: "h2".into(),
+            porcelain: String::new(),
+        };
+        assert_eq!(
+            pause_words(Some(&a), Some(&a), 5),
+            (
+                "nothing changed; waiting 5s".into(),
+                "idle pause (5s)".into()
+            )
+        );
+        for (before, after) in [(Some(&a), Some(&b)), (None, None)] {
+            assert_eq!(
+                pause_words(before, after, 5),
+                ("waiting 5s".into(), "pause (5s)".into())
+            );
+        }
     }
 
     #[test]
