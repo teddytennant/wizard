@@ -20,6 +20,7 @@ Exit code: 0 it worked, 1 the task failed (its check did, or it ran out of steps
 import argparse
 import difflib
 import errno
+import fcntl
 import json
 import os
 import re
@@ -83,7 +84,7 @@ def settings(words: list) -> dict:
         if value.startswith("@"):
             try:
                 value = Path(value[1:]).read_text()
-            except OSError as error:
+            except (OSError, UnicodeDecodeError) as error:
                 raise LabError(f"--set {key}: {error}") from None
         if not isinstance(core.DEFAULT[key], str):
             try:
@@ -95,12 +96,15 @@ def settings(words: list) -> dict:
 
 
 def task_text(word: str) -> str:
-    if word == "-":
-        text = sys.stdin.read()
-    elif len(word) < 1000 and "\n" not in word and os.path.isfile(word):
-        text = Path(word).read_text()
-    else:
-        text = word
+    try:
+        if word == "-":
+            text = sys.stdin.read()
+        elif len(word) < 1000 and "\n" not in word and os.path.isfile(word):
+            text = Path(word).read_text()
+        else:
+            text = word
+    except UnicodeDecodeError as error:
+        raise LabError(f"the task in {'stdin' if word == '-' else word} is not text: {error}") from None
     if not text.strip():
         raise LabError("the task is empty")
     return text.strip()
@@ -986,9 +990,14 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    for name, mode in (("stdin", "r"), ("stdout", "w"), ("stderr", "w")):
-        if getattr(sys, name) is None:  # started with it closed
-            setattr(sys, name, open(os.devnull, mode))
+    for fd, (name, mode) in enumerate((("stdin", "r"), ("stdout", "w"), ("stderr", "w"))):
+        try:
+            usable = fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE != (os.O_WRONLY if mode == "r" else os.O_RDONLY)
+        except OSError:
+            usable = False
+        if not usable:  # started with it closed, or it has since become some file the loader opened (nix-ld does that)
+            os.dup2(os.open(os.devnull, os.O_RDWR), fd)
+            setattr(sys, name, open(fd, mode, closefd=False))
     top = parser()
     args = top.parse_args(argv)
     if not args.command:

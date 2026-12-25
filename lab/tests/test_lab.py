@@ -70,6 +70,11 @@ class Lab(unittest.TestCase):
     def results(self, id) -> list:
         return [e["text"] for e in self.log(id) if e["kind"] == "result"]
 
+    def patch(self, patcher):
+        """`enterContext`, which Python 3.10 has not."""
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def git(self, *args, cwd=None):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd or self.work, check=True, capture_output=True, text=True).stdout
 
@@ -231,6 +236,11 @@ class Running(Lab):
         (self.work / "task").write_text("$ echo from the file\n= x")
         self.lab("run", "task")
         self.assertIn("from the file", self.results("r2")[0])
+        (self.work / "task").write_bytes(b"\x80\xff")
+        self.lab("run", "task", code=2)
+        self.assertIn("the task in task is not text", self.err)
+        self.lab("run", "= x", "--set", "system=@task", code=2)
+        self.assertNotIn("Traceback", self.err)
 
     def test_a_project_with_our_names_in_it(self):
         for name in ("lab", "json", "subprocess"):
@@ -1718,7 +1728,7 @@ class Measuring(Lab):
         self.assertEqual((polite["status"], polite["usd"]), ("out of time", 0.5))
         out = self.lab("bench", "--tasks", tasks, "--harness", "mute=cmd:cat > /dev/null", "-n", "1")
         self.assertIn("cost not reported", out)
-        self.enterContext(mock.patch.dict(os.environ, LAB_HOME=str(self.root / "home")))
+        self.patch(mock.patch.dict(os.environ, LAB_HOME=str(self.root / "home")))
         down = search.outside(tasks / "t0", "m", """echo '{"subtype":"error_during_execution","is_error":true,"errors":["503"]}'; exit 1""")
         self.assertEqual((down["status"], down["passed"], down["error"]), ("model error", None, "['503']"))
 
