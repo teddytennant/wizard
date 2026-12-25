@@ -189,7 +189,7 @@ pub fn tool_entry(
     th: &Theme,
     cwd: &Path,
 ) -> Entry {
-    match class {
+    let mut entry = match class {
         // a `!cmd` block opens when it starts; an agent's command stays one line
         Class::Execute => exec_entry(key, call, expanded.unwrap_or(is_user(call)), geo, th),
         Class::Edit => edit_entry(key, call, expanded.unwrap_or(true), geo, th, cwd),
@@ -211,7 +211,21 @@ pub fn tool_entry(
             let detail = call.title.clone();
             generic_row(key, call, &name, &detail, geo, th)
         }
+    };
+    let out = call.output.as_deref().unwrap_or("");
+    if failed(call) && agent_core::denied(out) {
+        let said = match agent_core::denial_reason(out) {
+            Some(reason) => format!("denied: {reason}"),
+            None => "denied".to_string(),
+        };
+        let room = geo.cw.saturating_sub(2).max(10);
+        for line in said.lines().flat_map(|l| wrap(l, room)) {
+            let mut row = Row::new().seg(geo.cx + 2, line, st(th.gray));
+            row.brow = entry.rows.len();
+            entry.rows.push(row);
+        }
     }
+    entry
 }
 
 /// A collapsed one-line block: bullet, bold label, muted detail.

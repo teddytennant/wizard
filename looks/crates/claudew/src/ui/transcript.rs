@@ -434,7 +434,11 @@ fn quiet_stretch(
 fn folds(t: &ToolCall) -> bool {
     let done = matches!(t.status, ToolStatus::Completed | ToolStatus::Failed);
     let local = t.input.get("local").is_some();
+    // a call that was turned down did not run, and is not counted as one that did
+    let turned_down =
+        t.status == ToolStatus::Failed && t.output.as_deref().is_some_and(agent_core::denied);
     done && !local
+        && !turned_down
         && t.kind != ToolKind::Edit
         && t.diff.is_none()
         && !is_plan_call(t)
@@ -731,9 +735,27 @@ fn tool(app: &App, t: &ToolCall, w: usize, detail: bool) -> Vec<Row> {
         };
         // a resumed result already carries the prefix wizard gave it
         let text = text.strip_prefix("Error: ").unwrap_or(text);
+        if text.starts_with("The user doesn't want to proceed with this tool use.") {
+            let what = match name.as_str() {
+                "Update" => format!("update to {arg}"),
+                "Write" => format!("write to {arg}"),
+                "Bash" => "command".to_string(),
+                _ => "tool use".to_string(),
+            };
+            let said = format!("User rejected {what}");
+            out.extend(hanging(&th, &said, th.fg(th.subtle), w));
+            if let Some(reason) = agent_core::denial_reason(text) {
+                for r in wrap_str(reason, th.dim(), w.saturating_sub(10)) {
+                    let mut row = Row::of("     ", Style::new());
+                    row.extend(r);
+                    out.push(row);
+                }
+            }
+            return out;
+        }
         // a failed edit or write says only that, as the reference does; ctrl+o has the detail.
         // A call wizard refused never reached the file, so the reason is what is shown
-        let refused = is_refusal(text);
+        let refused = is_refusal(text) || agent_core::denied(text);
         let short = match name.as_str() {
             _ if detail || refused || text == "Interrupted" => None,
             "Update" => Some("Error editing file"),

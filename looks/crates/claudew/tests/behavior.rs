@@ -1489,3 +1489,31 @@ fn a_command_typed_in_full_runs_on_the_first_enter() {
         }
     }
 }
+
+/// A refused command was folded into "Ran 1 shell command".
+#[test]
+fn a_denied_command_is_said_to_be_denied() {
+    let mut hn = harness();
+    hn.event(Event::Tool(agent_core::ToolCall {
+        id: "refused".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "rm -rf build".into(),
+        input: serde_json::json!({"command": "rm -rf build"}),
+        status: agent_core::ToolStatus::Failed,
+        output: Some(
+            "The user doesn't want to proceed with this tool use. The tool use was rejected. \
+             To tell you how to proceed, the user said:\nkeep the build"
+                .into(),
+        ),
+        ..Default::default()
+    }));
+    let screen = claudew::ui::transcript::rows(&hn.app, 100, false)
+        .iter()
+        .map(|row| row.0.iter().map(|s| s.0.as_str()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(screen.contains("User rejected command"), "{screen}");
+    assert!(screen.contains("keep the build"), "{screen}");
+    assert!(!screen.contains("Ran 1 shell command"), "{screen}");
+}
