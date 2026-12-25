@@ -87,7 +87,11 @@ fn main() {
                 "error: {}",
                 wizard::llm::plain_error(&err)
             ));
-            1
+            if err.is::<wizard::cli::Refused>() {
+                2
+            } else {
+                1
+            }
         }
     };
     let code = match wizard::platform::stdio::stdout_lost() {

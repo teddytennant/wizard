@@ -226,7 +226,7 @@ fn the_acp_child_of_a_look_applies_the_runs_provider() {
         .current_dir(home.project())
         .output()
         .expect("binary runs");
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(2));
     assert!(
         text(&output).contains("no provider named 'no-such-provider'"),
         "{}",

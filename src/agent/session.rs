@@ -349,7 +349,9 @@ impl Session {
         let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(file) => file,
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                anyhow::bail!("session id '{id}' is already in use")
+                anyhow::bail!(crate::cli::Refused(format!(
+                    "session id '{id}' is already in use"
+                )))
             }
             Err(err) => return Err(err).with_context(|| format!("creating {}", path.display())),
         };

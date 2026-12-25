@@ -1198,7 +1198,8 @@ fn a_stderr_that_cannot_be_written_does_not_end_the_run() {
         .expect("run");
     assert_eq!(status.code(), Some(0));
     let status = home
-        .command(&["-p", "hi", "--provider", "nobody"])
+        .command(&["-p", "hi"])
+        .stdin(Stdio::null())
         .stderr(full())
         .status()
         .expect("run");

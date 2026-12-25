@@ -119,7 +119,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - Setup says to change things later with `wizard setup`. It said `/setup`, which in the Wizard TUI only names other commands.
 - `/usage` and the ChatGPT sign-in errors name `/login`, which works in place, where they sent you to a shell.
 - Calls left unstarted because you sent a message, pressed Esc or the turn ended are shown as not run. They never appeared on screen.
-- A bad `--json-schema`, `--cwd`, `--agent`, `--worktree` name or `--login` exits 2 like other bad flag values. They exited 1.
+- A bad `--json-schema`, `--cwd`, `--agent`, `--worktree` name or `--login`, a `--provider` or `--resume` that names nothing, and a `--session-id` in use exit 2 like other bad flag values. They exited 1.
 - A subscription provider, which has no address, no longer leaves a bare `@` in the `-p --verbose` banner, `/status` or `/provider`.
 - The codex look's startup tip calls the look `/ui wizard` goes back to the usual one, not "the house one", and `/ui` in the full looks no longer offers jcode, which is gone.
 - A note typed beside a yes to a tool in the claude look reaches the model, as a message to the running turn. It was dropped.

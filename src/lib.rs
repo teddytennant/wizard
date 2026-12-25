@@ -563,10 +563,10 @@ async fn apply_provider_flag(mut config: Config, cli: &cli::Cli) -> Result<Confi
     }
     if !config.providers.iter().any(|p| p.name == name) {
         let known: Vec<_> = config.providers.iter().map(|p| p.name.as_str()).collect();
-        anyhow::bail!(
+        anyhow::bail!(cli::Refused(format!(
             "no provider named '{name}' in config.toml (have: {}); `claude` also works",
             known.join(", ")
-        );
+        )));
     }
     config.active_provider = Some(name);
     Ok(config)

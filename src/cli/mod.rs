@@ -10,6 +10,11 @@ use std::path::PathBuf;
 use clap::Parser;
 
 use crate::config::{Config, Mode};
+
+/// A flag's value that names nothing there is. Exit code 2, as for one clap refuses.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Refused(pub String);
 pub use crate::ext::evolve::EvolveCmd;
 pub use crate::ext::harness::HarnessCmd;
 pub use crate::ext::plugins::inventory::PluginCmd;

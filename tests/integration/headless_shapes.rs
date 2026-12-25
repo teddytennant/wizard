@@ -412,8 +412,12 @@ fn session_flags_name_fork_and_discard_sessions() {
     assert!(exists(&home.sessions(), "first-1.name"));
 
     let reuse = home.run(&["-p", "again", "--session-id", "first-1"]);
-    assert_eq!(reuse.status.code(), Some(1));
+    assert_eq!(reuse.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&reuse.stderr).contains("already in use"));
+
+    let unknown = home.run(&["-p", "x", "--output-format", "json", "--resume", "nope"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert_eq!(lines(&unknown)[0]["is_error"], true);
 
     let forked = home.run(&[
         "-p",
