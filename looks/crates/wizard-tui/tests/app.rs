@@ -708,6 +708,14 @@ fn only_checks_color_the_landing() {
 
 #[test]
 fn a_stopped_command_is_not_a_failure() {
+    // a command reports the signal, a stopped subagent the word for it
+    let subagent = "Error: tool 'spawn_subagent' failed: cancelled";
+    for output in ["terminated by signal", subagent] {
+        stopped_call(output);
+    }
+}
+
+fn stopped_call(output: &str) {
     // real wizard finishes the killed call itself, failed, before the turn ends
     let (mut app, _rx) = app();
     typed(&mut app, "run it");
@@ -723,7 +731,7 @@ fn a_stopped_command_is_not_a_failure() {
     app.on_event(Event::Tool(call.clone()));
     key(&mut app, KeyCode::Esc);
     call.status = agent_core::ToolStatus::Failed;
-    call.output = Some("terminated by signal".into());
+    call.output = Some(output.into());
     app.on_event(Event::Tool(call));
     // long enough to be timed
     app.turn.as_mut().unwrap().started -= std::time::Duration::from_secs(3);
@@ -733,6 +741,7 @@ fn a_stopped_command_is_not_a_failure() {
         sb.contains("◼ run") && sb.contains("stopped") && !sb.contains("✕ run"),
         "{sb}"
     );
+    assert!(!sb.contains("cancelled"), "{sb}");
     let p = app.payout.as_ref().unwrap();
     assert_eq!(p.landing, wizard_tui::feel::Landing::Stopped);
     let line = wizard_tui::live::payout_row(p, u64::MAX, true, 120).text();
