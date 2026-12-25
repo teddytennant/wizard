@@ -404,6 +404,25 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
                 // nothing matched: Enter means what it always means
                 return !enter || kind != Kind::Slash;
             };
+            if enter && kind == Kind::Slash {
+                use agent_core::commands::{menu_enter, MenuEnter};
+                let moved = m.sel != 0;
+                let typed = app.editor.text()[1..].to_string();
+                let listed = m.all.iter().any(|i| i.value.eq_ignore_ascii_case(&typed));
+                match menu_enter(&typed, &item.value, moved, listed) {
+                    MenuEnter::Chosen => {}
+                    MenuEnter::Typed => {
+                        app.menu = None;
+                        let text = app.take_draft();
+                        app.submit(text);
+                        return true;
+                    }
+                    MenuEnter::Complete => {
+                        choose(app, kind, item, false);
+                        return true;
+                    }
+                }
+            }
             choose(app, kind, item, enter);
             true
         }

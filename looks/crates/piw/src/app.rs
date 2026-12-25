@@ -1912,6 +1912,24 @@ impl App {
                         let model_arg = ap.kind == Kind::ModelArg;
                         let keep = ap.keep_open;
                         let before = self.editor.text().to_string();
+                        // what was typed wins over a row that only looks like it
+                        let word = agent_core::commands::bare_word(&before);
+                        if let (true, Some(word)) = (slash, word) {
+                            use agent_core::commands::MenuEnter;
+                            match self.autocomplete.enter_on(word) {
+                                MenuEnter::Chosen => {}
+                                MenuEnter::Typed => {
+                                    self.autocomplete.reset();
+                                    self.submit();
+                                    return;
+                                }
+                                MenuEnter::Complete => {
+                                    self.apply_completion(ap);
+                                    self.refresh_autocomplete();
+                                    return;
+                                }
+                            }
+                        }
                         self.apply_completion(ap);
                         // an argument typed out in full is sent, not applied a second time
                         if slash || (model_arg && self.editor.text() == before) {

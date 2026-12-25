@@ -3621,6 +3621,58 @@ fn after_wizard_dies_nothing_waits_and_ctrl_c_quits() {
 }
 
 #[test]
+fn a_command_typed_in_full_runs_as_typed_whatever_the_list_shows() {
+    let commands = |names: &[&str]| {
+        Event::Commands(
+            names
+                .iter()
+                .map(|name| agent_core::SlashCommand {
+                    name: name.to_string(),
+                    description: String::new(),
+                    input_hint: String::new(),
+                    during_turn: Default::default(),
+                })
+                .collect(),
+        )
+    };
+    let (mut app, mut rx) = app();
+    app.on_event(commands(&[
+        "reload-plugins",
+        "release-notes",
+        "privacy-settings",
+    ]));
+    typed(&mut app, "/settings");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&mut rx), [Request::Prompt("/settings".into())]);
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+
+    // opens the whole session, the TUI's own `/view`
+    typed(&mut app, "/last");
+    key(&mut app, KeyCode::Enter);
+    assert!(!sent(&mut rx).contains(&Request::Prompt("/release-notes".into())));
+    app.view = None;
+
+    typed(&mut app, "/login");
+    key(&mut app, KeyCode::Enter);
+    assert!(!sent(&mut rx).contains(&Request::Prompt("/reload-plugins".into())));
+}
+
+#[test]
+fn a_fuzzy_match_is_completed_and_not_run() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::Commands(vec![agent_core::SlashCommand {
+        name: "release-notes".into(),
+        description: String::new(),
+        input_hint: String::new(),
+        during_turn: Default::default(),
+    }]));
+    typed(&mut app, "/rnotes");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.editor.text(), "/release-notes ");
+    assert!(sent(&mut rx).is_empty());
+}
+
+#[test]
 fn esc_ends_the_wait_for_a_sign_in() {
     let (mut app, mut rx) = app();
     app.on_event(Event::SigningIn(true));

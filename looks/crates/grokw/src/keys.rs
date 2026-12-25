@@ -822,6 +822,26 @@ fn accept_popup(app: &mut App, p: &composer::Popup, enter: bool) {
     let sel = app.popup_sel.min(p.items.len() - 1);
     let item = &p.items[sel];
     let typed = app.ed.text().to_string();
+    // what was typed wins over a row that only looks like it
+    let word = agent_core::commands::bare_word(&typed);
+    if let (true, PopupKind::Slash, Some(word)) = (enter, p.kind, word) {
+        use agent_core::commands::{menu_enter, MenuEnter};
+        let listed = crate::commands::menu_of(app)
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case(word));
+        match menu_enter(word, item.label.trim_start_matches('/'), sel != 0, listed) {
+            MenuEnter::Chosen => {}
+            MenuEnter::Typed => {
+                app.submit();
+                return;
+            }
+            MenuEnter::Complete => {
+                app.ed.set_text(&format!("{} ", item.label));
+                sync_popup(app);
+                return;
+            }
+        }
+    }
     if enter
         && typed == item.insert.trim_end()
         && p.kind == PopupKind::Slash

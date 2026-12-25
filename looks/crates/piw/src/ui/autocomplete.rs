@@ -313,6 +313,14 @@ impl Autocomplete {
         }
     }
 
+    /// What Enter does with `word` typed after the slash and this list open.
+    pub fn enter_on(&self, word: &str) -> agent_core::commands::MenuEnter {
+        let name = |it: &Item| it.label.eq_ignore_ascii_case(word);
+        let listed = self.items.iter().any(name);
+        let chosen = self.items.get(self.sel).map_or("", |it| it.label.as_str());
+        agent_core::commands::menu_enter(word, chosen, self.sel != 0, listed)
+    }
+
     /// The row under the highlight, as an edit to the editor text.
     pub fn selected(&self) -> Option<Apply> {
         let it = self.items.get(self.sel)?;
