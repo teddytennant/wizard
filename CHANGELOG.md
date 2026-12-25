@@ -67,6 +67,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - A server address typed without `http://` or `https://` gets one, and an address that cannot be used is not retried.
 - A reply that breaks off half way is no longer answered with "Nothing answered".
 - `wizard doctor` says why a provider failed once, in plain words.
+- The retry line gives the reason a call failed, where it could say only "starting chat completion".
 
 ## [2026.12.12] - 2026-12-12
 
