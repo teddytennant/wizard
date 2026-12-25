@@ -26,7 +26,7 @@ def command(rng: random.Random, named: Path) -> str:
         f"mkdir -p {folder}; echo {n} > {path}", f"mkdir -p {folder}; echo {n} >> {path}", f"mkdir -p {folder}; printf 'x\\0{n}' > {path}", f"rm -f {path}",
         f"rm -rf {folder if folder != '.' else 'v'}", f"chmod +x {path}", f"ln -sfn {other} l{n % 2}", f"mv {path} {other}",
         f"echo '{ignored}' >> .gitignore", f"echo '{ignored}' > .gitignore", "rm -f .gitignore",
-        "git add -A", f"git add -f {path}", f"git rm -q --cached {path}", f"git commit -qm m{n}", f"mkdir -p {folder}; echo {n} > {path}; git add -A; git commit -qm s{n}",
+        "git add -A", f"git add -f {path}", f"git add -N {path}", f"git rm -q --cached {path}", f"git commit -qm m{n}", f"mkdir -p {folder}; echo {n} > {path}; git add -A; git commit -qm s{n}",
         f"git checkout -qB br{n % 3}", f"git checkout -q br{n % 3}", f"git tag -f t{n % 3}", f"git merge -q br{n % 3}", f"git rebase -q br{n % 3}", "git reset -q --hard",
         "git stash -q", "git stash pop -q", "git stash drop -q",
         f"echo {n} > {named}/p{n % 2}", f"rm -f {named}/p{n % 2}", f"mkdir -p {named}/dir; echo {n} > {named}/dir/q",
