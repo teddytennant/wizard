@@ -160,6 +160,25 @@ impl Home {
             .expect("binary runs")
     }
 
+    fn pipe(&self, args: &[&str], input: &str) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
+            .args(args)
+            .env("HOME", &self.0)
+            .env("WIZARD_HOME", self.0.join(".wizard"))
+            .env("CLAUDE_CONFIG_DIR", self.0.join(".claude"))
+            .env_remove("WIZARD_MODEL")
+            .current_dir(&self.0)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("binary runs");
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin.write_all(input.as_bytes()).expect("write input");
+        drop(stdin);
+        child.wait_with_output().expect("binary exits")
+    }
+
     fn sessions(&self) -> PathBuf {
         self.0.join(".wizard").join("sessions")
     }
@@ -683,4 +702,35 @@ fn the_review_is_billed_as_the_model_it_ran_on() {
     assert_eq!(models, ["claude-sonnet-5-6", "claude-haiku-5-5"]);
     let logged: f64 = records.iter().filter_map(|r| r["cost_usd"].as_f64()).sum();
     assert!((logged - main - review).abs() < 1e-12, "{log}");
+}
+
+#[test]
+fn a_stream_json_line_that_is_not_json_is_named() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let args = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ];
+    let alone = home.pipe(&args, "not json\n");
+    let said = String::from_utf8_lossy(&alone.stderr);
+    assert!(
+        said.contains("input line 1") && said.contains("not json"),
+        "{said}"
+    );
+    assert_eq!(alone.status.code(), Some(1), "{said}");
+
+    let user = r#"{"type":"user","message":{"role":"user","content":"hello"}}"#;
+    let among = home.pipe(&args, &format!("\n{{broken\n{user}\n"));
+    let said = String::from_utf8_lossy(&among.stderr);
+    assert!(said.contains("input line 2"), "{said}");
+    assert_eq!(among.status.code(), Some(0), "{said}");
+    assert!(
+        lines(&among).iter().any(|line| line["type"] == "result"),
+        "the good line still ran"
+    );
 }
