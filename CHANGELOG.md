@@ -39,6 +39,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - With `/ultra` and a routing model, candidates read the request once, not twice.
 - A `/fork` on a model without native tool calling is shown its own tool list, not the parent's as well.
 - A continuous run says `nothing changed` before a pause only when nothing did.
+- `Bash` keeps a line that reads `stderr:` when the command printed it.
 - `/provider add` says `no key needed` beside a provider that needs nothing typed, where it said `nothing`.
 - A command that a killed run never finished is marked as failed when the session is resumed, where it had the mark of one that worked.
 - `wizard -p` that cannot write its answer (a full disk) says so and exits 2, in every output format, where it exited 0. A closed pipe is still quiet.
