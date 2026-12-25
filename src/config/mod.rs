@@ -1541,6 +1541,29 @@ impl Config {
         Ok(Self::wizard_dir()?.join("config.toml"))
     }
 
+    /// Whether there is a config file. Not being able to tell is an error that
+    /// says why, so a state directory that is a file or locked away is not
+    /// taken for a first run.
+    pub fn exists() -> Result<bool> {
+        let dir = Self::wizard_dir()?;
+        if dir.exists() && !dir.is_dir() {
+            anyhow::bail!(
+                "{} is a file, and Wizard keeps its state in a directory there: \
+                 move the file, or point WIZARD_HOME at a directory",
+                dir.display()
+            );
+        }
+        let path = Self::path()?;
+        path.try_exists().with_context(|| {
+            format!(
+                "cannot read {}: check the permissions of {}, or point WIZARD_HOME \
+                 at another directory",
+                path.display(),
+                dir.display()
+            )
+        })
+    }
+
     /// `~/.wizard/mcp.toml`, MCP server declarations.
     pub fn mcp_config_path() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("mcp.toml"))

@@ -763,3 +763,22 @@ fn a_refused_key_gives_the_status_in_the_result() {
         assert_eq!(result["api_error_status"], 401, "{method}: {result}");
     }
 }
+
+#[test]
+fn a_state_dir_that_cannot_be_read_is_not_called_a_first_run() {
+    let mock = Mock::start();
+    let home = Home::new(&mock);
+    let file = home.0.join("a-file");
+    std::fs::write(&file, "").expect("file");
+    let output = Command::new(env!("CARGO_BIN_EXE_wizard"))
+        .args(["-p", "hello"])
+        .env("HOME", &home.0)
+        .env("WIZARD_HOME", &file)
+        .current_dir(&home.0)
+        .output()
+        .expect("binary runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("is a file"), "{said}");
+    assert!(!said.contains("no config yet"), "{said}");
+    assert!(!output.status.success());
+}
