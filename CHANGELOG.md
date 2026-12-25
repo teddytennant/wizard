@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- An invalid `--json-schema` is refused before anything is sent to the model, where it was reported after the run.
 - Tokens are priced by the model that used them. The completion review and subagents on another model were priced as the main one, so a short subscription run that edited a file reported about twice its cost, and `wizard usage` left the review out.
 - Replies no longer run together. When a turn goes on past a reply (a background command still running, a `Stop` hook), `-p` prints only the last one, and the Wizard TUI, editors, the chat gateway and json `text` set them apart.
 - On a Claude subscription, what you type after an interrupt or while a tool runs reaches the model as your message. It arrived inside the tool's result, where the model took it for output and ignored it, or ran the interrupted command again. The Cursor provider had the same fault.

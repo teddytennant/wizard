@@ -434,6 +434,27 @@ fn a_run_that_cannot_start_still_writes_a_result() {
 }
 
 #[test]
+fn a_bad_json_schema_is_refused_before_anything_is_sent() {
+    let mock = Mock::start(vec![Reply::Text("never asked for")]);
+    let home = Home::new(&mock);
+    for (schema, said) in [
+        ("{\"type\":", "is not JSON"),
+        ("[1]", "is not a schema"),
+        (
+            "{\"properties\":{\"n\":{\"type\":\"int\"}}}",
+            "unknown type at $.properties.n.type: \"int\"",
+        ),
+    ] {
+        let out = home.run(&["-p", "say hi", "--json-schema", schema]);
+        assert_eq!(out.status.code(), Some(1), "{schema}");
+        let err = text(&out.stderr);
+        assert!(err.contains(said), "{schema}: {err}");
+        assert_eq!(text(&out.stdout), "", "{schema}");
+    }
+    assert!(mock.requests.lock().unwrap().is_empty());
+}
+
+#[test]
 fn a_retried_stream_does_not_repeat_or_keep_the_partial_text() {
     let mock = Mock::start(vec![
         Reply::Cut("partial answer that is thrown away "),

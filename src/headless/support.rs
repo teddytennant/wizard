@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -196,8 +196,7 @@ pub(super) async fn enforce_schema(
     schema_text: &str,
     tx: &mpsc::Sender<AgentEvent>,
 ) -> Result<SchemaOutcome> {
-    let schema: Value = serde_json::from_str(schema_text)
-        .context("--json-schema is not valid JSON, so the answer cannot be checked")?;
+    let schema = schema::parse(schema_text).map_err(|why| anyhow!("--json-schema {why}"))?;
     let mut attempt = 0;
     loop {
         let reply = critic::last_reply(agent.history()).unwrap_or_default();

@@ -918,6 +918,12 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     for line in cli.claude.unsupported() {
         eprintln!("{line}");
     }
+    // before anything is sent: an answer to a schema nobody can check is money lost
+    if let Some(text) = &cli.claude.json_schema
+        && let Err(why) = crate::claude::stream::schema::parse(text)
+    {
+        anyhow::bail!("--json-schema {why}");
+    }
     if cli.claude.continue_session || cli.claude.resume_id.is_some() {
         cli.resume = true;
     }
