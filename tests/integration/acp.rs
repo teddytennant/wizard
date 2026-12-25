@@ -746,7 +746,8 @@ fn acp_tells_the_client_about_a_download_and_stops_it_when_asked() {
             break;
         }
     }
-    let stop = serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/stop_loading", "params": {}});
+    let stop =
+        serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/stop_loading", "params": {}});
     writeln!(stdin, "{stop}").expect("write notification");
     let mut told = false;
     loop {

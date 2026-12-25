@@ -26,13 +26,15 @@ use std::time::{Duration, Instant};
 
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 
+/// Takes a line, and whether it begins something (rather than counting how far it has got). An
+/// empty line says the wait is over.
+pub type Report = dyn Fn(&str, bool) + Send + Sync;
+
 /// Someone waiting on this process who cannot see its stderr: `wizard acp`'s client. A wait
 /// started inside [`WATCHER`]'s scope is told to it too, and ends when it says stop.
 #[derive(Clone)]
 pub struct Watcher {
-    /// A line, and whether it begins something (rather than counting how far it has got).
-    /// An empty line says the wait is over.
-    pub report: Arc<dyn Fn(&str, bool) + Send + Sync>,
+    pub report: Arc<Report>,
     pub stop: Arc<tokio::sync::Notify>,
 }
 

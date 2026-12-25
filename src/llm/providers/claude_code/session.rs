@@ -171,12 +171,11 @@ impl Fresh {
         // A child that has stopped reading has gone, and reading the reply
         // says why in its own words. More than a pipe holds finds that out
         // here first.
-        if let Err(err) = session.send(&encode(messages, TOOL_PREFIX).1).await
-            && !err
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
-        {
-            return Err(err);
+        if let Err(err) = session.send(&encode(messages, TOOL_PREFIX).1).await {
+            let io = err.downcast_ref::<std::io::Error>();
+            if io.map(std::io::Error::kind) != Some(std::io::ErrorKind::BrokenPipe) {
+                return Err(err);
+            }
         }
         session.expect_reply(messages);
         Ok(session)

@@ -3957,9 +3957,16 @@ fn enter_still_cuts_in_once_the_reply_that_was_thought_about_streams() {
         let (rows, ..) = wizard_tui::live::build(app);
         rows.iter().map(|l| l.text() + "\n").collect()
     };
-    assert!(!live(&mut app).contains("send queued"), "nothing to cut yet");
+    assert!(
+        !live(&mut app).contains("send queued"),
+        "nothing to cut yet"
+    );
     app.on_event(Event::TextDelta("A long reply".into()));
-    assert!(live(&mut app).contains("↵ send queued now"), "{}", live(&mut app));
+    assert!(
+        live(&mut app).contains("↵ send queued now"),
+        "{}",
+        live(&mut app)
+    );
     typed(&mut app, "three");
     key(&mut app, KeyCode::Enter);
     key(&mut app, KeyCode::Enter);
@@ -3992,7 +3999,10 @@ fn a_model_download_is_shown_and_esc_or_ctrl_c_stops_it() {
         app.on_event(Event::Loading("qwen: 1.2 GB of 20.0 GB (6%)".into()));
         let (rows, ..) = wizard_tui::live::build(&mut app);
         let live: String = rows.iter().map(|l| l.text() + "\n").collect();
-        assert!(live.contains("1.2 GB of 20.0 GB (6%) · esc stops it"), "{live}");
+        assert!(
+            live.contains("1.2 GB of 20.0 GB (6%) · esc stops it"),
+            "{live}"
+        );
         sent(&mut rx);
         keys::on_key(&mut app, KeyEvent::new(code, mods));
         assert_eq!(sent(&mut rx), [Request::Cancel]);
@@ -4015,7 +4025,10 @@ fn a_call_to_a_tool_that_was_not_offered_is_not_said_to_be_denied() {
     ));
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
     let said = scrollback(&mut app);
-    assert!(said.contains("not offered") && !said.contains("denied"), "{said}");
+    assert!(
+        said.contains("not offered") && !said.contains("denied"),
+        "{said}"
+    );
 }
 
 #[test]

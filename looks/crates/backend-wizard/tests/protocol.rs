@@ -205,7 +205,10 @@ fn steers_a_turn_never_read_are_one_prompt_in_order() {
         .filter(|t| t != "/status")
         .collect::<Vec<_>>();
     assert_eq!(asked, ["first", "one\n\ntwo"]);
-    assert_eq!(steered(&run).last(), Some(&("one\n\ntwo".to_string(), true)));
+    assert_eq!(
+        steered(&run).last(),
+        Some(&("one\n\ntwo".to_string(), true))
+    );
 }
 
 #[test]
@@ -224,9 +227,11 @@ fn answers_of_commands_typed_in_a_row_are_apart() {
     let mut run = ready();
     run.request(Request::Prompt("/model".into()));
     for text in ["already on fake", "configured providers:"] {
-        run.line(&json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1",
+        run.line(
+            &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1",
             "update":{"sessionUpdate":"agent_message_chunk",
-                "content":{"type":"text","text":text},"_meta":{"wizard":{"answer":true}}}}}));
+                "content":{"type":"text","text":text},"_meta":{"wizard":{"answer":true}}}}}),
+        );
     }
     let id = last_id(&run, "session/prompt");
     run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));

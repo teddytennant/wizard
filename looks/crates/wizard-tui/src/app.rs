@@ -1965,7 +1965,8 @@ impl App {
         let queued = self.queue.iter().any(|q| !is_command(q));
         // a second stop would be read as "end it now"
         let going = self.turn.as_ref().is_some_and(|t| !t.stopping);
-        if !going || !(queued || !self.steering.is_empty()) {
+        let nothing = !queued && self.steering.is_empty();
+        if !going || nothing {
             return;
         }
         let own = self.turn.as_ref().is_some_and(|t| t.command);
