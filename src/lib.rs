@@ -45,7 +45,7 @@ pub mod tui;
 
 use std::io::IsTerminal;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::config::{Config, Mode};
 
@@ -603,7 +603,8 @@ async fn run_interactive(
         eprintln!("wizard: {line}");
     }
     // Every look started from here runs on this command line.
-    let flags = cli::run_flags::to_env(std::env::args_os());
+    let flags = cli::run_flags::hand_down(std::env::args_os())
+        .context("handing the command line down to the look")?;
     let (mut look, mut args) = startup_look(&config, &cli).unzip();
     let mut handoff = look.and_then(|_| start_handoff(&config, &cli));
     loop {
@@ -612,7 +613,9 @@ async fn run_interactive(
             // Only what this look leaves on its way out counts.
             let _ = tui::skin::handoff::Handoff::take();
             let args = args.take().unwrap_or_default();
-            match tui::skin::launch::run(skin, &args, handoff.take().as_ref(), Some(&flags)).await {
+            match tui::skin::launch::run(skin, &args, handoff.take().as_ref(), Some(&flags.value))
+                .await
+            {
                 Ok(code) => {
                     config = apply_provider_flag(Config::load()?, &cli).await?;
                     config.apply_cli(&cli);
