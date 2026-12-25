@@ -1232,10 +1232,12 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
                 }
                 (Role::Tool, llm::ContentBlock::ToolResult(result)) => {
                     // the stored flag; a record from before it existed falls back on the
-                    // prefix the turn gives a failed call's text
-                    let failed = result
-                        .is_error
-                        .unwrap_or_else(|| result.content.starts_with("Error: "));
+                    // prefix the turn gives a failed call's text, and a call that a
+                    // dead run never answered is marked the same way
+                    let failed = result.is_error.unwrap_or_else(|| {
+                        result.content.starts_with("Error: ")
+                            || result.content == crate::agent::session::INTERRUPTED_TOOL_RESULT
+                    });
                     let status = if failed {
                         ToolCallStatus::Failed
                     } else {
@@ -2909,6 +2911,23 @@ mod tests {
             panic!("expected the tool result: {:?}", updates[2]);
         };
         assert_eq!(update.fields.status, Some(ToolCallStatus::Completed));
+    }
+
+    /// The placeholder for a call a killed run never answered carries no flag.
+    #[test]
+    fn history_updates_mark_an_interrupted_call_failed() {
+        let mut call = llm::ToolCall::new("execute", json!({ "command": "sleep 600" }));
+        call.id = "toolu_4".to_string();
+        let mut history = vec![
+            ChatMessage::user("run it"),
+            ChatMessage::assistant_turn("", Vec::new(), vec![call]),
+        ];
+        crate::agent::session::repair_dangling_tool_calls(&mut history);
+        let updates = history_updates(&history);
+        let SessionUpdate::ToolCallUpdate(update) = &updates[2] else {
+            panic!("expected the tool result: {:?}", updates[2]);
+        };
+        assert_eq!(update.fields.status, Some(ToolCallStatus::Failed));
     }
 
     /// A call that failed replays as failed, not as one that worked.

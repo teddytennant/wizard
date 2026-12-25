@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- A command that a killed run never finished is marked as failed when the session is resumed, where it had the mark of one that worked.
 - `wizard -p` that cannot write its answer (a full disk) says so and exits 2, in every output format, where it exited 0. A closed pipe is still quiet.
 - An invalid `--json-schema` is refused before anything is sent to the model, where it was reported after the run.
 - Tokens are priced by the model that used them. The completion review and subagents on another model were priced as the main one, so a short subscription run that edited a file reported about twice its cost, and `wizard usage` left the review out.
