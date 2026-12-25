@@ -176,7 +176,9 @@ class Merge:
         for part in ("refs", "index", "rest"):
             then, goal, here = getattr(a, part), getattr(b, part), getattr(live, part)
             # Forced or not, a branch the fork had nothing to do with is left alone.
-            want = differ(goal, here) & differ(then, goal) & differ(getattr(first, part), getattr(last, part))
+            want = differ(goal, here)
+            if not (force and part == "index" and self.refs & {"HEAD", live.refs.get("HEAD")}):  # or what the commit before had would be staged on the new one
+                want &= differ(then, goal) & differ(getattr(first, part), getattr(last, part))
             if leave:
                 want -= differ(then, here)
             setattr(self, part, want)

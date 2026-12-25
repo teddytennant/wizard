@@ -1762,7 +1762,7 @@ class Applying(Lab):
             place = files.Files(store.Run("r1"))
             place.stage(self.work, place.diff(fork.head["start"]["tree"], fork.head["final"]["tree"]), fork.head["final"]["tree"])
         self.assertTrue((self.work / ".lab-apply/new/two").exists())
-        (self.work / ".git/lab-apply").mkdir()
+        (self.work / ".git/lab-apply").mkdir(exist_ok=True)
         (self.work / ".git/lab-apply/pre-commit").write_text("half")
         self.assertEqual(self.git("status", "--short"), "")
         self.lab("apply", "r2")
@@ -1779,6 +1779,34 @@ class Applying(Lab):
         self.assertIn("in the way", self.err)
         self.lab("apply", "r2", "--force", code=2)
         self.assertEqual(((self.work / "secret").read_text(), (self.work / "out/built").read_text()), ("mine", "mine"))
+
+    def test_a_folder_of_the_users_named_as_ours(self):
+        (self.work / ".lab-apply").mkdir()
+        (self.work / ".lab-apply/mine").write_text("mine\n")
+        self.forked("$ echo two > two")
+        self.lab("apply", "r2", code=2)
+        self.assertIn(".lab-apply is not the lab's", self.err)
+        self.assertEqual((self.work / ".lab-apply/mine").read_text(), "mine\n")
+        (self.work / ".lab-apply").rename(self.root / "mine")
+        self.lab("apply", "r2")
+        self.assertEqual((self.work / "two").read_text(), "two\n")
+
+    def test_forced_from_another_branch(self):
+        """What that branch had is not left staged on the fork's."""
+        self.forked("$ git checkout -qb theirs; echo two > two; git add two; git -c user.name=t -c user.email=t@t commit -qm two")
+        self.git("checkout", "-qb", "mine")
+        (self.work / "m").write_text("m\n")
+        self.git("add", "m")
+        self.git("commit", "-qm", "m")
+        (self.work / "staged").write_text("staged\n")
+        self.git("add", "staged")
+        before = self.seen()
+        self.lab("apply", "r2", "--force")
+        self.assertEqual(self.git("status", "--short"), "")
+        self.assertEqual((self.git("branch", "--show-current"), self.git("ls-files")), ("theirs\n", "a.txt\nb\nc\ntwo\n"))
+        self.assertEqual(self.git("log", "--format=%s", "mine").split()[0], "m")
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(self.seen(), before)
 
     def test_below_the_top_of_a_repository(self):
         top = self.root / "work2"

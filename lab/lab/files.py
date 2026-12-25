@@ -673,10 +673,27 @@ class Files:
         """That folder. Git doesn't show it, in case we are killed and it stays."""
         place = root / self.stage_of(root)
         place.mkdir(mode=0o700, exist_ok=True)
-        if os.lstat(place).st_uid != os.getuid() or place.is_symlink():
-            raise LabError(f"{place} is somebody else's")
-        (place / ".gitignore").write_text("*\n")
+        if place.is_symlink() or not self.made(place):
+            raise LabError(f"{place} is not the lab's, and that is where it prepares files; move it away")
+        if not (place / ".gitignore").exists():
+            making = self.repo()[0] / MAKING if root == self.work and self.repo() else place  # written there first, or git shows it while it is empty
+            making.mkdir(exist_ok=True)
+            (making / ".gitignore").write_text("*\n")
+            try:
+                os.replace(making / ".gitignore", place / ".gitignore")
+            except OSError as error:
+                if error.errno != errno.EXDEV:
+                    raise
+                (place / ".gitignore").write_text("*\n")
         return place
+
+    @staticmethod
+    def made(place: Path) -> bool:
+        """Whether a folder of that name is one of ours."""
+        try:
+            return os.lstat(place).st_uid == os.getuid() and (not (held := os.listdir(place)) or ".gitignore" in held and (place / ".gitignore").read_bytes() in (b"*\n", b""))
+        except OSError:
+            return False
 
     def stage(self, root: Path, todo: dict, tree: str, mode=lambda path: None):
         """Write the new files of `todo`, as `diff` gives it, into a folder beside the old ones. A disk that fills up does it here.
@@ -758,6 +775,13 @@ class Files:
 
     def unstage(self):
         for root in {self.work, self.tmp, TMP}:
-            shutil.rmtree(root / self.stage_of(root), ignore_errors=True)
+            place = root / self.stage_of(root)
+            if place.is_symlink() or not place.is_dir() or not self.made(place):
+                continue
+            for name in os.listdir(place):
+                if name != ".gitignore":  # last, or git shows the others when we are killed here
+                    path = place / name
+                    shutil.rmtree(path, ignore_errors=True) if path.is_dir() and not path.is_symlink() else path.unlink(missing_ok=True)
+            shutil.rmtree(place, ignore_errors=True)
         for root in {*(self.repo() or ())}:
             shutil.rmtree(root / MAKING, ignore_errors=True)
