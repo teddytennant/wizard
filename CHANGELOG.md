@@ -65,6 +65,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - The Wizard TUI says when a background command ends and how, and its footer stops counting it.
 - `wizard --print` at a terminal no longer leaves the spinner line above the answer.
 - A server address typed without `http://` or `https://` gets one, and an address that cannot be used is not retried.
+- A reply that breaks off half way is no longer answered with "Nothing answered".
 
 ## [2026.12.12] - 2026-12-12
 

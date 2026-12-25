@@ -916,7 +916,13 @@ pub fn advice(err: &anyhow::Error) -> Option<&'static str> {
             "The provider refused the key. Replace it with /provider add <name> <key>, \
              or switch with /provider.",
         ),
-        None if !provider.malformed => {
+        // the request got no answer at all, not one that broke off half way
+        None if err.chain().any(|cause| {
+            cause
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|source| source.is_connect() || source.is_request())
+        }) =>
+        {
             Some("Nothing answered. /provider shows what is set up and switches.")
         }
         _ => None,
@@ -1347,12 +1353,21 @@ mod tests {
         assert!(matches!(check(&mut named).await, Check::Unreachable(_)));
     }
 
-    #[test]
-    fn advice_is_for_a_refused_key_and_a_silent_server_only() {
+    #[tokio::test]
+    async fn advice_is_for_a_refused_key_and_a_silent_server_only() {
         let refused = anyhow::Error::new(crate::llm::ProviderError::http(401, "no"));
         assert!(advice(&refused).is_some_and(|line| line.contains("/provider add")));
-        let silent = anyhow::Error::new(crate::llm::ProviderError::transport("refused"));
+        let refusal = reqwest::Client::new()
+            .get("http://127.0.0.1:1/")
+            .send()
+            .await
+            .expect_err("nothing listens there");
+        let silent =
+            anyhow::Error::new(refusal).context(crate::llm::ProviderError::transport("refused"));
         assert!(advice(&silent).is_some_and(|line| line.contains("/provider")));
+        // a reply that broke off half way: something did answer
+        let cut = anyhow::Error::new(crate::llm::ProviderError::transport("stream dropped"));
+        assert_eq!(advice(&cut), None);
         let limited = anyhow::Error::new(crate::llm::ProviderError::http(429, "slow down"));
         assert_eq!(advice(&limited), None);
         assert_eq!(advice(&anyhow::anyhow!("a tool failed")), None);
