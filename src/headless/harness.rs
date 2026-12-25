@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 use crate::agent::kernel::{self, Json, Map, State};
 use crate::agent::permissions::{Decision, Policy};
@@ -219,6 +220,7 @@ async fn start(config: Config, cli: Cli) -> Result<i32> {
         policy,
         sink,
         groups: Vec::new(),
+        loose: JoinSet::new(),
         queue: VecDeque::new(),
     };
     run.add(Json::from([("kind", "user".into()), ("text", task.into())]))?;
@@ -436,6 +438,8 @@ struct Run {
     sink: Box<dyn EventSink>,
     /// The process group of every command, for what `&` left running.
     groups: Vec<u32>,
+    /// Watches of output that something in the background still writes.
+    loose: JoinSet<()>,
     /// What others left in the inbox, each with its file, waiting for the calls
     /// to be answered.
     queue: VecDeque<(PathBuf, Json)>,
@@ -883,8 +887,16 @@ impl Run {
             .code()
             .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
         let secs = round(began.elapsed().as_secs_f64(), 3);
-        let done = read(&out, output)?;
+        let writes = !writers(&out).is_empty();
+        let done = read(&out, output, writes)?;
         let mut words = clip(&done, output, &out).trim_end_matches('\n').to_string();
+        if writes {
+            words = format!(
+                "{words}\n[still running in the background; what it prints goes to {}]",
+                out.display()
+            );
+            self.loose.spawn(tend(out));
+        }
         if !killed.is_empty() {
             words = format!("{words}\n[killed {killed}]");
         } else if code != 0 {
@@ -958,7 +970,53 @@ struct Output {
     end: String,
 }
 
-fn read(path: &Path, limit: usize) -> Result<Output> {
+/// The processes that have a file open as their output.
+#[cfg(target_os = "linux")]
+fn writers(path: &Path) -> Vec<libc::pid_t> {
+    use std::os::unix::fs::MetadataExt;
+    let id = |path: &Path| {
+        std::fs::metadata(path)
+            .ok()
+            .map(|meta| (meta.dev(), meta.ino()))
+    };
+    let Some(out) = id(path) else {
+        return Vec::new();
+    };
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|pid| (1..=2).any(|fd| id(Path::new(&format!("/proc/{pid}/fd/{fd}"))) == Some(out)))
+        .collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn writers(_: &Path) -> Vec<libc::pid_t> {
+    Vec::new()
+}
+
+/// Hold what runs in the background to the same limit on what it prints.
+async fn tend(path: PathBuf) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return;
+        };
+        let pids = writers(&path);
+        if pids.is_empty() {
+            return;
+        }
+        if meta.len() > MOST {
+            for pid in pids {
+                // SAFETY: plain syscall on a process of this run.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    }
+}
+
+/// With `keep` the file stays, however little is in it so far.
+fn read(path: &Path, limit: usize, keep: bool) -> Result<Output> {
     let mut file = File::open(path).with_context(|| format!("reading {}", path.display()))?;
     // A character has at most 4 bytes.
     let most = u64::try_from(limit).unwrap_or(u64::MAX).saturating_mul(4);
@@ -976,7 +1034,9 @@ fn read(path: &Path, limit: usize) -> Result<Output> {
     }
     let text = String::from_utf8_lossy(&start).into_owned();
     if end.is_empty() && text.chars().count() <= limit {
-        std::fs::remove_file(path)?;
+        if !keep {
+            std::fs::remove_file(path)?;
+        }
         return Ok(Output {
             size,
             start: text,
@@ -1094,13 +1154,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out");
         std::fs::write(&path, "short\n").unwrap();
-        let done = read(&path, 100).unwrap();
+        let done = read(&path, 100, false).unwrap();
         assert_eq!(clip(&done, 100, &path), "short\n");
         assert!(!path.exists(), "a short output leaves no file");
 
         let long: String = (0..100).map(|n| format!("line {n}\n")).collect();
         std::fs::write(&path, &long).unwrap();
-        let words = clip(&read(&path, 40).unwrap(), 40, &path);
+        let words = clip(&read(&path, 40, false).unwrap(), 40, &path);
         let cut = format!(
             "line 0\nline 1\n\n[cut here: this is 790 bytes long, all of it in {}]\n\nline 98\nline 99\n",
             path.display()

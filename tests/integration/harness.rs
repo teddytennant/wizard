@@ -413,6 +413,33 @@ fn a_time_limit_ends_the_command_it_falls_in() {
     assert_eq!(home.log("r1").last().unwrap()["status"], "out of time");
 }
 
+/// It is told where what a job prints from then on goes, and can read it there.
+#[test]
+#[cfg(target_os = "linux")]
+fn what_a_background_job_prints_is_kept() {
+    let (url, _) = server(vec![
+        Turn::Calls(vec![run(
+            "(echo ready; sleep 2; echo served; exec sleep 300) & sleep 1",
+        )]),
+        Turn::Calls(vec![run(
+            "sleep 3; cat ../.wizard/lab/runs/r1/tmp/lab/*.txt",
+        )]),
+        Turn::Says("done"),
+    ]);
+    let home = Home::new(&url, json!({}));
+    let out = home.print(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let log = home.log("r1");
+    let results = results(&log);
+    assert!(
+        results[0]
+            .0
+            .starts_with("ready\n[still running in the background; what it prints goes to "),
+        "{results:?}"
+    );
+    assert!(results[1].0.starts_with("ready\nserved"), "{results:?}");
+}
+
 #[test]
 fn a_bad_harness_or_flag_is_refused_before_a_run_is_made() {
     let (url, seen) = server(vec![Turn::Says("never")]);
