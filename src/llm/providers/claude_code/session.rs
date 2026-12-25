@@ -75,6 +75,10 @@ pub struct Session {
     /// `cache_creation` of the reply now streaming.
     cache_creation: Value,
     used: Instant,
+    /// Any of the reply to the last request has arrived.
+    heard: bool,
+    /// The child's output has ended.
+    gone: bool,
     /// The model the child fell back to when safeguards flagged a request. It
     /// stays on it for as long as it lives.
     served_by: Option<String>,
@@ -93,64 +97,81 @@ pub async fn chat(cli: &Cli, request: ChatRequest, keyless: bool) -> Result<Chat
     let (system, _) = split_system(&request.messages);
     let key = key(cli, &request, &system, keyless);
 
-    let mut session = match take(key, &request.messages) {
-        Some((mut session, next)) => {
-            match next {
-                Next::Results(results, said) => {
-                    // Claude Code reads what arrives during a turn along with
-                    // the turn's next tool result, so it has to be there first.
-                    if let Some(line) = said {
-                        session.send(&line).await?;
-                        session.unread = true;
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
-                    for (id, content) in results {
-                        session.given.insert(id.clone(), opening(&json!(content)));
-                        session.bridge.answer(&id, content);
-                    }
-                }
-                Next::User(line) => session.send(&line).await?,
-            }
-            session
-        }
-        None => {
-            tracing::debug!(messages = request.messages.len(), "starting a claude child");
-            let mut session = Session::open(cli, &request, &system, key, keyless).await?;
-            session
-                .send(&encode(&request.messages, TOOL_PREFIX).1)
-                .await?;
-            session
-        }
+    // Handing the request to a parked child fails only if it has died.
+    let resumed = match take(key, &request.messages) {
+        Some((mut session, next)) => session.resume(next).await.ok().map(|()| session),
+        None => None,
     };
-    let messages = &request.messages;
-    let closing = messages
-        .iter()
-        .rev()
-        .take_while(|m| m.role == Role::User)
-        .count();
-    session.from = messages.len() - closing;
-    session.head = fingerprint(&messages[..session.from]);
-    session.closing = messages[session.from..]
-        .iter()
-        .map(|message| fingerprint(std::slice::from_ref(message)))
-        .collect();
-    session.pending.clear();
-    session.said.clear();
+    let fresh = Fresh {
+        cli: cli.clone(),
+        system: system.to_string(),
+        request,
+        key,
+        keyless,
+    };
+    // A parked child can also die unnoticed, so one more may have to be
+    // started while the reply is read. A new one is not replaced again.
+    let (session, fresh) = match resumed {
+        Some(mut session) => {
+            session.expect_reply(&fresh.request.messages);
+            (session, Some(fresh))
+        }
+        None => (fresh.start().await?, None),
+    };
 
     Ok(Box::pin(stream::try_unfold(
-        Some(session),
-        |session| async move {
-            let Some(mut session) = session else {
+        Some((session, fresh)),
+        |state| async move {
+            let Some((mut session, mut fresh)) = state else {
                 return Ok(None);
             };
-            let chunk = session.next().await?;
+            let chunk = loop {
+                match session.next().await {
+                    Ok(chunk) => break chunk,
+                    Err(err) => match fresh.take() {
+                        Some(fresh) if session.gone && !session.heard => {
+                            tracing::debug!("the idle claude child was gone: {err:#}");
+                            session = fresh.start().await?;
+                        }
+                        _ => return Err(err),
+                    },
+                }
+            };
             if chunk.done {
                 keep(session);
                 return Ok(Some((chunk, None)));
             }
-            Ok(Some((chunk, Some(session))))
+            Ok(Some((chunk, Some((session, fresh)))))
         },
     )))
+}
+
+/// What a new child is started from.
+struct Fresh {
+    cli: Cli,
+    system: String,
+    request: ChatRequest,
+    key: u64,
+    keyless: bool,
+}
+
+impl Fresh {
+    /// A new child that has been handed the whole conversation.
+    async fn start(&self) -> Result<Session> {
+        let messages = &self.request.messages;
+        tracing::debug!(messages = messages.len(), "starting a claude child");
+        let mut session = Session::open(
+            &self.cli,
+            &self.request,
+            &self.system,
+            self.key,
+            self.keyless,
+        )
+        .await?;
+        session.send(&encode(messages, TOOL_PREFIX).1).await?;
+        session.expect_reply(messages);
+        Ok(session)
+    }
 }
 
 fn key(cli: &Cli, request: &ChatRequest, system: &str, keyless: bool) -> u64 {
@@ -318,9 +339,50 @@ impl Session {
             usage: Value::Null,
             cache_creation: Value::Null,
             used: Instant::now(),
+            heard: false,
+            gone: false,
             served_by: None,
             model: None,
         })
+    }
+
+    /// Hand a parked child what the request adds.
+    async fn resume(&mut self, next: Next) -> Result<()> {
+        match next {
+            Next::Results(results, said) => {
+                // Claude Code reads what arrives during a turn along with
+                // the turn's next tool result, so it has to be there first.
+                if let Some(line) = said {
+                    self.send(&line).await?;
+                    self.unread = true;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                for (id, content) in results {
+                    self.given.insert(id.clone(), opening(&json!(content)));
+                    self.bridge.answer(&id, content);
+                }
+            }
+            Next::User(line) => self.send(&line).await?,
+        }
+        Ok(())
+    }
+
+    /// Note what was sent, to tell this conversation's next request by.
+    fn expect_reply(&mut self, messages: &[ChatMessage]) {
+        let closing = messages
+            .iter()
+            .rev()
+            .take_while(|m| m.role == Role::User)
+            .count();
+        self.from = messages.len() - closing;
+        self.head = fingerprint(&messages[..self.from]);
+        self.closing = messages[self.from..]
+            .iter()
+            .map(|message| fingerprint(std::slice::from_ref(message)))
+            .collect();
+        self.pending.clear();
+        self.said.clear();
+        self.heard = false;
     }
 
     async fn send(&mut self, line: &Value) -> Result<()> {
@@ -412,6 +474,7 @@ impl Session {
             };
             match event["type"].as_str() {
                 Some("stream_event") => {
+                    self.heard = true;
                     let inner = &event["event"];
                     if let Some(chunk) = delta_chunk(inner) {
                         if let (false, Some(message)) = (chunk.thinking, &chunk.message) {
@@ -481,6 +544,7 @@ impl Session {
                 _ => {}
             }
         }
+        self.gone = true;
         let status = self.child.wait().await?;
         let stderr = (&mut self.stderr).await.unwrap_or_default();
         bail!(
@@ -653,6 +717,44 @@ mod tests {
         let args = fake.read("args");
         assert!(args.lines().any(|arg| arg == "--mcp-config"), "{args}");
         assert!(args.lines().any(|arg| arg == "mcp__wizard"), "{args}");
+    }
+
+    /// Killed while parked, or ending on the next line it reads: either way
+    /// nothing answers, and there is no error to retry.
+    #[tokio::test]
+    async fn a_child_that_died_while_parked_is_replaced_at_once() {
+        let _serial = SERIAL.lock().await;
+        let fake = FakeClaude::signed_in();
+        fake.write("call-events", "");
+        fake.write("call", "");
+        fake.write("events", EVENTS);
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+        let mut messages = vec![ChatMessage::user("Are you there?")];
+        reply(&cli, &messages).await;
+
+        for (round, killed) in [(2, true), (3, false)] {
+            if killed {
+                let pid = fake
+                    .read("pids")
+                    .lines()
+                    .last()
+                    .expect("a child")
+                    .to_string();
+                let status = std::process::Command::new("kill")
+                    .args(["-9", &pid])
+                    .status()
+                    .expect("kill");
+                assert!(status.success());
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            } else {
+                fake.write("die", "");
+            }
+            messages.push(ChatMessage::assistant("Plinth."));
+            messages.push(ChatMessage::user("Still there?"));
+            let (text, _) = reply(&cli, &messages).await;
+            assert_eq!(text, "Plinth.");
+            assert_eq!(fake.read("starts").lines().count(), round);
+        }
     }
 
     /// An order found in the output of a command is one the model does well to
