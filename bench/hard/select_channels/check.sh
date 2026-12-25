@@ -8,7 +8,7 @@ cp "$TASK/hidden.rs" "$tmp/"
 cp "$TASK/sim_sync.rs" "$tmp/sync.rs"
 cd "$tmp" || exit 1
 # comments may mention anything; code may not
-sed 's://.*::' chan.rs >code
+python3 -c 'import re, sys; print(re.sub(r"/\*.*?\*/|//[^\n]*", " ", sys.stdin.read(), flags=re.S))' <chan.rs >code
 if grep -nE 'std::thread|thread_local|\bstatic\s+(mut\s+)?[A-Z_a-z0-9]+\s*:|mpsc|RwLock|Barrier|\bOnce(Lock)?\b|LazyLock|park\(|spin_loop|\bsleep\b|\bextern\b|include!|#\[path|std::sync::(Mutex|Condvar|\{[^}]*(Mutex|Condvar))|process::' code; then
     echo "src/chan.rs breaks the rules about crate::sync, global state or threads"
     exit 1

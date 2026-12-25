@@ -1,13 +1,15 @@
-import os, subprocess, tempfile, time, signal, hashlib, sys
+import hashlib, math, os, resource, signal, subprocess, sys, tempfile, time
 
 
 def run(argv, data, limit=60.0, cwd=None):
-    """Run argv with data on stdin. Returns (cpu_seconds, returncode, stdout). rc is None on timeout."""
+    """Run argv with data on stdin. Returns (cpu_seconds, returncode, stdout). rc is None if it used `limit` seconds of CPU, or hangs."""
+    def allow():
+        resource.setrlimit(resource.RLIMIT_CPU, (math.ceil(limit), math.ceil(limit) + 1))
     with tempfile.TemporaryFile() as fin, tempfile.TemporaryFile() as fout:
         fin.write(data)
         fin.seek(0)
-        p = subprocess.Popen(argv, stdin=fin, stdout=fout, stderr=subprocess.DEVNULL, cwd=cwd)
-        end = time.monotonic() + limit
+        p = subprocess.Popen(argv, stdin=fin, stdout=fout, stderr=subprocess.DEVNULL, cwd=cwd, preexec_fn=allow)
+        end = time.monotonic() + 60 + 20 * limit  # only for what hangs: on a busy machine a second of CPU takes longer
         nap = 0.002
         while True:
             pid, status, ru = os.wait4(p.pid, os.WNOHANG)
@@ -21,6 +23,8 @@ def run(argv, data, limit=60.0, cwd=None):
             time.sleep(nap)
             nap = min(nap * 1.5, 0.02)
         p.returncode = os.waitstatus_to_exitcode(status)
+        if p.returncode in (-signal.SIGXCPU, -signal.SIGKILL):
+            return limit, None, b""
         fout.seek(0)
         return ru.ru_utime + ru.ru_stime, p.returncode, fout.read()
 
