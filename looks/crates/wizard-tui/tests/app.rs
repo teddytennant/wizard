@@ -3721,3 +3721,20 @@ fn enter_on_an_empty_line_stops_a_reply_to_send_what_is_queued() {
         [Request::Steer("third".into()), Request::Background]
     );
 }
+
+#[test]
+fn the_selected_row_of_the_list_stays_on_a_short_screen() {
+    let (mut app, _rx) = app();
+    ready_in(&mut app, "short");
+    for height in [6, 7, 8] {
+        let mut screen = Screen::new(&mut app, 80, height);
+        app.editor.clear();
+        app.menu = None;
+        typed(&mut app, "/");
+        for _ in 0..3 {
+            let rows = screen.rows(&mut app).join("\n");
+            assert!(rows.contains('▸'), "{height} rows:\n{rows}");
+            key(&mut app, KeyCode::Down);
+        }
+    }
+}

@@ -106,8 +106,15 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     if app.status {
         over.extend(status_panel(app));
     }
+    // what the list cannot use: the composer, its rule, the footer and the blank row that
+    // opens the list
+    let under = match app.menu {
+        Some(_) => composer_rows(app).0.len() + app.statusline_rows().len() + 3,
+        None => 0,
+    };
     if let Some(m) = &app.menu {
-        over.extend(menu_rows(m, cols, feel::spinner(ms, reduced)));
+        let room = app.rows.saturating_sub(bottom.len() + over.len() + under);
+        over.extend(menu_rows(m, cols, feel::spinner(ms, reduced), room));
     }
     if !over.is_empty() {
         over.insert(0, Line::blank());
@@ -782,7 +789,7 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize), usize) {
     (rows, (crow - start, ccol + 2), start)
 }
 
-fn menu_rows(m: &menu::List, cols: usize, spinner: &'static str) -> Vec<Line> {
+fn menu_rows(m: &menu::List, cols: usize, spinner: &'static str, room: usize) -> Vec<Line> {
     let mut rows = Vec::new();
     if m.kind == Kind::Field {
         // what is asked for, the answer as it is typed (a key as dots), and the two keys
@@ -893,7 +900,9 @@ fn menu_rows(m: &menu::List, cols: usize, spinner: &'static str) -> Vec<Line> {
             span("▏", Style::default()),
         ]));
     }
-    let win = m.window();
+    // fewer rows than usual in a short window, so that the selected one stays on it, with
+    // one kept for the count under them
+    let win = m.window(room.saturating_sub(rows.len() + 1).clamp(1, menu::ROWS));
     let label_w = m.shown[win.clone()]
         .iter()
         .map(|(i, _)| text::width(&i.label))

@@ -381,14 +381,14 @@ impl List {
         self.shown.get(self.sel).map(|(i, _)| i)
     }
 
-    /// The window of rows to draw, keeping the selection in view.
-    pub fn window(&self) -> std::ops::Range<usize> {
+    /// The window of at most `rows` rows to draw, keeping the selection in view.
+    pub fn window(&self, rows: usize) -> std::ops::Range<usize> {
         let n = self.shown.len();
-        if n <= ROWS {
+        if n <= rows {
             return 0..n;
         }
-        let start = self.sel.saturating_sub(ROWS - 1).min(n - ROWS);
-        start..start + ROWS
+        let start = self.sel.saturating_sub(rows - 1).min(n - rows);
+        start..start + rows
     }
 }
 
@@ -568,7 +568,7 @@ mod tests {
         for _ in 0..10 {
             l.down();
         }
-        let w = l.window();
+        let w = l.window(ROWS);
         assert!(w.contains(&10) && w.len() == ROWS);
     }
 }
