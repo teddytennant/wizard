@@ -145,8 +145,12 @@ def dollars(usd) -> str:
     return "cost unknown" if usd is None else f"${usd:.2f}"
 
 
+def many(n: int, what: str) -> str:
+    return f"{n} {what}" if n == 1 else f"{n} {what}s"
+
+
 def summary(info: dict) -> str:
-    size = f"{info['copies']} copies" if info.get("copies") else f"{info['steps']} steps"
+    size = f"{info['copies']} {'copy' if info['copies'] == 1 else 'copies'}" if info.get("copies") else many(info["steps"], "step")
     return f"{info['id']}  {verdict(info)}  {size}  {dollars(info['own_usd'])}  {span(info['secs'])}"
 
 
@@ -169,7 +173,7 @@ def tell(args, info: dict, extra=()):
         print(line)
     if info["error"] and info["status"] != "out of context":
         print(f"lab: {info['error']}\n`lab say {info['id']} 'go on'` picks it up again", file=sys.stderr)
-    elif info["passed"] is False:
+    elif info["passed"] is False and not info.get("copies"):  # each copy has its own
         print(f"the check's output: {home() / 'runs' / info['id'] / 'check.txt'}")
 
 
@@ -309,7 +313,7 @@ def cmd_run(args) -> int:
     if args.json:
         print(json.dumps(info, ensure_ascii=False))
     else:
-        tell(args, {**info, "passed": info["passed"] or None}, outcome(winner, infos))
+        tell(args, info, outcome(winner, infos))
     return unapplied(winner) or code(info)
 
 
@@ -394,12 +398,15 @@ def cmd_say(args) -> int:
 
 # Looking
 
+SAID = ("user", "note", "rewrite")
+
+
 def answered(log: list) -> list:
     """The log as steps: (sample event or None, what was said before it, reply or None, results and notes after)."""
     out = [[None, [], None, []]]
     for e in log:
         if e["kind"] == "sample":
-            before = [x for x in out[-1][3] if x["kind"] in ("user", "note", "rewrite")] if out[-1][2] else out[-1][1]
+            before = [x for x in out[-1][3] if x["kind"] in SAID] if out[-1][2] else out[-1][1]
             if out[-1][2]:
                 out[-1][3] = [x for x in out[-1][3] if x not in before]
             else:
@@ -407,10 +414,8 @@ def answered(log: list) -> list:
             out.append([e, before, None, []])
         elif e["kind"] == "reply":
             out[-1][2] = e
-        elif out[-1][2]:
-            out[-1][3].append(e)
-        else:
-            out[-1][1].append(e)
+        else:  # a step whose reply never came can still be followed by the end of the run
+            out[-1][3 if out[-1][2] or e["kind"] not in SAID else 1].append(e)
     return out
 
 
@@ -537,7 +542,7 @@ def cmd_ls(args) -> int:
             print(json.dumps(info, ensure_ascii=False))
         else:
             came = f"  <{info['parent']}" if info["parent"] else ""
-            print(f"{info['id']:>5}  {verdict(info):<16}  {info['copies'] or info['steps']:>3} {'copies' if info['copies'] else 'steps ':<6}  ${info['own_usd']:<6.2f}  {span(info['secs']):>7}  {first_line(info['task'], 60)}{came}")
+            print(f"{info['id']:>5}  {verdict(info):<16}  {info['copies'] or info['steps']:>3} {('copy' if info['copies'] == 1 else 'copies') if info['copies'] else 'step' if info['steps'] == 1 else 'steps':<6}  ${info['own_usd']:<6.2f}  {span(info['secs']):>7}  {first_line(info['task'], 60)}{came}")
     return WORKED
 
 
@@ -566,7 +571,8 @@ def cmd_diff(args) -> int:
     for run, log in ((a, one), (b, two)):
         print(f"\n{summary(run.info(log))}")
         print_steps(log[same:] if log[same:] and log[same]["kind"] != "reply" else log[max(same - 1, 0):])
-    print("\n" + (patch.rstrip() if patch else "the files came out the same" if all(ends) else "one of them has not finished, so the files are not compared"))
+    print("\n" + (patch.rstrip() if patch else "the files came out the same" if all(ends) else
+                  f"{' and '.join(r.id for r, end in zip((a, b), ends) if not end)} left no files to compare"))
     return WORKED
 
 
@@ -601,7 +607,7 @@ def cmd_replay(args) -> int:
                 return FAILED
         if used:
             old.add(event), new.add(event)
-    print(f"{sent} requests, every one the same as it was sent")
+    print(f"{many(sent, 'request')}, {'every one ' if sent > 1 else ''}the same as {'it was ' if sent > 1 else ''}sent")
     return WORKED
 
 

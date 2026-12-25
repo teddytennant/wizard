@@ -131,6 +131,15 @@ class Session:
                 return
 
 
+class Missing(Exception):
+    pass
+
+
+class Params(dict):
+    def __missing__(self, key):
+        raise Missing(key)
+
+
 class Server:
     def __init__(self, model: str, provider: str, spec: dict, out):
         self.model, self.provider, self.spec, self.out = model, provider, spec, out
@@ -220,11 +229,16 @@ class Server:
         id, call = message.get("id"), self.CALLS.get(message.get("method"))
         try:
             if call:
-                reply = {"result": call(self, message.get("params") or {})}
+                given = message.get("params") or {}
+                if not isinstance(given, dict):
+                    raise Missing("params to be an object")
+                reply = {"result": call(self, Params(given))}
             else:
                 reply = {"error": {"code": -32601, "message": f"no method {message.get('method')}"}}
         except (LabError, RpcError, core.BadHarness) as error:
             reply = {"error": {"code": -32000, "message": str(error)}}
+        except Missing as error:
+            reply = {"error": {"code": -32602, "message": f"{message.get('method')} needs {error}"}}
         except Exception as error:  # a client must get an answer to every request
             traceback.print_exc()
             reply = {"error": {"code": -32603, "message": f"{message.get('method')} failed: {error!r}"}}

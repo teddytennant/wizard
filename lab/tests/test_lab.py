@@ -159,6 +159,14 @@ class Running(Lab):
         self.lab("say", "r1", "go on", "--max-usd", "1")
         self.assertEqual(self.info("show", "r1")["status"], "done")
 
+    def test_a_run_that_ended_without_a_reply_can_be_shown(self):
+        self.lab("run", "$ echo hi\n~ 30 = never", "--max-time", "1s", code=1)
+        self.assertRegex(self.lab("show", "r1"), r"(?s)   1  \$ echo hi\n   2  no reply")
+        self.assertEqual(self.lab("show", "r1", "--step", "2"), "no reply\n")
+        self.lab("run", "= x", "-n", "2", "--check", "true")
+        self.assertIn("> = x", self.lab("show", "r2"))
+        self.lab("diff", "r1", "r2")
+
     def test_a_time_limit_ends_what_is_under_way(self):
         start = time.monotonic()
         for script in ("$ sleep 47\n= x", "~ 47 = x"):
@@ -1136,6 +1144,89 @@ class Applying(Lab):
         self.lab("apply", "r2", "--undo")
         self.assertEqual(self.git("stash", "list"), "")
 
+    def test_stashes_in_the_other_ref_format(self):
+        shutil.rmtree(self.work / ".git")
+        self.git("init", "-q", "-b", "main", "--ref-format=reftable")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "first")
+        self.forked("$ for i in 1 2; do echo $i > b; git -c user.name=t -c user.email=t@t stash push -qm s$i; done")
+        self.lab("apply", "r2")
+        self.assertEqual(self.git("stash", "list", "--format=%gs"), "On main: s2\nOn main: s1\n")
+        self.git("stash", "pop", "-q")
+        self.assertEqual((self.work / "b").read_text(), "2\n")
+        self.git("stash", "push", "-qm", "mine")
+        self.lab("apply", "r2", "--undo", code=2)
+        self.git("stash", "drop", "-q")
+        self.git("stash", "drop", "-q")
+        self.forked("$ echo 3 > b; git -c user.name=t -c user.email=t@t stash push -qm s3")
+        self.lab("apply", "r4")
+        self.lab("apply", "r4", "--undo")
+        self.assertEqual(self.git("stash", "list"), "")
+
+    def test_a_tracked_file_is_not_ignored(self):
+        """Whatever .gitignore says of it: dist/ may be committed, and a file added with -f."""
+        (self.work / ".gitignore").write_text("*.gen\ndist/\nbuild/\n")
+        for name in ("api.gen", "dist/one", "dist/two"):
+            (self.work / name).parent.mkdir(exist_ok=True)
+            (self.work / name).write_text("1\n")
+        (self.work / "build").mkdir()
+        (self.work / "build/made").write_text("1\n")
+        (self.work / "other.gen").write_text("ignored\n")
+        self.git("add", "-A")
+        self.git("add", "-f", "api.gen", "dist/one")
+        self.git("commit", "-qm", "with dist")
+        out = self.lab("run", "$ echo 2 > api.gen; echo 2 > dist/one\n= x", "-n", "2", "--check", "grep 2 api.gen dist/one")
+        self.assertIn("changed: M api.gen, M dist/one", out)
+        self.assertEqual(self.git("status", "--short"), " M api.gen\n M dist/one\n")
+        self.lab("run", "$ echo 3 > api.gen\n$ echo 4 > api.gen\n= x")
+        self.lab("fork", "r4", "--at", "2", "--say", "$ cat api.gen; git -c user.name=t -c user.email=t@t commit -qam fork; echo log > keep.gen; echo 5 > build/kept; "
+                 "git add -f keep.gen build/kept; git -c user.name=t -c user.email=t@t commit -qm more; rm dist/one; git status --short\n= y")
+        self.assertEqual(self.results("r5")[-1].split("\n")[:2], ["3", " D dist/one"])
+        (self.work / "api.gen").write_text("3\n")
+        out = self.lab("apply", "r5")
+        self.assertNotIn("could not be read", out)
+        self.assertEqual(self.git("status", "--short"), " D dist/one\n")
+        self.assertEqual((self.work / "build/kept").read_text(), "5\n")
+        self.lab("fork", "r5", "--say", "$ cat build/kept keep.gen\n= z")
+        self.assertIn("5\nlog", self.results("r6")[-1])
+        before = (self.work / "other.gen").read_text()
+        self.lab("apply", "r5", "--undo")
+        self.assertEqual((self.git("log", "--format=%s"), before), ("with dist\nfirst\n", "ignored\n"))
+        self.assertFalse((self.work / "keep.gen").exists())
+
+    def test_what_is_ignored_from_above(self):
+        """Below the top of a repository, and by the lists that are in no .gitignore."""
+        (self.work / ".gitignore").write_text("__pycache__/\n/pkg/node_modules\npkg/**/deep\n/node\n*.log\n!pkg/keep.log\n")
+        (self.work / ".git/info/exclude").write_text("pkg/local\n")
+        pkg = self.work / "pkg"
+        for name in ("calc.py", "node/x", "sub/deep/x", "node_modules/x", "keep.log", "no.log", "local", "__pycache__/x", "everywhere"):
+            (pkg / name).parent.mkdir(parents=True, exist_ok=True)
+            (pkg / name).write_text("1\n")
+        settings = self.root / "gitconfig"
+        settings.write_text(f"[core]\nexcludesFile = {self.root}/mine\n")
+        (self.root / "mine").write_text("everywhere\n")
+        more = {"GIT_CONFIG_GLOBAL": str(settings)}
+        self.lab("run", "$ echo log > $T/x.log\n= x", "--dir", str(pkg), **more)
+        tree = self.log("r1")[1]["snap"]["tree"]
+        listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", tree], cwd=self.root, capture_output=True, text=True,
+                                env={**os.environ, "GIT_DIR": str(self.root / "home/runs/r1/files.git"), "GIT_OBJECT_DIRECTORY": str(self.root / "home/objects")}).stdout
+        self.assertEqual(listed.split(), ["calc.py", "keep.log", "node/x"])
+        self.lab("fork", "r1", "--say", "$ echo 2 > calc.py; echo 2 > __pycache__/x; cat node_modules/x $T/x.log\n= y", **more)
+        self.assertIn("1\nlog", self.results("r2")[-1])
+        (pkg / "__pycache__/x").write_text("mine\n")
+        self.lab("apply", "r2", **more)
+        self.assertEqual(((pkg / "calc.py").read_text(), (pkg / "__pycache__/x").read_text()), ("2\n", "mine\n"))
+
+    def test_a_pattern_from_above(self):
+        """What git makes of these, compared with it on 4000 random ones when this was written."""
+        for pattern, inside, want in (
+            ("*.log", "a", ["*.log"]), ("build/", "a/b", ["build/"]), ("/a/out", "a", ["/out"]), ("/b/out", "a", []), ("a/", "a", ["a/"]), ("/a", "a", []),
+            ("**/x/y", "x", ["/**/x/y", "/y"]), ("a/**/deep/", "a/b", ["/**/deep/"]), ("a/*", "a", []), ("a/**", "a", []), ("a/*/*", "a", ["/*/*"]),
+            ("[!a]/x", "b", ["/x"]), ("[^b]/x", "b", []), ("\\a/x", "a", ["/x"]), ("!/a/keep", "a", ["!/keep"]), ("!/?/**", "b/a", ["!/**"]), ("# a/b", "a", ["# a/b"]),
+        ):
+            got = files.narrowed(pattern, tuple(inside.split("/")))
+            self.assertEqual(sorted(set(got)), sorted(want), (pattern, inside))
+
     def test_files_keep_what_git_forgets(self):
         (self.work / ".gitattributes").write_text("* text=auto\n")
         (self.work / "dos").write_bytes(b"one\r\ntwo\r\n")
@@ -1177,7 +1268,7 @@ class Applying(Lab):
         for n in range(2, 27):
             start = self.seen()
             self.lab("fork", "r1", "--say", f"$ {script()}\n= y")
-            subprocess.run(["bash", "-c", script() if n % 3 else "true"], cwd=self.work)
+            subprocess.run(["bash", "-c", script() if n % 3 else "true"], cwd=self.work, capture_output=True)
             before, proc = self.seen(), self.start("apply", f"r{n}")
             _, err = proc.communicate()
             after = self.seen()
@@ -1208,7 +1299,11 @@ class Trying(Lab):
         self.assertGreater(info["usd"], 0)
 
     def test_run_n_changes_nothing_when_none_pass(self):
-        self.lab("run", "$ echo bad > a.txt\n= x", "-n", "2", "--check", "false", code=1)
+        out = self.lab("run", "$ echo bad > a.txt\n= x", "-n", "2", "--check", "false", code=1)
+        self.assertRegex(out, r"^r1  failed the check  2 copies")
+        self.lab("apply", "r1", code=2)
+        self.assertIn("r1's work is in its copies", self.err)
+        self.assertIn("r1 left no files to compare", self.lab("diff", "r1", "r2"))
         self.assertEqual((self.work / "a.txt").read_text(), "hello\n")
 
     def test_the_first_to_pass_stops_the_rest(self):
@@ -1271,6 +1366,11 @@ class Trying(Lab):
         down.chmod(0o755)
         self.lab("bisect", "r1", "-n", "1", code=2, WIZARD_BIN=str(down))
         self.assertIn("no key", self.err)
+
+    def test_bisect_of_a_run_that_passes(self):
+        self.lab("run", "$ echo 1\n$ echo 2\n= x")
+        self.lab("bisect", "r1", "--check", "true", code=2)
+        self.assertIn("r1 passes `true` as it ended", self.err)
 
     def test_bisect_names_what_was_said(self):
         self.lab("run", "$ echo 1\n$ echo 2\n= x")
@@ -1510,15 +1610,18 @@ class Measuring(Lab):
         def of(tasks, n):
             rows = [{"arm": arm, "trial": f"t{t}", "passed": True} for t in range(tasks) for arm in "ab" for _ in range(n)]
             return search.compare(rows, "a", "b", search.passed)["low"]
-        self.assertLess(of(6, 4), -search.MARGIN)
-        self.assertGreater(of(30, 4), -search.MARGIN)
-        wrong = 0
-        for seed in range(200):  # one that solves 5 points fewer
-            rng = random.Random(seed)
-            rows = [{"arm": arm, "trial": t, "passed": rng.random() < rate} for t in range(15) for arm, rate in (("a", 1), ("b", 0.95)) for _ in range(4)]
-            got = search.compare(rows, "a", "b", search.passed, draws=10)
-            wrong += got["diff"] >= 0 and got["low"] > -search.MARGIN
-        self.assertLess(wrong, 10)
+        self.assertLess(of(34, 50), -search.MARGIN)
+        self.assertGreater(of(35, 1), -search.MARGIN)
+        for tasks, n, at_once in ((36, 1, True), (36, 8, True), (76, 4, True), (36, 4, False)):  # it fails a tenth of the tasks outright, or of its runs
+            wrong = 0
+            for seed in range(300):
+                rng = random.Random(seed)
+                cant = {t for t in range(tasks) if rng.random() < search.MARGIN}
+                rows = [{"arm": arm, "trial": t, "passed": arm == "a" or (t not in cant if at_once else rng.random() >= search.MARGIN)}
+                        for t in range(tasks) for arm in "ab" for _ in range(n)]
+                got = search.compare(rows, "a", "b", search.passed, draws=10)
+                wrong += got["diff"] >= 0 and got["low"] > -search.MARGIN
+            self.assertLess(wrong, 18, (tasks, n, at_once))
 
     def test_chance(self):
         rows = [{"arm": arm, "trial": f"t{t}", "x": x} for t in range(8) for arm, x in (("a", 0), ("b", 1))]
@@ -1672,6 +1775,7 @@ class Protocol(Lab):
         self.assertIn("not signed in", self.prompt("! not signed in")[0]["error"]["message"])
         self.assertIn("no method", self.ask("nope")[0]["error"]["message"])
         self.assertIn("error", self.ask("session/prompt")[0])
+        self.assertEqual(self.ask("session/new")[0]["error"], {"code": -32602, "message": "session/new needs cwd"})
         self.assertIn("no run r99", self.ask("session/load", sessionId="r99")[0]["error"]["message"])
         self.proc.stdin.write('not json\n[1]\n7\n{"id": 5, "method": [1]}\n')
         self.assertIn("result", self.prompt("= fine")[0])

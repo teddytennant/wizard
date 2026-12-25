@@ -103,6 +103,11 @@ def bisect(run: Run, check: str, source, n: int, report, jobs=8, **limits) -> di
     last = max((e["step"] for e in run.log() if e["kind"] == "sample"), default=0)
     if not last:
         raise LabError(f"{run.id} has no steps")
+    own = next((e for e in reversed(run.log()) if e["kind"] == "check"), None)
+    if not own or own["command"] != check or own["exit"] == 0:  # not known to fail
+        end = Attempts([fork(run, **limits)], source, check).drive()[0]
+        if end["passed"]:
+            raise LabError(f"{run.id} passes `{check}` as it ended ({end['id']} is where that was checked), so no step lost it")
     rates = {}
 
     def saved(step: int) -> bool:
