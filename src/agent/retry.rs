@@ -217,10 +217,28 @@ fn brief(err: &anyhow::Error) -> String {
         None => err.root_cause().to_string(),
     };
     let line = text.lines().next().unwrap_or_default();
-    match line.char_indices().nth(MAX) {
-        Some((cut, _)) => format!("{}…", &line[..cut]),
-        None => line.to_string(),
+    let fits = |text: &str| text.chars().count() <= MAX;
+    if fits(line) {
+        return line.to_string();
     }
+    // Cut where a reader would: after the first clause, then without an aside
+    // in brackets, then between words.
+    let mut short = line.split("; ").next().unwrap_or(line).to_string();
+    if !fits(&short)
+        && let Some(open) = short.find(" (")
+        && let Some(close) = short[open..].find(')')
+    {
+        short.replace_range(open..=open + close, "");
+    }
+    if fits(&short) {
+        return short;
+    }
+    let cut = short
+        .char_indices()
+        .nth(MAX)
+        .map_or(short.len(), |(at, _)| at);
+    let words = short[..cut].rfind(' ').unwrap_or(cut);
+    format!("{}…", &short[..words])
 }
 
 /// Sleep out a retry delay, timed as waiting rather than as loop overhead.
@@ -883,5 +901,23 @@ mod tests {
         assert!(format!("{err:#}").contains("nope"));
         assert_eq!(*calls.lock().unwrap(), 1, "a 401 is never retried");
         assert_eq!(breaker.state(), breaker::BreakerState::Closed);
+    }
+
+    #[test]
+    fn a_long_reason_is_cut_between_clauses_and_not_inside_one() {
+        let cut = |what: &str| brief(&crate::llm::stream_ended_early(what));
+        assert_eq!(
+            cut("the xAI response stream"),
+            "the xAI response stream ended before the model finished (no completion marker)"
+        );
+        assert_eq!(
+            cut("the ChatGPT Responses stream"),
+            "the ChatGPT Responses stream ended before the model finished"
+        );
+        let words = brief(&anyhow::anyhow!("{}", "several words ".repeat(20)));
+        assert!(
+            words.ends_with("words…") || words.ends_with("several…"),
+            "{words}"
+        );
     }
 }
