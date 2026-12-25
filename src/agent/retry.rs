@@ -183,8 +183,7 @@ impl Ladder<'_> {
         // The whole error goes to the log. The line below is read at a glance
         // and replaced by the next attempt's, so it says only what kind of
         // failure this was; a climb that gives up hands the error itself back.
-        // Its shape is read by other programs: `--fallback-model` counts the
-        // lines that start "LLM unavailable", and the looks find "then
+        // Its shape is read by other programs: the looks find "then
         // retrying" and "(attempt N)" in it.
         tracing::warn!("model call failed, retry {attempt} in {secs:.1}s: {err:#}");
         // The retry re-generates the response from the top; tell consumers to

@@ -4,8 +4,6 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use anyhow::{Context, Result, anyhow};
 use serde_json::Value;
@@ -70,105 +68,34 @@ pub(super) async fn open_agent(
     }
 }
 
-/// How many "LLM unavailable" reports in one turn make a model count as down.
-/// The agent retries with a growing wait; with a fallback to go to, waiting out
-/// the whole ladder is the slow way to find out.
-const DOWN_AFTER: u32 = 2;
+/// Times one model call is retried while there is a fallback to go to.
+/// Waiting out the whole ladder is the slow way to find out a model is down.
+/// The last model named gets the retries it would get on its own.
+const RETRIES_BEFORE_FALLBACK: u32 = 1;
 
-/// Counts the agent's "LLM unavailable" reports so a turn can be cut short
-/// and handed to a fallback model.
-#[derive(Clone, Default)]
-pub(super) struct Trip {
-    count: Arc<AtomicU32>,
-    tripped: Arc<AtomicBool>,
-    cancel: Option<crate::agent::CancelHandle>,
-}
-
-impl Trip {
-    pub(super) fn new(cancel: crate::agent::CancelHandle) -> Self {
-        Self {
-            cancel: Some(cancel),
-            ..Self::default()
-        }
-    }
-
-    pub(super) fn observe(&self, event: &AgentEvent) {
-        let AgentEvent::Error(message) = event else {
-            return;
-        };
-        if !message.starts_with("LLM unavailable") {
-            return;
-        }
-        if self.count.fetch_add(1, Ordering::SeqCst) + 1 >= DOWN_AFTER
-            && !self.tripped.swap(true, Ordering::SeqCst)
-            && let Some(cancel) = &self.cancel
-        {
-            cancel.cancel();
-        }
-    }
-
-    fn take(&self) -> bool {
-        self.count.store(0, Ordering::SeqCst);
-        self.tripped.swap(false, Ordering::SeqCst)
-    }
-}
-
-/// Passes events through, counting them for a [`Trip`].
-pub(super) struct TripSink {
-    inner: Box<dyn crate::headless::output::EventSink>,
-    trip: Trip,
-}
-
-impl TripSink {
-    pub(super) fn new(inner: Box<dyn crate::headless::output::EventSink>, trip: Trip) -> Self {
-        Self { inner, trip }
-    }
-}
-
-impl crate::headless::output::EventSink for TripSink {
-    fn start(&mut self) {
-        self.inner.start();
-    }
-
-    fn event(&mut self, event: AgentEvent) {
-        self.trip.observe(&event);
-        self.inner.event(event);
-    }
-
-    fn finish(&mut self, reason: DoneReason) {
-        self.inner.finish(reason);
-    }
-
-    fn fail(&mut self, error: &str) -> bool {
-        self.inner.fail(error)
-    }
-
-    fn annotate(&mut self, key: &str, value: Value) {
-        self.inner.annotate(key, value);
-    }
-
-    fn budget_exceeded(&self) -> bool {
-        self.inner.budget_exceeded()
-    }
-}
-
-/// One turn, and if the model is down, fails outright or trips the circuit
-/// breaker, the same task again on each fallback model in turn.
+/// One turn, and if the model is down (it fails outright or trips the circuit
+/// breaker), the same task again on each fallback model in turn.
 pub(super) async fn run_with_fallback(
     agent: &mut Agent,
     input: &str,
     images: Vec<std::path::PathBuf>,
     tx: &mpsc::Sender<AgentEvent>,
     fallbacks: &mut VecDeque<String>,
-    trip: &Trip,
 ) -> Result<DoneReason> {
+    let limit = |left: &VecDeque<String>| (!left.is_empty()).then_some(RETRIES_BEFORE_FALLBACK);
+    agent.set_retry_limit(limit(fallbacks));
     let mut turn = agent.run_turn_with_images(input, images, tx.clone()).await;
-    while (trip.take() || matches!(turn, Err(_) | Ok(DoneReason::CircuitBreaker)))
+    while matches!(turn, Err(_) | Ok(DoneReason::CircuitBreaker))
         && let Some(model) = fallbacks.pop_front()
     {
         let native =
             crate::llm::provider::probe_native_tools(agent.client().as_ref(), &model).await;
         agent.set_model(model.clone(), native);
+        // The failures so far were another model's.
+        agent.reset_breaker();
+        agent.set_retry_limit(limit(fallbacks));
+        // What the failed call had streamed is no part of the answer.
+        let _ = tx.send(AgentEvent::StreamRetrying).await;
         let _ = tx
             .send(AgentEvent::Notice(format!(
                 "the model kept failing; switching to the fallback model {model}"
@@ -178,6 +105,7 @@ pub(super) async fn run_with_fallback(
             .run_turn_with_images(FALLBACK_CONTINUE, Vec::new(), tx.clone())
             .await;
     }
+    agent.set_retry_limit(None);
     turn
 }
 

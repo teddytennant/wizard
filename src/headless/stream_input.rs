@@ -166,7 +166,6 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     while boot_rx.try_recv().is_ok() {}
 
     let cancel = agent.cancel_handle();
-    let trip = support::Trip::new(cancel.clone());
     if let Some(line) = crate::agent::gates::skipped_project_gates(&config, &project_root) {
         crate::platform::stdio::eprint_line(&format!("wizard: {line}"));
     }
@@ -216,10 +215,8 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             turn_sink.emit(echo);
         }
         let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
-        let watch = trip.clone();
         let printer = tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
-                watch.observe(&event);
                 turn_sink.event(event);
             }
             turn_sink
@@ -232,7 +229,6 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                     prepared.images,
                     &tx,
                     &mut fallbacks,
-                    &trip,
                 )
                 .await;
                 if let Some(gates) = gates.as_mut() {
@@ -252,7 +248,6 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                             Vec::new(),
                             &tx,
                             &mut fallbacks,
-                            &trip,
                         )
                         .await;
                     }

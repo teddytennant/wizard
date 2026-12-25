@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- `--fallback-model` no longer exits 0 with no answer when every model is down. The last one gets all its retries, and the run fails as it would without the flag. With `--input-format stream-json` and no fallback, a turn was stopped after two failed calls; it now gets all its retries too.
 - `/cost` after a resume says its counts are since you resumed, where 0 tokens and $0 read as the whole session.
 - Esc on an API key screen in setup goes back to the list of providers, not to the first question.
 - After Esc on a `!` command the footer stops saying `stopping…` when the command has stopped, and the turn is said to be stopped. The word stayed for 2.5 seconds.

@@ -451,7 +451,9 @@ impl Policy {
             // In continuous mode the breaker is the *only* thing that shapes
             // the ladder, which is why the budget is `None` there. The same
             // goes for any other run nobody is watching.
-            retry_budget: if agent.config.continuous || agent.unattended {
+            retry_budget: if let Some(limit) = agent.retry_limit {
+                Some(limit)
+            } else if agent.config.continuous || agent.unattended {
                 None
             } else {
                 Some(RETRY_ATTEMPTS)

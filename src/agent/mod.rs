@@ -1024,6 +1024,8 @@ pub struct Agent {
     /// streaming retry loop when a provider is down instead of retrying it
     /// forever, and recovers on its own. Reset on a provider switch.
     llm_breaker: breaker::LlmBreaker,
+    /// See [`Agent::set_retry_limit`].
+    retry_limit: Option<u32>,
     /// Active model tag (from `config.active().model`); switched by
     /// [`Agent::set_model`].
     model: String,
@@ -1382,6 +1384,7 @@ impl Agent {
             client,
             context_window: Arc::default(),
             llm_breaker: breaker::LlmBreaker::new(),
+            retry_limit: None,
             model,
             served_by: None,
             turn_billing: std::sync::Mutex::new(None),
@@ -1791,6 +1794,17 @@ impl Agent {
     fn retry_patience(&self) -> Option<Duration> {
         (self.print && !self.config.continuous && !self.unattended)
             .then_some(turn::PRINT_RETRY_PATIENCE)
+    }
+
+    /// Cap the retries of each model call in the turns that follow, for a
+    /// caller with something else to try. `None` is the usual ladder.
+    pub fn set_retry_limit(&mut self, limit: Option<u32>) {
+        self.retry_limit = limit;
+    }
+
+    /// Forget the failures counted against the model so far.
+    pub fn reset_breaker(&mut self) {
+        self.llm_breaker = breaker::LlmBreaker::new();
     }
 
     /// Mark this as a `-p` run, whose process exits when the run does. A
@@ -2222,7 +2236,7 @@ impl Agent {
         self.set_tool_protocol(native_tools);
         // A new endpoint starts with a clean breaker, not the previous
         // provider's failure count.
-        self.llm_breaker = breaker::LlmBreaker::new();
+        self.reset_breaker();
         self.refresh_system_prompt();
         self.sync_code_mode();
         self.bind_host(None);

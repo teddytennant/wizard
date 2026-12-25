@@ -916,7 +916,6 @@ struct Run {
     failure_streak: u32,
     idle_streak: u32,
     fallbacks: std::collections::VecDeque<String>,
-    trip: support::Trip,
     /// The next turn is the rework a gate or a review asked for.
     rework: bool,
 }
@@ -951,7 +950,6 @@ impl Run {
             turn_images,
             &self.tx,
             &mut self.fallbacks,
-            &self.trip,
         )
         .await
         {
@@ -1911,10 +1909,6 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 .with_info(run_info(), Some(agent.cancel_handle())),
         ),
     };
-    let trip = support::Trip::new(agent.cancel_handle());
-    if !fallbacks.is_empty() {
-        sink = Box::new(support::TripSink::new(sink, trip.clone()));
-    }
     sink.start();
     let printer = tokio::spawn(async move {
         while let Some(event) = rx.recv().await {
@@ -2053,7 +2047,6 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         failure_streak,
         idle_streak,
         fallbacks,
-        trip,
         rework: false,
     };
     while run.cycle().await == Flow::Next {}
