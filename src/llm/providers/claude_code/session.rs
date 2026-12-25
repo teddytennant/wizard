@@ -848,7 +848,7 @@ mod tests {
             last["message"]["content"],
             json!([
                 {"type": "text", "text": "turn 9"},
-                {"type": "text", "text": "[context pressure] 180k tok"},
+                {"type": "text", "text": "\n\n[context pressure] 180k tok"},
             ])
         );
         let result: Value = serde_json::from_str(&fake.read("tool-result")).expect("JSON-RPC");

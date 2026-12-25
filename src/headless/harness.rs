@@ -213,6 +213,7 @@ async fn start(config: Config, cli: Cli) -> Result<i32> {
         max_secs,
         window: None,
         started: Instant::now(),
+        since: Instant::now(),
         stop,
         policy,
         sink,
@@ -238,6 +239,9 @@ async fn start(config: Config, cli: Cli) -> Result<i32> {
     let mut end = Map::default();
     end.insert("kind", "end");
     end.insert("status", status.as_str());
+    if why.is_some() || status == "stopped" || status == "out of time" {
+        end.insert("secs", round(run.since.elapsed().as_secs_f64(), 1));
+    }
     if let Some(why) = &why {
         end.insert("why", why.as_str());
         run.sink.event(AgentEvent::Error(why.clone()));
@@ -424,6 +428,8 @@ struct Run {
     max_secs: Option<Duration>,
     window: Option<i128>,
     started: Instant,
+    /// When the log last grew. What is cut off after that took this long.
+    since: Instant,
     stop: CancelHandle,
     policy: Policy,
     sink: Box<dyn EventSink>,
@@ -436,6 +442,7 @@ struct Run {
 
 impl Run {
     fn add(&mut self, event: Json) -> Result<()> {
+        self.since = Instant::now();
         let line = format!("{}\n", kernel::canonical(&event));
         self.log
             .write_all(line.as_bytes())

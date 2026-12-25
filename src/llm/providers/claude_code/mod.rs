@@ -669,7 +669,13 @@ fn user_line(messages: &[ChatMessage], transcript: Option<&str>) -> Value {
     }
     let prefix = transcript.unwrap_or_default();
     for message in messages {
-        let mut text = String::new();
+        // The model reads one text block straight after another, and would take
+        // "fix a.rs" and "go on" for "fix a.rsgo on". The space goes in the
+        // later one: the earlier may be in the prompt cache already.
+        let after_text = content
+            .last()
+            .is_some_and(|block: &Value| block["type"] == "text");
+        let mut text = String::from(if after_text { "\n\n" } else { "" });
         if transcript.is_some() {
             let who = match message.role {
                 Role::System => "system",
@@ -677,7 +683,7 @@ fn user_line(messages: &[ChatMessage], transcript: Option<&str>) -> Value {
                 Role::Assistant => "assistant",
                 Role::Tool => "tool",
             };
-            text = format!("[{who}]\n");
+            text.push_str(&format!("[{who}]\n"));
         }
         for block in &message.content {
             match block {
@@ -709,7 +715,7 @@ fn user_line(messages: &[ChatMessage], transcript: Option<&str>) -> Value {
 }
 
 fn push_text(content: &mut Vec<Value>, text: String) {
-    if !text.is_empty() {
+    if !text.trim().is_empty() {
         content.push(json!({"type": "text", "text": text}));
     }
 }
@@ -1108,15 +1114,26 @@ mod tests {
             texts,
             [
                 TRANSCRIPT_PREAMBLE,
-                "[user]\nread it",
-                "[assistant]\n{\"tool\": \"read_file\", \"arguments\": {\"path\": \"a\"}}",
-                "[user]\nTool result for `read_file`:\nshot",
+                "\n\n[user]\nread it",
+                "\n\n[assistant]\n{\"tool\": \"read_file\", \"arguments\": {\"path\": \"a\"}}",
+                "\n\n[user]\nTool result for `read_file`:\nshot",
             ]
         );
         assert_eq!(
             content.last().expect("the image")["source"],
             json!({"type": "base64", "media_type": "image/png", "data": "AAAA"})
         );
+    }
+
+    #[test]
+    fn two_messages_in_a_row_stay_two() {
+        let (_, line) = encode(
+            &[ChatMessage::user("fix a.rs"), ChatMessage::user("go on")],
+            "",
+        );
+        let content = &line["message"]["content"];
+        assert_eq!(content[0]["text"], "fix a.rs");
+        assert_eq!(content[1]["text"], "\n\ngo on");
     }
 
     #[test]
@@ -1143,13 +1160,16 @@ mod tests {
             "{}",
             texts[0]
         );
-        let said: Value =
-            serde_json::from_str(texts[2].strip_prefix("[assistant]\n").expect("the label"))
-                .expect("the call");
+        let said: Value = serde_json::from_str(
+            texts[2]
+                .strip_prefix("\n\n[assistant]\n")
+                .expect("the label"),
+        )
+        .expect("the call");
         assert_eq!(said["tool"], "mcp__wizard__read_file");
         assert_eq!(
             texts[3],
-            "[tool]\nTool result for `mcp__wizard__read_file`:\ncontents"
+            "\n\n[tool]\nTool result for `mcp__wizard__read_file`:\ncontents"
         );
     }
 
