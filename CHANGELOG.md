@@ -71,6 +71,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - `wizard -p ""` is refused with exit 2, unless stdin brings the task.
 - A sovereign `-p` run says how it ended once.
 - The setup menu shows the selected row in a terminal too short for its border.
+- The completion review takes a background command's ending only from `task_output`, so a printed line cannot fake one.
 
 ## [2026.12.12] - 2026-12-12
 
