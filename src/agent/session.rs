@@ -36,6 +36,33 @@ pub struct SessionRecord {
     /// loads the whole file, as it always did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keeps: Option<usize>,
+    /// Set on a reply whose prompt the provider put a size on. A resume reads
+    /// the last one back for the context gauge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sized: Option<PromptSize>,
+}
+
+/// What the provider said a prompt was, beside Wizard's own estimate of the
+/// same prompt. A subscription's count can be twice the estimate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptSize {
+    pub reported: u64,
+    pub estimate: u64,
+    /// `provider/model`, since another one counts differently.
+    pub model: String,
+}
+
+impl PromptSize {
+    /// `estimate`, corrected by how far off the estimate was last time. Left
+    /// alone for another model, and when the two counts are so far apart that
+    /// one of them is not counting the whole prompt.
+    pub fn scale(&self, estimate: u64, model: &str) -> u64 {
+        let ratio = self.reported as f64 / self.estimate as f64;
+        if self.model != model || !(0.5..=4.0).contains(&ratio) {
+            return estimate;
+        }
+        (estimate as f64 * ratio).round() as u64
+    }
 }
 
 /// Format version written into every new [`SessionHeader`].
@@ -503,14 +530,28 @@ impl Session {
 
     /// Append one message as a JSONL record.
     pub fn append(&self, message: &ChatMessage) -> Result<()> {
-        self.append_record(message, false, None)
+        self.append_record(message, false, None, None)
+    }
+
+    /// [`Session::append`] for a reply, with the size of the prompt it answered.
+    pub fn append_reply(&self, message: &ChatMessage, sized: Option<PromptSize>) -> Result<()> {
+        self.append_record(message, false, None, sized)
+    }
+
+    /// The last [`PromptSize`] written here.
+    pub fn last_prompt_size(&self) -> Option<PromptSize> {
+        let entries = self.entries().ok()?;
+        entries.into_iter().rev().find_map(|entry| match entry {
+            SessionEntry::Message(record) => record.sized,
+            _ => None,
+        })
     }
 
     /// Append an injected system message (background-task note, subagent
     /// report, hook output) flagged so [`Session::load_history`] replays it
     /// on resume instead of dropping it like a stale system prompt.
     pub fn append_system_note(&self, message: &ChatMessage) -> Result<()> {
-        self.append_record(message, true, None)
+        self.append_record(message, true, None, None)
     }
 
     /// Append a compaction note that left the last `keeps` messages in
@@ -518,7 +559,7 @@ impl Session {
     /// leaves a torn line that load skips and the session loads as it was
     /// before the pass.
     pub fn append_compaction(&self, note: &ChatMessage, keeps: usize) -> Result<()> {
-        self.append_record(note, true, Some(keeps))
+        self.append_record(note, true, Some(keeps), None)
     }
 
     fn append_record(
@@ -526,12 +567,14 @@ impl Session {
         message: &ChatMessage,
         system_note: bool,
         keeps: Option<usize>,
+        sized: Option<PromptSize>,
     ) -> Result<()> {
         let record = SessionRecord {
             timestamp: Utc::now(),
             message: message.clone(),
             system_note,
             keeps,
+            sized,
         };
         let mut file = self.open_for_append()?;
         let line = serde_json::to_string(&record).context("serializing session record")?;

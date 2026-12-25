@@ -26,6 +26,7 @@ fn records(messages: Vec<crate::llm::ChatMessage>) -> Vec<crate::agent::session:
                 message,
                 system_note: false,
                 keeps: None,
+                sized: None,
             })
         })
         .collect()
@@ -4036,6 +4037,7 @@ fn themed_fixture() -> App {
             message: ChatMessage::user("show me the theme"),
             system_note: false,
             keeps: None,
+            sized: None,
         }),
     ]);
 

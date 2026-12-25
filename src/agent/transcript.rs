@@ -1084,6 +1084,7 @@ mod tests {
             message,
             system_note: false,
             keeps: None,
+            sized: None,
         })
     }
 

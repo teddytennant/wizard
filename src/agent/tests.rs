@@ -2281,13 +2281,18 @@ async fn prompt_tokens_near_the_context_window_trigger_compaction() {
         None,
         "stale prompt size cleared so compaction does not re-trigger"
     );
-    // With last_prompt cleared, context_tokens falls back to a char/4
-    // estimate of the remaining history (not the pre-compact 850).
+    // With last_prompt cleared, context_tokens falls back to an estimate of
+    // the remaining history (not the pre-compact 900), corrected by how far
+    // the estimate of that 900-token request was off.
+    let remaining = crate::llm::estimate_history_tokens(agent.history()) + agent.tool_tokens();
+    let sized = agent.prompt_size().clone().expect("turn one was sized");
+    assert_eq!(sized.reported, 900);
     assert_eq!(
         agent.context_tokens(),
-        crate::llm::estimate_history_tokens(agent.history()) + agent.tool_tokens(),
+        sized.scale(remaining, &sized.model),
         "post-compact meter uses the remaining-history estimate, not the stale report"
     );
+    assert_ne!(agent.context_tokens(), 900);
 
     // The summarization request carried the extended preservation
     // instructions (todo list + plan file).

@@ -41,7 +41,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - "Always allow" for `git -C dir commit` offers that and no more, where it offered `git:*`, push included. A command whose subcommand cannot be told is offered as it is.
 - A wait for a background task that you stop with Esc reads as stopped, live and after a resume, where it said `used task output`.
 - In the default TUI, a call to a tool the turn did not offer says `not offered`, where it said `denied` though nobody had denied it.
-- The context gauge counts the tool definitions when it has to estimate, so it no longer drops after `/compact` or a resume and jumps back on the next turn.
+- The context gauge holds steadier after `/compact` or a resume, where it has to estimate. It counts the tool definitions, and scales by how far the estimate was off the provider's last count for the conversation, which on a Claude subscription is about half. A session written by an older Wizard has no count to read back, so resuming one still shows the plain estimate until the next reply.
 - Esc before the session has opened names the message it did not send, where it spoke of a `queued message` and sent the one that was queued.
 - Answers to commands typed one right after another are each on their own, where `already on ...` ran into the list of providers.
 - A `claude` that exits as it starts now says why in its own words with a long conversation too, where Wizard said `writing to claude: Broken pipe`.

@@ -1026,6 +1026,9 @@ pub struct Agent {
     llm_breaker: breaker::LlmBreaker,
     /// See [`Agent::set_retry_limit`].
     retry_limit: Option<u32>,
+    /// The last prompt the provider put a size on, kept over a compaction and
+    /// read back on a resume. See [`Agent::context_tokens`].
+    prompt_size: std::sync::Mutex<Option<session::PromptSize>>,
     /// Active model tag (from `config.active().model`); switched by
     /// [`Agent::set_model`].
     model: String,
@@ -1380,7 +1383,9 @@ impl Agent {
             ctx = ctx.with_drafts(drafts);
         }
 
+        let prompt_size = std::sync::Mutex::new(session.last_prompt_size());
         let mut agent = Self {
+            prompt_size,
             client,
             context_window: Arc::default(),
             llm_breaker: breaker::LlmBreaker::new(),
@@ -1562,16 +1567,47 @@ impl Agent {
     }
 
     /// Tokens that will load into the next model call: the backend's last
-    /// reported prompt size when known, otherwise a char/4 estimate of the
-    /// current history and of the tools sent beside it (used right after
-    /// `/clear` or compaction, when the real count is stale). This is the
-    /// number the TUI status bar shows, *not* the session-lifetime sum of
-    /// every past prompt.
+    /// reported prompt size when known, otherwise an estimate of the current
+    /// history and the tools sent beside it (used right after a compaction or
+    /// a resume, when the real count is stale), scaled by the last
+    /// [`session::PromptSize`]. This is the number the TUI status bar shows,
+    /// *not* the session-lifetime sum of every past prompt. When to compact is
+    /// decided by [`Agent::context_pressure`], not by this.
     pub fn context_tokens(&self) -> u64 {
-        match self.usage.last_prompt_tokens() {
-            Some(n) => n,
-            None => crate::llm::estimate_history_tokens(&self.history) + self.tool_tokens(),
+        if let Some(reported) = self.usage.last_prompt_tokens() {
+            return reported;
         }
+        let estimate = self.estimated_tokens();
+        match self.prompt_size().as_ref() {
+            Some(size) => size.scale(estimate, &self.sized_model()),
+            None => estimate,
+        }
+    }
+
+    /// The next prompt at four characters a token.
+    fn estimated_tokens(&self) -> u64 {
+        crate::llm::estimate_history_tokens(&self.history) + self.tool_tokens()
+    }
+
+    /// Note what the provider counted for the request the history now holds.
+    fn note_prompt_size(&self, reported: u64) {
+        let estimate = self.estimated_tokens();
+        if reported > 0 && estimate > 0 {
+            *self.prompt_size() = Some(session::PromptSize {
+                reported,
+                estimate,
+                model: self.sized_model(),
+            });
+        }
+    }
+
+    fn prompt_size(&self) -> std::sync::MutexGuard<'_, Option<session::PromptSize>> {
+        self.prompt_size.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn sized_model(&self) -> String {
+        let billing = self.billing();
+        format!("{}/{}", billing.provider, billing.model)
     }
 
     /// The definitions of the tools a request carries, at the same estimate. Without native
@@ -1854,6 +1890,7 @@ impl Agent {
         self.history.truncate(1);
         self.dispatcher.reset_failures();
         self.usage.clear_session();
+        *self.prompt_size() = None;
         Ok(())
     }
 
@@ -2581,6 +2618,9 @@ impl Agent {
         );
         let result = if message.role == Role::System {
             self.session.append_system_note(&message)
+        } else if message.role == Role::Assistant {
+            let sized = self.prompt_size().clone();
+            self.session.append_reply(&message, sized)
         } else {
             self.session.append(&message)
         };

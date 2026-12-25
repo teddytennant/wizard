@@ -2446,6 +2446,10 @@ impl Host for TurnHost<'_> {
             sink.usage(Default::default(), None, usage.waited_ms).await;
             return;
         }
+        // The history is still the one this call was sent.
+        if let Some(prompt) = usage.prompt {
+            self.agent.note_prompt_size(prompt);
+        }
         let billing = self.agent.billing().answered(model.as_deref());
         // A fast call costs more than the turn's others may have, so it gets a
         // line of its own in the usage log and in `/cost`.
