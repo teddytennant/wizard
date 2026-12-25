@@ -134,19 +134,20 @@ impl Chooser {
     /// `None` for a chooser that *is* the command (a session list, a settings
     /// menu, the roster of installed subagents), where naming an argument
     /// would answer a question nobody asked.
-    fn usage(self) -> Option<&'static str> {
+    fn usage(self) -> Option<String> {
+        let edit = |what: &str, table: &str, then: &str| {
+            format!(
+                "`/{then} config` is an interactive editor; set the {what} under [{table}] in {}, \
+                 then /{then} to turn it on",
+                crate::platform::paths::shown("config.toml")
+            )
+        };
         match self {
-            Chooser::Model => Some("usage: /model <tag> — or pick one from the model menu"),
-            Chooser::Mode => Some("usage: /mode <genie|sovereign|chat>"),
-            Chooser::Effort => Some("usage: /effort <low|medium|high|xhigh|default>"),
-            Chooser::FusionPanel => Some(
-                "`/fusion config` is an interactive editor; set the panel under [fusion] in \
-                 ~/.wizard/config.toml, then /fusion to turn it on",
-            ),
-            Chooser::UltraRoster => Some(
-                "`/ultra config` is an interactive editor; set the roster under [ultra] in \
-                 ~/.wizard/config.toml, then /ultra to turn it on",
-            ),
+            Chooser::Model => Some("usage: /model <tag> — or pick one from the model menu".into()),
+            Chooser::Mode => Some("usage: /mode <genie|sovereign|chat>".into()),
+            Chooser::Effort => Some("usage: /effort <low|medium|high|xhigh|default>".into()),
+            Chooser::FusionPanel => Some(edit("panel", "fusion", "fusion")),
+            Chooser::UltraRoster => Some(edit("roster", "ultra", "ultra")),
             Chooser::Rewind
             | Chooser::Resume
             | Chooser::ResumeClaude
@@ -478,8 +479,7 @@ pub trait CommandSurface {
         let _ = config;
         let message = Chooser::UltraRoster
             .usage()
-            .expect("the roster editor names the file to edit instead")
-            .to_string();
+            .expect("the roster editor names the file to edit instead");
         self.error(message);
     }
 
@@ -801,7 +801,7 @@ async fn choose<S: CommandSurface + Send + ?Sized>(
         return;
     }
     let message = match chooser.usage() {
-        Some(usage) => usage.to_string(),
+        Some(usage) => usage,
         None => elsewhere(spec.name, surface.surface()),
     };
     surface.error(message);
@@ -892,10 +892,11 @@ fn unavailable(name: &str, surface: Surface) -> String {
                 .to_string()
         }
         // The whole menu is in the interface this process draws itself.
-        (Surface::Acp, "settings") => "/provider, /model, /effort, /mode and /ui change their \
-                                       setting and save it. `wizard setup` in a shell asks about \
-                                       all of them, and they are kept in ~/.wizard/config.toml"
-            .to_string(),
+        (Surface::Acp, "settings") => format!(
+            "/provider, /model, /effort, /mode and /ui change their setting and save it. `wizard \
+             setup` in a shell asks about all of them, and they are kept in {}",
+            crate::platform::paths::shown("config.toml")
+        ),
         (Surface::Acp, "quit" | "exit") => {
             "'/quit' exits the terminal app. The client ends this server by closing the connection"
                 .to_string()
@@ -1103,8 +1104,9 @@ fn cost_report(session: &SessionSnapshot) -> String {
         Some(cost) => text.push_str(&format!(" · est. ${cost:.4}")),
         None => text.push_str(&format!(
             "\nset usd_per_mtok_in / usd_per_mtok_out on provider '{}' in \
-             ~/.wizard/config.toml for cost estimates",
-            session.provider_name
+             {} for cost estimates",
+            session.provider_name,
+            crate::platform::paths::shown("config.toml")
         )),
     }
     text

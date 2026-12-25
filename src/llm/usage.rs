@@ -1716,7 +1716,8 @@ fn render_report(raw: &str, days: Option<u64>, now: u64) -> String {
             out,
             "\n* estimated: a model with no entry in Wizard's price table was billed at the \
              highest known rate. Set usd_per_mtok_in / usd_per_mtok_out on that provider in \
-             ~/.wizard/config.toml for the real figure."
+             {} for the real figure.",
+            crate::platform::paths::shown("config.toml")
         );
     }
     out

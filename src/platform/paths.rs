@@ -64,6 +64,22 @@ pub fn state_dir() -> Result<PathBuf> {
     Ok(home.join(".wizard"))
 }
 
+/// The state file `name` as a message should name it: `~/.wizard/config.toml`,
+/// or wherever `WIZARD_HOME` put it, with the home directory written as `~`.
+pub fn shown(name: &str) -> String {
+    let Ok(dir) = state_dir() else {
+        return format!("~/.wizard/{name}");
+    };
+    shown_under(&dir.join(name), dirs::home_dir().as_deref())
+}
+
+fn shown_under(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
 /// `~/.wizard/logs`: debug traces and session JSONLs.
 pub fn logs_dir() -> Result<PathBuf> {
     Ok(state_dir()?.join("logs"))
@@ -224,6 +240,19 @@ pub fn expand_home(path: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_state_file_is_named_where_it_is() {
+        let home = Some(Path::new("/home/a"));
+        let shown = |path: &str| shown_under(Path::new(path), home);
+        assert_eq!(
+            shown("/home/a/.wizard/config.toml"),
+            "~/.wizard/config.toml"
+        );
+        assert_eq!(shown("/srv/w/config.toml"), "/srv/w/config.toml");
+        // another user's home only starts the same way
+        assert_eq!(shown("/home/ab/.wizard"), "/home/ab/.wizard");
+    }
 
     #[test]
     fn every_purpose_resolves_under_one_state_root() {

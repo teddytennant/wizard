@@ -886,9 +886,7 @@ impl App {
         } else {
             "no ~/.claude found".to_string()
         };
-        let config_path = Config::path()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| "~/.wizard/config.toml".to_string());
+        let config_path = crate::platform::paths::shown("config.toml");
         vec![
             ("model", "Model".to_string(), self.config.active().model),
             ("mode", "Mode".to_string(), self.mode().to_string()),
@@ -1053,12 +1051,12 @@ impl App {
         let items = vec![
             PickerItem {
                 value: format!("MCP servers ({mcp})"),
-                detail: "merge into ~/.wizard/mcp.toml".to_string(),
+                detail: format!("merge into {}", crate::platform::paths::shown("mcp.toml")),
                 current: false,
             },
             PickerItem {
                 value: format!("Custom commands ({commands})"),
-                detail: "copy into ~/.wizard/commands/".to_string(),
+                detail: format!("copy into {}", crate::platform::paths::shown("commands/")),
                 current: false,
             },
             PickerItem {
@@ -1462,7 +1460,10 @@ impl App {
         let label = web_backend_label(&id).to_string();
         self.set_web_backend(
             &id,
-            &format!("web search: using {label} (key saved to ~/.wizard/credentials.toml)"),
+            &format!(
+                "web search: using {label} (key saved to {})",
+                crate::platform::paths::shown("credentials.toml")
+            ),
         );
         None
     }

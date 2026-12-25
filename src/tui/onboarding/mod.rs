@@ -878,7 +878,8 @@ fn key_for(
             key_glimpse(value)
         ),
         None => format!(
-            "Stored in ~/.wizard/credentials.toml (0600); empty uses ${}.",
+            "Stored in {} (0600); empty uses ${}.",
+            crate::platform::paths::shown("credentials.toml"),
             row.key_env
         ),
     };
@@ -920,9 +921,10 @@ fn first_compat(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
             Err(why) => about = why,
         }
     };
-    let mut about =
-        "Enter to skip if the server takes none. Stored in ~/.wizard/credentials.toml (0600)."
-            .to_string();
+    let mut about = format!(
+        "Enter to skip if the server takes none. Stored in {} (0600).",
+        crate::platform::paths::shown("credentials.toml")
+    );
     let (pasted, model) = loop {
         let Some(pasted) = endpoint_key(terminal, &about)? else {
             return Ok(None);

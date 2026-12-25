@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- `/cost`, `/settings`, `wizard setup` and `wizard usage` name files where `WIZARD_HOME` puts them, where they said `~/.wizard/...`.
 - `wizard resume <id or name>` reopens that session, where it said `unexpected argument`.
 - A reply you interrupt on Claude is counted in `/cost` and `wizard usage` with an estimate of what it had written, where it counted 0 output tokens.
 - A `claude` killed in the middle of a tool call is replaced at once, where Wizard showed an error and waited about 5 s to retry.

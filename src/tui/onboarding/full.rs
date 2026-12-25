@@ -1,6 +1,7 @@
 //! The full wizard: every question `wizard --onboard`, `wizard setup` and the
 //! `/setup` menu ask, and the plaintext summary it prints.
 
+use crate::platform::paths::shown;
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -364,7 +365,10 @@ fn collect_gateway(terminal: &mut Tui) -> Result<Option<GatewayAnswers>> {
     let bot_token = match text_input(
         terminal,
         "Telegram bot token",
-        "Paste the token from @BotFather. Stored in ~/.wizard/credentials.toml (0600). Leave empty to use an env var instead.",
+        &format!(
+            "Paste the token from @BotFather. Stored in {} (0600). Leave empty to use an env var instead.",
+            shown("credentials.toml")
+        ),
         "",
     )? {
         Some(value) => value,
@@ -493,7 +497,10 @@ fn collect_web_search(terminal: &mut Tui) -> Result<Option<(String, Option<Strin
     let key = match text_input(
         terminal,
         &format!("{label} API key"),
-        "Paste your API key. Stored locally in ~/.wizard/credentials.toml (0600).",
+        &format!(
+            "Paste your API key. Stored locally in {} (0600).",
+            shown("credentials.toml")
+        ),
         "",
     )? {
         Some(value) => value,
@@ -515,11 +522,11 @@ fn collect_claude_import(terminal: &mut Tui) -> Result<Option<ImportSelection>> 
     let options = [
         Opt::new(
             format!("MCP servers ({mcp})"),
-            "merge into ~/.wizard/mcp.toml",
+            format!("merge into {}", shown("mcp.toml")),
         ),
         Opt::new(
             format!("Custom commands ({commands})"),
-            "copy into ~/.wizard/commands/",
+            format!("copy into {}", shown("commands/")),
         ),
         Opt::new(
             format!("Spinner verbs ({verbs})"),
@@ -562,8 +569,9 @@ fn collect_api_key(
         terminal,
         &format!("{label} {noun}"),
         &format!(
-            "Paste your {noun} here. Stored locally in ~/.wizard/credentials.toml \
-             (mode 0600), never in config.toml. Leave empty to use an env var instead."
+            "Paste your {noun} here. Stored locally in {} \
+             (mode 0600), never in config.toml. Leave empty to use an env var instead.",
+            shown("credentials.toml")
         ),
         "",
     )? {
@@ -643,7 +651,7 @@ fn collect_llamacpp(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
             .and_then(|name| name.to_str())
             .unwrap_or_default()
             .to_string();
-        options.push(Opt::new(label, "found in ~/.wizard/models"));
+        options.push(Opt::new(label, format!("found in {}", shown("models"))));
         paths.push(path.display().to_string());
     }
     for tier in hardware::GGUF_TIERS {
@@ -936,18 +944,19 @@ fn collect_custom(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
 /// stale export and 401s. The summary has to name the key that will actually
 /// be sent.
 fn api_key_summary(stored: bool, env: Option<&str>, exported: bool) -> Vec<String> {
-    const STORED: &str = "  • API key: stored in ~/.wizard/credentials.toml (mode 0600)";
+    let file = shown("credentials.toml");
+    let stored_line = format!("  • API key: stored in {file} (mode 0600)");
     match (stored, env) {
         (true, Some(env)) if exported => vec![
             format!("  ⚠  API key: ${env} is exported, and it wins over the stored key."),
             format!("     Wizard will send ${env}. Run `unset {env}` (or re-export it)"),
-            "     to use the key just stored in ~/.wizard/credentials.toml.".to_string(),
+            format!("     to use the key just stored in {file}."),
         ],
         (true, Some(env)) => vec![
-            STORED.to_string(),
+            stored_line,
             format!("    (export {env}=... to override it for a run)"),
         ],
-        (true, None) => vec![STORED.to_string()],
+        (true, None) => vec![stored_line],
         (false, Some(env)) if exported => vec![format!("  • API key: read from ${env}")],
         (false, Some(env)) => vec![
             "  ⚠  no API key yet: requests will fail with 401.".to_string(),
@@ -966,9 +975,7 @@ const CHANGE_SETTINGS: &str =
 /// the alternate screen has been left.
 fn print_summary(config: &Config) {
     let provider = config.active();
-    let path = Config::path()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "~/.wizard/config.toml".to_string());
+    let path = shown("config.toml");
 
     println!();
     println!("✓ Wizard is configured.");
@@ -1066,10 +1073,13 @@ fn print_summary(config: &Config) {
             crate::platform::credentials::get(crate::platform::credentials::GATEWAY_TOKEN)
                 .is_some_and(|t| !t.trim().is_empty());
         if token_stored {
-            println!("  • Telegram bot token: stored in ~/.wizard/credentials.toml");
+            println!(
+                "  • Telegram bot token: stored in {}",
+                shown("credentials.toml")
+            );
         } else {
             println!("  • store the bot token (credentials preferred over env):");
-            println!("        # ~/.wizard/credentials.toml  (mode 0600)");
+            println!("        # {}  (mode 0600)", shown("credentials.toml"));
             println!("        [keys]");
             println!("        telegram = \"<token from @BotFather>\"");
             println!("    or: export {env}=...");

@@ -505,7 +505,10 @@ fn mcp_report(root: &Path) -> String {
         out.push_str(&format!("  {name:<18} skipped: SSE or malformed entry\n"));
     }
     if configured.is_empty() && found.servers.is_empty() && found.pending.is_empty() {
-        out.push_str("  none; add them to ~/.wizard/mcp.toml or a project .mcp.json\n");
+        out.push_str(&format!(
+            "  none; add them to {} or a project .mcp.json\n",
+            crate::platform::paths::shown("mcp.toml")
+        ));
     }
     out.push_str("\n/mcp reload reconnects.");
     out
@@ -524,8 +527,10 @@ fn release_notes() -> String {
 fn skills_report() -> String {
     let skills = crate::agent::load_skills();
     if skills.is_empty() {
-        return "no skills; put SKILL.md folders in ~/.wizard/skills, ~/.claude/skills or .claude/skills"
-            .to_string();
+        return format!(
+            "no skills; put SKILL.md folders in {}, ~/.claude/skills or .claude/skills",
+            crate::platform::paths::shown("skills")
+        );
     }
     let mut out = format!("skills ({})\n", skills.len());
     for skill in &skills {
