@@ -2,17 +2,14 @@
 //! without a handle on the session that launched it.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use tokio::sync::Notify;
+use crate::agent::CancelHandle;
 
-/// A stop request a run polls and awaits.
+/// A stop request a run polls and awaits. It is the handle its agents run
+/// under, so raising it stops them too.
 #[derive(Debug, Default)]
-pub struct Cancel {
-    flag: AtomicBool,
-    notify: Notify,
-}
+pub struct Cancel(CancelHandle);
 
 impl Cancel {
     pub fn new() -> Arc<Self> {
@@ -20,23 +17,20 @@ impl Cancel {
     }
 
     pub fn cancel(&self) {
-        self.flag.store(true, Ordering::SeqCst);
-        self.notify.notify_waiters();
+        self.0.cancel();
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.flag.load(Ordering::SeqCst)
+        self.0.is_cancelled()
     }
 
     /// Resolves once [`Cancel::cancel`] has been called.
     pub async fn cancelled(&self) {
-        loop {
-            let waiting = self.notify.notified();
-            if self.is_cancelled() {
-                return;
-            }
-            waiting.await;
-        }
+        self.0.cancelled().await;
+    }
+
+    pub fn handle(&self) -> CancelHandle {
+        self.0.clone()
     }
 }
 

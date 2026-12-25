@@ -4,7 +4,13 @@ use async_trait::async_trait;
 use serde_json::json;
 
 use super::*;
+use crate::agent::AgentEvent;
 use crate::agent::workflow::engine::{AgentOutcome, AgentRequest};
+use crate::agent::workflow::runner::SubagentRunner;
+use crate::ext::hooks::HookEngine;
+use crate::llm::provider::LlmProvider;
+use crate::llm::{ChatChunk, ChatMessage, ChatRequest, ChatStream, ToolCall};
+use crate::tools::registry::ToolRegistry;
 
 #[derive(Default)]
 struct Mock {
@@ -19,7 +25,7 @@ impl AgentRunner for Mock {
             tokio::time::sleep(Duration::from_millis(1500)).await;
         }
         if request.prompt.contains("hang") {
-            tokio::time::sleep(Duration::from_secs(3600)).await;
+            request.cancel.cancelled().await;
         }
         Ok(AgentOutcome::Done(json!(format!("got {}", request.prompt))))
     }
@@ -382,4 +388,147 @@ async fn resume_is_refused_while_another_process_runs_it() {
     store::write_record(&record).unwrap();
     let err = resume_state(&run.run_id).unwrap_err();
     assert!(err.contains("is still running"), "{err}");
+}
+
+/// Writes `new.txt` when its task says `dirty`, then never answers again.
+struct Stalls {
+    wrote: std::sync::atomic::AtomicBool,
+    waiting: tokio::sync::Semaphore,
+}
+
+#[async_trait]
+impl LlmProvider for Stalls {
+    async fn health(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn supports_native_tools(&self, _model: &str) -> anyhow::Result<bool> {
+        Ok(true)
+    }
+
+    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    async fn chat_stream(&self, request: ChatRequest) -> anyhow::Result<ChatStream> {
+        let dirty = request.messages.iter().any(|m| m.text().contains("dirty"));
+        if dirty && !self.wrote.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let call = ToolCall::new("write_file", json!({"path": "new.txt", "content": "x"}));
+            let mut message = ChatMessage::assistant("");
+            message.push_tool_call(call);
+            let chunk = ChatChunk {
+                message: Some(message),
+                done: true,
+                ..Default::default()
+            };
+            return Ok(Box::pin(futures_util::stream::once(
+                async move { Ok(chunk) },
+            )));
+        }
+        self.waiting.add_permits(1);
+        Ok(Box::pin(futures_util::stream::pending()))
+    }
+
+    fn label(&self) -> String {
+        "stalls".to_string()
+    }
+}
+
+fn git(cwd: &Path, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(done.status.success(), "git {args:?}: {done:?}");
+}
+
+/// Stop a run whose one agent sits in a model call in its own worktree. Returns
+/// the run's report, what its pane was closed with, and the worktrees left.
+async fn stopped_in_a_worktree(prompt: &str) -> (String, Vec<Option<String>>, Vec<PathBuf>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-qm", "init", "--allow-empty"]);
+    let worktrees = tmp.path().join("worktrees");
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let ctx = ToolContext::new(&repo).with_events(tx);
+    let provider = Arc::new(Stalls {
+        wrote: false.into(),
+        waiting: tokio::sync::Semaphore::new(0),
+    });
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(crate::tools::file::WriteFileTool));
+    let runner = Arc::new(SubagentRunner {
+        configs: crate::agent::subagent::builtin_configs(),
+        client: provider.clone(),
+        registry: Arc::new(registry),
+        hooks: Arc::new(HookEngine::new(
+            Vec::new(),
+            repo.clone(),
+            "test".to_string(),
+        )),
+        binding: Default::default(),
+        ctx: ctx.clone(),
+        worktrees: worktrees.clone(),
+    });
+    let deps = Deps {
+        runner,
+        ctx: ctx.clone(),
+        limits: Limits {
+            max_agents: 5,
+            concurrency: 2,
+        },
+    };
+    let script = format!(
+        "export const meta = {{name: 'w', description: 'd'}}\nreturn await agent('{prompt}', {{isolation: 'worktree'}})"
+    );
+    let input = inline(&script);
+    let resolved = resolve(&input, &ctx.cwd, None).unwrap();
+    let run = launch(deps, &input, resolved).await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(20), provider.waiting.acquire())
+        .await
+        .expect("the agent is in its model call")
+        .unwrap()
+        .forget();
+    assert!(ctx.tasks.kill(run.task_id));
+    let outcome = tokio::time::timeout(Duration::from_secs(10), run.done)
+        .await
+        .expect("stopped")
+        .unwrap();
+    assert_eq!(outcome.status, Status::Stopped);
+
+    let mut closed = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::SubagentRunDone { error, .. } = event {
+            closed.push(error);
+        }
+    }
+    let left = std::fs::read_dir(&worktrees)
+        .map(|entries| entries.map(|e| e.unwrap().path()).collect())
+        .unwrap_or_default();
+    (outcome.summary, closed, left)
+}
+
+#[tokio::test]
+async fn stopping_a_run_closes_its_agents_panes_and_removes_clean_worktrees() {
+    let (summary, closed, left) = stopped_in_a_worktree("look around").await;
+    assert_eq!(closed, vec![Some("cancelled".to_string())], "{summary}");
+    assert_eq!(left, Vec::<PathBuf>::new(), "{summary}");
+}
+
+#[tokio::test]
+async fn stopping_a_run_says_where_an_agents_changes_are() {
+    let (summary, closed, left) = stopped_in_a_worktree("make it dirty").await;
+    assert_eq!(closed, vec![Some("cancelled".to_string())]);
+    assert_eq!(left.len(), 1);
+    assert!(
+        summary.contains(&left[0].display().to_string()),
+        "{summary}"
+    );
 }
