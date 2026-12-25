@@ -87,6 +87,23 @@ fn a_review_that_still_fails_says_so_in_the_result() {
     }
 }
 
+/// Told only the request, a review failed a run for a file its gate asked for.
+#[test]
+fn the_review_knows_which_gates_the_run_had_to_pass() {
+    let mut replies = fix();
+    replies.push(Reply::Text("PASS"));
+    let mock = Mock::start(replies);
+    let home = Home::new(&mock);
+    let out = home.run(&["-p", "say pear", "--gate", "test -f fixed"]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(mock.calls(), 4, "{}", said(&out));
+    let review = mock.last_request();
+    assert!(
+        review.contains("<record>\\n- gate: test -f fixed\\n  ok\\n- execute: touch fixed"),
+        "{review}"
+    );
+}
+
 #[test]
 fn a_passing_gate_exits_0() {
     for format in FORMATS {

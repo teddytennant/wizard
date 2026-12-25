@@ -191,6 +191,12 @@ pub struct CritiqueContext {
 }
 
 impl CritiqueContext {
+    /// Tell the review which gates the run had to pass.
+    pub fn with_gates(mut self, commands: &[String]) -> Self {
+        self.record.insert_str(0, &critic::gate_record(commands));
+        self
+    }
+
     /// Run a fresh critic over the current artifact and return its verdict on
     /// `claim`. See [`Agent::critique_goal`] for the semantics; this is the
     /// snapshot form for callers that are out of the agent's slot.

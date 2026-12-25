@@ -43,6 +43,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - On first run, Esc or Ctrl-C while a browser sign-in is waiting goes back to the choice of provider, and nothing is saved until the sign-in works. Ctrl-C left a config that opened signed out from then on. In the TUI the hint for a signed-out provider names `/login`.
 - "Don't ask again" for `rm q`, `sudo rm zz` or `bash -c ls` offers that exact command, where it saved `rm:*`, `sudo:*` or `bash:*`. The option says where the rule is saved, or that it lasts the session.
 - A review that answered `PASS/FAIL: FAIL` was read as a pass.
+- The completion review knows which gates the run had to pass. It failed runs for work only a gate had asked for, and for a reply it is never shown.
 - A run that exits 5 or 6, with a gate or the review still failing, says so in its `json` and `stream-json` result (`is_error`, `errors`), which read `success`.
 - A one-shot run no longer pauses a minute before reworking what a gate or a review sent back, and `[nothing changed]` is not said when a file that was already modified or untracked was edited again.
 - `-c`, `--resume` with no id, `wizard resume` and the `/resume` list go by when a session was last written to, not by its id. After resuming an older session, or with `--session-id`, `-c` opened another conversation and added to it.

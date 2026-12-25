@@ -720,6 +720,7 @@ enum Reviewed {
 async fn run_completion_review(
     agent: &Agent,
     claim: critic::Claim<'_>,
+    gates: &[String],
     rounds_used: u32,
     budget: Option<Duration>,
     events: &mpsc::Sender<AgentEvent>,
@@ -730,7 +731,8 @@ async fn run_completion_review(
     // Review runs after the turn's usage record has closed. Meter its calls
     // as they happen, without putting reviewer tools or text in the answer.
     let (tx, mut rx) = mpsc::channel(32);
-    let review = async move { agent.critique_context(Some(tx)).review(claim, budget).await };
+    let ctx = agent.critique_context(Some(tx)).with_gates(gates);
+    let review = async move { ctx.review(claim, budget).await };
     let meter = async {
         while let Some(event) = rx.recv().await {
             if matches!(
@@ -1293,6 +1295,7 @@ impl Run {
                 match run_completion_review(
                     &self.agent,
                     claim,
+                    self.gates.as_ref().map_or(&[], |gates| gates.commands()),
                     critic::REVIEW_MAX_ROUNDS + 1,
                     secs_left(self.deadline).map(Duration::from_secs),
                     &self.tx,
@@ -1342,6 +1345,7 @@ impl Run {
                     match run_completion_review(
                         &self.agent,
                         claim,
+                        self.gates.as_ref().map_or(&[], |gates| gates.commands()),
                         self.review_rounds,
                         secs_left(self.deadline).map(Duration::from_secs),
                         &self.tx,
@@ -2340,7 +2344,7 @@ mod tests {
         .unwrap();
         let (tx, mut rx) = mpsc::channel(32);
         let claim = critic::Claim::Finished("check the file");
-        let reviewed = run_completion_review(&agent, claim, 1, None, &tx).await;
+        let reviewed = run_completion_review(&agent, claim, &[], 1, None, &tx).await;
         assert!(matches!(reviewed, Reviewed::Pass));
         let mut run = ClaudeRun::new(RunInfo::default());
         while let Ok(event) = rx.try_recv() {

@@ -651,6 +651,11 @@ have been fitted to one example, construct a second case the request also \
 covers and run that too. If anything was reset, restarted, moved, or cleaned up \
 after the agent's own check, redo the check now.\n\
 \n\
+The agent's reply is not shown to you. When part of the request is only \
+something to say (an answer, an explanation, a word), do not judge that part \
+and do not call it missing. A gate in the record is a check the user set for \
+the run, so work done to pass it was asked for too.\n\
+\n\
 Judge, do not build. Do not write, edit, or delete anything, and do not finish \
 the work yourself. Your job is to report what is there, not to repair it.\n\
 \n\
@@ -702,7 +707,8 @@ pub fn review_task(request: &str, project_root: &Path, record: &str) -> String {
 const RECORD_NOTE: &str = "You also get Wizard's record of the commands the cycle ran and the \
 files it wrote, with how each one ended. It comes from the tools, not from the agent. A command \
 the record shows passing, with nothing after it that could change its result, is evidence you \
-can quote instead of running it again.";
+can quote instead of running it again. A gate is a check the user set for the run, so work done to \
+pass it was asked for.";
 
 /// Most recent effects shown to the reviewer, and how much of each.
 const RECORD_CALLS: usize = 12;
@@ -773,6 +779,15 @@ pub fn run_record(history: &[ChatMessage], access: impl Fn(&str) -> Option<ToolA
     }
     let skip = entries.len().saturating_sub(RECORD_CALLS);
     entries[skip..].join("\n")
+}
+
+/// The gates that hold the run, as entries for the top of the record. A review
+/// only starts once they have all passed.
+pub fn gate_record(commands: &[String]) -> String {
+    commands
+        .iter()
+        .map(|command| format!("- gate: {command}\n  ok\n"))
+        .collect()
 }
 
 /// The end of a command's output, under its entry in the record.

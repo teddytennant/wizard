@@ -182,6 +182,11 @@ impl Mock {
     pub(crate) fn calls(&self) -> usize {
         self.requests.lock().unwrap().len()
     }
+
+    /// The body of the last one.
+    pub(crate) fn last_request(&self) -> String {
+        self.requests.lock().unwrap().last().unwrap().to_string()
+    }
 }
 
 pub(crate) struct Home(pub(crate) PathBuf);
