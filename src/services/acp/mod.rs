@@ -738,13 +738,13 @@ struct Busy {
 
 /// The notification a client sends with what the user typed while a turn runs.
 const STEER_METHOD: &str = "_wizard/steer";
-/// The notification (`{"sessionId"}`) for the user's Ctrl+B: every foreground command the turn is
-/// waiting on becomes a background task, and the turn goes on.
 /// The extension notification that ends the sign-in wait in flight.
 const CANCEL_SIGN_IN_METHOD: &str = "_wizard/cancel_sign_in";
 /// The extension notification that asks the client to sign in:
 /// `{"sessionId": ..., "methodId": ..., "force": ...}`.
 const SIGN_IN: &str = "_wizard/sign_in";
+/// The notification (`{"sessionId"}`) for the user's Ctrl+B: every foreground command the turn is
+/// waiting on becomes a background task, and the turn goes on.
 const BACKGROUND_METHOD: &str = "_wizard/background";
 /// What a pi extension's `sendUserMessage` is sent as: the client takes the text as a message
 /// the user typed, queued behind a running turn as in the terminal.
