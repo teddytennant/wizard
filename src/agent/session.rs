@@ -354,15 +354,18 @@ impl Session {
     /// [`Session::create`] under a chosen id (`--session-id`). Fails when a
     /// session with that id is already on disk.
     pub fn create_with_id(dir: &Path, id: &str) -> Result<Self> {
-        anyhow::ensure!(
-            !id.is_empty()
-                // `..` would name a directory above the per-session ones.
-                && !id.starts_with('.')
-                && id
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')),
-            "a session id is letters, digits, '-', '_' and '.', got '{id}'"
-        );
+        let plain = !id.is_empty()
+            // `..` would name a directory above the per-session ones.
+            && !id.starts_with('.')
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        if !plain {
+            anyhow::bail!(crate::cli::Refused(format!(
+                "a session id is letters, digits, '-', '_' and '.', and does not start with \
+                 '.', got '{id}'"
+            )));
+        }
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let cwd = std::env::current_dir()
             .ok()

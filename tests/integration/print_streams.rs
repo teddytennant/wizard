@@ -1205,3 +1205,16 @@ fn a_stderr_that_cannot_be_written_does_not_end_the_run() {
         .expect("run");
     assert_eq!(status.code(), Some(1));
 }
+
+/// A session id that cannot name a file is a mistake in the command line.
+#[test]
+fn a_bad_session_id_is_a_usage_error() {
+    let mock = Mock::start(Vec::new());
+    let home = Home::new(&mock);
+    for id in ["a/b", "..", ""] {
+        let out = home.run(&["-p", "hi", "--session-id", id]);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(2), "{id:?}: {err}");
+        assert!(err.contains("a session id is"), "{err}");
+    }
+}
