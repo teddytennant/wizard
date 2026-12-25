@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- Sending a queued message while a command runs no longer tells the model you pressed ctrl+b.
 - A denied command read as one that ran: `Ran 1 shell command` in the claude look, a plain `Run` in the grok look. Both say it was denied.
 - A reason typed with a denial (Tab) reached the model but was never in the transcript. It is under the denied call now, live and after a resume.
 - `duration_api_ms` in a `-p` result counts only the time spent waiting for model replies. It added up the time since each step began, so tools, gates and reviews were counted and it could be longer than the run.

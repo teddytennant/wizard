@@ -1835,11 +1835,21 @@ impl Tool for SpawnSubagentTool {
                         None => SubagentRunResult::killed(),
                     }
                 });
+                let moved = if ctx.inbox.urged() {
+                    format!(
+                        "The user sent a message, so subagent '{}' was moved to the background as \
+                         #{id} for you to read it now.",
+                        config.name
+                    )
+                } else {
+                    format!(
+                        "The user moved subagent '{}' to the background (ctrl+b) as #{id}.",
+                        config.name
+                    )
+                };
                 return Ok(ToolOutput::ok(format!(
-                    "The user moved subagent '{}' to the background (ctrl+b) as #{id}. Its report \
-                     is added to your context when it finishes. To wait for it, call \
-                     subagent_status with id {id} and wait: true.",
-                    config.name
+                    "{moved} Its report is added to your context when it finishes. To wait for \
+                     it, call subagent_status with id {id} and wait: true."
                 )));
             }
         };

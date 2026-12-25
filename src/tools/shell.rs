@@ -125,7 +125,8 @@ pub(crate) struct Detached {
     pub id: u32,
     /// Seconds of foreground time it had before the handover.
     pub after: u64,
-    /// The user asked for it (Ctrl+B), rather than the budget running out.
+    /// The user asked for it (Ctrl+B, or a message to be read now), rather than the budget
+    /// running out.
     pub by_user: bool,
 }
 
@@ -950,10 +951,15 @@ pub(crate) fn render_command_result(result: &CommandResult, ctx: &ToolContext) -
         if !content.is_empty() {
             content.push('\n');
         }
-        let why = if detached.by_user {
-            "the user moved it to the background (ctrl+b)"
-        } else {
+        // Enter on a queued message asks for the same move as Ctrl+B, and the message is still
+        // waiting here to be read: do not claim a key the user never pressed.
+        let why = if !detached.by_user {
             "still running"
+        } else if ctx.inbox.urged() {
+            "the user sent a message, and the command was moved to the background so that you \
+             can read it now"
+        } else {
+            "the user moved it to the background (ctrl+b)"
         };
         content.push_str(&format!(
             "[{why} after {}s; moved to background task #{}. Output above is \
@@ -2414,6 +2420,37 @@ mod tests {
         assert!(format!("{:#}", anyhow::Error::new(err)).contains("interrupted by the user"));
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(gone(child).await, "the forked sleep outlived the interrupt");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_moved_for_a_message_does_not_say_ctrl_b() {
+        let tmp = TempDir::new();
+        let cancel = crate::agent::CancelHandle::default();
+        let ctx = ToolContext {
+            cancel: Some(cancel.clone()),
+            ..tmp.ctx()
+        };
+        let send = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            ctx.inbox
+                .push(crate::tools::subagent_tasks::FROM_USER, "how is it going?");
+            ctx.inbox.urge();
+            cancel.background();
+        };
+        let (out, ()) = tokio::join!(
+            ExecuteTool.execute(json!({ "command": "sleep 30", "timeout_secs": 300 }), &ctx),
+            send
+        );
+        let out = out.unwrap();
+        ctx.tasks.kill(1);
+        assert!(
+            out.content.contains("the user sent a message")
+                && out.content.contains("background task #1"),
+            "{}",
+            out.content
+        );
+        assert!(!out.content.contains("ctrl+b"), "{}", out.content);
     }
 
     /// Ctrl+B: the running command becomes a task, the call returns at once, and the command
