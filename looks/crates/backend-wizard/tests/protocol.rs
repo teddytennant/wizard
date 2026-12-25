@@ -192,6 +192,23 @@ fn a_steer_the_turn_never_read_is_the_next_prompt_even_after_a_cancel() {
 }
 
 #[test]
+fn steers_a_turn_never_read_are_one_prompt_in_order() {
+    let mut run = ready();
+    run.request(Request::Prompt("first".into()));
+    run.request(Request::Steer("one".into()));
+    run.request(Request::Steer("two".into()));
+    run.request(Request::Cancel);
+    let id = last_id(&run, "session/prompt");
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"cancelled"}}));
+    let asked = prompt_texts(&run)
+        .into_iter()
+        .filter(|t| t != "/status")
+        .collect::<Vec<_>>();
+    assert_eq!(asked, ["first", "one\n\ntwo"]);
+    assert_eq!(steered(&run).last(), Some(&("one\n\ntwo".to_string(), true)));
+}
+
+#[test]
 fn a_steer_with_no_model_turn_to_read_it_is_a_prompt() {
     let mut run = ready();
     run.request(Request::Steer("hello".into()));

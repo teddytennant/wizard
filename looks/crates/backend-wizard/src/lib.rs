@@ -32,8 +32,8 @@
 //! * **Steers** go to the running turn as a `_wizard/steer` notification. wizard reads one
 //!   at the top of its next step and says so by sending the text back as a
 //!   `user_message_chunk`, which becomes `Steered { read: true }`. One the turn ended
-//!   without reading is sent as the next prompt, ahead of the queue, and a `Cancel` keeps
-//!   it: stopping a turn after steering it means "read this now".
+//!   without reading is sent as the next prompt, ahead of the queue (several are one prompt,
+//!   a blank line between them), and a `Cancel` keeps it: stopping a turn after steering it means "read this now".
 //! * **Subagents.** The backend asks wizard for `_wizard/subagents` in `initialize` and
 //!   passes each one on as `Subagents`, again every second while a row's clock runs.
 //! * **Interrupts.** `session/cancel` only lands at the next stream or tool

@@ -3937,6 +3937,50 @@ fn enter_on_an_empty_line_stops_a_reply_to_send_what_is_queued() {
 }
 
 #[test]
+fn enter_still_cuts_in_once_the_reply_that_was_thought_about_streams() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnStart);
+    app.on_event(Event::ThoughtDelta("hm".into()));
+    for text in ["one", "two"] {
+        typed(&mut app, text);
+        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Enter);
+        app.on_event(Event::Steered {
+            text: text.into(),
+            read: false,
+        });
+    }
+    sent(&mut rx);
+    let live = |app: &mut App| -> String {
+        let (rows, ..) = wizard_tui::live::build(app);
+        rows.iter().map(|l| l.text() + "\n").collect()
+    };
+    assert!(!live(&mut app).contains("send queued"), "nothing to cut yet");
+    app.on_event(Event::TextDelta("A long reply".into()));
+    assert!(live(&mut app).contains("↵ send queued now"), "{}", live(&mut app));
+    typed(&mut app, "three");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&mut rx), [Request::Cancel], "stopped once");
+
+    // the backend sends what was never read as one message, then says so
+    app.on_event(Event::TurnEnd(StopReason::Cancelled));
+    assert!(sent(&mut rx).is_empty(), "the queued one follows them");
+    app.on_event(Event::Steered {
+        text: "one\n\ntwo".into(),
+        read: true,
+    });
+    app.on_event(Event::TurnStart);
+    assert!(app.steering.is_empty());
+    assert_eq!(app.user_turns, ["first", "one\n\ntwo"]);
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    assert_eq!(sent(&mut rx), [Request::Prompt("three".into())]);
+}
+
+#[test]
 fn a_queued_message_leaves_no_notes_about_itself() {
     let (mut app, _rx) = app();
     typed(&mut app, "first");

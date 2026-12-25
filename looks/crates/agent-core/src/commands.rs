@@ -137,6 +137,17 @@ pub fn take_messages<T>(
     messages
 }
 
+/// Remove from `waiting` the steered messages that `read` says the agent has read: one of them,
+/// or several in a row, which is how those a turn never got to come back. Says how many.
+pub fn take_read(waiting: &mut Vec<String>, read: &str) -> usize {
+    let found = (0..waiting.len()).find_map(|at| {
+        (at + 1..=waiting.len())
+            .find(|&end| waiting[at..end].join("\n\n") == read)
+            .map(|end| at..end)
+    });
+    found.map_or(0, |run| waiting.drain(run).count())
+}
+
 /// A look's extras from `(name, hint, description)` rows.
 pub fn extras(rows: &[(&str, &str, &str)]) -> Vec<SlashCommand> {
     rows.iter()

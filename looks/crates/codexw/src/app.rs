@@ -185,6 +185,8 @@ pub struct App<W: Write> {
     /// Messages that carry images: the text as shown, and the text wizard is sent (the chips
     /// become `@path`). Wizard takes text only over ACP.
     image_sends: Vec<(String, String)>,
+    /// What went to wizard for each unread steer above the composer.
+    sent_steers: Vec<String>,
     image_note_shown: bool,
     /// Parks the key reader while an external program owns the terminal.
     pub input_ctl: Option<tuikit::input::InputControl>,
@@ -298,6 +300,7 @@ impl<W: Write> App<W> {
             prefill_after_load: None,
             raw_output: false,
             image_sends: Vec::new(),
+            sent_steers: Vec::new(),
             image_note_shown: false,
             input_ctl: None,
             exit: ExitInfo::default(),
@@ -483,12 +486,18 @@ impl<W: Write> App<W> {
             // The preview shows a steer while it waits. Once the agent has read it, it is
             // part of the conversation, at the point where it was read.
             Event::Steered { read: false, .. } => {}
-            Event::Steered { read: true, .. } => {
+            Event::Steered {
+                text: read_text,
+                read: true,
+            } => {
                 for c in self.log.apply(&ev) {
                     self.push_cell(c);
                 }
                 if !self.pane.steers.is_empty() {
-                    let text = self.pane.steers.remove(0);
+                    // several that a turn never read come back as one
+                    let n = agent_core::commands::take_read(&mut self.sent_steers, read_text)
+                        .clamp(1, self.pane.steers.len());
+                    let text = self.pane.steers.drain(..n).collect::<Vec<_>>().join("\n\n");
                     self.push_cell(Box::new(UserCell { text: text.clone() }));
                     self.export.push_user(&text);
                 }
@@ -1046,6 +1055,7 @@ impl<W: Write> App<W> {
     fn steer(&mut self, text: String) {
         let send = self.outgoing(&text);
         self.pane.steers.push(text);
+        self.sent_steers.push(send.clone());
         let _ = self.tx.send(Request::Steer(send));
     }
 

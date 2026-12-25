@@ -640,7 +640,8 @@ impl Core {
             return;
         }
         // a steer the last turn ended too soon to read (or was stopped to make way for)
-        if let Some(text) = self.steers.pop_front() {
+        if !self.steers.is_empty() {
+            let text = Vec::from(std::mem::take(&mut self.steers)).join("\n\n");
             self.emit(Event::Steered {
                 text: text.clone(),
                 read: true,

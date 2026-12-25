@@ -991,6 +991,8 @@ impl App {
                 if !t.trim().is_empty() {
                     self.commit_ended(true);
                     self.close_fold();
+                    // the reply can be stopped for what waits now, and the footer says so
+                    self.flash.take_if(|(f, _)| f == QUEUED);
                 }
                 if let Some(turn) = &mut self.turn {
                     turn.motion.wrote(turn.ms());
@@ -1733,6 +1735,10 @@ impl App {
     }
 
     fn after_turn(&mut self) {
+        // what the turn never read is the next one, and what waits here follows it
+        if !self.steering.is_empty() {
+            return;
+        }
         if self.fatal.is_none() {
             if let Some(cmd) = self.quiet_queue.pop_front() {
                 return self.quiet_command(&cmd);
@@ -1942,7 +1948,10 @@ impl App {
     /// they go next. Anything else finishes first, and no further call of the step starts.
     /// A `!` command or a `/` command has no model to read them: they follow it.
     fn cut_in(&mut self) {
-        if self.turn.is_none() || !self.queue.iter().any(|q| !is_command(q)) {
+        let queued = self.queue.iter().any(|q| !is_command(q));
+        // a second stop would be read as "end it now"
+        let going = self.turn.as_ref().is_some_and(|t| !t.stopping);
+        if !going || !(queued || !self.steering.is_empty()) {
             return;
         }
         let own = self.turn.as_ref().is_some_and(|t| t.command);
@@ -1953,7 +1962,7 @@ impl App {
             self.background();
         } else if self.writing() {
             self.interrupt();
-        } else if !own {
+        } else if !own && queued {
             self.steer_queue();
             self.send(Request::Background);
             self.flash(QUEUED);
@@ -2004,10 +2013,9 @@ impl App {
 
     /// The agent has read a steered message: it joins the conversation here.
     fn steered(&mut self, text: String) {
-        let Some(at) = self.steering.iter().position(|s| *s == text) else {
+        if agent_core::commands::take_read(&mut self.steering, &text) == 0 {
             return;
-        };
-        self.steering.remove(at);
+        }
         self.user_turns.push(text.clone());
         // what has ended goes above the message; what still runs keeps its row below it
         self.commit_ended(true);
@@ -2541,7 +2549,7 @@ impl App {
         }
         if self.turn.is_some() {
             self.send(Request::Cancel);
-            self.flash(if self.queue.is_empty() {
+            self.flash(if self.queue.is_empty() && self.steering.is_empty() {
                 "stopping…"
             } else {
                 "stopping · the queue goes next"
