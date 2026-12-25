@@ -77,10 +77,10 @@ def cases():
 
 
 def made_up():
-    """verify.py's logs alone, without the recorded runs."""
+    """verify.py's logs alone, without the recorded runs and the specs that have none."""
     recorded, verify.runs = verify.runs, lambda: []
     try:
-        yield from verify.cases([], 3000, 0)
+        yield from (case for case in verify.cases([], 3000, 0) if case[0].startswith("made up"))
     finally:
         verify.runs = recorded
 
@@ -91,6 +91,8 @@ def main():
         harness = core.lower(case["spec"], case["model"])
         hashes = {"name": name, **case, "harness": core.sha(harness), "next": [core.sha(a) for a in verify.actions(harness, case)]}
         lines.append(json.dumps(hashes) + "\n")
+    for spec in verify.BAD:
+        lines.append(json.dumps({"name": json.dumps(spec), "spec": spec, "model": "m", "refused": True}) + "\n")
     out = ROOT / "tests/fixtures/kernel.jsonl"
     out.write_text("".join(lines))
     print(f"{len(lines)} cases, {out.stat().st_size} bytes in {out}")

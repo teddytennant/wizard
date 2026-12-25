@@ -50,6 +50,10 @@ def made_up_spec(rng) -> dict:
     return {**some(), "space": {"meter": [True]}, "models": {p: {**some(), "evidence": {"p": 0.01}} for p in rng.sample(patterns, rng.randrange(5))}}
 
 
+BAD = [{"models": 5}, {"models": None}, {"models": {"nobody-*": 5}}, {"models": {"nobody": [], "*": {}}}, {"models": {"*": {"meter": 1}}}, {"nope": 1}, {"timeout": "1"},
+       {"timeout": 0}, {"timeout": 1.0}, {"timeout": True}, {"meter": 0}, {"system": None}, {"tools": {}}, {"tools": ["fly"]}, {"tools": [5]}, {"tools": "bash"}]
+
+
 def made_up_log(rng, harness: dict) -> list:
     """A log this core could have written, followed only as far as it allows."""
     log, state, ids = [], core.State(harness, {"dir": "/work", "model": "m"}, []), 0
@@ -91,6 +95,8 @@ def made_up_log(rng, harness: dict) -> list:
 def cases(ids: list, fuzz: int, seed: int):
     for run in [Run(id) for id in ids] or runs():
         yield run.id, {"spec": run.harness, "model": run.head["model"], "dir": run.head["dir"], "log": run.log()}
+    for spec in BAD if fuzz else ():
+        yield f"the bad spec {json.dumps(spec)}", {"spec": spec, "model": "m", "dir": "/work", "log": []}
     for n in range(fuzz):
         rng = random.Random(seed * 1_000_003 + n)
         spec, model = made_up_spec(rng), rng.choice(["claude-sonnet-5-6", "gpt-6", "x", "[", "a]b"])
@@ -107,9 +113,14 @@ def actions(harness: dict, case: dict):
 
 def compare(name: str, case: dict, answer: dict) -> int:
     """How many actions agree. Raises with the first that does not."""
+    try:
+        harness = core.lower(case["spec"], case["model"])
+    except core.BadHarness as error:
+        if "error" not in answer:
+            raise LabError(f"{name}: the harness differs, it is refused here ({error}) and not there") from None
+        return 0
     if "error" in answer:
         raise LabError(f"{name}: the other core said: {answer['error']}")
-    harness = core.lower(case["spec"], case["model"])
     if core.canonical(harness) != core.canonical(answer["harness"]):
         raise LabError(f"{name}: compiled harness differs\n  here  {core.canonical(harness)[:2000]}\n  there {core.canonical(answer['harness'])[:2000]}")
     n = -1
@@ -125,7 +136,11 @@ def serve():
     """This core as the other side: what an implementation has to do, and a check of the checker."""
     for line in sys.stdin:
         case = json.loads(line)
-        harness = core.lower(case["spec"], case["model"])
+        try:
+            harness = core.lower(case["spec"], case["model"])
+        except core.BadHarness as error:
+            print(json.dumps({"error": str(error)}), flush=True)
+            continue
         print(json.dumps({"harness": harness, "next": [core.canonical(a) for a in actions(harness, case)]}), flush=True)
 
 

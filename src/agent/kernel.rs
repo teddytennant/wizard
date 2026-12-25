@@ -696,16 +696,17 @@ pub fn lower(spec: &Json, model: &str) -> Result<Map> {
             .collect(),
     ];
     if let Some(models) = spec.get("models") {
-        let models = models
-            .as_map()
-            .context("harness key 'models' should be an object")?;
+        // All of them are looked at: a mistake shouldn't wait for the model it is about.
+        let shape = "`models` should be an object of objects, {PATTERN: {KEY: VALUE}}";
+        let models = models.as_map().context(shape)?;
+        if models.0.iter().any(|(_, layer)| layer.as_map().is_none()) {
+            bail!(shape);
+        }
         let mut patterns: Vec<&(String, Json)> = models.0.iter().collect();
         patterns.sort_by_key(|(p, _)| (p == model, len(p), p));
         for (pattern, layer) in patterns {
             if pattern == model || fnmatchcase(model, pattern) {
-                let layer = layer
-                    .as_map()
-                    .with_context(|| format!("models['{pattern}'] should be an object"))?;
+                let layer = layer.as_map().context(shape)?;
                 layers.push(layer.0.iter().filter(|(k, _)| k != "evidence").collect());
             }
         }
@@ -1156,7 +1157,12 @@ mod tests {
             let case = Json::parse(line).unwrap();
             let name = case.str_at("name").unwrap();
             let model = case.str_at("model").unwrap();
-            let harness = lower(case.at("spec").unwrap(), model).unwrap();
+            let harness = lower(case.at("spec").unwrap(), model);
+            if case.at("refused").is_ok() {
+                assert!(harness.is_err(), "{name} is not refused");
+                continue;
+            }
+            let harness = harness.unwrap();
             assert_eq!(
                 sha(&Json::Map(harness.clone())),
                 case.str_at("harness").unwrap(),
