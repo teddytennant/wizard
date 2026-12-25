@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- `/provider add` says `no key needed` beside a provider that needs nothing typed, where it said `nothing`.
 - A command that a killed run never finished is marked as failed when the session is resumed, where it had the mark of one that worked.
 - `wizard -p` that cannot write its answer (a full disk) says so and exits 2, in every output format, where it exited 0. A closed pipe is still quiet.
 - An invalid `--json-schema` is refused before anything is sent to the model, where it was reported after the run.

@@ -358,7 +358,7 @@ impl Needs {
     /// The word for it in the answer to `/provider add`, which the looks read.
     pub fn word(self) -> &'static str {
         match self {
-            Needs::Nothing => "nothing",
+            Needs::Nothing => "no key needed",
             Needs::Key => "key",
             Needs::AccountAndKey => "account and key",
             Needs::Url => "url",
@@ -1187,7 +1187,9 @@ mod tests {
         }
         let text = add_menu(&Config::default(), &env);
         assert!(
-            text.starts_with("providers to add:\n- groq · Groq · nothing · $GROQ_API_KEY is set\n"),
+            text.starts_with(
+                "providers to add:\n- groq · Groq · no key needed · $GROQ_API_KEY is set\n"
+            ),
             "{text}"
         );
         assert!(text.contains("\n- openai · OpenAI · key\n"), "{text}");

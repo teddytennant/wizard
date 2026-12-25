@@ -78,7 +78,8 @@ pub fn add_menu(text: &str) -> Option<Vec<Addable>> {
         let mut parts = line.strip_prefix("- ")?.split(" · ");
         let (id, label) = (parts.next()?, parts.next()?);
         let needs = match parts.next()? {
-            "nothing" => Needs::Nothing,
+            // "nothing" is what an older wizard says
+            "no key needed" | "nothing" => Needs::Nothing,
             "key" => Needs::Key,
             "account and key" => Needs::AccountAndKey,
             "url" => Needs::Url,
@@ -170,6 +171,8 @@ mod tests {
             add_command(&rows[3], "http://127.0.0.1:8080/v1", "", ""),
             "/provider add http://127.0.0.1:8080/v1"
         );
+        let claude = "providers to add:\n- claude-code · Claude subscription · no key needed\n";
+        assert_eq!(add_menu(claude).expect("parsed")[0].needs, Needs::Nothing);
         assert_eq!(add_menu("configured providers:"), None);
     }
 
