@@ -1858,14 +1858,16 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // The sink consumes every agent event off the run loop; it is returned
     // so `finish` can emit the run summary once the outcome is known.
     let run_info = || {
-        crate::claude::stream::info::describe(
+        let mut info = crate::claude::stream::info::describe(
             &config,
             &project_root,
             &agent.session().id,
             &agent.tool_names(),
             agent.mcp_servers(),
             crate::claude::stream::info::StreamFlags::from_flags(&cli.claude),
-        )
+        );
+        info.name_mode(&agent.hooks().policy());
+        info
     };
     if cli.claude.max_budget_usd.is_some() {
         let info = run_info();

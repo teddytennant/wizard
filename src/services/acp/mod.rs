@@ -1007,7 +1007,7 @@ async fn build_session_agent(
 /// off and nothing is checked.
 fn permission_of(agent: &Agent) -> Option<PermissionMode> {
     let policy = agent.hooks().policy();
-    (!policy.is_inert()).then_some(policy.mode)
+    (!policy.is_inert()).then(|| policy.reported_mode())
 }
 
 /// Switch the policy to `mode`. Picking `default` means Claude Code's

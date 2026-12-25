@@ -95,6 +95,18 @@ impl Policy {
         self.claude_defaults && self.mode == PermissionMode::Default
     }
 
+    /// The mode to name to anyone reading: it says what happens to a call no
+    /// rule matches. Wizard's own `default`, where rules are set and no mode
+    /// was named, asks about nothing, which is what `bypassPermissions` says;
+    /// `default` there would promise a prompt that never comes.
+    pub fn reported_mode(&self) -> PermissionMode {
+        if self.mode == PermissionMode::Default && !self.claude_defaults && !self.is_inert() {
+            PermissionMode::BypassPermissions
+        } else {
+            self.mode
+        }
+    }
+
     /// Decide one call. `access` is the tool's own claim about what it
     /// touches ([`ToolAccess`]).
     pub fn check(&self, tool: &str, access: ToolAccess, args: &Value) -> Decision {

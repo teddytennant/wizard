@@ -1149,6 +1149,21 @@ fn a_prompt_sent_before_the_session_waits_for_early_presses() {
     assert!(requests.try_recv().is_err(), "the prompt still waits");
 }
 
+/// Bypass has no stop of its own, so the first press from it must ask, not step over asking.
+#[test]
+fn shift_tab_from_bypass_asks_first() {
+    let mut hn = Harness::new("static-120x40.jsonl", 120, 40);
+    assert!(hn.app.permissions());
+    hn.sent();
+    let mut c = hn.app.cfg.clone();
+    c.permission_mode = "bypassPermissions".into();
+    hn.event(Event::ConfigChanged(c));
+    hn.press(KeyCode::BackTab);
+    assert!(hn
+        .sent()
+        .contains(&Request::SetPermissionMode("default".into())));
+}
+
 /// With permissions on, shift+tab steps through the permission modes as Claude Code does:
 /// accept edits, plan, auto, manual. Auto mode is explained once it has been rested on, and
 /// only the first time.

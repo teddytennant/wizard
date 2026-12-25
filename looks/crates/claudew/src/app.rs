@@ -2239,9 +2239,10 @@ impl App {
         let at = stops
             .iter()
             .position(|s| *s == here)
-            .or_else(|| here.1.then(|| stops.iter().position(|s| s.1)).flatten())
-            .unwrap_or(0);
-        let next = stops[(at + 1) % stops.len()].clone();
+            .or_else(|| here.1.then(|| stops.iter().position(|s| s.1)).flatten());
+        // from a mode with no stop (bypass), the next press is the first one, so that
+        // asking is not stepped over
+        let next = stops[at.map_or(0, |at| (at + 1) % stops.len())].clone();
         let on_auto = next.0 == "auto" && !next.1;
         self.auto_explain_at =
             (on_auto && !self.auto_explained).then(|| self.clock.elapsed() + AUTO_EXPLAIN_AFTER);

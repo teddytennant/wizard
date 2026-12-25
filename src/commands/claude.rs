@@ -326,7 +326,12 @@ pub async fn run<S: CommandSurface + Send + ?Sized>(name: &str, args: &str, surf
     let root = surface.project_root();
     let args = args.trim();
     match name {
-        "permissions" => match super::views::permissions(&surface.snapshot(), &root, args) {
+        "permissions" => match super::views::permissions(
+            &surface.snapshot(),
+            surface.policy(),
+            &root,
+            args,
+        ) {
             Ok(text) => surface.notice(text),
             Err(message) => surface.error(message),
         },

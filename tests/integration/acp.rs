@@ -420,6 +420,62 @@ fn acp_asks_when_the_run_names_a_permission_mode() {
     assert_eq!(afterwards, Some(serde_json::json!("default")));
 }
 
+/// With rules and no mode named, a call no rule matches runs without asking, so the mode a
+/// look shows must not be the one that asks, and `/permissions` says the same.
+#[cfg(unix)]
+#[test]
+fn acp_names_a_rules_only_session_by_what_it_does() {
+    let home = TempDir::new();
+    let port = spawn_fake_ollama();
+    write_config(&home.0, port);
+    std::fs::write(
+        home.0.join(".wizard").join("settings.json"),
+        r#"{"permissions":{"deny":["Bash(git push:*)"]}}"#,
+    )
+    .expect("settings");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
+        .arg("acp")
+        .env("HOME", &home.0)
+        .env_remove("WIZARD_HOME")
+        .env_remove("WIZARD_RUN_PERMISSION_MODE")
+        .current_dir(&home.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("wizard acp starts");
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (lines_tx, lines) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { return };
+            if lines_tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let mut server = Server(child);
+    let mut stdin = server.0.stdin.take().expect("piped stdin");
+    request(
+        &mut stdin,
+        &lines,
+        1,
+        "initialize",
+        serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    let session = request(
+        &mut stdin,
+        &lines,
+        2,
+        "session/new",
+        serde_json::json!({"cwd": home.0.display().to_string(), "mcpServers": []}),
+    );
+    assert_eq!(
+        option(&session["result"]["configOptions"], "permission_mode")["currentValue"],
+        "bypassPermissions"
+    );
+}
+
 /// A client picks the model, effort, and mode per session through config
 /// options, and a session it only opened to read them leaves no file behind
 /// when the server is stopped the way Zeron stops it (SIGTERM).

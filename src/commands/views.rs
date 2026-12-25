@@ -20,8 +20,11 @@ fn trust_line(root: &Path) -> &'static str {
 }
 
 /// How a mode reads in the report.
-fn mode_note(mode: PermissionMode) -> &'static str {
-    match mode {
+fn mode_note(policy: &Policy) -> &'static str {
+    match policy.reported_mode() {
+        PermissionMode::Default if policy.asks_first() => {
+            "asks before file edits, commands, the web and MCP tools"
+        }
         PermissionMode::Default => "no rule objects, every call runs",
         PermissionMode::Auto => "a model call judges each edit, command and web call",
         PermissionMode::AcceptEdits => "file edits run, other side effects need an allow rule",
@@ -60,7 +63,12 @@ fn current_policy(root: &Path) -> (Policy, Vec<PathBuf>, Vec<String>) {
     (policy, settings.sources, settings.warnings)
 }
 
-pub fn permissions(session: &SessionSnapshot, root: &Path, args: &str) -> Result<String, String> {
+pub fn permissions(
+    session: &SessionSnapshot,
+    live: Option<Policy>,
+    root: &Path,
+    args: &str,
+) -> Result<String, String> {
     let words: Vec<&str> = args.split_whitespace().collect();
     if let Some((action, rest)) = words.split_first()
         && matches!(*action, "allow" | "ask" | "deny" | "remove")
@@ -68,13 +76,15 @@ pub fn permissions(session: &SessionSnapshot, root: &Path, args: &str) -> Result
         let rule = rest.join(" ");
         return edit_rule(action, &rule);
     }
-    let (policy, sources, warnings) = current_policy(root);
+    let (on_disk, sources, warnings) = current_policy(root);
+    // The session's own, which has this run's flags and Shift+Tab in it.
+    let policy = live.unwrap_or(on_disk);
     let plan = session.plan.plan || session.plan.omakase;
     let mut out = String::from("permissions\n");
     out.push_str(&format!(
         "  mode: {} ({})\n",
-        policy.mode,
-        mode_note(policy.mode)
+        policy.reported_mode(),
+        mode_note(&policy)
     ));
     out.push_str(&format!(
         "  plan mode: {}\n  project trust ({}): {}\n",

@@ -346,6 +346,10 @@ impl CommandSurface for AcpSurface<'_> {
         )
     }
 
+    fn policy(&self) -> Option<crate::agent::permissions::Policy> {
+        Some(self.agent.hooks().policy())
+    }
+
     fn plan(&self) -> PlanState {
         PlanState {
             plan: self.agent.plan_mode(),

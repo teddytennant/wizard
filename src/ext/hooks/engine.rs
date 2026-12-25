@@ -1321,7 +1321,7 @@ impl HookEngine {
             "transcript_path": self.transcript_path(),
             "cwd": self.cwd,
             "hook_event_name": event.claude_name(),
-            "permission_mode": self.policy.read().unwrap().mode.as_str(),
+            "permission_mode": self.policy.read().unwrap().reported_mode().as_str(),
         });
         let map = payload.as_object_mut().expect("payload is an object");
         match (origin, tool) {
