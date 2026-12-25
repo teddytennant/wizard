@@ -790,6 +790,12 @@ fn read_header_cwd(path: &Path) -> Option<String> {
 pub(crate) const INTERRUPTED_TOOL_RESULT: &str = "(interrupted: the run stopped while this call \
     was in flight, so it may have run partly or fully. Check before you repeat it.)";
 
+/// The user message that follows a reply cut short by an interrupt, in the
+/// words the placeholder above uses. [`turn::request`](super::turn::request)
+/// sends it together with what the user says next.
+pub(crate) const INTERRUPTED_REPLY: &str = "(interrupted: the run stopped while this reply \
+    was being written, so what is above is unfinished.)";
+
 /// Answer every assistant tool call that has no tool result with a
 /// synthesized placeholder, in place, matched by call id.
 ///

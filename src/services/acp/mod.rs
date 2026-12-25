@@ -1197,6 +1197,11 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
     let call_id = |id: &str| ToolCallId::new(format!("history-{id}"));
     let mut updates = Vec::new();
     for message in messages {
+        // Written for the model, not something the user typed.
+        if message.role == Role::User && message.text() == crate::agent::session::INTERRUPTED_REPLY
+        {
+            continue;
+        }
         // Only the summary of a compaction note: the rest repeats, for the
         // model, messages this replay has already sent.
         let shown = match crate::agent::note_summary(message) {
