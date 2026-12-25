@@ -1929,9 +1929,15 @@ async fn slash_command(
         answer.push_str(&format!("\n\nerror: not saved as your default: {err:#}"));
     }
     if !answer.is_empty() {
+        // Marked as one whole answer, so that a client which has sent several
+        // commands does not run theirs together.
+        let mut meta = Meta::new();
+        meta.insert("wizard".into(), serde_json::json!({ "answer": true }));
         connection.send_notification(SessionNotification::new(
             session_id.clone(),
-            SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(answer))),
+            SessionUpdate::AgentMessageChunk(
+                ContentChunk::new(ContentBlock::from(answer)).meta(meta),
+            ),
         ))?;
     }
     if next != selection || providers_changed {

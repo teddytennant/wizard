@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- Answers to commands typed one right after another are each on their own, where `already on ...` ran into the list of providers.
 - A `claude` that exits as it starts now says why in its own words with a long conversation too, where Wizard said `writing to claude: Broken pipe`.
 - The Wizard TUI shows a local model being downloaded or pulled, with its size and how far it has got, where the screen showed nothing. Esc or Ctrl+C stops it and keeps what was downloaded.
 - In the default TUI, Enter on an empty line stops a streaming reply and sends what you queued, also when you first pressed it while the model was still thinking. It did nothing then. Messages the stopped turn never read now go together, in order.

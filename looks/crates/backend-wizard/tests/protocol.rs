@@ -220,6 +220,28 @@ fn a_cancel_while_a_model_loads_stops_the_wait_and_keeps_what_was_typed() {
 }
 
 #[test]
+fn answers_of_commands_typed_in_a_row_are_apart() {
+    let mut run = ready();
+    run.request(Request::Prompt("/model".into()));
+    for text in ["already on fake", "configured providers:"] {
+        run.line(&json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1",
+            "update":{"sessionUpdate":"agent_message_chunk",
+                "content":{"type":"text","text":text},"_meta":{"wizard":{"answer":true}}}}}));
+    }
+    let id = last_id(&run, "session/prompt");
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+    let said: Vec<&str> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Notice { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, ["already on fake", "configured providers:"]);
+}
+
+#[test]
 fn a_steer_with_no_model_turn_to_read_it_is_a_prompt() {
     let mut run = ready();
     run.request(Request::Steer("hello".into()));

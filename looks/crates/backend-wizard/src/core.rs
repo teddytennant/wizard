@@ -1385,6 +1385,14 @@ impl Core {
             {
                 self.notice(NoticeLevel::Info, chunk_text());
             }
+            "agent_message_chunk"
+                if update
+                    .pointer("/_meta/wizard/answer")
+                    .and_then(Value::as_bool)
+                    == Some(true) =>
+            {
+                self.on_answer(chunk_text());
+            }
             "agent_message_chunk" => self.on_text(
                 chunk_text(),
                 update
@@ -1452,6 +1460,30 @@ impl Core {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// One command's whole answer. It can be another command's than the turn's: one typed
+    /// right after, which wizard answered first.
+    fn on_answer(&mut self, text: String) {
+        // the hidden runs collect theirs, and a `[wizard]` line is a notice already
+        if self.rewind.is_some()
+            || self.probe.is_some()
+            || wire::wizard_notice(&text, None).is_some()
+        {
+            return self.on_text(text, None);
+        }
+        let own = self
+            .turn
+            .as_ref()
+            .is_some_and(|t| self.command_of(&t.text).is_some());
+        let Some(turn) = self.turn.as_mut().filter(|_| own) else {
+            return self.notice(NoticeLevel::Info, text);
+        };
+        // the last one is held, for the usage a `/cost` turn reads out of it
+        let before = std::mem::replace(&mut turn.buf, text);
+        if !before.trim().is_empty() {
+            self.notice(NoticeLevel::Info, before.trim_end().to_string());
         }
     }
 
