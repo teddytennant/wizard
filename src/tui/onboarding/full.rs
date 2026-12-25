@@ -933,6 +933,9 @@ fn api_key_summary(stored: bool, env: Option<&str>, exported: bool) -> Vec<Strin
 
 /// Print a clean plaintext summary plus concrete next steps to stdout, after
 /// the alternate screen has been left.
+const CHANGE_SETTINGS: &str =
+    "change settings: run `wizard setup`, or /provider and /model inside Wizard";
+
 fn print_summary(config: &Config) {
     let provider = config.active();
     let path = Config::path()
@@ -1078,7 +1081,7 @@ fn print_summary(config: &Config) {
     }
 
     println!("  • start Wizard:    wizard");
-    println!("  • change settings: run /setup anytime inside Wizard");
+    println!("  • {CHANGE_SETTINGS}");
     println!();
 }
 
@@ -1314,5 +1317,14 @@ mod tests {
             tags,
             vec!["qwen3.5:9b", "qwen3.6:35b", "qwen3.6:27b", "qwen3.5:4b"]
         );
+    }
+
+    /// In the Wizard TUI, which setup opens into, `/setup` changes nothing.
+    #[test]
+    fn setup_does_not_send_anyone_to_slash_setup() {
+        for said in [crate::tui::onboarding::CHANGE_LATER, CHANGE_SETTINGS] {
+            assert!(said.contains("wizard setup"), "{said}");
+            assert!(!said.contains("/setup"), "{said}");
+        }
     }
 }

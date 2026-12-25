@@ -65,8 +65,20 @@ async fn a_message_to_be_read_now_is_not_held_behind_the_steps_other_calls() {
             Vec::new(),
             registry,
         );
-        let (tx, _rx) = mpsc::channel(64);
+        let (tx, mut rx) = mpsc::channel(64);
         agent.run_turn("do both", tx).await.expect("turn ok");
+
+        // the call left out is shown too, and as what it was
+        let (mut started, mut finished) = (0, Vec::new());
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AgentEvent::ToolStarted { .. } => started += 1,
+                AgentEvent::ToolFinished { output, .. } => finished.push(output.content),
+                _ => {}
+            }
+        }
+        assert_eq!((started, finished.len()), (2, 2), "now: {now}");
+        assert_eq!(finished[1].starts_with("not run"), now, "{finished:?}");
 
         assert_eq!(runs.load(Ordering::SeqCst), ran, "now: {now}");
         let requests = provider.requests.lock().unwrap();

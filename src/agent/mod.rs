@@ -3184,7 +3184,7 @@ async fn build_headless_agent_inner(
         // on it (`wizard acp`) and `--output-format json` frames the run
         // there. A bare line on stdout corrupts both, so the notice goes to
         // stderr, which no surface parses.
-        eprintln!("using the JSON tool protocol for '{model}'");
+        crate::platform::stdio::eprint_line(&format!("using the JSON tool protocol for '{model}'"));
     }
 
     // Session first: the hook engine carries its id in every payload. An

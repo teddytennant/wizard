@@ -829,7 +829,18 @@ fn accept_popup(app: &mut App, p: &composer::Popup, enter: bool) {
         let listed = crate::commands::menu_of(app)
             .iter()
             .any(|c| c.name.eq_ignore_ascii_case(word));
-        match menu_enter(word, item.label.trim_start_matches('/'), sel != 0, listed) {
+        let chosen = item.label.trim_start_matches('/');
+        // typed in full: it runs, unless it cannot without an argument or has a list to open
+        let complete = word.eq_ignore_ascii_case(chosen)
+            && !crate::commands::menu_of(app)
+                .iter()
+                .any(|c| c.name == chosen && agent_core::commands::needs_argument(c))
+            && crate::commands::arg_items(app, chosen, "").is_empty();
+        match menu_enter(word, chosen, sel != 0, listed) {
+            MenuEnter::Chosen if complete => {
+                app.submit();
+                return;
+            }
             MenuEnter::Chosen => {}
             MenuEnter::Typed => {
                 app.submit();

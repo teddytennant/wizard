@@ -1045,7 +1045,21 @@ fn ac_key(app: &mut App, key: &KeyEvent) -> Option<PromptEvent> {
                 {
                     use agent_core::commands::{menu_enter, MenuEnter};
                     let listed = app.menu.iter().any(|c| c.name.eq_ignore_ascii_case(word));
+                    // typed in full: it runs as typed, where `complete` would only add a
+                    // space to one of wizard's
+                    let complete = word.eq_ignore_ascii_case(name)
+                        && resolve(name, &app.extras) == Cmd::Wizard
+                        && !app
+                            .menu
+                            .iter()
+                            .any(|c| c.name == *name && agent_core::commands::needs_argument(c));
                     match menu_enter(word, name, ac.selected != 0, listed) {
+                        MenuEnter::Chosen if complete => {
+                            let name = format!("/{name}");
+                            app.prompt.editor.set_text(&name);
+                            app.prompt.ac = None;
+                            return None;
+                        }
                         MenuEnter::Chosen => {}
                         MenuEnter::Typed => {
                             app.prompt.ac = None;

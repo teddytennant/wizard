@@ -169,7 +169,7 @@ pub fn health_line(err: &str) -> String {
         return "not signed in to xAI: /login xai".to_string();
     }
     if err.contains("not signed in to ChatGPT") {
-        return "not signed in to ChatGPT: run wizard --login chatgpt".to_string();
+        return "not signed in to ChatGPT: /login chatgpt".to_string();
     }
     for code in ["401", "403"] {
         if rejected_with(err, code) {

@@ -808,7 +808,7 @@ impl XaiTokenSource {
         let refresh_token = tokens.refresh_token.clone().ok_or_else(|| {
             refresh_error(
                 Some(401),
-                "the stored xAI session has no refresh token; run `wizard --login xai` again"
+                "the stored xAI session has no refresh token; run `wizard --login xai` (or /login xai force) again"
                     .to_string(),
             )
         })?;
@@ -850,7 +850,7 @@ impl XaiTokenSource {
                 Some(401),
                 format!(
                     "the xAI session was revoked or expired (HTTP {status}: {body}); \
-                     run `wizard --login xai` to sign in again"
+                     run `wizard --login xai` (or /login xai force) to sign in again"
                 ),
             ));
         }
@@ -934,7 +934,7 @@ impl TokenSource for XaiTokenSource {
     }
 
     fn unauthorized_hint(&self) -> Option<&str> {
-        Some("run `wizard --login xai` to sign in again")
+        Some("run `wizard --login xai` (or /login xai force) to sign in again")
     }
 
     fn forbidden_hint(&self) -> Option<&str> {

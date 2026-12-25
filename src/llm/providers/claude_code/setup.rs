@@ -60,7 +60,12 @@ impl Setup<'_> {
                     );
                 }
                 // stdout is for the run's result; the installer's words are not it
-                if !shell(command)
+                // unasked, so what is piped to the run is not its to read
+                let mut installer = shell(command);
+                if !self.interactive {
+                    installer.stdin(std::process::Stdio::null());
+                }
+                if !installer
                     .stdout(std::io::stderr())
                     .status()
                     .context("running the installer")?

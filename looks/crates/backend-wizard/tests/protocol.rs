@@ -688,6 +688,30 @@ fn a_permission_request_waits_for_the_frontend_and_always_takes_the_offered_rule
     );
 }
 
+/// wizard reads `_meta.feedback` beside a "no" and a plan's answer only, so what is typed
+/// beside a "yes" to a tool has to reach the running turn as a message.
+#[test]
+fn a_note_beside_a_yes_reaches_the_turn() {
+    let mut run = ready();
+    run.request(Request::Prompt("first".into()));
+    run.line(&json!({"jsonrpc":"2.0","id":78,"method":"session/request_permission","params":{"sessionId":"s1",
+        "toolCall":{"toolCallId":"c9","title":"execute: rm -rf build","kind":"execute","rawInput":{"command":"rm -rf build"}},
+        "options":[{"optionId":"allow","name":"Yes","kind":"allow_once"},
+            {"optionId":"reject","name":"No","kind":"reject_once"}]}}));
+    run.request(Request::Decide {
+        id: "78".into(),
+        allow: true,
+        scope: DecideScope::Once,
+        note: "then run the tests".into(),
+    });
+    let sent = &run.sent[run.sent.len() - 2..];
+    // before the answer, so it is there when the step after this call starts
+    assert_eq!(sent[0]["method"], "_wizard/steer");
+    assert_eq!(sent[0]["params"]["text"], "then run the tests");
+    assert_eq!(sent[1]["result"]["outcome"]["optionId"], "allow");
+    assert_eq!(steered(&run), [("then run the tests".to_string(), false)]);
+}
+
 #[test]
 fn acp_diff_blocks_fill_file_diff() {
     let mut run = ready();

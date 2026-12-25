@@ -345,6 +345,32 @@ fn a_permission_is_a_number_or_enter_once_it_has_been_seen() {
     }
 }
 
+/// The reason sits at the end of the line, past the edge of a narrow window.
+#[test]
+fn a_retry_reason_wraps_instead_of_being_cut() {
+    let (mut app, _rx) = app();
+    (app.cols, app.rows) = (60, 24);
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::Notice {
+        level: agent_core::NoticeLevel::Error,
+        text: "LLM unavailable (cannot reach http://127.0.0.1:47124/v1/chat/completions: \
+               Connection refused); sleeping 5.0s then retrying (attempt 2)"
+            .into(),
+    });
+    let (rows, ..) = wizard_tui::live::build(&mut app);
+    let shown: Vec<String> = rows.iter().map(|row| row.text()).collect();
+    assert!(
+        shown.iter().all(|row| row.chars().count() <= 60),
+        "{shown:?}"
+    );
+    let all = shown.join(" ");
+    assert!(
+        all.contains("Connection") && all.contains("refused"),
+        "{shown:?}"
+    );
+}
+
 #[test]
 fn a_retry_says_why() {
     let why = retry_summary(
@@ -713,6 +739,31 @@ fn a_stopped_command_is_not_a_failure() {
     assert!(
         line.starts_with("  ◼ Stopped after") && !line.contains("failing"),
         "{line}"
+    );
+}
+
+/// A message sent now leaves the step's other calls unstarted; wizard reports each.
+#[test]
+fn a_call_that_was_left_out_reads_as_not_run() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "run both");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::Tool(agent_core::ToolCall {
+        id: "1".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "cargo test".into(),
+        status: agent_core::ToolStatus::Failed,
+        output: Some("not run: your message went first".into()),
+        ..Default::default()
+    }));
+    end_turn(&mut app);
+    let sb = scrollback(&mut app);
+    assert!(sb.contains("◼ run") && sb.contains("not run"), "{sb}");
+    assert!(!sb.contains("✕ run"), "{sb}");
+    assert_eq!(
+        app.payout.as_ref().unwrap().landing,
+        wizard_tui::feel::Landing::Clean
     );
 }
 
@@ -3737,6 +3788,33 @@ fn a_command_typed_in_full_runs_as_typed_whatever_the_list_shows() {
     typed(&mut app, "/login");
     key(&mut app, KeyCode::Enter);
     assert!(!sent(&mut rx).contains(&Request::Prompt("/reload-plugins".into())));
+}
+
+/// A command typed in full runs on the first Enter, with or without an optional argument.
+#[test]
+fn a_command_typed_in_full_runs_on_the_first_enter() {
+    for text in ["/cost", "/deploy", "/login", "/provider"] {
+        let (mut app, mut rx) = app();
+        app.on_event(Event::Commands(
+            [("cost", ""), ("provider", "[name]"), ("deploy", "[where]")]
+                .map(|(name, hint)| agent_core::SlashCommand {
+                    name: name.into(),
+                    input_hint: hint.into(),
+                    ..Default::default()
+                })
+                .to_vec(),
+        ));
+        typed(&mut app, text);
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.editor.text(), "", "{text}");
+        if matches!(text, "/cost" | "/deploy") {
+            let sent = sent(&mut rx);
+            assert!(
+                sent.contains(&Request::Prompt(text.into())),
+                "{text}: {sent:?}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -111,6 +111,18 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - The Wizard TUI and the other looks run on the flags `wizard` was started with. `--disallowedTools` and `--allowedTools` were dropped, so a denied command ran, and so were `--model`, `--effort`, `--max-turns` and the rest, and `effortLevel` from Claude settings on a fresh start. A flag only a headless run can use (`--gate`, `--max-hours`, `--max-budget-usd`, ...) is named. A pick of a model or effort saves that pick and nothing a flag set.
 - A settings file that does not parse no longer drops its rules without a word. It is named with line and column by `-p`, in the Wizard TUI and editors, and by `wizard doctor`, and so is a rule or list in a valid file that cannot be understood. When the file is yours or an administrator's, a headless run does not start. A project's file is warned about. A bad `--settings` or `--disallowedTools` value exits 2.
 - A reason typed when denying a tool (Tab in the Wizard TUI) reaches the model, which goes on with it. It was thrown away and the turn stopped.
+- In the Wizard TUI and the looks, a `--disallowedTools`, `--allowedTools`, `--tools` or other flag over 4096 characters was dropped without a word, so a command it refused ran. Flags are handed to the look whole, through a private file when they are long.
+- `sleep 60 | wizard -p "task"` went on without stdin, as it said, and then could hang until the pipe closed.
+- `wizard -p --input-format stream-json` panicked on a line that is not JSON when stderr was full or closed, and lost the messages after it. It goes on. Other notes a run makes on a stderr nobody can read, and the last error of a killed terminal, no longer panic either.
+- A deny or ask rule such as `Bash(rm:*)` missed `>/dev/null rm x`, `\rm x`, `"rm" x`, a `case` branch, and `rm` run by `setsid`, `stdbuf`, `xargs` or `sudo`. Allow rules match what they did before.
+- A command stopped with Esc is reported to the model as interrupted by the user, where it did not say who stopped it.
+- Setup says to change things later with `wizard setup`. It said `/setup`, which in the Wizard TUI only names other commands.
+- `/usage` and the ChatGPT sign-in errors name `/login`, which works in place, where they sent you to a shell.
+- Calls left unstarted because you sent a message, pressed Esc or the turn ended are shown as not run. They never appeared on screen.
+- A bad `--json-schema`, `--cwd`, `--agent`, `--worktree` name or `--login` exits 2 like other bad flag values. They exited 1.
+- A subscription provider, which has no address, no longer leaves a bare `@` in the `-p --verbose` banner or `/status`.
+- The codex look's startup tip calls the look `/ui wizard` goes back to the usual one, not "the house one", and `/ui` in the full looks no longer offers jcode, which is gone.
+- A note typed beside a yes to a tool in the claude look reaches the model, as a message to the running turn. It was dropped.
 
 ## [2026.12.12] - 2026-12-12
 

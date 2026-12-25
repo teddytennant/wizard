@@ -1325,6 +1325,12 @@ impl App {
                 let failed = call.status == ToolStatus::Failed;
                 let verdict = if !failed {
                     None
+                } else if call
+                    .output
+                    .as_deref()
+                    .is_some_and(|o| o.starts_with("not run:"))
+                {
+                    Some("not run")
                 } else if turn.stopping
                     || call.output.as_deref() == Some(agent_core::INTERRUPTED_OUTPUT)
                 {

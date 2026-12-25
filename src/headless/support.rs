@@ -53,10 +53,10 @@ pub(super) async fn open_agent(
             Ok(agent) => return Ok((agent, fallbacks)),
             Err(err) => match fallbacks.pop_front() {
                 Some(model) => {
-                    eprintln!(
+                    crate::platform::stdio::eprint_line(&format!(
                         "wizard: {} did not start ({err:#}); trying {model}",
                         config.active().model
-                    );
+                    ));
                     crate::claude::flags::set_model(config, &model);
                 }
                 None => {

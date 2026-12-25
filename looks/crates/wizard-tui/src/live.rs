@@ -51,7 +51,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         }
     } else if app.below > 0 {
         bottom.push(Line::blank());
-        bottom.extend(status.take());
+        bottom.extend(status.take().iter().flat_map(|row| status_wrap(row, cols)));
     }
     if let Some(hold) = app.hold {
         bottom.push(Line::blank());
@@ -283,7 +283,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         if above != Block::None {
             middle.push(Line::blank());
         }
-        middle.push(row);
+        middle.extend(status_wrap(&row, cols));
     }
     if app.todos_live() {
         middle.push(Line::blank());
@@ -463,8 +463,14 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
         l.push(span(" · ", style::dim()));
         l.push(plain(doing));
     }
-    // the one key a running turn needs, and only once something is queued, the other
-    Some(l.truncate(cols))
+    // the one key a running turn needs, and only once something is queued, the other.
+    // Why it is retrying is at the end of the line, so that line wraps instead.
+    let retrying = turn.retry.is_some() && app.pending.is_none();
+    Some(if retrying { l } else { l.truncate(cols) })
+}
+
+fn status_wrap(row: &Line, cols: usize) -> Vec<Line> {
+    text::wrap(row, cols, INDENT + 2)
 }
 
 /// What the turn is doing this moment, in plain words.

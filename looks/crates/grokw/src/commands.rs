@@ -2,7 +2,7 @@
 //! The `/` menu and who runs a typed `/name`: wizard's advertised commands go to wizard as typed,
 //! the shared ones (`agent_core::commands::SHARED`) and grokw's own extras run here.
 
-use agent_core::commands::{help_text, menu, resolve, Command, Shared};
+use agent_core::commands::{help_text, menu, resolve, Command, Shared, LOOKS};
 use agent_core::transcript::{Part, Role};
 use agent_core::{DuringTurn, Request, SlashCommand};
 
@@ -187,11 +187,6 @@ fn rank_args(q: &str, v: &mut [(u32, PopupItem)]) {
         });
     }
 }
-
-/// The looks `/ui` switches to, as wizard names them.
-const LOOKS: [&str; 7] = [
-    "wizard", "codex", "grok", "opencode", "pi", "jcode", "claude",
-];
 
 /// Argument rows for `/cmd <arg>`: the model list, the effort list, the themes.
 pub fn arg_items(app: &App, cmd: &str, arg: &str) -> Vec<PopupItem> {

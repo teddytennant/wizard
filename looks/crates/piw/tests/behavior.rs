@@ -673,3 +673,30 @@ fn a_tool_that_finishes_after_a_notice_is_not_drawn_twice() {
     assert_eq!(calls, 1);
     assert!(h.text().contains("done"));
 }
+
+/// A command typed in full runs on the first Enter, with or without an optional argument.
+#[test]
+fn a_command_typed_in_full_runs_on_the_first_enter() {
+    for text in ["/cost", "/deploy", "/login", "/provider"] {
+        let mut h = Harness::new(100, 30);
+        h.event(Event::Commands(
+            [("cost", ""), ("provider", "[name]"), ("deploy", "[where]")]
+                .map(|(name, hint)| agent_core::SlashCommand {
+                    name: name.into(),
+                    input_hint: hint.into(),
+                    ..Default::default()
+                })
+                .to_vec(),
+        ));
+        h.type_str(text);
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.editor.text(), "", "{text}");
+        if matches!(text, "/cost" | "/deploy") {
+            let sent = h.sent();
+            assert!(
+                sent.contains(&Request::Prompt(text.into())),
+                "{text}: {sent:?}"
+            );
+        }
+    }
+}

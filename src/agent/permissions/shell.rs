@@ -212,34 +212,131 @@ pub fn strip_prefixes(cmd: &str) -> String {
     words.join(" ")
 }
 
-/// The command a deny or ask rule should also see: grouping punctuation,
-/// shell keywords and `env`/`exec` taken off the front. Only for rules that
-/// stop a command, since it throws away options (`env -C dir`) that an allow
-/// rule must not ignore.
+/// The command a deny or ask rule should also see: the program and its
+/// arguments as the shell hands them over, with what only runs it taken off
+/// the front. Only for rules that stop a command, since it throws away options
+/// (`env -C dir`) that an allow rule must not ignore.
 pub fn unwrapped(cmd: &str) -> String {
-    let mut rest = cmd.to_string();
-    loop {
-        let bare = strip_prefixes(
-            rest.trim_start_matches(['(', '{', ' ', '\t'])
-                .trim_end_matches([')', '}', ' ', '\t']),
-        );
-        let mut words = bare.split_whitespace().peekable();
-        match words.peek().copied() {
-            Some("!" | "if" | "then" | "else" | "elif" | "while" | "until" | "do" | "builtin") => {
-                words.next();
+    program_words(cmd).join(" ")
+}
+
+/// [`unwrapped`] as words.
+fn program_words(cmd: &str) -> Vec<String> {
+    let cmd = cmd
+        .trim_start_matches(['(', '{', ' ', '\t'])
+        .trim_end_matches([')', '}', ' ', '\t']);
+    let words = bare_words(cmd);
+    let mut rest = words.as_slice();
+    while let Some((first, mut after)) = rest.split_first() {
+        let first = first.trim_start_matches(['(', '{']);
+        // the options of a wrapper whose value is the next word
+        let takes: &[&str] = match first {
+            "" | "!" | "if" | "then" | "else" | "elif" | "while" | "until" | "do" | "builtin"
+            | "coproc" | "nohup" | "time" | "command" | "setsid" => &[],
+            "env" => &["-a", "-u", "-C", "--unset", "--chdir"],
+            "exec" => &["-a"],
+            "nice" => &["-n", "--adjustment"],
+            "timeout" => &["-s", "-k", "--signal", "--kill-after"],
+            "stdbuf" => &["-i", "-o", "-e", "--input", "--output", "--error"],
+            "ionice" => &["-c", "-n", "-p"],
+            "xargs" => &[
+                "-a",
+                "-d",
+                "-E",
+                "-I",
+                "-L",
+                "-n",
+                "-P",
+                "-s",
+                "--arg-file",
+                "--delimiter",
+                "--max-args",
+                "--max-procs",
+            ],
+            "sudo" | "doas" => &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"],
+            // `case word in pattern)`, then the branch's first command
+            "case" => {
+                let pattern = after.iter().position(|w| w == "in").map_or(0, |at| at + 1);
+                rest = &after[pattern..];
+                continue;
             }
-            Some("env" | "exec") => {
-                words.next();
-                while let Some(flag) = words.next_if(|w| w.starts_with('-') || is_assignment(w)) {
-                    if matches!(flag, "-a" | "-u" | "-C" | "--unset" | "--chdir") {
-                        words.next();
+            // a `case` pattern, or the `name()` of a function
+            word if word.ends_with(')') => &[],
+            word if is_assignment(word) => &[],
+            _ => break,
+        };
+        while let Some((flag, tail)) = after
+            .split_first()
+            .filter(|(w, _)| w.starts_with('-') || is_assignment(w))
+        {
+            after = match takes.contains(&flag.as_str()) {
+                true => tail.get(1..).unwrap_or_default(),
+                false => tail,
+            };
+        }
+        if first == "timeout" && after.first().is_some_and(|w| is_duration(w)) {
+            after = &after[1..];
+        }
+        rest = after;
+    }
+    let mut words = rest.to_vec();
+    if let Some(first) = words.first_mut() {
+        *first = first.trim_start_matches(['(', '{']).to_string();
+    }
+    words
+}
+
+/// The words of `cmd` with quotes and backslashes removed and redirections,
+/// with the files they name, left out. Nothing is expanded.
+fn bare_words(cmd: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    // the next word is what a redirection names
+    let mut target = false;
+    let mut chars = cmd.chars().peekable();
+    let mut end = |word: &mut Option<String>, target: &mut bool| {
+        if let Some(word) = word.take()
+            && !std::mem::take(target)
+        {
+            words.push(word);
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' | '\n' => end(&mut word, &mut target),
+            '\'' => word
+                .get_or_insert_default()
+                .extend(chars.by_ref().take_while(|&c| c != '\'')),
+            '"' => {
+                let word = word.get_or_insert_default();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => word.extend(chars.next()),
+                        c => word.push(c),
                     }
                 }
             }
-            _ => return bare,
+            '\\' => word
+                .get_or_insert_default()
+                .extend(chars.next().filter(|&c| c != '\n')),
+            '<' | '>' => {
+                // `2>` names a descriptor, not an argument
+                if word
+                    .as_ref()
+                    .is_some_and(|w| w.chars().all(|c| c.is_ascii_digit()))
+                {
+                    word = None;
+                }
+                end(&mut word, &mut target);
+                while chars.next_if(|c| "<>&|-".contains(*c)).is_some() {}
+                target = true;
+            }
+            c => word.get_or_insert_default().push(c),
         }
-        rest = words.collect::<Vec<_>>().join(" ");
     }
+    end(&mut word, &mut target);
+    words
 }
 
 /// The flags a read-only program may get. Any other flag, including a
@@ -1499,18 +1596,12 @@ fn finish(scan: &mut Scan, redirect: &mut Option<char>, out: &mut Vec<Word>) -> 
 
 /// True when one subcommand throws work away with no way back: a recursive
 /// or forced `rm`, `git reset --hard`, a forced `git clean` or `git push`,
-/// `find -delete`, and the disk tools. `sudo` and `xargs` in front are looked
-/// past. This reads the text, so it is a seat belt and not a sandbox: a
+/// `find -delete`, and the disk tools. `sudo`, `xargs` and the other wrappers
+/// in front are looked past. This reads the text, so it is a seat belt and not a sandbox: a
 /// script that deletes is not seen.
 pub fn is_destructive(cmd: &str) -> bool {
-    let stripped = strip_prefixes(cmd);
-    let mut words: Vec<&str> = stripped.split_whitespace().collect();
-    while matches!(words.first(), Some(&"sudo" | &"xargs")) {
-        words.remove(0);
-        while words.first().is_some_and(|word| word.starts_with('-')) {
-            words.remove(0);
-        }
-    }
+    let words = program_words(cmd);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let Some((program, rest)) = words.split_first() else {
         return false;
     };
@@ -1969,6 +2060,11 @@ mod tests {
             "git clean -fd",
             "git push --force-with-lease origin main",
             "git push -f",
+            r"\rm -rf build",
+            r#""rm" -rf build"#,
+            "setsid rm -rf build",
+            "stdbuf -oL rm -rf build",
+            ">/dev/null rm -rf build",
             "find . -name '*.o' -delete",
             "dd if=/dev/zero of=disk.img",
             "mkfs.ext4 /dev/sdb1",

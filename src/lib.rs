@@ -45,7 +45,7 @@ pub mod tui;
 
 use std::io::IsTerminal;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::config::{Config, Mode};
 
@@ -187,9 +187,10 @@ async fn dispatch(mut cli: cli::Cli) -> Result<i32> {
                 .await?
                 .map(|_| 0),
             other => {
-                anyhow::bail!(
-                    "unknown login provider '{other}' (supported: xai, chatgpt, claude, cursor)"
-                )
+                platform::stdio::eprint_line(&format!(
+                    "error: unknown login provider '{other}' (supported: xai, chatgpt, claude, cursor)"
+                ));
+                Ok(2)
             }
         };
     }
@@ -342,7 +343,7 @@ async fn dispatch(mut cli: cli::Cli) -> Result<i32> {
 fn check_settings(config: &Config) -> Result<()> {
     let root = std::env::current_dir()?;
     for problem in agent::permissions::check_unattended(config, &root)? {
-        eprintln!("wizard: {problem}");
+        platform::stdio::eprint_line(&format!("wizard: {problem}"));
     }
     Ok(())
 }
@@ -594,16 +595,17 @@ async fn run_interactive(
     let env = std::env::var(tui::skin::ENV_SKIN).ok();
     let saved = tui::skin::resolve_name(config.ui.skin.as_deref(), env.as_deref());
     if let Some(gone) = tui::skin::retired(&saved) {
-        eprintln!("the {gone} look is gone; starting the Wizard TUI");
+        platform::stdio::eprint_line(&format!("the {gone} look is gone; starting the Wizard TUI"));
     }
     if std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
         && let Some(line) = cli::terminal::ignored_notice(std::env::args_os())
     {
-        eprintln!("wizard: {line}");
+        platform::stdio::eprint_line(&format!("wizard: {line}"));
     }
     // Every look started from here runs on this command line.
-    let flags = cli::run_flags::to_env(std::env::args_os());
+    let flags = cli::run_flags::hand_down(std::env::args_os())
+        .context("handing the command line down to the look")?;
     let (mut look, mut args) = startup_look(&config, &cli).unzip();
     let mut handoff = look.and_then(|_| start_handoff(&config, &cli));
     loop {
@@ -612,7 +614,9 @@ async fn run_interactive(
             // Only what this look leaves on its way out counts.
             let _ = tui::skin::handoff::Handoff::take();
             let args = args.take().unwrap_or_default();
-            match tui::skin::launch::run(skin, &args, handoff.take().as_ref(), Some(&flags)).await {
+            match tui::skin::launch::run(skin, &args, handoff.take().as_ref(), Some(&flags.value))
+                .await
+            {
                 Ok(code) => {
                     config = apply_provider_flag(Config::load()?, &cli).await?;
                     config.apply_cli(&cli);
@@ -626,7 +630,9 @@ async fn run_interactive(
                     }
                 }
                 Err(err) => {
-                    eprintln!("warning: {err:#}; drawing the codex look instead");
+                    platform::stdio::eprint_line(&format!(
+                        "warning: {err:#}; drawing the codex look instead"
+                    ));
                 }
             }
         }

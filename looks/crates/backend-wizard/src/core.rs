@@ -498,7 +498,16 @@ impl Core {
                         (true, DecideScope::Once) => of("allow_once").or_else(|| of("allow")),
                     };
                     let pick = pick.map(|o| str_of(o, "optionId").to_string());
-                    self.answer_permission(rpc, pick, &note);
+                    // wizard reads a note beside a "no" or a plan's answer. Beside a "yes"
+                    // to a tool it has nowhere to go, so it is sent as a message to the turn.
+                    let plan = options.iter().any(|o| str_of(o, "optionId") == "approve");
+                    if allow && !plan && !note.trim().is_empty() {
+                        let steer = self.on_request(Request::Steer(note.trim().to_string()));
+                        self.out.extend(steer);
+                        self.answer_permission(rpc, pick, "");
+                    } else {
+                        self.answer_permission(rpc, pick, &note);
+                    }
                 }
             }
             // The running turn reads it at the top of its next step. Only a model turn can,

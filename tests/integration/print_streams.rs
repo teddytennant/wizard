@@ -446,10 +446,36 @@ fn a_bad_json_schema_is_refused_before_anything_is_sent() {
         ),
     ] {
         let out = home.run(&["-p", "say hi", "--json-schema", schema]);
-        assert_eq!(out.status.code(), Some(1), "{schema}");
+        assert_eq!(out.status.code(), Some(2), "{schema}");
         let err = text(&out.stderr);
         assert!(err.contains(said), "{schema}: {err}");
         assert_eq!(text(&out.stdout), "", "{schema}");
+    }
+    assert!(mock.requests.lock().unwrap().is_empty());
+}
+
+/// A flag with a value Wizard refuses is a usage error, whichever flag it is.
+#[test]
+fn a_refused_flag_value_exits_2() {
+    let mock = Mock::start(vec![Reply::Text("never asked for")]);
+    let home = Home::new(&mock);
+    let file = home.0.join("file");
+    std::fs::write(&file, "").unwrap();
+    let file = file.to_str().unwrap();
+    for (args, said) in [
+        (
+            &["-p", "hi", "--cwd", "/no/such/dir"][..],
+            "--cwd /no/such/dir: ",
+        ),
+        (&["-p", "hi", "--cwd", file], ": is not a folder"),
+        (&["-p", "hi", "--agent", "nobody"], "--agent 'nobody'"),
+        (&["-p", "hi", "--worktree", "../x"], "must be a plain word"),
+        (&["--login", "nobody"], "unknown login provider 'nobody'"),
+    ] {
+        let out = home.run(args);
+        let err = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains(said), "{args:?}: {err}");
     }
     assert!(mock.requests.lock().unwrap().is_empty());
 }
@@ -1121,4 +1147,60 @@ fn an_empty_prompt_is_refused_unless_stdin_brings_the_task() {
     let (out, asked) = piped(&["-p", ""], &[(0, b"say hi\n")]);
     assert_eq!(out.status.code(), Some(0));
     assert!(asked.contains("say hi"), "{asked}");
+}
+
+/// A line of input that is not JSON was reported with `eprintln!`, which
+/// panics on a full or closed stderr, and the messages after it were lost.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stderr_that_cannot_be_written_does_not_end_the_run() {
+    let full = || {
+        std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .expect("/dev/full")
+    };
+    let mock = Mock::start(vec![Reply::Text("the answer")]);
+    let home = Home::new(&mock);
+    let format = [
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+    ];
+    let mut child = home
+        .command(&[&["-p"], &format[..]].concat())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(full())
+        .spawn()
+        .expect("spawn");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(
+            b"not json\n{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+        )
+        .expect("write");
+    let out = child.wait_with_output().expect("exit");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text(&out.stdout).contains("the answer"));
+
+    // nothing to run, and a run that fails: each keeps its own exit code
+    let mock = Mock::start(vec![Reply::Status(401)]);
+    let home = Home::new(&mock);
+    let status = home
+        .command(&[&["-p"], &format[..]].concat())
+        .stdin(Stdio::null())
+        .stderr(full())
+        .status()
+        .expect("run");
+    assert_eq!(status.code(), Some(0));
+    let status = home
+        .command(&["-p", "hi", "--provider", "nobody"])
+        .stderr(full())
+        .status()
+        .expect("run");
+    assert_eq!(status.code(), Some(1));
 }

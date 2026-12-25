@@ -152,7 +152,15 @@ impl Rule {
         };
         let candidates: Vec<String> = if widen {
             let mut all = vec![command.trim().to_string()];
-            for sub in shell::split(command).commands {
+            // the `&` of `2>&1` and the `|` of `>|` end no command, and the
+            // splitter, which allow rules lean on too, takes them for one
+            let joined = command
+                .replace("&>", ">")
+                .replace(">&", ">")
+                .replace(">|", ">");
+            let mut subs = shell::split(command).commands;
+            subs.extend(shell::split(&joined).commands);
+            for sub in subs {
                 all.push(shell::strip_prefixes(&sub));
                 all.push(shell::unwrapped(&sub));
                 all.push(sub);
@@ -409,6 +417,45 @@ mod tests {
         assert!(bash("Bash(npm run * --fix)", "npm run lint --fix", false));
         assert!(bash("Bash(ls)", "ls", false));
         assert!(!bash("Bash(ls)", "ls -la", false));
+    }
+
+    /// Spellings of `rm x` that the shell reads as `rm x`.
+    #[test]
+    fn deny_sees_the_program_however_it_is_written() {
+        for line in [
+            ">/dev/null rm x",
+            "2>&1 rm x",
+            ">&2 rm x",
+            "&>log rm x",
+            ">| out rm x",
+            "< in rm x",
+            "rm>out x",
+            r"\rm x",
+            r#""rm" x"#,
+            "'rm' x",
+            r#"r""m x"#,
+            "case a in a) rm x;; esac",
+            "case a in (a) rm x;; esac",
+            "case a in\n b|c) ls;;\n *) rm x\nesac",
+            "setsid rm x",
+            "setsid -f rm x",
+            "stdbuf -oL rm x",
+            "stdbuf -o L -e0 rm x",
+            "xargs rm x",
+            "echo x | xargs -0 -n 1 rm x",
+            "sudo -u root rm x",
+            "timeout -s KILL 5 rm x",
+            "coproc rm x",
+            "f() { rm x; }",
+        ] {
+            assert!(bash("Bash(rm:*)", line, true), "{line}");
+        }
+        for line in ["echo '>x rm y'", "echo \">\" rm x", "ls rm", "cat < rm"] {
+            assert!(!bash("Bash(rm:*)", line, true), "{line}");
+        }
+        for line in [r"\rm x", r#""rm" x"#, "setsid rm x", ">f rm x"] {
+            assert!(!bash("Bash(rm:*)", line, false), "allow does not: {line}");
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use agent_core::commands::LOOKS;
 use agent_core::{ModelOption, SlashCommand};
 use ratatui::text::{Line, Span};
 use tuikit::width::display_width;
@@ -104,11 +105,6 @@ impl FileIndex {
         }
     }
 }
-
-/// The looks wizard's `/ui` switches to.
-const LOOKS: [&str; 7] = [
-    "wizard", "codex", "grok", "opencode", "pi", "jcode", "claude",
-];
 
 pub struct AcCtx<'a> {
     pub commands: &'a [SlashCommand],
@@ -848,7 +844,7 @@ mod tests {
         let c = cmds();
         let mut a = Autocomplete::new();
         a.update("/ui ", 4, &ctx(&c, &[], &[]));
-        assert_eq!(a.items.len(), 7);
+        assert_eq!(a.items.len(), LOOKS.len());
         a.update("/ui op", 6, &ctx(&c, &[], &[]));
         assert_eq!(a.selected().unwrap().text, "opencode");
     }

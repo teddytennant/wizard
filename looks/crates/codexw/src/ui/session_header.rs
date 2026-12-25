@@ -249,7 +249,7 @@ impl HistoryCell for TooltipCell {
 
 /// The tip Codex shows on every fresh start of this build.
 /// The startup tip. Codex's advertises one of its own models, which wizard does not run.
-pub const DEFAULT_TIP: &str = "Use /ui to try another look, and /ui wizard to go back to the house one. /model picks from the models wizard offers.";
+pub const DEFAULT_TIP: &str = "Use /ui to try another look, and /ui wizard to go back to the usual one. /model picks from the models wizard offers.";
 
 /// Header, one blank row, tip: what `SessionInfoCell` is when a session starts.
 #[derive(Clone, Debug)]
@@ -351,5 +351,10 @@ mod tests {
         let l = text(&t.display_lines(120));
         assert_eq!(l.len(), 2);
         assert!(l[0].starts_with("  Tip: Use /ui to try another look"));
+        // `wizard` is the default look, and no look is called "house"
+        assert!(
+            !l.join(" ").contains("house"),
+            "no look goes by that: {l:?}"
+        );
     }
 }

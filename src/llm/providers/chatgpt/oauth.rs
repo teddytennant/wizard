@@ -309,7 +309,7 @@ async fn exchange_code(code: &str, redirect_uri: &str, verifier: &str) -> Result
 #[derive(Debug, thiserror::Error)]
 #[error(
     "the ChatGPT session was revoked or expired (HTTP {status}: {body}); \
-     run `wizard --login chatgpt` to sign in again"
+     run `/login chatgpt` (or `wizard --login chatgpt`) to sign in again"
 )]
 pub struct RevokedGrant {
     pub status: u16,
