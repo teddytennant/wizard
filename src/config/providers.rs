@@ -866,18 +866,57 @@ pub async fn check(add: &mut Add) -> Check {
 /// What a server lists under `/models`: empty when it lists none or says nothing in
 /// [`CHECK_TIMEOUT`], an error when it refuses the key. The first-run setup offers
 /// these, where [`check`] takes the first.
-pub async fn server_models(provider: &ProviderConfig) -> Result<Vec<String>, String> {
+///
+/// An address with no `/v1` that answers 404 is asked once more with it, and the
+/// second value is that address when it is the one that answers.
+pub async fn server_models(
+    provider: &ProviderConfig,
+) -> (Result<Vec<String>, String>, Option<String>) {
+    let mut answer = list_models_of(provider).await;
+    let mut moved = None;
+    let base = provider.base_url.trim_end_matches('/');
+    if matches!(answer, Listing::NotFound) && !base.ends_with("/v1") {
+        let mut with = provider.clone();
+        with.base_url = format!("{base}/v1");
+        match list_models_of(&with).await {
+            Listing::NotFound | Listing::Nothing => {}
+            found => (answer, moved) = (found, Some(with.base_url)),
+        }
+    }
+    let models = match answer {
+        Listing::Models(models) => Ok(models),
+        Listing::Refused(reason) => Err(reason),
+        Listing::NotFound | Listing::Nothing => Ok(Vec::new()),
+    };
+    (models, moved)
+}
+
+enum Listing {
+    Models(Vec<String>),
+    Refused(String),
+    NotFound,
+    Nothing,
+}
+
+async fn list_models_of(provider: &ProviderConfig) -> Listing {
     let Ok(client) = provider.build() else {
-        return Ok(Vec::new());
+        return Listing::Nothing;
     };
     match tokio::time::timeout(CHECK_TIMEOUT, client.list_models()).await {
-        Ok(Ok(models)) => Ok(models),
+        Ok(Ok(models)) => Listing::Models(models),
+        Ok(Err(err)) if status_of(&err) == Some(404) => Listing::NotFound,
         Ok(Err(err)) => match rejection(&url_host(&provider.base_url), &err) {
-            Check::Rejected(reason) => Err(reason),
-            Check::Ok | Check::Unreachable(_) => Ok(Vec::new()),
+            Check::Rejected(reason) => Listing::Refused(reason),
+            Check::Ok | Check::Unreachable(_) => Listing::Nothing,
         },
-        Err(_) => Ok(Vec::new()),
+        Err(_) => Listing::Nothing,
     }
+}
+
+/// The HTTP status a provider's error came with.
+pub fn status_of(err: &anyhow::Error) -> Option<u16> {
+    err.downcast_ref::<crate::llm::ProviderError>()
+        .and_then(|provider| provider.status)
 }
 
 async fn ask(provider: &mut ProviderConfig) -> Check {
@@ -909,9 +948,7 @@ async fn ask(provider: &mut ProviderConfig) -> Check {
 
 /// Plain words for a failed check: the status, never the response body.
 pub fn rejection(host: &str, err: &anyhow::Error) -> Check {
-    let status = err
-        .downcast_ref::<crate::llm::ProviderError>()
-        .and_then(|provider| provider.status);
+    let status = status_of(err);
     // Cloudflare answers 403 to a wrong account id as readily as to a bad
     // token, so its line names both.
     let what = if host.contains("cloudflare") {
@@ -1493,6 +1530,38 @@ mod tests {
         assert_eq!(url_host("https://api.anthropic.com"), "api.anthropic.com");
         assert_eq!(url_host("https://api.openai.com/v1"), "api.openai.com");
         assert_eq!(url_host("localhost:8000/v1"), "localhost:8000");
+    }
+
+    #[tokio::test]
+    async fn an_address_without_v1_is_asked_again_with_it() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut request = [0; 2048];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let (status, body) = match request[..read].starts_with(b"GET /v1/models ") {
+                    true => ("200 OK", r#"{"data":[{"id":"m"}]}"#),
+                    false => ("404 Not Found", "no"),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let url = format!("http://127.0.0.1:{port}");
+        let mut provider = config_with(&[("fake", url.as_str())]).providers.remove(0);
+        let (models, moved) = server_models(&provider).await;
+        assert_eq!(models, Ok(vec!["m".to_string()]));
+        assert_eq!(moved, Some(format!("{url}/v1")));
+
+        provider.base_url = format!("{url}/v1");
+        assert_eq!(server_models(&provider).await.1, None);
     }
 
     #[tokio::test]

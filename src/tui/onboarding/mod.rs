@@ -22,7 +22,7 @@ use anyhow::{Context, Result};
 use crate::claude::import::ImportSelection;
 use crate::config::providers::{
     CHECK_TIMEOUT, Check, KeyProvider, OPENAI_BASE_URL, OPENAI_KEY_ENV, XAI_MODELS, key_providers,
-    rejection, server_models, url_host,
+    rejection, server_models, status_of, url_host,
 };
 use crate::config::{
     Config, Credentials, GatewayConfig, GatewayKind, Mode, ProviderConfig, ProviderKind,
@@ -935,6 +935,8 @@ fn first_compat(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
     );
     // Said on the key screen in place of `skip`, after a server refused one.
     let refused = std::cell::RefCell::new(None);
+    // The address with `/v1` added, when that is where the server answers.
+    let mut moved = None;
     let picked = endpoint_steps(
         terminal,
         |terminal, typed| {
@@ -958,7 +960,9 @@ fn first_compat(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
         },
         |terminal, base_url, key| {
             let key = Some(key).filter(|key| !key.is_empty());
-            Ok(match pick_endpoint_model(terminal, base_url, key)? {
+            let (picked, at) = pick_endpoint_model(terminal, base_url, key)?;
+            moved = at;
+            Ok(match picked {
                 EndpointModel::Picked(model) => Step::Next(model),
                 EndpointModel::Cancelled => Step::Back,
                 EndpointModel::Refused(reason) => {
@@ -972,6 +976,7 @@ fn first_compat(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
         },
     )?;
     Ok(picked.map(|(base_url, key, model)| {
+        let base_url = moved.unwrap_or(base_url);
         endpoint_pick(base_url, model, Some(key).filter(|key| !key.is_empty()))
     }))
 }
@@ -1064,14 +1069,14 @@ fn pick_endpoint_model(
     terminal: &mut Tui,
     base_url: &str,
     key: Option<&str>,
-) -> Result<EndpointModel> {
+) -> Result<(EndpointModel, Option<String>)> {
     let picked =
         |model: Option<String>| model.map_or(EndpointModel::Cancelled, EndpointModel::Picked);
     let provider = Answers::first_run(endpoint_answers(base_url.to_string(), String::new(), None))
         .into_config()
         .active();
     let name = provider.name.clone();
-    let models = while_waiting(
+    let (models, moved) = while_waiting(
         terminal,
         "Model id",
         &format!("reading the model list from {}…", url_host(base_url)),
@@ -1081,43 +1086,36 @@ fn pick_endpoint_model(
     )?;
     let models = match models {
         Ok(models) => models,
-        Err(reason) => return Ok(EndpointModel::Refused(reason)),
+        Err(reason) => return Ok((EndpointModel::Refused(reason), moved)),
+    };
+    let listed = match &moved {
+        Some(url) => format!("The server answers at {url}, so that is the address used."),
+        None => "As the server lists it under /models.".to_string(),
     };
     if !models.is_empty() {
         let mut options: Vec<Opt> = models.iter().map(|id| Opt::new(id, "")).collect();
         options.push(Opt::new("Another model id…", "type it"));
         let mut at = 0;
         loop {
-            let Some(chosen) = select(
-                terminal,
-                "Model id",
-                "As the server lists it under /models.",
-                &options,
-                at,
-            )?
-            else {
-                return Ok(EndpointModel::Cancelled);
+            let Some(chosen) = select(terminal, "Model id", &listed, &options, at)? else {
+                return Ok((EndpointModel::Cancelled, moved));
             };
             if let Some(model) = models.get(chosen) {
-                return Ok(EndpointModel::Picked(model.clone()));
+                return Ok((EndpointModel::Picked(model.clone()), moved));
             }
             at = chosen;
-            if let Some(model) = typed_model(terminal)? {
-                return Ok(EndpointModel::Picked(model));
+            if let Some(model) = typed_model(terminal, &listed)? {
+                return Ok((EndpointModel::Picked(model), moved));
             }
         }
     }
-    typed_model(terminal).map(picked)
+    let model = typed_model(terminal, &listed)?;
+    Ok((picked(model), moved))
 }
 
-fn typed_model(terminal: &mut Tui) -> Result<Option<String>> {
+fn typed_model(terminal: &mut Tui, about: &str) -> Result<Option<String>> {
     loop {
-        match text_input(
-            terminal,
-            "Model id",
-            "As the server lists it under /models.",
-            "",
-        )? {
+        match text_input(terminal, "Model id", about, "")? {
             Some(value) if !value.trim().is_empty() => return Ok(Some(value.trim().to_string())),
             Some(_) => continue,
             None => return Ok(None),
@@ -1201,17 +1199,23 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
                     }));
                 }
                 Check::Unreachable(reason) => {
+                    let (saves, again_how) = match pasted.is_some() || exported {
+                        true => ("the key is not checked", "Paste the key again"),
+                        false => ("it is not checked", "Enter to try again"),
+                    };
                     // Said here, where it can be acted on: the TUI that opens
                     // next may not be the one that draws this notice.
-                    let question =
-                        format!("{reason}, so the key is not checked. Enter saves it anyway.");
+                    let question = format!("{reason}, so {saves}. Enter saves it anyway.");
                     if !confirm(&mut screen.terminal, &question)? {
                         return Ok(Finished::Rejected(Rejection {
                             again,
-                            reason: format!("{reason}. Paste the key again, or esc."),
+                            reason: format!("{reason}. {again_how}, or esc."),
                         }));
                     }
-                    notice = Some(format!("{reason}; the key is saved unchecked"));
+                    notice = Some(match pasted {
+                        Some(_) => format!("{reason}; the key is saved unchecked"),
+                        None => format!("{reason}; saved unchecked"),
+                    });
                 }
             }
         }
@@ -1351,7 +1355,7 @@ async fn check_credential(screen: &mut Screen, config: &Config, title: &str, sho
     };
     let verdict = match outcome {
         Ok(Ok(())) => Check::Ok,
-        Ok(Err(err)) => rejection(&host, &err),
+        Ok(Err(err)) => not_found_at(&provider, &err).unwrap_or_else(|| rejection(&host, &err)),
         Err(_) => Check::Unreachable(format!(
             "{host} did not answer in {} seconds",
             CHECK_TIMEOUT.as_secs()
@@ -1367,6 +1371,17 @@ async fn check_credential(screen: &mut Screen, config: &Config, title: &str, sho
         started.elapsed().as_secs_f64()
     );
     verdict
+}
+
+/// A 404 from an OpenAI-compatible server is most often its address, so say
+/// what that should be.
+fn not_found_at(provider: &crate::config::ProviderConfig, err: &anyhow::Error) -> Option<Check> {
+    (provider.kind == ProviderKind::OPENAI && status_of(err) == Some(404)).then(|| {
+        Check::Unreachable(format!(
+            "{}/models answered HTTP 404 (the address is the server's /v1 root)",
+            provider.base_url.trim_end_matches('/')
+        ))
+    })
 }
 
 /// One row of the provider menu.
