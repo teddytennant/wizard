@@ -152,6 +152,8 @@ pub struct Core {
     probe: Option<String>,
     /// The last `/status` answer, which a change in background commands updates.
     usage: agent_core::Usage,
+    /// Background commands running, by session, as `_wizard/tasks` last said.
+    tasks_running: std::collections::HashMap<String, usize>,
     /// A session switch asked for while the hidden usage probe ran: made once it ends.
     /// `Some(None)` is a new session.
     switch_after_probe: Option<Option<String>>,
@@ -202,6 +204,7 @@ impl Core {
             options: Vec::new(),
             served_by: None,
             usage: Default::default(),
+            tasks_running: Default::default(),
             commands: Vec::new(),
             custom: Vec::new(),
             tools: HashMap::new(),
@@ -868,7 +871,8 @@ impl Core {
                 self.subagents = wire::subagents(&params);
                 self.emit(Event::Subagents(self.subagents.clone()));
             }
-            "_wizard/tasks" if self.session.as_deref() == Some(str_of(&params, "sessionId")) => {
+            // of every session: a command goes on after `/clear`, and quitting ends it too
+            "_wizard/tasks" => {
                 self.on_tasks(&params);
             }
             // a pi extension called `sendUserMessage`
@@ -917,6 +921,13 @@ impl Core {
         }
     }
 
+    /// Tell a frontend that started a session over what still runs from the ones before.
+    fn recount_tasks(&mut self) {
+        if self.usage.background_tasks > 0 {
+            self.emit(Event::Usage(self.usage.clone()));
+        }
+    }
+
     /// The session's background commands changed: the count to show, and a line for each
     /// that ended.
     fn on_tasks(&mut self, params: &Value) {
@@ -934,8 +945,10 @@ impl Core {
                 format!("background task {id} ended: {status} · {command}"),
             );
         }
-        self.usage.background_tasks =
-            params.get("running").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let running = params.get("running").and_then(Value::as_u64).unwrap_or(0) as usize;
+        self.tasks_running
+            .insert(str_of(params, "sessionId").to_string(), running);
+        self.usage.background_tasks = self.tasks_running.values().sum();
         // the status answer that is on its way counts them too
         if self.probe.is_none() {
             self.emit(Event::Usage(self.usage.clone()));
@@ -1010,6 +1023,7 @@ impl Core {
                 let (session_id, config) =
                     (self.session.clone().unwrap_or_default(), self.config());
                 self.emit(Event::Ready { session_id, config });
+                self.recount_tasks();
                 self.pump();
             }
             Pending::LoadSession { id, startup } => {
@@ -1056,6 +1070,7 @@ impl Core {
                     session_id: id,
                     config,
                 });
+                self.recount_tasks();
                 if let Some(text) = rewound {
                     self.notice(NoticeLevel::Info, text);
                 }
@@ -1225,6 +1240,7 @@ impl Core {
     fn enter_session(&mut self, result: &Value) {
         self.served_by = None;
         self.usage = Default::default();
+        self.usage.background_tasks = self.tasks_running.values().sum();
         self.prompts.clear();
         self.rewind_turns.clear();
         if let Some(o) = result.get("configOptions").and_then(Value::as_array) {

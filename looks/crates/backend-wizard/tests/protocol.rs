@@ -907,6 +907,28 @@ fn printed_usage_keeps_the_background_count() {
 }
 
 #[test]
+fn a_new_session_keeps_the_background_count() {
+    let mut run = ready();
+    one_command_in_the_background(&mut run);
+    drain(&mut run);
+    run.request(Request::NewSession);
+    let id = last_id(&run, "session/new");
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"sessionId":"s2","configOptions":[]}}));
+    assert_eq!(background_count(&run), Some(1));
+    // the old session's command ends, and is said
+    drain(&mut run);
+    run.line(&json!({"jsonrpc":"2.0","method":"_wizard/tasks",
+        "params":{"sessionId":"s1","running":0,
+                  "ended":[{"id":1,"command":"sleep 9","status":"exit 0"}]}}));
+    assert_eq!(background_count(&run), Some(0));
+    assert!(run
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::Notice { text, .. }
+        if text.starts_with("background task 1 ended"))));
+}
+
+#[test]
 fn frontend_only_list_matches_the_server_doc() {
     for c in [
         "clear",
