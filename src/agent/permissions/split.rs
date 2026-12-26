@@ -286,7 +286,7 @@ impl<'a> Lexer<'a> {
                 break;
             };
             let in_arithmetic = self.at < arithmetic;
-            if !c.is_whitespace() && !(c == '#' && fresh) {
+            if !(c.is_whitespace() || c == '#' && fresh) {
                 dangling = false;
             }
             let was_fresh = std::mem::replace(&mut fresh, false);
