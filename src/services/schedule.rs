@@ -14,6 +14,7 @@
 //! `current_exe()`) that load their own config, exactly like a user-invoked
 //! headless run.
 
+use crate::platform::paths::Resolve as _;
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -139,7 +140,7 @@ fn resolve_cwd(cwd: Option<PathBuf>) -> Result<PathBuf> {
         Some(cwd) => cwd,
         None => std::env::current_dir().context("reading the current directory")?,
     };
-    cwd.canonicalize()
+    cwd.resolved()
         .with_context(|| format!("--cwd {}: directory must exist", cwd.display()))
 }
 
@@ -547,9 +548,7 @@ fn prune_expired(path: &Path, entries: &[ScheduleEntry], log_path: &Path) {
 
 /// Whether a `wizard scheduler` daemon holds the lock right now. A schedule
 /// entry written while none does is stored and fires nothing until one starts.
-#[cfg(unix)]
 pub fn daemon_running() -> bool {
-    use std::os::unix::io::AsRawFd;
     let Ok(dir) = Config::wizard_dir() else {
         return false;
     };
@@ -560,16 +559,8 @@ pub fn daemon_running() -> bool {
     else {
         return false;
     };
-    // SAFETY: flock on a descriptor this function owns.
-    let acquired = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
     // Dropping the file releases the lock taken just now.
-    !acquired
-}
-
-/// No lock file semantics off Unix; assume the daemon is not known to run.
-#[cfg(not(unix))]
-pub fn daemon_running() -> bool {
-    false
+    !crate::platform::lockfile::take(&file)
 }
 
 /// Earliest next fire across enabled, valid entries, strictly after `now`.
@@ -746,10 +737,8 @@ async fn reap_jobs(jobs: &mut Vec<RunningJob>, log_path: &Path) {
 /// it stays open for the daemon's lifetime and the kernel releases the
 /// lock on process exit (including SIGKILL), so no stale-lock cleanup is
 /// ever needed.
-#[cfg(unix)]
 fn acquire_daemon_lock(wizard_dir: &Path) -> Result<std::fs::File> {
     use std::io::Write as _;
-    use std::os::unix::io::AsRawFd;
 
     std::fs::create_dir_all(wizard_dir)
         .with_context(|| format!("creating {}", wizard_dir.display()))?;
@@ -760,8 +749,7 @@ fn acquire_daemon_lock(wizard_dir: &Path) -> Result<std::fs::File> {
         .truncate(false)
         .open(&path)
         .with_context(|| format!("opening {}", path.display()))?;
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc != 0 {
+    if !crate::platform::lockfile::take(&file) {
         let holder = std::fs::read_to_string(&path).unwrap_or_default();
         let holder = holder.trim();
         bail!(
@@ -780,13 +768,6 @@ fn acquire_daemon_lock(wizard_dir: &Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
-/// Windows fallback: no flock; the daemon runs unlocked (wizard's daemon
-/// paths are Unix-first).
-#[cfg(not(unix))]
-fn acquire_daemon_lock(_wizard_dir: &Path) -> Result<()> {
-    Ok(())
-}
-
 /// Service name for the scheduler daemon: `wizard-scheduler.service` under
 /// systemd, `com.teddytennant.wizard.scheduler` under launchd.
 pub const SERVICE_NAME: &str = "wizard-scheduler";
@@ -801,7 +782,8 @@ pub const SERVICE_NAME: &str = "wizard-scheduler";
 /// only pin a directory that might later be deleted, taking the service with
 /// it.
 pub fn service_spec() -> Result<crate::platform::service::ServiceSpec> {
-    let home = dirs::home_dir().context("could not determine the home directory")?;
+    let home =
+        crate::platform::paths::home_dir().context("could not determine the home directory")?;
     crate::platform::service::ServiceSpec::for_surface(
         SERVICE_NAME,
         "Wizard scheduled runs",
@@ -1318,12 +1300,12 @@ mod tests {
 
     #[test]
     fn no_cwd_means_the_current_directory() {
-        let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let here = std::env::current_dir().unwrap().resolved().unwrap();
         assert_eq!(resolve_cwd(None).unwrap(), here);
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
             resolve_cwd(Some(dir.path().to_path_buf())).unwrap(),
-            dir.path().canonicalize().unwrap()
+            dir.path().resolved().unwrap()
         );
         assert!(resolve_cwd(Some(dir.path().join("missing"))).is_err());
     }

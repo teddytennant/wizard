@@ -99,7 +99,10 @@ struct AuthStatus {
 
 impl Cli {
     pub fn find() -> Option<Self> {
-        Self::find_in(std::env::var_os("PATH").as_deref(), dirs::home_dir())
+        Self::find_in(
+            std::env::var_os("PATH").as_deref(),
+            crate::platform::paths::home_dir(),
+        )
     }
 
     /// `claude` in one of `path`'s directories, then in `~/.local/bin`, where

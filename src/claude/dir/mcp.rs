@@ -7,6 +7,7 @@
 //! Plugin servers come from something the user installed or named with
 //! `--plugin-dir`, so they load.
 
+use crate::platform::paths::Resolve as _;
 use std::path::Path;
 
 use serde_json::Value;
@@ -165,7 +166,7 @@ pub fn local_store_path() -> Option<std::path::PathBuf> {
 /// The key a project goes under in a `projects` map.
 pub fn project_key(project_root: &Path) -> String {
     project_root
-        .canonicalize()
+        .resolved()
         .unwrap_or_else(|_| project_root.to_path_buf())
         .display()
         .to_string()

@@ -10,6 +10,10 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ## [Unreleased]
 
+### Added
+
+- Wizard runs on Windows without WSL, built from source: the TUI, `wizard -p` and the other commands. The agent's commands run in PowerShell, or in the shell `[shell] program` names ([docs/getting-started.md](docs/getting-started.md#windows)).
+
 ### Fixed
 
 - `/ui <look>` in one window no longer changes what other windows do when they quit. They opened the look it saved, and several switching at once could end up with each other's conversations. `already on the … look` is about the window you type it in.

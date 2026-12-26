@@ -4872,11 +4872,7 @@ fn every_shared_registry_handle_is_held_by_a_surface() {
     for (accessor, expected) in wiring {
         let mut callers: Vec<String> = Vec::new();
         for path in rust_sources(&root) {
-            let rel = path
-                .strip_prefix(&root)
-                .expect("under src")
-                .display()
-                .to_string();
+            let rel = crate::platform::paths::slashed(path.strip_prefix(&root).expect("under src"));
             // The definition itself lives in agent/mod.rs; a mention there is
             // the signature, not a call.
             if rel == "agent/mod.rs" || rel.ends_with("tests.rs") {
@@ -4914,11 +4910,7 @@ fn only_one_function_composes_a_sessions_tool_registry() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut composers: Vec<String> = Vec::new();
     for path in rust_sources(&root) {
-        let rel = path
-            .strip_prefix(&root)
-            .expect("under src")
-            .display()
-            .to_string();
+        let rel = crate::platform::paths::slashed(path.strip_prefix(&root).expect("under src"));
         if rel.ends_with("tests.rs") {
             continue;
         }

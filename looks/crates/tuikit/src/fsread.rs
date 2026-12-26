@@ -7,7 +7,8 @@
 //! ran out, a link out of the tree would show a file the user never opened.
 
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 
 /// The contents of `path` as text, or `None` when it is not a regular file under `cwd`, is
 /// larger than `max` bytes, or cannot be read.
@@ -18,13 +19,12 @@ pub fn read_regular_under(path: &str, cwd: &str, max: u64) -> Option<String> {
         return None;
     }
     // O_NONBLOCK so a file swapped for a FIFO after the check above still cannot park `open`.
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(&real)
-        .ok()?;
+    let mut open = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    open.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    let f = open.read(true).open(&real).ok()?;
     let md = f.metadata().ok()?;
-    if !md.is_file() || md.size() > max {
+    if !md.is_file() || md.len() > max {
         return None;
     }
     let mut s = String::new();
@@ -45,6 +45,7 @@ mod tests {
         std::fs::write(cwd.join("a.txt"), "hi").unwrap();
         std::fs::write(d.join("outside.txt"), "no").unwrap();
         std::fs::write(cwd.join("big.txt"), vec![b'x'; 101]).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(d.join("outside.txt"), cwd.join("link.txt")).unwrap();
         let (c, p) = (cwd.to_string_lossy().into_owned(), |n: &str| {
             cwd.join(n).to_string_lossy().into_owned()

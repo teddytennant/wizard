@@ -596,7 +596,9 @@ async fn wizard_paths_are_the_configs_answers_and_not_a_join_onto_home() {
     // The redirect is the whole point of the table existing.
     assert_ne!(
         home,
-        dirs::home_dir().unwrap_or_default().join(".wizard"),
+        crate::platform::paths::home_dir()
+            .unwrap_or_default()
+            .join(".wizard"),
         "cfg(test) redirects ~/.wizard, and this test is only meaningful there"
     );
 }

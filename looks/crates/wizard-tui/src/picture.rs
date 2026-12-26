@@ -223,7 +223,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let a = png(dir.path(), "a.png", 4, 4);
         let text = format!("look @{} and @{} @/nowhere/b.png", a.display(), a.display());
-        assert_eq!(paths(&text), vec![a.canonicalize().unwrap()]);
+        assert_eq!(
+            paths(&text),
+            vec![crate::paste::plain(a.canonicalize().unwrap())]
+        );
     }
 
     #[test]

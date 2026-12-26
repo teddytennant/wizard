@@ -39,6 +39,7 @@
 //! through the same [`preprocess`] pipeline, so a prompt behaves identically
 //! on every surface.
 
+use crate::platform::paths::Resolve as _;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
@@ -2607,7 +2608,7 @@ fn expand_token(token: &str, project_root: &Path) -> Option<TokenExpansion> {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(path_part);
-        let absolute = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let absolute = path.resolved().unwrap_or_else(|_| path.clone());
         return Some(TokenExpansion::Image {
             placeholder: format!("[image: {name}]"),
             path: absolute,
@@ -3510,7 +3511,7 @@ mod tests {
     #[test]
     fn resolve_handles_tilde_absolute_and_relative_paths() {
         let root = Path::new("/project");
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = crate::platform::paths::home_dir() {
             assert_eq!(resolve("~/notes.md", root), home.join("notes.md"));
         }
         assert_eq!(resolve("/etc/hosts", root), PathBuf::from("/etc/hosts"));
@@ -3537,7 +3538,7 @@ mod tests {
         assert_eq!(out.images.len(), 1);
         assert_eq!(
             out.images[0],
-            shot.canonicalize().unwrap_or(shot),
+            shot.resolved().unwrap_or(shot),
             "image path is absolute"
         );
     }
@@ -3624,6 +3625,7 @@ mod tests {
     }
 
     /// A `/name` no command, custom command or path answers to is unknown; the rest are not.
+    #[cfg(unix)]
     #[test]
     fn unknown_commands_are_the_ones_nothing_runs() {
         let custom = vec![CustomCommand {

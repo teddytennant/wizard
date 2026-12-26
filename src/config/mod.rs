@@ -602,8 +602,9 @@ pub struct ShellConfig {
     /// on either way.
     pub timeout_secs: u64,
     /// The shell every command line runs through (`execute`, background
-    /// tasks, hooks, MCP stdio servers). Unset means `sh` from `PATH`, or on
-    /// Android `$SHELL` and then `/system/bin/sh`; see
+    /// tasks, hooks, MCP stdio servers). Unset means `sh` from `PATH`, on
+    /// Android `$SHELL` and then `/system/bin/sh`, and on Windows `pwsh` or
+    /// else Windows PowerShell; see
     /// [`crate::platform::shell`]. Unlike the budget above this is not
     /// `execute`'s alone, because two shells in one process is the bug that
     /// module exists to rule out.
@@ -1996,7 +1997,7 @@ impl Config {
     pub fn save(&self) -> Result<()> {
         let path = Self::path()?;
         // the file itself when it is a link, so the link stays one
-        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        let path = crate::platform::paths::canonicalize(&path).unwrap_or(path);
         let new = self.without_env();
         let raw = match std::fs::read_to_string(&path) {
             Ok(old) => {

@@ -35,15 +35,19 @@ pub struct Envelope {
 }
 
 fn host_name() -> String {
-    std::env::var("HOSTNAME")
-        .ok()
-        .filter(|h| !h.is_empty())
-        .or_else(|| {
-            std::fs::read_to_string("/etc/hostname")
-                .ok()
-                .map(|h| h.trim().to_string())
-        })
-        .unwrap_or_else(|| "unknown-host".into())
+    std::env::var(if cfg!(windows) {
+        "COMPUTERNAME"
+    } else {
+        "HOSTNAME"
+    })
+    .ok()
+    .filter(|h| !h.is_empty())
+    .or_else(|| {
+        std::fs::read_to_string("/etc/hostname")
+            .ok()
+            .map(|h| h.trim().to_string())
+    })
+    .unwrap_or_else(|| "unknown-host".into())
 }
 
 /// The id of the newest session in `dir`, optionally only ones recorded under

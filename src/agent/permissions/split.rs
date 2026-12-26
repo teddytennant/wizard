@@ -7,6 +7,7 @@
 //! [`Parts::unparseable`] and the rules take that for the worst.
 
 use super::shell::{bare_words, is_assignment, program_name, program_words};
+use crate::platform::shell::Language;
 
 /// Operators that end one command and start another.
 const SEPARATORS: [&str; 7] = ["&&", "||", "|&", ";", "|", "&", "\n"];
@@ -44,6 +45,84 @@ pub struct Parts {
 /// Split `line` on shell separators outside quotes, and descend into command
 /// substitutions.
 pub fn split(line: &str) -> Parts {
+    split_as(line, crate::platform::shell::language())
+}
+
+/// [`split`] for a shell that reads `language`.
+///
+/// Everything here reads a line as `sh` does. For another shell that is only
+/// trusted while the two agree on where each command ends, which a plain
+/// `git log | sort` does everywhere. A line on which they may not is
+/// unparseable, so no allow rule covers it, and the pieces the other shell
+/// would run are added for the deny rules to see.
+pub(super) fn split_as(line: &str, language: Language) -> Parts {
+    let mut parts = split_posix(line);
+    if language == Language::Posix {
+        return parts;
+    }
+    // `\` separates directories
+    let slashed = line.replace('\\', "/");
+    parts.writes = split_posix(&slashed).writes;
+    if language == Language::PowerShell {
+        parts.writes.retain(|(piece, _)| !only_writes_null(piece));
+    }
+    if reads_differently(line) {
+        parts.unparseable = true;
+        let opened: String = slashed
+            .chars()
+            .filter(|c| *c != '`')
+            .map(|c| match c {
+                '{' | '}' | '(' | ')' | '\r' => ';',
+                // or a comment or a here-document hides what is after it
+                '#' | '<' => ' ',
+                '\u{2018}'..='\u{201b}' => '\'',
+                '\u{201c}'..='\u{201e}' => '"',
+                c => c,
+            })
+            .collect();
+        for piece in split_posix(&opened).commands {
+            if !parts.commands.contains(&piece) {
+                parts.commands.push(piece);
+            }
+        }
+    }
+    parts
+}
+
+/// `piece` redirects, and only ever to PowerShell's null device.
+fn only_writes_null(piece: &str) -> bool {
+    let targets = piece.split('>').skip(1);
+    !piece.contains(['\'', '"'])
+        && targets.clone().count() > 0
+        && targets.into_iter().all(|after| {
+            after
+                .trim_start()
+                .strip_prefix("$null")
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+        })
+}
+
+/// Whether `line` holds anything another shell could take for a different set
+/// of commands than `sh` does: its escape character, blocks and expressions,
+/// a `\` that `sh` would let escape something, the quotes and spaces only
+/// PowerShell knows, and its two verbatim markers.
+pub(super) fn reads_differently(line: &str) -> bool {
+    let chars: Vec<char> = line.chars().collect();
+    line.contains("--%")
+        || chars.iter().enumerate().any(|(i, &c)| {
+            let next = chars.get(i + 1).copied();
+            match c {
+                '`' | '{' | '}' | '(' | ')' | '@' | '#' | '<' | '%' | '^' => true,
+                '\\' => !next.is_some_and(|n| n.is_alphanumeric() || "._-*".contains(n)),
+                '\r' => next != Some('\n'),
+                '\u{2013}'..='\u{2015}' | '\u{2018}'..='\u{201e}' => true,
+                ' ' | '\t' | '\n' => false,
+                c => c.is_whitespace() || c.is_control(),
+            }
+        })
+}
+
+fn split_posix(line: &str) -> Parts {
     let mut found = Found::default();
     Lexer::over(line, 0, &mut found).commands(End::OfText);
     let mut next = 0;
@@ -872,7 +951,7 @@ fn redirect_target(chars: &[char]) -> Option<String> {
         None => Some(word),
         // `~name` is someone's home, which is not looked up here
         Some(rest) if rest.starts_with('/') => {
-            let home = dirs::home_dir()?;
+            let home = crate::platform::paths::home_dir()?;
             Some(format!("{}{}", home.display(), &word[1..]))
         }
         Some(_) => None,

@@ -350,9 +350,11 @@ fn parse_test_timeout(raw: Option<&str>) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::path::PathBuf;
 
     use super::*;
+    #[cfg(unix)]
     use crate::platform::{exe_swap, shell};
 
     #[test]
@@ -509,7 +511,9 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     const KILL_PROBE_ENV: &str = "WIZARD_EVOLVE_KILL_PROBE_DIR";
+    #[cfg(unix)]
     const KILL_PROBE_PREFIX: &str = "grandchild-survived=";
 
     /// A stand-in `cargo` at `<dir>/cargo`: it answers `--version` (which is
@@ -599,6 +603,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     const BUILD_PROBE_ENV: &str = "WIZARD_EVOLVE_BUILD_PROBE_DIR";
 
     /// The build rung's own deadline, against the same shim. Inert unless the
@@ -694,6 +699,7 @@ mod tests {
             .to_string()
     }
 
+    #[cfg(unix)]
     const CANCEL_PROBE_ENV: &str = "WIZARD_EVOLVE_CANCEL_PROBE_DIR";
 
     /// The other way a run ends: the future is dropped from outside, long

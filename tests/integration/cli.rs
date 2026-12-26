@@ -39,6 +39,7 @@ fn run_wizard(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
     command
         .args(args)
         .env("HOME", home)
+        .env("USERPROFILE", home)
         .env_remove("WIZARD_MODEL")
         .env_remove("WIZARD_OLLAMA_HOST")
         .env_remove("WIZARD_LLAMACPP_HOST")
@@ -156,7 +157,8 @@ fn schedule_add_without_cwd_uses_the_current_directory() {
     assert!(output.status.success(), "add must succeed:\n{stderr}");
     let file = std::fs::read_to_string(home.0.join(".wizard").join("schedule.toml")).unwrap();
     let here = home.0.canonicalize().unwrap();
-    assert!(file.contains(&here.to_string_lossy().to_string()), "{file}");
+    let here = here.display().to_string();
+    assert!(file.contains(here.trim_start_matches(r"\\?\")), "{file}");
 }
 
 #[test]
@@ -907,6 +909,7 @@ fn mcp_serve_answers_a_handshake() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
         .arg("mcp-serve")
         .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0)
         .current_dir(&home.0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -980,6 +983,7 @@ fn a_deleted_folder_is_named_as_the_trouble() {
         let out = std::process::Command::new("sh")
             .current_dir(&gone)
             .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
             .env("WIZARD_HOME", dir.path().join("home"))
             .env_remove("OPENAI_API_KEY")
             .args(["-c", &format!("rmdir \"$PWD\" && exec \"$W\" {args}")])

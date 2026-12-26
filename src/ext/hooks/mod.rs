@@ -401,6 +401,7 @@ mod auto_tests;
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    #[cfg(unix)]
     use std::time::Duration;
 
     use serde_json::json;
@@ -602,8 +603,9 @@ mod tests {
         std::fs::write(
             &hooks,
             format!(
-                "[[hooks]]\nevent = \"session_start\"\ncommand = \"touch {}\"\n",
-                sentinel.display()
+                "[[hooks]]\nevent = \"session_start\"\ncommand = \"{} {}\"\n",
+                if cfg!(windows) { "New-Item" } else { "touch" },
+                crate::platform::paths::slashed(&sentinel)
             ),
         )
         .unwrap();
@@ -960,6 +962,7 @@ mod tests {
         assert_eq!(fired, 3);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn user_prompt_submit_with_prompt_puts_the_prompt_in_the_payload() {
         let engine = engine(vec![def(HookEvent::UserPromptSubmit, None, "cat")]);
@@ -981,6 +984,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn post_tool_use_with_output_puts_the_result_in_the_payload() {
         let engine = engine(vec![def(HookEvent::PostToolUse, None, "cat")]);
@@ -1003,6 +1007,7 @@ mod tests {
         assert!(payload.contains(r#""tool_name":"execute""#), "{payload}");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_hook_runs_under_the_shell_the_model_is_told_about() {
         // `$0` is the name the running shell was invoked with, so this is the

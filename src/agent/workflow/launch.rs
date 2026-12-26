@@ -45,7 +45,7 @@ pub struct Resolved {
 }
 
 fn home() -> Option<PathBuf> {
-    dirs::home_dir()
+    crate::platform::paths::home_dir()
 }
 
 fn read_script_file(path: &str, cwd: &Path) -> Result<(PathBuf, String), String> {

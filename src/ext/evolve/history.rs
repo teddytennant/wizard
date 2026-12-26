@@ -455,6 +455,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn undo_deep_restores_the_prev_binary() {
         let tmp = tempfile::tempdir().unwrap();

@@ -19,9 +19,11 @@ mod prompt;
 mod rule;
 mod shell;
 mod split;
-#[cfg(test)]
+// What they read is written for `sh`.
+#[cfg(all(test, unix))]
 mod split_tests;
 
+use crate::platform::paths::Resolve as _;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -711,7 +713,7 @@ fn scope_dirs(
     settings: &crate::claude::settings::ClaudeSettings,
     cwd: &std::path::Path,
 ) -> Vec<PathBuf> {
-    let home = dirs::home_dir().unwrap_or_default();
+    let home = crate::platform::paths::home_dir().unwrap_or_default();
     let from_settings = settings
         .policy
         .extra_dirs
@@ -722,6 +724,6 @@ fn scope_dirs(
         });
     from_settings
         .chain(config.run_add_dirs.iter().cloned())
-        .map(|dir| dir.canonicalize().unwrap_or(dir))
+        .map(|dir| dir.resolved().unwrap_or(dir))
         .collect()
 }

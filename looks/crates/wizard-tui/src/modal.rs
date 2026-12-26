@@ -3,6 +3,7 @@
 //! and markers, each of which is one character to it.
 
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
@@ -58,16 +59,17 @@ fn save(config: &Path, on: bool) -> anyhow::Result<()> {
         }
     }
     // beside it and then over it, so that no one ever reads half of it
+    #[cfg(unix)]
     let mode = std::fs::metadata(&path)?.permissions().mode() & 0o777;
     let new = path.with_file_name(format!(".config.toml.{}", std::process::id()));
     let write = || -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(&new)?;
+        let mut open = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        open.mode(mode);
+        let mut f = open.write(true).create_new(true).open(&new)?;
         f.write_all(doc.to_string().as_bytes())?;
         f.sync_all()?;
+        drop(f);
         std::fs::rename(&new, &path)
     };
     write().inspect_err(|_| drop(std::fs::remove_file(&new)))?;
@@ -236,6 +238,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn saving_changes_one_line_and_keeps_the_file_private() {
         let d = dir("save");

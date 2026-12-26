@@ -2,6 +2,15 @@
 
 use std::io::Write;
 
+/// Wait until `file`, a pipe that may stay silent for good, can be read. Only
+/// Windows needs it: see [`super::win::wait_readable`].
+pub fn wait_readable(file: &std::fs::File) {
+    #[cfg(windows)]
+    super::win::wait_readable(file);
+    #[cfg(not(windows))]
+    let _ = file;
+}
+
 /// Write `text` to stdout, and keep going when nobody is reading it.
 ///
 /// `print!` and `println!` panic when the write fails, and the write fails as

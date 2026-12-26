@@ -10,7 +10,7 @@ A coding agent for the terminal. One Rust binary that works with any model provi
 curl -fsSL https://raw.githubusercontent.com/teddytennant/wizard/main/install.sh | bash
 ```
 
-That works on Linux and macOS. Windows runs it under WSL2. Other ways in:
+That works on Linux and macOS. On Windows, [build it from source](docs/getting-started.md#windows). Other ways in:
 
 ```bash
 brew install teddytennant/tap/wizard     # Homebrew

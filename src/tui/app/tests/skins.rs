@@ -346,6 +346,7 @@ fn a_full_look_with_no_in_process_frame_refuses_when_its_binary_is_missing() {
 fn installed_looks(names: &[&str]) -> (tempfile::TempDir, crate::tui::skin::launch::SearchPinned) {
     let dir = tempfile::tempdir().expect("tempdir");
     for name in names {
+        let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
         std::fs::write(dir.path().join(name), "").expect("write a look");
     }
     let pinned = crate::tui::skin::launch::pin_search(dir.path());

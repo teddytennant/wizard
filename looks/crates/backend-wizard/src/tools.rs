@@ -4,10 +4,13 @@
 //! when the turn is cancelled. A killed wizard ends nothing. Its MCP servers stay in its own
 //! group and are never touched.
 
+#[cfg(unix)]
 use std::collections::HashSet;
+#[cfg(unix)]
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use tokio::process::Command;
 
 /// A process, and when it started: a pid alone can be another one's later.
@@ -19,8 +22,10 @@ pub struct Proc {
     pub started: String,
 }
 
+#[cfg(unix)]
 type Id = (i32, String);
 
+#[cfg(unix)]
 impl Proc {
     fn id(&self) -> Id {
         (self.pid, self.started.clone())
@@ -28,6 +33,7 @@ impl Proc {
 }
 
 /// `pid` and its parent, group and start, from /proc. `None` once it is gone or a zombie.
+#[cfg(unix)]
 fn stat(pid: i32) -> Option<Proc> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // the name before it can hold spaces and brackets
@@ -41,6 +47,7 @@ fn stat(pid: i32) -> Option<Proc> {
 }
 
 /// Every process below `root`, from /proc. `None` where that does not say.
+#[cfg(unix)]
 fn below_proc(root: i32) -> Option<Vec<Proc>> {
     std::fs::metadata(format!("/proc/{root}/task/{root}/children")).ok()?;
     let mut out = Vec::new();
@@ -94,6 +101,7 @@ pub fn below(all: &[Proc], root: i32) -> Vec<Proc> {
 }
 
 /// Every process below wizard.
+#[cfg(unix)]
 pub async fn tree(wizard: i32) -> Vec<Proc> {
     if let Some(v) = below_proc(wizard) {
         return v;
@@ -122,12 +130,14 @@ pub fn of_tools(tree: &[Proc], wizard: i32) -> Vec<Proc> {
     out
 }
 
+#[cfg(unix)]
 fn signal(target: i32, sig: i32) -> bool {
     // SAFETY: plain kill(2), which touches no memory.
     unsafe { libc::kill(target, sig) == 0 }
 }
 
 /// Which of `procs` are still running, and still the same ones.
+#[cfg(unix)]
 async fn left(procs: &[Proc]) -> Vec<Proc> {
     if std::path::Path::new("/proc/self/stat").exists() {
         let same = |p: &&Proc| stat(p.pid).is_some_and(|now| now.started == p.started);
@@ -151,6 +161,7 @@ async fn left(procs: &[Proc]) -> Vec<Proc> {
 }
 
 /// Signal the groups `procs` are in, or a process alone where its group is wizard's or ours.
+#[cfg(unix)]
 fn signal_all(procs: &[Proc], wizard_group: i32, sig: i32) {
     // SAFETY: getpgrp has no preconditions.
     let ours = unsafe { libc::getpgrp() };
@@ -165,6 +176,7 @@ fn signal_all(procs: &[Proc], wizard_group: i32, sig: i32) {
 }
 
 /// The process group of `pid`.
+#[cfg(unix)]
 pub fn group_of(pid: i32) -> i32 {
     // SAFETY: getpgid only reads.
     unsafe { libc::getpgid(pid) }
@@ -173,6 +185,7 @@ pub fn group_of(pid: i32) -> i32 {
 /// End `procs`: SIGTERM, then SIGKILL for what is left after a moment. What even that did not
 /// end is returned. They are registered until they are gone, so that quitting meanwhile takes
 /// them too, even once wizard is not there to find them under.
+#[cfg(unix)]
 pub async fn end(procs: Vec<Proc>, wizard_group: i32) -> Vec<Proc> {
     // SAFETY: getpgrp has no preconditions.
     let ours = unsafe { libc::getpgrp() };
@@ -212,6 +225,51 @@ pub async fn end(procs: Vec<Proc>, wizard_group: i32) -> Vec<Proc> {
         }
     }
     rest
+}
+
+#[cfg(windows)]
+pub use windows::{end, group_of, tree};
+
+/// Windows has no groups to tell a tool from an MCP server by, so each process leads its own and
+/// all of wizard's children count. They are only ended once wizard is, when nothing needs them.
+#[cfg(windows)]
+mod windows {
+    use super::{Duration, Instant, Proc};
+    use agent_core::win;
+
+    fn same(p: &Proc) -> bool {
+        win::started_at(p.pid as u32).is_some_and(|at| at.to_string() == p.started)
+    }
+
+    pub async fn tree(wizard: i32) -> Vec<Proc> {
+        let all = win::below(wizard as u32).into_iter();
+        all.map(|p| Proc {
+            pid: p.pid as i32,
+            ppid: p.parent as i32,
+            pgid: p.pid as i32,
+            started: p.started.to_string(),
+        })
+        .collect()
+    }
+
+    pub fn group_of(_: i32) -> i32 {
+        0
+    }
+
+    pub async fn end(procs: Vec<Proc>, _: i32) -> Vec<Proc> {
+        for p in procs.iter().filter(|p| same(p)) {
+            win::end_tree(p.pid as u32);
+        }
+        let until = Instant::now() + Duration::from_secs(3);
+        let mut rest = procs;
+        loop {
+            rest.retain(same);
+            if rest.is_empty() || Instant::now() >= until {
+                return rest;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -265,6 +323,7 @@ mod tests {
         assert_eq!(got[0].started, "Sat Nov 28 18:32:35 2026");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_real_tree_is_read_and_ended() {
         use std::os::unix::process::CommandExt;

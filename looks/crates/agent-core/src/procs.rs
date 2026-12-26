@@ -8,12 +8,25 @@
 
 use std::sync::Mutex;
 
+#[cfg(unix)]
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
     fn getpgid(pid: i32) -> i32;
     fn getpgrp() -> i32;
 }
+#[cfg(unix)]
 const SIGKILL: i32 = 9;
+
+/// End the group `pgid`: on Windows, the process and everything below it.
+fn end(pgid: i32) {
+    #[cfg(windows)]
+    crate::win::end_tree(pgid as u32);
+    // SAFETY: kill(2) with a negative pid signals a process group and has no memory effects.
+    #[cfg(unix)]
+    unsafe {
+        kill(-pgid, SIGKILL);
+    }
+}
 
 static GROUPS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 
@@ -48,6 +61,17 @@ pub fn registered() -> Vec<i32> {
 /// before anything is killed: once the CLI dies its children are re-parented and the walk
 /// cannot find them.
 pub fn descendant_groups() -> Vec<i32> {
+    #[cfg(windows)]
+    return crate::win::below(std::process::id())
+        .iter()
+        .map(|p| p.pid as i32)
+        .collect();
+    #[cfg(unix)]
+    descendant_groups_of_proc()
+}
+
+#[cfg(unix)]
+fn descendant_groups_of_proc() -> Vec<i32> {
     // SAFETY: getpgrp has no preconditions.
     let ours = unsafe { getpgrp() };
     let mut todo = vec![std::process::id() as i32];
@@ -81,10 +105,7 @@ pub fn descendant_groups() -> Vec<i32> {
 pub fn kill_registered() {
     if let Ok(groups) = GROUPS.try_lock() {
         for p in groups.iter().filter(|p| **p > 1) {
-            // SAFETY: as in `kill_all`.
-            unsafe {
-                kill(-p, SIGKILL);
-            }
+            end(*p);
         }
     }
 }
@@ -99,19 +120,19 @@ pub fn kill_all() {
         }
     }
     for p in pgids {
-        // SAFETY: kill(2) with a negative pid signals a process group and has no memory effects.
-        unsafe {
-            kill(-p, SIGKILL);
-        }
+        end(p);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::process::{CommandExt, ExitStatusExt};
+    #[cfg(unix)]
     use std::process::Command;
 
+    #[cfg(unix)]
     #[test]
     fn kill_all_takes_down_a_registered_group_and_its_children() {
         // `sh` starts a `sleep` in the same group and waits for it.

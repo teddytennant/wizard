@@ -1,0 +1,3 @@
+# LF everywhere, Windows checkouts included: files are include_str!d and compared byte for byte.
+* text=auto eol=lf
+*.bat text eol=crlf

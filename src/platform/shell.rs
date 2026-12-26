@@ -6,9 +6,8 @@
 //! as a setting, so it cannot be `Command::new(editor)`). On Unix that means
 //! `sh -c`, which is written here once for all of those callers.
 //!
-//! Windows has no `sh`. `cmd.exe /C` and `powershell -Command` take different
-//! flags, quote differently, and are different languages; picking one is a
-//! decision that belongs here rather than in every caller. [`name`] exists so
+//! Windows has no `sh`, so there it is PowerShell: `pwsh` when it is
+//! installed, else the Windows PowerShell 5.1 every install has. [`name`] exists so
 //! the *model* learns the answer too: the system prompt has to say which shell
 //! is active, because a model that assumes `sh` will write `ls | grep` where
 //! PowerShell needs `Get-ChildItem`.
@@ -17,13 +16,128 @@
 /// shell. The caller still owns the rest of the configuration (working
 /// directory, stdio, environment).
 pub fn command(command_line: &str) -> std::process::Command {
-    let (program, flag) = invocation();
-    let mut command = std::process::Command::new(program);
-    command.arg(flag).arg(command_line);
-    for name in hidden_env() {
+    let mut command = std::process::Command::new(program());
+    command.args(arguments(language(), command_line));
+    for name in hidden_env().chain(inherited_wrong(language())) {
         command.env_remove(name);
     }
     command
+}
+
+/// A command line the user wrote, for a program that takes over the terminal
+/// (the editor). [`command`], except that Windows runs it with `cmd`: a
+/// quoted program path is a command there and a string in PowerShell, and
+/// PowerShell's setup would change this console's code page.
+pub fn terminal_command(command_line: &str) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut command = std::process::Command::new("cmd");
+        // `/S` takes the outer quotes off and leaves the rest alone.
+        command.raw_arg(format!("/D /S /C \"{command_line}\""));
+        for name in hidden_env() {
+            command.env_remove(name);
+        }
+        command
+    }
+    #[cfg(not(windows))]
+    command(command_line)
+}
+
+/// What a command line is written in, which decides how the shell is handed
+/// one and what the permission rules may conclude from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    /// `sh` and everything that takes `-c` and reads like it.
+    Posix,
+    PowerShell,
+    /// Nushell: takes `-c`, reads like neither.
+    Nu,
+    Cmd,
+}
+
+/// The language of the active shell.
+pub fn language() -> Language {
+    static LANGUAGE: std::sync::OnceLock<Language> = std::sync::OnceLock::new();
+    *LANGUAGE.get_or_init(|| language_of(name()))
+}
+
+fn language_of(name: &str) -> Language {
+    match name.to_ascii_lowercase().as_str() {
+        "pwsh" | "pwsh-preview" | "powershell" => Language::PowerShell,
+        "nu" => Language::Nu,
+        "cmd" => Language::Cmd,
+        _ => Language::Posix,
+    }
+}
+
+/// The arguments that make a shell run `line`.
+///
+/// PowerShell needs help around it. Its output is in the console's code page
+/// unless told otherwise, and `-Command` turns every failure into exit code 1,
+/// so the line is followed by one that reports the program's own. The first
+/// part shares a line with the command so errors count lines from 1. Script
+/// files are allowed for this process because `npm` is one.
+fn arguments(language: Language, line: &str) -> Vec<String> {
+    const BEFORE: &str = "$ProgressPreference='SilentlyContinue';\
+        try{[Console]::InputEncoding=[Console]::OutputEncoding=$OutputEncoding=\
+        [Text.UTF8Encoding]::new($false)}catch{};";
+    const AFTER: &str = "\nif(-not $?){if($LASTEXITCODE){exit $LASTEXITCODE};exit 1}";
+    let args: &[&str] = match language {
+        Language::Posix | Language::Nu => &["-c"],
+        Language::Cmd => &["/D", "/C"],
+        Language::PowerShell => &[
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+        ],
+    };
+    let line = match language {
+        Language::PowerShell => format!("{BEFORE}{line}{AFTER}"),
+        _ => line.to_string(),
+    };
+    args.iter()
+        .map(|arg| arg.to_string())
+        .chain([line])
+        .collect()
+}
+
+/// `pwsh` puts its own modules on this path, where Windows PowerShell finds
+/// ones it cannot load. Each rebuilds it when it is missing.
+fn inherited_wrong(language: Language) -> impl Iterator<Item = &'static str> {
+    (cfg!(windows) && language == Language::PowerShell)
+        .then_some("PSModulePath")
+        .into_iter()
+}
+
+/// What a model gets wrong about the active shell, for the system prompt.
+/// `None` for a POSIX shell, which is what it assumes.
+pub fn syntax_note() -> Option<&'static str> {
+    match language() {
+        Language::Posix => None,
+        Language::PowerShell if name().eq_ignore_ascii_case("powershell") => Some(
+            "Windows PowerShell 5.1, not POSIX: no `&&`/`||` (use `;` or `if ($?) {}`), heredocs, \
+             `VAR=x cmd`, `head`, `tail`, `grep`, `sed` or `touch`. `ls`, `cat`, `rm` and `curl` are \
+             cmdlets without Unix flags. Discard to `$null`. No `2>&1` on programs; stderr is \
+             captured. Write files with `Out-File -Encoding utf8`.",
+        ),
+        Language::PowerShell => Some(
+            "PowerShell 7, not POSIX: no heredocs, `VAR=x cmd`, `head`, `tail`, `grep`, `sed` or \
+             `touch`. `ls`, `cat` and `rm` are cmdlets without Unix flags. Discard to `$null`.",
+        ),
+        Language::Nu => Some(
+            "This is Nushell, not a POSIX shell: pipelines carry structured data, `;` separates \
+             commands, `&&` does not exist, `$env.VAR` reads a variable and `o+e>|` pipes both \
+             streams.",
+        ),
+        Language::Cmd => Some(
+            "This is `cmd.exe`, not a POSIX shell: only double quotes quote, `%VAR%` reads a \
+             variable and the null device is `NUL`.",
+        ),
+    }
 }
 
 /// Variables the command lines do not inherit from the process environment:
@@ -56,16 +170,9 @@ pub fn scrub(command: &mut tokio::process::Command) {
     }
 }
 
-/// [`command`], for the async half of the codebase. Same shell, same flag: the
-/// two must never drift, so they read the same [`invocation`].
+/// [`command`], for the async half of the codebase.
 pub fn tokio_command(command_line: &str) -> tokio::process::Command {
-    let (program, flag) = invocation();
-    let mut command = tokio::process::Command::new(program);
-    command.arg(flag).arg(command_line);
-    for name in hidden_env() {
-        command.env_remove(name);
-    }
-    command
+    command(command_line).into()
 }
 
 /// [`tokio_command`], with a pipeline's failure reported as the command's own
@@ -110,12 +217,13 @@ pub fn pipefail_supported() -> bool {
 
 /// How `pipefail` is reachable on this host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(windows, allow(dead_code))]
 enum Pipefail {
     /// The platform shell takes `set -o pipefail`.
     Prelude,
     /// It does not (dash is the common case), but `bash` is installed.
     Bash,
-    /// Neither. Windows `cmd` has no such concept either.
+    /// Neither. PowerShell has no such concept either.
     Unsupported,
 }
 
@@ -129,7 +237,7 @@ fn pipefail() -> Pipefail {
     static RESOLVED: std::sync::OnceLock<Pipefail> = std::sync::OnceLock::new();
     *RESOLVED.get_or_init(|| {
         #[cfg(unix)]
-        {
+        if language() == Language::Posix {
             if probe(command("set -o pipefail")) {
                 return Pipefail::Prelude;
             }
@@ -167,9 +275,11 @@ pub fn name() -> &'static str {
 }
 
 /// The program [`command`] spawns: `sh` from `PATH` unless something said
-/// otherwise; see [`resolve_program`].
+/// otherwise; see [`resolve_program`]. Unqualified rather than `/bin/sh`:
+/// Termux has no `/bin`, and its `sh` lives at `$PREFIX/bin/sh` on `PATH`.
 pub fn program() -> &'static str {
-    invocation().0
+    static PROGRAM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(resolve_program)
 }
 
 /// Pin the shell to `program`: `[shell] program` in `config.toml`, which
@@ -190,7 +300,7 @@ static CONFIGURED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// sits in its native library directory as `libbash.so`, a name no `PATH`
 /// lookup finds. The app says where it is through `$SHELL`, and
 /// `/system/bin/sh`, which every Android has, covers an app that does not.
-#[cfg(unix)]
+/// Windows takes `pwsh` over the 5.1 that comes with it.
 fn resolve_program() -> String {
     if let Some(program) = CONFIGURED.get() {
         return program.clone();
@@ -205,7 +315,12 @@ fn resolve_program() -> String {
         }
         "/system/bin/sh".to_string()
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(windows)]
+    {
+        let newer = super::host::on_path("pwsh.exe");
+        if newer { "pwsh" } else { "powershell" }.to_string()
+    }
+    #[cfg(not(any(target_os = "android", windows)))]
     {
         "sh".to_string()
     }
@@ -213,12 +328,13 @@ fn resolve_program() -> String {
 
 /// What a shell calls itself: the file name, with the `lib…so` wrapping an
 /// Android APK forces on bundled executables taken off (`libbash.so` is
-/// `bash`).
+/// `bash`) and Windows' `.exe`.
 fn display_name(program: &str) -> String {
     let file = std::path::Path::new(program)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(program);
+    let file = file.strip_suffix(".exe").unwrap_or(file);
     file.strip_prefix("lib")
         .and_then(|rest| rest.strip_suffix(".so"))
         .filter(|rest| !rest.is_empty())
@@ -231,11 +347,11 @@ fn display_name(program: &str) -> String {
 /// Test-only, and public because three modules' tests write executable shell
 /// scripts (the fake `cargo` the deep-evolve kill probe drives, the running
 /// binary [`super::exe_swap`] replaces underneath itself). Hard-coding
-/// `#!/bin/sh` is the one spelling [`invocation`] documents as wrong: Termux
+/// `#!/bin/sh` is the one spelling [`program`] documents as wrong: Termux
 /// has no `/bin` at all, and its `sh` lives at `$PREFIX/bin/sh`.
 /// A shebang cannot ask `PATH` the way `Command::new("sh")` does, so ask the
 /// shell where it lives and write the absolute answer.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn shebang() -> String {
     // `command -v` is POSIX and built into every candidate shell, so this
     // resolves the same `sh` that `command()` would spawn rather than a guess.
@@ -250,28 +366,6 @@ pub fn shebang() -> String {
         // Nothing on `PATH` resolved: the FHS spelling is the only remaining
         // guess, and a script that cannot start says so loudly enough.
         None => format!("#!/bin/{}", name()),
-    }
-}
-
-/// The shell binary and the flag that means "run this string".
-///
-/// One function so [`command`], [`tokio_command`] and [`name`] cannot disagree
-/// about what the active shell is. `sh` unqualified rather than `/bin/sh`:
-/// Termux has no `/bin`, and its `sh` lives at `$PREFIX/bin/sh` on `PATH`.
-/// [`resolve_program`] says what can replace it.
-fn invocation() -> (&'static str, &'static str) {
-    #[cfg(unix)]
-    {
-        static PROGRAM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        (PROGRAM.get_or_init(resolve_program).as_str(), "-c")
-    }
-    // The Windows arm is a choice, not a translation: `cmd /C` is present on
-    // every machine but is a poor language, while PowerShell (`-NoProfile
-    // -Command`) is what a Windows user writes today. Whichever wins, `name`
-    // has to change with it or the system prompt starts lying.
-    #[cfg(not(unix))]
-    {
-        ("cmd", "/C")
     }
 }
 
@@ -290,6 +384,40 @@ mod tests {
         )
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn powershell_reports_the_program_s_own_code_and_prints_utf8() {
+        assert_eq!(language(), Language::PowerShell);
+        let run = |line: &str| {
+            use super::super::process::ProcessGroupExt;
+            let out = command(line).own_process_group().output().expect("ran");
+            let text = String::from_utf8(out.stdout).expect("utf-8");
+            (out.status.code(), text.trim().to_string())
+        };
+        assert_eq!(run("cmd /c exit 7"), (Some(7), String::new()));
+        assert_eq!(run("exit 3").0, Some(3));
+        assert_eq!(run("Get-Item C:/no/such/file").0, Some(1));
+        assert_eq!(run("cmd /c exit 7; echo hi"), (Some(0), "hi".into()));
+        assert_eq!(run("echo hi # a comment"), (Some(0), "hi".into()));
+        assert_eq!(run(r#"echo "a  'b' é✓""#), (Some(0), "a  'b' é✓".into()));
+    }
+
+    #[test]
+    fn the_language_follows_the_program() {
+        for (program, language) in [
+            ("sh", Language::Posix),
+            ("/opt/lib/libbash.so", Language::Posix),
+            ("pwsh", Language::PowerShell),
+            ("PowerShell.exe", Language::PowerShell),
+            ("nu.exe", Language::Nu),
+            ("cmd", Language::Cmd),
+        ] {
+            assert_eq!(language_of(&display_name(program)), language, "{program}");
+        }
+        assert_eq!(arguments(Language::Nu, "ls | first"), ["-c", "ls | first"]);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_command_line_goes_to_the_shell_as_one_argument() {
         // The whole point of the shell surface: pipes, quotes and redirection
@@ -301,6 +429,7 @@ mod tests {
         assert_eq!(args[1], line);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_pipefail_line_still_reaches_the_shell_whole() {
         // Whichever arm resolves, the model's line is one argument and the
@@ -314,6 +443,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_failing_stage_makes_the_pipeline_fail() {
         assert!(
@@ -346,6 +476,7 @@ mod tests {
         assert_eq!(blocking_args, async_args);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_shell_named_here_is_the_one_that_actually_runs() {
         // `name()` feeds the system prompt, so it has to be the shell the tool
@@ -370,6 +501,7 @@ mod tests {
         assert_eq!(display_name(&reported), name());
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_named_shell_resolves_to_an_executable_on_this_host() {
         // The other half of the same claim: a name the prompt hands the model

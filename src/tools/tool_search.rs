@@ -232,9 +232,15 @@ fn terse_shell_specs() -> [ToolSpec; 3] {
 }
 
 fn terse_execute() -> ToolSpec {
+    let shell = match crate::platform::shell::language() {
+        crate::platform::shell::Language::Posix => "sh -c, pipefail",
+        _ => crate::platform::shell::name(),
+    };
     ToolSpec::function(
         "execute",
-        "Run a shell command in the project root (sh -c, pipefail). Returns stdout, stderr and exit code. A command still running after 120s becomes a background task; read it with task_output. run_in_background:true starts it as one.",
+        format!(
+            "Run a shell command in the project root ({shell}). Returns stdout, stderr and exit code. A command still running after 120s becomes a background task; read it with task_output. run_in_background:true starts it as one."
+        ),
         json!({
             "type": "object",
             "properties": {

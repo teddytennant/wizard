@@ -60,7 +60,7 @@ pub fn state_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("WIZARD_HOME").filter(|dir| !dir.is_empty()) {
         return Ok(PathBuf::from(dir));
     }
-    let home = dirs::home_dir().context("could not determine home directory")?;
+    let home = home_dir().context("could not determine home directory")?;
     Ok(home.join(".wizard"))
 }
 
@@ -74,7 +74,7 @@ pub fn shown(name: &str) -> String {
         "" => dir,
         name => dir.join(name),
     };
-    shown_under(&path, dirs::home_dir().as_deref())
+    shown_under(&path, home_dir().as_deref())
 }
 
 fn shown_under(path: &Path, home: Option<&Path>) -> String {
@@ -142,6 +142,48 @@ pub fn staging_dir(purpose: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// `std::fs::canonicalize`, in the spelling other programs accept.
+///
+/// Windows answers with a verbatim path (`\\\\?\\C:\\x`), which `cmd`, node and
+/// git refuse as a working directory. The prefix comes off when the path means
+/// the same without it: not past the length limit it lifts.
+pub fn canonicalize(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    let real = std::fs::canonicalize(path)?;
+    #[cfg(windows)]
+    if let Some(verbatim) = real.to_str().and_then(|text| text.strip_prefix(r"\\?\"))
+        && verbatim.len() < 248
+    {
+        if let Some(share) = verbatim.strip_prefix(r"UNC\") {
+            return Ok(PathBuf::from(format!(r"\\{share}")));
+        }
+        if verbatim.as_bytes().get(1) == Some(&b':') {
+            return Ok(PathBuf::from(verbatim));
+        }
+    }
+    Ok(real)
+}
+
+/// `path` with `/` between its parts, the way git, globs and models write one.
+pub fn slashed(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
+}
+
+/// [`canonicalize`] as a method.
+pub trait Resolve {
+    fn resolved(&self) -> std::io::Result<PathBuf>;
+}
+
+impl Resolve for Path {
+    fn resolved(&self) -> std::io::Result<PathBuf> {
+        canonicalize(self)
+    }
+}
+
 /// Create a symbolic link at `link` that resolves to `target`.
 ///
 /// A path that says where something else lives is still a path, which is why
@@ -158,7 +200,6 @@ pub fn staging_dir(purpose: &str) -> Result<PathBuf> {
 /// creating a symlink on Windows needs Developer Mode or
 /// `SeCreateSymbolicLinkPrivilege`, so "the API worked and the link is there"
 /// is not a thing that platform guarantees the way this one does.
-#[cfg(test)]
 pub fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -166,11 +207,12 @@ pub fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        let _ = (target, link);
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "symbolic links are not implemented on this platform yet",
-        ))
+        let at = link.parent().unwrap_or(link).join(target);
+        if at.is_dir() {
+            std::os::windows::fs::symlink_dir(target, link)
+        } else {
+            std::os::windows::fs::symlink_file(target, link)
+        }
     }
 }
 
@@ -223,17 +265,33 @@ pub fn copy_tree(from: &Path, to: &Path, skip: &[&str]) -> std::io::Result<()> {
 }
 
 /// Copy a file so that the copy counts as written now. `std::fs::copy` does
-/// that on Linux; on macOS it carries the source's modification time over,
+/// that on Linux; on macOS and Windows it carries the source's modification time over,
 /// which makes a copy look as old as what it was made from.
 pub fn copy_as_new(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::copy(from, to)?;
     // Opened for reading, which is enough to set a time on a file of one's own
     // and works for a read-only one. Somebody else's keeps the old time.
-    #[cfg(target_os = "macos")]
-    if let Ok(file) = std::fs::File::open(to) {
+    // Windows wants it open for writing.
+    #[cfg(any(target_os = "macos", windows))]
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .append(cfg!(windows))
+        .open(to)
+    {
         let _ = file.set_modified(std::time::SystemTime::now());
     }
     Ok(())
+}
+
+/// The user's home directory. `dirs` asks Windows for the account's profile and
+/// does not look at `USERPROFILE`, which is what other tools go by and what a
+/// test can point elsewhere.
+pub fn home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    if let Some(home) = std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()) {
+        return Some(home.into());
+    }
+    dirs::home_dir()
 }
 
 /// `path` with a leading `~` replaced by the home directory.

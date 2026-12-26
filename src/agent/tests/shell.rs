@@ -21,6 +21,7 @@ async fn run(agent: &mut Agent, command: &str) -> Vec<AgentEvent> {
     events
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_bang_command_runs_and_its_output_joins_the_conversation() {
     let tmp = TempDir::new();

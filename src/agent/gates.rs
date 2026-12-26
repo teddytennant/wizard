@@ -37,7 +37,6 @@
 //! evidence, which is the entire thing gates exist to prevent.
 
 use std::collections::HashMap;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -605,7 +604,7 @@ async fn git_fingerprint(root: &Path) -> Option<String> {
     hasher.update(&status);
     hasher.update([0]);
     for path in split_nul(&tracked).chain(split_nul(&untracked)) {
-        let absolute = root.join(std::ffi::OsStr::from_bytes(path));
+        let absolute = root.join(crate::platform::git::path_from_bytes(path));
         stamp(&mut hasher, &absolute, path);
     }
     Some(format!("{:x}", hasher.finalize()))
@@ -653,10 +652,10 @@ fn walk(root: &Path, dir: &Path, hasher: &mut Sha256, budget: &mut usize) -> Opt
         let relative = path.strip_prefix(root).unwrap_or(&path).as_os_str();
         if path.is_dir() {
             hasher.update(b"dir\0");
-            hasher.update(relative.as_bytes());
+            hasher.update(relative.as_encoded_bytes());
             walk(root, &path, hasher, budget)?;
         } else {
-            stamp(hasher, &path, relative.as_bytes());
+            stamp(hasher, &path, relative.as_encoded_bytes());
         }
     }
     Some(())
@@ -773,6 +772,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_failing_gate_produces_another_turn() {
         let project = repo();
@@ -808,6 +808,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn an_unchanged_workspace_does_not_rerun_a_failed_gate() {
         let project = repo();

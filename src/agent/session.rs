@@ -1567,7 +1567,7 @@ mod tests {
                 r#"{{"timestamp":"2026-01-01T00:00:06Z","message":{{"role":"tool","tool_name":"read_file","content":"body b"}}}}"#,
                 "\n",
             ),
-            cwd = here
+            cwd = here.replace('\\', "\\\\")
         );
         std::fs::write(&path, legacy).unwrap();
 

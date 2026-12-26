@@ -11,6 +11,7 @@
 //! and `--token-profile` already are. That way a subagent or a fleet worker,
 //! which are Wizard processes, inherits them.
 
+use crate::platform::paths::Resolve as _;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -314,7 +315,7 @@ impl ClaudeFlags {
                 .add_dir
                 .iter()
                 .map(|dir| {
-                    dir.canonicalize()
+                    dir.resolved()
                         .unwrap_or_else(|_| dir.clone())
                         .display()
                         .to_string()
@@ -613,7 +614,7 @@ fn settings_file(value: &str) -> Option<PathBuf> {
         return write_private_temp("settings", "json", value);
     }
     let path = PathBuf::from(value);
-    Some(path.canonicalize().unwrap_or(path))
+    Some(path.resolved().unwrap_or(path))
 }
 
 fn write_private_temp(tag: &str, extension: &str, text: &str) -> Option<PathBuf> {
@@ -1250,7 +1251,7 @@ fn nothing_to_continue(root: &std::path::Path) -> anyhow::Result<bool> {
 /// recorded for this directory, since that is the history a switcher means.
 /// Whether it said anything.
 fn tell_about_claude_sessions(root: &std::path::Path) -> bool {
-    let here = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let here = root.resolved().unwrap_or_else(|_| root.to_path_buf());
     let has_wizard_session = crate::config::Config::sessions_dir().is_ok_and(|dir| {
         crate::agent::session::files_newest_first(&dir)
             .iter()
@@ -1258,7 +1259,7 @@ fn tell_about_claude_sessions(root: &std::path::Path) -> bool {
             .any(|session| {
                 session.cwd.as_deref().is_some_and(|cwd| {
                     std::path::Path::new(cwd)
-                        .canonicalize()
+                        .resolved()
                         .is_ok_and(|cwd| cwd == here)
                 })
             })
@@ -1334,6 +1335,7 @@ fn read_piped_stdin(has_prompt: bool) -> anyhow::Result<String> {
     std::thread::spawn(move || {
         let mut buffer = [0u8; 64 * 1024];
         loop {
+            crate::platform::stdio::wait_readable(&stdin);
             let chunk = match stdin.read(&mut buffer) {
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 read => read.map(|n| buffer[..n].to_vec()),

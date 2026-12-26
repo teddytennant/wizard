@@ -1969,7 +1969,7 @@ impl App {
     /// `wizard --bg` run that registers in the session registry, so it shows up
     /// in every dashboard on the machine and survives this session exiting.
     fn dispatch_session(&mut self, prompt: String) {
-        use std::os::unix::process::CommandExt;
+        use crate::platform::process::ProcessGroupExt;
         let exe = match std::env::current_exe() {
             Ok(exe) => exe,
             Err(err) => {
@@ -1991,7 +1991,7 @@ impl App {
             .stderr(std::process::Stdio::null())
             // Own process group: detached from the TUI's job control, and
             // killable as a group when stopped.
-            .process_group(0)
+            .own_process_group()
             .spawn();
         match spawned {
             Ok(_) => {
@@ -2012,7 +2012,7 @@ impl App {
             self.notice("that's this session: use /quit to leave it");
             return;
         }
-        let (id, name, pid) = (session.id.clone(), session.name.clone(), session.pid as i32);
+        let (id, name, pid) = (session.id.clone(), session.name.clone(), session.pid);
         // A finished row keeps its old pid for a day, and the system may have given it
         // to something else. Nothing runs behind it, so only the row goes.
         if session.state.is_terminal() || pid <= 1 {
@@ -2023,11 +2023,7 @@ impl App {
         }
         // Signal the whole group (dispatched sessions are group leaders, so
         // their tool subprocesses die too); fall back to the bare pid.
-        unsafe {
-            if libc::kill(-pid, libc::SIGTERM) != 0 {
-                libc::kill(pid, libc::SIGTERM);
-            }
-        }
+        crate::platform::process::terminate_group(pid);
         session_registry::remove(&id);
         self.notice(format!("stopped session: {name}"));
         self.refresh_sessions();

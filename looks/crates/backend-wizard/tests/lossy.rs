@@ -1,5 +1,7 @@
 //! A stray non-UTF-8 byte on wizard's stdout must not end the session. Own test binary because
 //! it sets `WIZARD_BIN`.
+// the wizard in it is a shell script
+#![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;

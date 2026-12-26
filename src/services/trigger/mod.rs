@@ -124,7 +124,7 @@ impl Runner {
         {
             command = std::process::Command::new(&self.program);
             command.args(schedule::child_args(entry));
-            let _ = exit_file;
+            crate::platform::process::ProcessGroupExt::own_process_group(&mut command);
         }
         let mut child = command
             .current_dir(&entry.cwd)
@@ -133,8 +133,17 @@ impl Runner {
             .stderr(err)
             .spawn()?;
         let pid = child.id();
+        // No shell stands between them on Windows to write the exit code down.
+        #[cfg(not(unix))]
+        let exit_file = exit_file.to_path_buf();
         std::thread::spawn(move || {
-            let _ = child.wait();
+            let ended = child.wait();
+            #[cfg(not(unix))]
+            if let Some(code) = ended.ok().and_then(|status| status.code()) {
+                let _ = std::fs::write(exit_file, code.to_string());
+            }
+            #[cfg(unix)]
+            drop(ended);
         });
         Ok(pid)
     }
@@ -706,8 +715,8 @@ fn pid_alive(pid: u32) -> bool {
 }
 
 #[cfg(not(unix))]
-fn pid_alive(_pid: u32) -> bool {
-    false
+fn pid_alive(pid: u32) -> bool {
+    crate::platform::process::alive(pid)
 }
 
 /// `RemoteTrigger`'s summary line for a created or updated trigger.

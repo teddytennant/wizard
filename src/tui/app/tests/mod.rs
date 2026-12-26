@@ -440,6 +440,7 @@ fn typed_custom_command_submits_the_expanded_prompt() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn unknown_slash_command_is_answered_here_and_a_path_is_still_a_prompt() {
     let mut app = app();

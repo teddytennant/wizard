@@ -3549,11 +3549,13 @@ fn the_status_line_command_draws_above_the_footer() {
     let (home, project) = (dir.join("home"), dir.join("project"));
     std::fs::create_dir_all(home.join(".claude")).unwrap();
     std::fs::create_dir_all(&project).unwrap();
-    std::fs::write(
-        home.join(".claude/settings.json"),
-        r#"{"statusLine": {"type": "command", "command": "printf 'on %s\n' \"$(cat | head -c 1)\""}}"#,
-    )
-    .unwrap();
+    let command = if cfg!(windows) {
+        "'on ' + [Console]::In.ReadToEnd().Substring(0, 1)"
+    } else {
+        "printf 'on %s\n' \"$(cat | head -c 1)\""
+    };
+    let set = serde_json::json!({"statusLine": {"type": "command", "command": command}});
+    std::fs::write(home.join(".claude/settings.json"), set.to_string()).unwrap();
     let (tx, _rx) = unbounded_channel();
     let mut app = App::new(Caps::from_lookup(&|_| None), project, tx);
     app.cols = 80;

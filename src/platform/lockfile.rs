@@ -33,14 +33,14 @@ use std::time::{Duration, Instant};
 /// that a half-second wait is fifty syscalls rather than a spin.
 pub const RETRY_INTERVAL: Duration = Duration::from_millis(10);
 
-/// Whether this platform has cross-process locking wired up yet.
+/// Whether this platform has cross-process locking.
 ///
-/// `false` off Unix, where [`exclusive`] gives up at once rather than sitting
+/// `false` off Unix and Windows, where [`exclusive`] gives up at once rather than sitting
 /// out a caller's whole timeout waiting for something nothing can grant. Every
 /// caller already has to handle "no lock" (a wedged wizard elsewhere on the
 /// machine must not stop this one from starting), so an unported platform
 /// takes the path that already exists instead of a new one.
-pub const SUPPORTED: bool = cfg!(unix);
+pub const SUPPORTED: bool = cfg!(any(unix, windows));
 
 /// A held lock. Dropping it releases the lock, including on panic and on
 /// process death, because the release is the descriptor closing rather than
@@ -99,10 +99,21 @@ pub fn exclusive(path: &Path, wait: Duration) -> Option<Guard> {
 
 /// [`exclusive`] on a directory itself, for stores that must not gain a
 /// sidecar file. `None` also where a directory cannot be opened.
+///
+/// Windows cannot lock a directory, so there the lock is on a file in the
+/// user's temporary directory named after it.
 pub fn exclusive_dir(dir: &Path, wait: Duration) -> Option<Guard> {
     if !SUPPORTED {
         return None;
     }
+    #[cfg(windows)]
+    let file = {
+        use sha2::Digest as _;
+        let dir = crate::platform::paths::canonicalize(dir).ok()?;
+        let name = sha2::Sha256::digest(dir.as_os_str().as_encoded_bytes());
+        open(&std::env::temp_dir().join(format!("wizard-{name:x}.lock")))?
+    };
+    #[cfg(not(windows))]
     let file = std::fs::File::open(dir).ok()?;
     let deadline = Instant::now() + wait;
     while !take(&file) {
@@ -183,8 +194,7 @@ fn share(file: &std::fs::File) -> bool {
 
 #[cfg(not(unix))]
 fn share(file: &std::fs::File) -> bool {
-    let _ = file;
-    false
+    super::win::lock(file, false, true)
 }
 
 /// Open (creating if needed) the file the lock is taken on.
@@ -208,7 +218,7 @@ fn open(path: &Path) -> Option<std::fs::File> {
 
 /// Try once to take an exclusive lock on an already-open file.
 #[cfg(unix)]
-fn take(file: &std::fs::File) -> bool {
+pub fn take(file: &std::fs::File) -> bool {
     use std::os::unix::io::AsRawFd;
     // SAFETY: `file` owns the descriptor and outlives the call; `flock` takes
     // no pointer and mutates nothing this process owns. `LOCK_NB` is what
@@ -217,14 +227,9 @@ fn take(file: &std::fs::File) -> bool {
     unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
 }
 
-/// The seam: `LockFileEx` with `LOCKFILE_EXCLUSIVE_LOCK |
-/// LOCKFILE_FAIL_IMMEDIATELY` over the whole file, and `UnlockFileEx` (or the
-/// handle closing) to release. Until that exists, [`SUPPORTED`] is `false` and
-/// nothing reaches here.
 #[cfg(not(unix))]
-fn take(file: &std::fs::File) -> bool {
-    let _ = file;
-    false
+pub fn take(file: &std::fs::File) -> bool {
+    super::win::lock(file, true, false)
 }
 
 #[cfg(test)]

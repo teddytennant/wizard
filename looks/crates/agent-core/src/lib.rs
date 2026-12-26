@@ -21,6 +21,8 @@ pub mod status;
 pub mod subagents;
 pub mod transcript;
 pub mod turn_keys;
+#[cfg(windows)]
+pub mod win;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};

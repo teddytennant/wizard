@@ -206,6 +206,7 @@ impl Home {
             .args(["-p", "Do the task."])
             .args(args)
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("WIZARD_HOME", self.0.join(".wizard"))
             .env("CLAUDE_CONFIG_DIR", self.0.join(".claude"))
             .env_remove("WIZARD_MODEL")

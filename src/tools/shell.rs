@@ -1291,6 +1291,15 @@ impl Tool for ExecuteTool {
     }
 
     fn description(&self) -> &str {
+        if shell::language() != shell::Language::Posix {
+            return r#"Run a shell command in the project root and return its stdout, stderr and exit code.
+
+- The foreground wait is 120s by default (`timeout_secs`, up to 600). For a build or test whose result you need next, run it in the foreground with a `timeout_secs` that covers it; that is one call, where a background task and a wait are two. A command still running at the budget is not killed: it becomes a background task, you get its id, and `task_output(id, wait=true)` blocks until it ends.
+- `run_in_background=true` is for work you can overlap with other calls, or that must keep running (a server, a watcher). A background task ends with the session and you get a note when it finishes, so do not poll it, `sleep`, or inspect it with `ps`. Something that must outlive the session is started with `Start-Process`.
+- stdin is not yours: a prompt is answered by the user in an interactive session and reads EOF everywhere else. Use non-interactive flags (`-y`, `--yes`).
+- A non-zero exit is information: read stderr and adapt.
+- Never signal the process running you or its parents. Do not `Stop-Process -Name wizard`. Stop what you started by its own pid (`Start-Process -PassThru`) or with `task_kill`."#;
+        }
         r#"Run a shell command in the project root and return its stdout, stderr and exit code.
 
 - The foreground wait is 120s by default (`timeout_secs`, up to 600). For a build or test whose result you need next, run it in the foreground with a `timeout_secs` that covers it; that is one call, where a background task and a wait are two. A command still running at the budget is not killed: it becomes a background task, you get its id, and `task_output(id, wait=true)` blocks until it ends.
@@ -1302,10 +1311,14 @@ impl Tool for ExecuteTool {
     }
 
     fn parameters(&self) -> Value {
+        let command_text = match shell::language() {
+            shell::Language::Posix => "Shell command line (run via sh -c, pipefail on)".to_string(),
+            _ => format!("Command line, run by {}", shell::name()),
+        };
         json!({
             "type": "object",
             "properties": {
-                "command": { "type": "string", "description": "Shell command line (run via sh -c, pipefail on)" },
+                "command": { "type": "string", "description": command_text },
                 "timeout_secs": { "type": "integer", "description": "Foreground budget in seconds (default 120, max 600). Past it the command moves to a background task instead of being killed; raise it to wait inline for a long build or test. Ignored for background tasks" },
                 "run_in_background": { "type": "boolean", "description": "Detach as a background task and return immediately (default false)" }
             },
@@ -1496,6 +1509,87 @@ mod tests {
     /// cannot buy its whole timeout worth of memory inside the agent process.
     /// A *tail* alone would not do: the model is shown head + tail, and a
     /// failure usually announces itself on the first line.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn powershell_commands_run_in_the_project_with_both_streams() {
+        let tmp = TempDir::new();
+        let run = |command: &'static str| {
+            let ctx = tmp.ctx();
+            async move {
+                ExecuteTool
+                    .execute(json!({ "command": command }), &ctx)
+                    .await
+                    .unwrap()
+            }
+        };
+        let out = run("(Get-Location).Path").await;
+        let there = crate::platform::paths::canonicalize(out.content.trim()).unwrap();
+        assert_eq!(there, crate::platform::paths::canonicalize(&tmp.0).unwrap());
+        let out = run("cmd /c 'echo oops>&2& exit 3'").await;
+        assert!(out.is_error);
+        assert!(out.content.contains("stderr:\noops"), "{}", out.content);
+        assert!(out.content.ends_with("exit code: 3"), "{}", out.content);
+    }
+
+    /// The program the shell started has to go too, or its pipe holds the call
+    /// open and it runs on unseen.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_timeout_ends_what_powershell_started() {
+        let tmp = TempDir::new();
+        let started = Instant::now();
+        ExecuteTool
+            .execute(
+                json!({
+                    "command": "cmd /c 'ping -n 60 127.0.0.1 >nul & echo late>late.txt'",
+                    "timeout_secs": 4,
+                    "kill_on_timeout": true
+                }),
+                &tmp.ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(!tmp.0.join("late.txt").exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn task_kill_ends_a_background_tree() {
+        let tmp = TempDir::new();
+        let ctx = tmp.ctx();
+        ExecuteTool
+            .execute(
+                json!({
+                    "command": "$p = Start-Process -PassThru -NoNewWindow ping '-n 60 127.0.0.1'; $p.Id | Out-File -Encoding ascii pid; Wait-Process $p.Id",
+                    "run_in_background": true
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let wait = |done: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(20);
+            while !done() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            done()
+        };
+        let pid = || -> Option<u32> {
+            std::fs::read_to_string(tmp.0.join("pid"))
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
+        };
+        assert!(wait(&|| pid().is_some()));
+        let ping = pid().unwrap();
+        assert!(crate::platform::process::alive(ping));
+        assert!(ctx.tasks.kill(1));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(wait(&|| !crate::platform::process::alive(ping)));
+    }
+
     #[test]
     fn a_command_that_writes_forever_cannot_grow_the_buffer_forever() {
         let mut buf = CappedBuffer::default();
@@ -1535,6 +1629,7 @@ mod tests {
 
     /// Two sessions in one process each run commands with their own settings
     /// `env`; building the second used to replace the first's.
+    #[cfg(unix)]
     #[tokio::test]
     async fn execute_runs_with_its_own_sessions_env() {
         let tmp = TempDir::new();
@@ -1583,6 +1678,7 @@ mod tests {
     /// An `apt-get install` piped into `tail` that fails must fail the
     /// pipeline rather than report `tail`'s status, or the model goes on
     /// building against a package that was never installed.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_pipeline_whose_first_stage_fails_reports_failure() {
         let tmp = TempDir::new();
@@ -1620,6 +1716,7 @@ mod tests {
     /// with it. A stage that is *meant* to fail inside `||`, `if` or `!` is
     /// still handled by the command itself, and the tool still reports the
     /// success the command reached.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_handled_non_zero_stage_is_not_turned_into_a_failure() {
         let tmp = TempDir::new();
@@ -1640,6 +1737,7 @@ mod tests {
 
     /// `head` closing the pipe under its producer is how the pattern the tool
     /// description recommends ends, not a failure to report.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_producer_killed_by_sigpipe_is_not_a_failure() {
         let tmp = TempDir::new();
@@ -1675,6 +1773,7 @@ mod tests {
         assert!(!has_pipeline("echo a \\| b"));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn execute_runs_in_project_root() {
         let tmp = TempDir::new();
@@ -1682,12 +1781,13 @@ mod tests {
             .execute(json!({ "command": "pwd" }), &tmp.ctx())
             .await
             .unwrap();
-        let reported = std::fs::canonicalize(out.content.trim()).unwrap();
-        let expected = std::fs::canonicalize(&tmp.0).unwrap();
+        let reported = crate::platform::paths::canonicalize(out.content.trim()).unwrap();
+        let expected = crate::platform::paths::canonicalize(&tmp.0).unwrap();
         assert_eq!(reported, expected);
     }
 
     /// Poll `id` until it stops running, or give up after `limit`.
+    #[cfg(unix)]
     async fn settle(tasks: &Arc<super::super::tasks::TaskRegistry>, id: u32, limit: Duration) {
         let deadline = Instant::now() + limit;
         while Instant::now() < deadline {
@@ -1733,6 +1833,7 @@ mod tests {
     /// it says *after* keeps landing in the task's buffer. The reader survives
     /// the switch, it has to, because the pipe handle moved into it when the
     /// command started and cannot be handed over separately.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_handed_over_command_keeps_capturing_where_it_left_off() {
         let tmp = TempDir::new();
@@ -1831,6 +1932,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn execute_nonzero_exit_is_tool_output_error() {
         let tmp = TempDir::new();
@@ -2006,6 +2108,7 @@ mod tests {
     // about pipes and process groups, not about our own types.
 
     /// `script` through the platform shell, in `dir`.
+    #[cfg(unix)]
     fn sh(script: &str, dir: &std::path::Path) -> Command {
         let mut command = shell::tokio_command(script);
         command.current_dir(dir);
@@ -2015,6 +2118,7 @@ mod tests {
     /// Run `script` on the interactive path with `surface` consuming its event
     /// stream concurrently, which is the shape the TUI is in, and the only
     /// shape in which a console can be claimed at all.
+    #[cfg(unix)]
     async fn interactive<T, Fut>(
         dir: &std::path::Path,
         script: &str,
@@ -2047,6 +2151,7 @@ mod tests {
     /// behind a command is most visible, and the handover has to carry the
     /// live output stream with it, which is a different mechanism there (a
     /// channel both pumps feed) than on the plain path (two buffers).
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_console_path_hands_over_at_its_budget_too() {
         let tmp = TempDir::new();
@@ -2084,6 +2189,7 @@ mod tests {
     /// A surface that claims the console and answers `reply` once it sees
     /// `cue` in the command's output, after thinking for `think` first.
     /// Returns every chunk it was shown, in order.
+    #[cfg(unix)]
     async fn answering(
         mut stream: tokio::sync::mpsc::Receiver<crate::agent::AgentEvent>,
         cue: &'static str,
@@ -2121,6 +2227,7 @@ mod tests {
     /// It returns on `ConsoleClosed` rather than on the channel closing,
     /// because the run's sender outlives the run, waiting for the channel
     /// would be waiting for the very future this one is joined with.
+    #[cfg(unix)]
     async fn render_only(mut stream: tokio::sync::mpsc::Receiver<crate::agent::AgentEvent>) {
         while let Some(event) = stream.recv().await {
             if matches!(event, AgentEvent::ConsoleClosed { .. }) {
@@ -2369,6 +2476,7 @@ mod tests {
 
     /// A surface that records whether the command ever said it was waiting.
     /// Returns `true` if `ConsoleWaiting` arrived before the console closed.
+    #[cfg(unix)]
     async fn waited(mut stream: tokio::sync::mpsc::Receiver<crate::agent::AgentEvent>) -> bool {
         let mut waiting = false;
         while let Some(event) = stream.recv().await {
@@ -2503,12 +2611,14 @@ mod tests {
 
     /// Whether `pid` is still a live process. A zombie is not: its parent has
     /// not reaped it yet, but it is not running anything.
+    #[cfg(unix)]
     fn running(pid: i32) -> bool {
         std::fs::read_to_string(format!("/proc/{pid}/stat"))
             .is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").starts_with(" Z"))
     }
 
     /// Poll until `path` holds a pid, then return it.
+    #[cfg(unix)]
     async fn pid_in(path: &std::path::Path) -> i32 {
         for _ in 0..200 {
             if let Some(pid) = std::fs::read_to_string(path)
@@ -2522,6 +2632,7 @@ mod tests {
         panic!("{} never appeared", path.display());
     }
 
+    #[cfg(unix)]
     async fn gone(pid: i32) -> bool {
         for _ in 0..200 {
             if !running(pid) {

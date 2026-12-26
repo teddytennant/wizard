@@ -59,6 +59,35 @@ install -m755 target/release/wizard ~/.local/bin/wizard
 
 This needs Rust 1.88 or newer. `WIZARD_BUILD_FROM_SOURCE=1` makes the installer do the same with the latest release tag.
 
+### Windows
+
+There is no installer or release asset for Windows yet, so build both programs from source. This needs [Rust](https://rustup.rs) with the MSVC toolchain, the Visual Studio C++ build tools and Git:
+
+```powershell
+git clone https://github.com/teddytennant/wizard
+cd wizard
+cargo build --release
+cd looks
+cargo build --release -p wizard-tui
+```
+
+Copy `target\release\wizard.exe` and `looks\target\release\wizard-tui.exe` into one folder on your `PATH`. `wizard` starts `wizard-tui` when the two sit side by side, and its built-in TUI otherwise.
+
+Start it from any shell. The agent's own commands run in PowerShell: `pwsh` when PowerShell 7 is installed, else the Windows PowerShell 5.1 that comes with Windows. The model is told which. To use another shell, name it in `~/.wizard/config.toml`:
+
+```toml
+[shell]
+program = "nu"
+```
+
+What differs from Linux and macOS:
+
+- `wizard update` builds the new version from source, so it needs the same tools and takes several minutes.
+- `wizard gateway install` and `wizard scheduler install` need systemd or launchd ([Services](services.md)).
+- `wizard lab`, `wizard core` and `--harness` do not run.
+- `/ui` has `wizard` only. The looks modeled on other agents are not ported.
+- Ctrl+Z does not suspend Wizard, because Windows cannot suspend a program.
+
 ### Platforms
 
 | Platform | Notes |
@@ -66,7 +95,7 @@ This needs Rust 1.88 or newer. `WIZARD_BUILD_FROM_SOURCE=1` makes the installer 
 | Linux x86_64, aarch64 | Prebuilt glibc and static musl binaries; NixOS gets musl |
 | macOS Apple silicon, Intel | Prebuilt binaries; the local stack uses a Metal `llama-server` |
 | Termux (Android) | Source build into `$PREFIX/bin`; no local model runtime from the installer |
-| Windows | Use WSL2 |
+| Windows 10, 11 x86_64 | [Source build](#windows); the default look only |
 
 ### Install flavors
 

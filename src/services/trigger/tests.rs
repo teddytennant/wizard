@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -28,6 +29,7 @@ fn store() -> (tempfile::TempDir, Triggers) {
     (dir, triggers)
 }
 
+#[cfg(unix)]
 fn wait_for(path: &Path) {
     let end = Instant::now() + Duration::from_secs(10);
     while !path.exists() && Instant::now() < end {
@@ -180,6 +182,7 @@ fn the_view_never_carries_the_webhook_token() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn run_starts_a_headless_wizard_with_the_prompt_and_logs_it() {
     let (tmp, store) = store();
@@ -205,6 +208,7 @@ fn run_starts_a_headless_wizard_with_the_prompt_and_logs_it() {
     assert_eq!(store.run_log("../x", 5).unwrap_err().status, 400);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_payload_reaches_the_run_labelled_as_data() {
     let (tmp, store) = store();
@@ -236,6 +240,7 @@ fn post(path: &str, token: Option<&str>, body: &str) -> Request {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_webhook_needs_the_right_token_and_says_nothing_extra_otherwise() {
     let (tmp, store) = store();

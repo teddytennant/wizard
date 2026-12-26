@@ -225,16 +225,27 @@ pub fn duration(d: Duration) -> String {
 
 /// The local time now as `3:42 PM`, or empty when it cannot be read.
 pub fn clock_now() -> String {
+    #[cfg(windows)]
+    let (hour, min) = agent_core::win::local_time();
+    #[cfg(unix)]
+    let Some((hour, min)) = local_time() else {
+        return String::new();
+    };
+    clock(hour, min)
+}
+
+#[cfg(unix)]
+fn local_time() -> Option<(u32, u32)> {
     // SAFETY: time(NULL) and localtime_r into a zeroed tm we own
     let tm = unsafe {
         let t = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         if libc::localtime_r(&t, &mut tm).is_null() {
-            return String::new();
+            return None;
         }
         tm
     };
-    clock(tm.tm_hour as u32, tm.tm_min as u32)
+    Some((tm.tm_hour as u32, tm.tm_min as u32))
 }
 
 /// `hour` (0 to 23) and `min` as a twelve hour clock.

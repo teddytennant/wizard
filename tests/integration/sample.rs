@@ -3,6 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
@@ -182,6 +183,7 @@ fn command(home: &std::path::Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_wizard"));
     command
         .env("HOME", home)
+        .env("USERPROFILE", home)
         .env("WIZARD_HOME", home.join(".wizard"))
         .env("FAKE_KEY", "k")
         .env_remove("CLAUDE_CONFIG_DIR")

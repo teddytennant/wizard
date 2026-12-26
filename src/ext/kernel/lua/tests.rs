@@ -1199,6 +1199,7 @@ async fn filesystem_and_process_are_narrowed_to_the_one_that_was_declared() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_host_file_helpers_are_confined_without_the_filesystem_capability() {
     let dir = TempDir::new("cap-confine");

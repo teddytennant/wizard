@@ -405,19 +405,7 @@ jobs:
   # The lint/ratchet/release-build steps stay on the Linux job: they are
   # platform-independent and there is no reason to pay for them twice.
   #
-  # There is no Windows leg. Windows is deferred to a release of its own, and
-  # until then a leg that is red on every single run is not a scoreboard, it is
-  # training to skip past red. Be honest about the size of that port when it
-  # comes back, because the `include:` entry is the last line of it, not the
-  # first: `src/platform/` is where the OS decisions are meant to live, but the
-  # tree today still carries roughly 75 `cfg(unix)` / `cfg(windows)` sites
-  # across two dozen files outside it, only about ten of which have a
-  # `#[cfg(not(unix))]` arm beside them (the llama.cpp plugin's process group,
-  # src/platform/trust.rs, src/platform/logging.rs, src/platform/credentials.rs and src/config.rs are
-  # unpaired), plus a live `#[cfg(target_os = "windows")]` clipboard path in
-  # src/tui/app/paste.rs that the platform layer does not know about at all.
-  # Finishing F4 (extract the platform layer) is what makes the port one entry
-  # here; budget for that first, not for one `include:`.
+  # Windows has a job of its own below, `windows`.
   #
   # The reported check-run name comes from the matrix rather than from the job,
   # because that name is an identifier, not a label: branch protection matches
@@ -569,6 +557,40 @@ jobs:
             echo "FAILED, and did not fail the run (cargo test: ${TEST_OUTCOME})." >>"$GITHUB_STEP_SUMMARY"
           fi
 
+
+  # Both workspaces on Windows. Only the default look is ported, so only it and
+  # the crates it is made of are built. Not a required check.
+  windows:
+    name: Windows suite
+    runs-on: windows-2022
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
+        with:
+          toolchain: stable
+          components: clippy
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: |
+            .
+            looks
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Test the default look
+        working-directory: looks
+        run: cargo test --locked -p wizard-tui -p tuikit -p agent-core -p backend-wizard
 
   # contrib/check-coverage.sh's own regression test, and the reason "it cannot
   # fail" is not a fair description of the script: a fixture summary below the

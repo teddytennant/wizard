@@ -1,6 +1,7 @@
 //! Where the TUI puts what only its user may read.
 
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
@@ -13,11 +14,13 @@ pub fn runtime_dir(name: &str) -> PathBuf {
         .join(name)
 }
 
+#[cfg(unix)]
 /// `runtime_dir` for sockets, whose whole path can only be about a hundred bytes long.
 pub fn socket_dir(name: &str) -> PathBuf {
     short_enough(runtime_dir(name), name)
 }
 
+#[cfg(unix)]
 fn short_enough(dir: PathBuf, name: &str) -> PathBuf {
     if dir.as_os_str().len() <= 70 {
         return dir;
@@ -28,7 +31,16 @@ fn short_enough(dir: PathBuf, name: &str) -> PathBuf {
 }
 
 /// Make `dir`, for the user alone. In a shared /tmp it can be one that somebody else made
+/// first, or a link to anywhere, and then it is an error. On Windows all of these are under the
+/// user's profile, which other accounts cannot read.
+#[cfg(windows)]
+pub fn private_dir(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
+
+/// Make `dir`, for the user alone. In a shared /tmp it can be one that somebody else made
 /// first, or a link to anywhere, and then it is an error.
+#[cfg(unix)]
 pub fn private_dir(dir: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -44,6 +56,7 @@ pub fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     use super::*;

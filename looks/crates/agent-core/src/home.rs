@@ -8,6 +8,15 @@ fn moved() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Windows names the home directory `USERPROFILE`, which is where wizard itself looks. The looks
+/// read `HOME`, so make it say the same. Call it before any thread starts.
+pub fn settle() {
+    #[cfg(windows)]
+    if let Some(home) = std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()) {
+        std::env::set_var("HOME", home);
+    }
+}
+
 /// Wizard's folder, for a user whose home is `home`.
 pub fn dir_in(home: &Path) -> PathBuf {
     moved().unwrap_or_else(|| home.join(".wizard"))
@@ -35,6 +44,7 @@ fn shown_in(moved: Option<&Path>, home: Option<&Path>, name: &str) -> String {
     };
     let path = dir.join(name);
     match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if cfg!(windows) => format!("~/{}", rest.display()).replace('\\', "/"),
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     }
@@ -50,6 +60,7 @@ mod tests {
         let at = |moved: Option<&str>| shown_in(moved.map(Path::new), home, "config.toml");
         assert_eq!(at(None), "~/.wizard/config.toml");
         assert_eq!(at(Some("/home/a/w")), "~/w/config.toml");
-        assert_eq!(at(Some("/srv/w")), "/srv/w/config.toml");
+        let elsewhere = Path::new("/srv/w").join("config.toml");
+        assert_eq!(at(Some("/srv/w")), elsewhere.display().to_string());
     }
 }

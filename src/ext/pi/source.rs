@@ -256,7 +256,7 @@ impl Drop for Fetched {
 pub async fn fetch(source: &Source, scratch: &Path) -> Result<Fetched> {
     match source {
         Source::Local(path) => {
-            let root = std::fs::canonicalize(path)
+            let root = crate::platform::paths::canonicalize(path)
                 .with_context(|| format!("{} doesn't exist", path.display()))?;
             if !root.is_dir() {
                 bail!(

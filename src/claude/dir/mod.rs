@@ -45,7 +45,7 @@ pub fn slash_commands_disabled() -> bool {
 pub fn user_dir() -> Option<PathBuf> {
     user_dir_from(
         std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
-        dirs::home_dir(),
+        crate::platform::paths::home_dir(),
     )
 }
 

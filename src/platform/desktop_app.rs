@@ -146,7 +146,7 @@ pub fn locate() -> Result<Option<Launch>> {
     if let Some((gz, id)) = embedded() {
         return unpack(&unpack_dir()?, gz, id).map(|bin| Some(Launch::Binary(bin)));
     }
-    let home = dirs::home_dir();
+    let home = crate::platform::paths::home_dir();
     let path = std::env::var_os("PATH");
     Ok(find(std::env::consts::OS, path.as_deref(), home.as_deref()))
 }
@@ -154,7 +154,7 @@ pub fn locate() -> Result<Option<Launch>> {
 /// True when `wizard gui` has something to start, without unpacking it.
 pub fn available() -> bool {
     embedded().is_some() || {
-        let home = dirs::home_dir();
+        let home = crate::platform::paths::home_dir();
         let path = std::env::var_os("PATH");
         find(std::env::consts::OS, path.as_deref(), home.as_deref()).is_some()
     }
@@ -196,11 +196,7 @@ pub fn open(cwd: Option<&Path>) -> Result<()> {
             }
             // Its own process group, so closing the terminal that ran
             // `wizard gui` does not take the window with it.
-            #[cfg(unix)]
-            {
-                use std::os::unix::process::CommandExt;
-                cmd.process_group(0);
-            }
+            crate::platform::process::ProcessGroupExt::own_process_group(&mut cmd);
             cmd
         }
     };
@@ -237,6 +233,7 @@ mod tests {
             .any(|name| Path::new("/Applications").join(name).is_dir())
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_binary_on_path_is_found() {
         let dir = tempfile::tempdir().unwrap();
@@ -249,6 +246,7 @@ mod tests {
 
     /// The Linux installer writes to `~/.local/bin`, which a fresh login
     /// shell does not always have on `PATH`.
+    #[cfg(unix)]
     #[test]
     fn the_linux_installers_location_is_found_off_path() {
         let home = tempfile::tempdir().unwrap();
@@ -261,6 +259,7 @@ mod tests {
     }
 
     /// Packages from before the rename installed `zeron`.
+    #[cfg(unix)]
     #[test]
     fn a_legacy_zeron_binary_is_still_found() {
         let home = tempfile::tempdir().unwrap();
@@ -274,6 +273,7 @@ mod tests {
 
     /// With both installed, `wizard-gui` wins even when the legacy binary
     /// sits earlier on `PATH`.
+    #[cfg(unix)]
     #[test]
     fn wizard_gui_is_preferred_over_zeron() {
         let dir = tempfile::tempdir().unwrap();

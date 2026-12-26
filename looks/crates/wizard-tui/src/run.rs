@@ -42,6 +42,7 @@ pub enum Msg {
 /// Turn SIGTSTP and SIGCONT into messages for the loop, which owns the terminal. A stop from
 /// anywhere then puts the terminal back before the process stops, and a continue takes the
 /// terminal again and draws everything, the way the TUI's own ctrl+z does.
+#[cfg(unix)]
 pub fn watch_job_signals(tx: UnboundedSender<Msg>) {
     use signal_hook::consts::{SIGCONT, SIGTSTP};
     let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTSTP, SIGCONT]) else {
@@ -81,8 +82,14 @@ fn unsent_status() -> agent_core::status::Status {
     }
 }
 
+#[cfg(windows)]
+fn term_size() -> Option<(u16, u16)> {
+    crossterm::terminal::size().ok()
+}
+
 /// The terminal's size from the tty itself, with no file opened. crossterm's size opens
 /// /dev/tty, which the loop would do on every frame.
+#[cfg(unix)]
 fn term_size() -> Option<(u16, u16)> {
     // SAFETY: TIOCGWINSZ fills a winsize, and the fd is ours for the whole program.
     unsafe {
@@ -199,11 +206,13 @@ pub async fn run(
     };
     app.cols = screen.row_cols();
     app.rows = rows as usize;
+    #[cfg(unix)]
     let _draft = app
         .caps
         .in_rex()
         .then(|| crate::reference::listen(msg_tx.clone()))
         .and_then(Result::ok);
+
     let found = msg_tx.clone();
     let answer = move |f| found.send(Msg::Found(f)).is_ok();
     app.finder = Some(crate::finder::spawn(app.cwd.clone(), answer));
@@ -287,6 +296,9 @@ pub async fn run(
                 Effect::Redraw => {
                     termcap::emit(&screen.clear());
                 }
+                #[cfg(windows)]
+                Effect::PopOut => {}
+                #[cfg(unix)]
                 Effect::PopOut => {
                     let dir = crate::files::socket_dir("wizard-tui-view");
                     match crate::pop::listen(&dir, msg_tx.clone()) {
@@ -330,6 +342,9 @@ pub async fn run(
                         let _ = tx.send(Msg::Image(crate::paste::clipboard_image(dir).await));
                     });
                 }
+                #[cfg(windows)]
+                Effect::Suspend => app.flash("Windows has no way to suspend a program"),
+                #[cfg(unix)]
                 Effect::Suspend => {
                     app.question_drawn(false);
                     termcap::emit(&screen.clear());

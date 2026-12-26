@@ -52,8 +52,8 @@ impl DefaultPick {
     /// Whether the file had to change.
     fn save_to(&self, path: &Path) -> Result<bool> {
         // The file itself when it is a link, so the link stays one.
-        let path =
-            std::fs::canonicalize(path).with_context(|| format!("opening {}", path.display()))?;
+        let path = crate::platform::paths::canonicalize(path)
+            .with_context(|| format!("opening {}", path.display()))?;
         let raw = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
         let new = self.edit(&raw)?;

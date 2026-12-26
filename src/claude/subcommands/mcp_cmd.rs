@@ -637,7 +637,7 @@ async fn get(store: &Store, name: &str) -> Result<i32> {
 
 /// Claude Desktop's config, where it keeps one: macOS, Windows or Linux.
 fn desktop_config() -> Option<PathBuf> {
-    let home = dirs::home_dir()?;
+    let home = crate::platform::paths::home_dir()?;
     [
         home.join("Library/Application Support/Claude/claude_desktop_config.json"),
         home.join(".config/Claude/claude_desktop_config.json"),

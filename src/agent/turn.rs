@@ -4401,7 +4401,11 @@ mod tests {
             let rel = path.strip_prefix(&root).expect("under src");
             for (number, line) in without_tests(&source).lines().enumerate() {
                 if is_a_step_loop(line) {
-                    loops.push(format!("{}:{}", rel.display(), number + 1));
+                    loops.push(format!(
+                        "{}:{}",
+                        crate::platform::paths::slashed(rel),
+                        number + 1
+                    ));
                 }
             }
         }
@@ -4464,12 +4468,9 @@ mod tests {
         for path in &files {
             let source = std::fs::read_to_string(path).expect("read a source file");
             if without_tests(&source).contains(needle) {
-                callers.push(
-                    path.strip_prefix(&root)
-                        .expect("under src")
-                        .display()
-                        .to_string(),
-                );
+                callers.push(crate::platform::paths::slashed(
+                    path.strip_prefix(&root).expect("under src"),
+                ));
             }
         }
         assert_eq!(
@@ -4501,12 +4502,9 @@ mod tests {
         for path in &files {
             let source = std::fs::read_to_string(path).expect("read a source file");
             if without_tests(&source).contains(needle) {
-                callers.push(
-                    path.strip_prefix(&root)
-                        .expect("under src")
-                        .display()
-                        .to_string(),
-                );
+                callers.push(crate::platform::paths::slashed(
+                    path.strip_prefix(&root).expect("under src"),
+                ));
             }
         }
         callers.sort();

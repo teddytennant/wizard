@@ -183,6 +183,7 @@ impl Home {
         command
             .args(args)
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("WIZARD_HOME", self.0.join(".wizard"))
             .env("CLAUDE_CONFIG_DIR", self.0.join(".claude"))
             .env_remove("WIZARD_MODEL")
@@ -256,12 +257,13 @@ fn tools_flag_narrows_the_tool_list() {
 fn an_enabled_sandbox_stops_the_file_tools_on_denied_paths() {
     let secret = std::env::temp_dir().join(format!("wizard-cset-secret-{}", std::process::id()));
     std::fs::write(&secret, "hunter2").expect("secret");
-    let args = format!(r#"{{"path":"{}"}}"#, secret.display());
+    let shown = secret.display().to_string().replace('\\', "\\\\");
+    let args = format!(r#"{{"path":"{}"}}"#, shown);
     let mock = Mock::start(Some(("read_file", &args)));
     let home = Home::new(&mock, "openai");
     home.settings(&format!(
         r#"{{"sandbox":{{"enabled":true,"filesystem":{{"denyRead":["{}"]}}}}}}"#,
-        secret.display()
+        shown
     ));
     let out = run_stream(&home, "read it", &[]);
     let (is_error, text) = tool_result(&out);
@@ -273,7 +275,7 @@ fn an_enabled_sandbox_stops_the_file_tools_on_denied_paths() {
     let home = Home::new(&mock, "openai");
     home.settings(&format!(
         r#"{{"sandbox":{{"filesystem":{{"denyRead":["{}"]}}}}}}"#,
-        secret.display()
+        shown
     ));
     let (is_error, text) = tool_result(&run_stream(&home, "read it", &[]));
     assert!(!is_error && text.contains("hunter2"), "{text}");
@@ -462,6 +464,9 @@ for line in sys.stdin:
 /// inherited `WIZARD_BARE` and the session's own system prompt file.
 #[test]
 fn commands_do_not_inherit_what_the_flags_published() {
+    #[cfg(windows)]
+    let probe = r#"{"command":"function v($n) { $v = [Environment]::GetEnvironmentVariable($n); if ($null -eq $v) { 'unset' } else { $v } }; \"bare=$(v WIZARD_BARE) safe=$(v WIZARD_SAFE_MODE) prompt=$(v WIZARD_SYSTEM_PROMPT)\""}"#;
+    #[cfg(not(windows))]
     let probe = r#"{"command":"echo bare=${WIZARD_BARE-unset} safe=${WIZARD_SAFE_MODE-unset} prompt=${WIZARD_SYSTEM_PROMPT-unset}"}"#;
     let mock = Mock::start(Some(("execute", probe)));
     let home = Home::new(&mock, "openai");
@@ -490,7 +495,8 @@ fn commands_do_not_inherit_what_the_flags_published() {
     );
     let (_, text) = tool_result(&out);
     assert!(
-        text.contains(&format!("prompt={}", prompt.display())),
+        text.replace("\\\\", "\\")
+            .contains(&format!("prompt={}", prompt.display())),
         "{text}"
     );
 }
@@ -500,6 +506,9 @@ fn commands_do_not_inherit_what_the_flags_published() {
 /// output out of its commands and drops its own OAuth token from them too.
 #[test]
 fn commands_do_not_see_the_helper_key_or_the_oauth_token() {
+    #[cfg(windows)]
+    let probe = r#"{"command":"function v($n) { $v = [Environment]::GetEnvironmentVariable($n); if ($null -eq $v) { 'unset' } else { $v } }; \"key=$(v FAKE_HELPER_KEY) oauth=$(v CLAUDE_CODE_OAUTH_TOKEN) mine=$(v OPENAI_API_KEY)\""}"#;
+    #[cfg(not(windows))]
     let probe = r#"{"command":"echo key=${FAKE_HELPER_KEY-unset} oauth=${CLAUDE_CODE_OAUTH_TOKEN-unset} mine=${OPENAI_API_KEY-unset}"}"#;
     let mock = Mock::start(Some(("execute", probe)));
     let home = Home::new(&mock, "openai");

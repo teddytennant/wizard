@@ -141,7 +141,7 @@ pub fn ensure_ready_with(assume_yes: bool) -> Result<bool> {
     let mut input = std::io::stdin().lock();
     Setup {
         path: std::env::var_os("PATH"),
-        home: dirs::home_dir(),
+        home: crate::platform::paths::home_dir(),
         install_command: INSTALL_COMMAND,
         assume_yes,
         interactive: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),

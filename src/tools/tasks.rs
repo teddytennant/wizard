@@ -796,6 +796,9 @@ impl Tool for TaskKillTool {
     }
 
     fn description(&self) -> &str {
+        if crate::platform::shell::language() != crate::platform::shell::Language::Posix {
+            return "Kill a running background task started with execute run_in_background.";
+        }
         "Kill a running background task started with execute run_in_background. \
          Agent-managed jobs only — long-lived services should use `nohup ... &`, \
          not run_in_background."
@@ -916,6 +919,7 @@ mod tests {
         assert!(buffer.truncated);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn spawn_records_exit_and_output_and_drains_exactly_once() {
         let registry = Arc::new(TaskRegistry::new());

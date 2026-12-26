@@ -41,7 +41,7 @@ pub(crate) async fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Res
 
 /// [`write_file_atomic`] for code that is not async.
 pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let Ok(target) = std::fs::canonicalize(path) else {
+    let Ok(target) = crate::platform::paths::canonicalize(path) else {
         let made = std::fs::File::create_new(path);
         if made.is_err() {
             return std::fs::write(path, bytes); // a link to nowhere, or no such folder
@@ -890,7 +890,7 @@ fn walk_matching(root: &Path, matcher: &GlobMatcher) -> Vec<String> {
             } else {
                 let rel = path.strip_prefix(root).unwrap_or(&path);
                 if matcher.is_match(rel) {
-                    results.push(rel.to_string_lossy().into_owned());
+                    results.push(crate::platform::paths::slashed(rel));
                 }
             }
         }

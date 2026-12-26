@@ -561,12 +561,17 @@ fn stop_at(pid_file: &Path) -> Result<StopOutcome> {
         }
         Some(name) if !is_llama_server(&name) => Ok(StopOutcome::NotOurs { pid, name }),
         Some(_) => {
-            let status = std::process::Command::new("kill")
-                .arg(pid.to_string())
-                .status()
-                .context("running kill")?;
-            if !status.success() {
-                bail!("kill {pid} exited with {status}");
+            #[cfg(windows)]
+            crate::platform::process::terminate_group(pid);
+            #[cfg(not(windows))]
+            {
+                let status = std::process::Command::new("kill")
+                    .arg(pid.to_string())
+                    .status()
+                    .context("running kill")?;
+                if !status.success() {
+                    bail!("kill {pid} exited with {status}");
+                }
             }
             let _ = std::fs::remove_file(pid_file);
             Ok(StopOutcome::Stopped(pid))
@@ -650,6 +655,14 @@ fn process_name(pid: u32) -> Option<String> {
     if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
         return Some(comm.trim().to_string());
     }
+    #[cfg(windows)]
+    return crate::platform::process::name_of(pid);
+    #[cfg(not(windows))]
+    ps_name(pid)
+}
+
+#[cfg(not(windows))]
+fn ps_name(pid: u32) -> Option<String> {
     let output = std::process::Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "comm="])
         .output()

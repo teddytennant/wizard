@@ -154,12 +154,12 @@ impl ServiceSpec {
         // Resolved, because the unit outlives this process: `~/.local/bin/wizard`
         // may be a symlink today and a different symlink tomorrow, and
         // `wizard update` renames over the *real* path.
-        let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+        let exe = crate::platform::paths::canonicalize(&exe).unwrap_or(exe);
         let working_dir = match working_dir {
             Some(dir) => dir,
             None => std::env::current_dir().context("determining the working directory")?,
         };
-        let working_dir = std::fs::canonicalize(&working_dir).unwrap_or(working_dir);
+        let working_dir = crate::platform::paths::canonicalize(&working_dir).unwrap_or(working_dir);
         let spec = Self {
             name: name.to_string(),
             description: description.to_string(),
@@ -492,7 +492,8 @@ impl Installer {
 
 /// Where the supervisor reads per-user definitions from.
 fn default_root(manager: Manager) -> Result<PathBuf> {
-    let home = dirs::home_dir().context("could not determine the home directory")?;
+    let home =
+        crate::platform::paths::home_dir().context("could not determine the home directory")?;
     Ok(match manager {
         // systemd honours XDG_CONFIG_HOME for user units, so honour it too:
         // writing to ~/.config on a host that reads elsewhere installs nothing.
@@ -671,7 +672,7 @@ fn xml_escape(value: &str) -> String {
 fn log_file(name: &str) -> PathBuf {
     match super::paths::logs_dir() {
         Ok(dir) => dir.join(format!("{name}.log")),
-        Err(_) => dirs::home_dir()
+        Err(_) => crate::platform::paths::home_dir()
             .unwrap_or_else(|| PathBuf::from("/tmp"))
             .join(format!(".wizard/logs/{name}.log")),
     }
@@ -1228,6 +1229,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_systemd_unit_names_the_real_binary_the_project_and_a_restart_policy() {
         let installer = Installer::at(Manager::Systemd, "/nonexistent/systemd/user");
@@ -1257,6 +1259,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_launchd_plist_names_the_real_binary_the_project_and_a_log() {
         let installer = Installer::at(Manager::Launchd, "/nonexistent/LaunchAgents");
@@ -1293,6 +1296,7 @@ mod tests {
     /// Adversarial, and the reason this module exists rather than a doc: a
     /// service definition is world-readable, so a bot token in one is a bot
     /// token published to every local user and to `systemctl --user cat`.
+    #[cfg(unix)]
     #[test]
     fn no_secret_can_reach_a_unit_file() {
         // 1. The carried list itself. Nothing on it may look like a secret,
@@ -1352,6 +1356,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn installing_twice_leaves_one_unit_and_rewrites_nothing() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -1387,6 +1392,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(root.path()).expect("read_dir").count(), 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn removing_a_service_that_was_never_installed_is_not_an_error() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -1662,6 +1668,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn unit_text_escapes_what_the_formats_would_otherwise_eat() {
         // systemd: `%` is a specifier introducer, so a literal one has to be

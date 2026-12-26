@@ -2150,7 +2150,7 @@ fn take_width(text: &str, max: usize) -> &str {
 }
 
 pub(super) fn format_cwd(root: &std::path::Path, max: usize) -> String {
-    format_cwd_from(root, dirs::home_dir().as_deref(), max)
+    format_cwd_from(root, crate::platform::paths::home_dir().as_deref(), max)
 }
 
 fn format_cwd_from(root: &std::path::Path, home: Option<&std::path::Path>, max: usize) -> String {
