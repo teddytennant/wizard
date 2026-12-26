@@ -51,7 +51,13 @@ class Lab(unittest.TestCase):
     def remove(self):
         for path in self.root.rglob("work/work"):
             path.chmod(0o700)
-        shutil.rmtree(self.root)
+        for left in range(20, -1, -1):  # a `git commit` may have left a repack at work in the background
+            try:
+                return shutil.rmtree(self.root)
+            except OSError as err:
+                if err.errno != errno.ENOTEMPTY or not left:
+                    raise
+                time.sleep(0.25)
 
     def start(self, *args, cwd=None, **more):
         return subprocess.Popen([sys.executable, "-m", "lab", *map(str, args)], cwd=cwd or self.work, env={**self.env, **more}, text=True,
