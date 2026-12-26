@@ -168,9 +168,13 @@ class Driver:
         self.listen(event)
 
     def say(self, words: str):
-        """What the user says next. Calls a crash or an interrupt left open are answered first, or no provider takes the history."""
-        self.settle("Interrupted. It may have run in part.")
+        """What the user says next."""
         self.name(words)
+        self.hear(words)
+
+    def hear(self, words: str):
+        """A message for the model. Calls a crash or an interrupt left open are answered first, or no provider takes the history."""
+        self.settle("Interrupted. It may have run in part.")
         self.add({"kind": "user", "text": clean(words)})
 
     def settle(self, why: str):
@@ -306,7 +310,7 @@ class Driver:
         for path, event in list(self.queue.items()):
             if event["kind"] == "user":
                 self.name(event["text"])
-                self.add(event)
+                self.hear(event["text"])
             else:
                 results = self.state.droppable(set(event["steps"]))
                 if results:

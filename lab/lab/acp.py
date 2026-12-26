@@ -99,7 +99,7 @@ class Session:
             self.prompting = True
             if shell:
                 output = driver.tool_bash({"command": words}, f"user-{len(driver.log)}")[0]
-                driver.add({"kind": "user", "text": f"I ran `{words}`:\n{output}"})
+                driver.hear(f"I ran `{words}`:\n{output}")
                 driver.ended("done")
                 self.prompting = False
                 self.say("agent_message_chunk", output)

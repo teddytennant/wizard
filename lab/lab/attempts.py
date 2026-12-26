@@ -57,6 +57,8 @@ class Attempts:
     def driven(self, run: Run) -> dict:
         if self.over:
             return run.info()
+        if self.check:  # what a later `say` holds it to
+            run.update(check=self.check)
         with Driver(run, self.source, lambda event: self.listen(run, event)) as driver:
             self.live[run.id] = driver
             if self.over:  # stopped while this one was starting

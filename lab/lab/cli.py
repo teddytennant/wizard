@@ -389,6 +389,8 @@ def cmd_fork(args) -> int:
     if not args.at and not args.say and parent.info()["status"] == "done":
         raise LabError(f"{parent.id} is done, so a fork from its end has nothing to do: give it --say TEXT, or an earlier step with --at")
     args.check = args.check or parent.head.get("check", "")
+    if args.bg and args.n > 1 and not args.no_run:
+        raise LabError("--bg starts one run; leave out -n, or call it once for each")
     children = [fork(parent, args.at, args.say or "", changes, args.model or "", **limits(args)) for _ in range(args.n)]
     if args.no_run:
         print("\n".join(without(children[0])), end="\n" if without(children[0]) else "", file=sys.stderr)
@@ -396,8 +398,6 @@ def cmd_fork(args) -> int:
         return WORKED
     if args.n == 1:
         return one(args, children[0])
-    if args.bg:
-        raise LabError("--bg starts one run; leave out -n, or call it once for each")
     model = source(args, parent.head["provider"])
     try:
         infos = Attempts(children, model, args.check, progress(args)).drive(jobs=args.jobs)
