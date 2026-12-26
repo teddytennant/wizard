@@ -499,7 +499,8 @@ async fn stop_sessions(state: &State) {
     let stop = async {
         futures_util::future::join_all(agents.iter().map(async |agent| {
             let mut agent = agent.lock().await;
-            agent.save_finished_tasks();
+            // the process exits without dropping the agent, so say so here
+            agent.leave_background();
             agent.stop_background().await;
         }))
         .await;

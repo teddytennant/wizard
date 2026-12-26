@@ -1879,6 +1879,15 @@ impl Agent {
         }
     }
 
+    /// This agent is done with its session, and what it runs in the background ends with
+    /// it: save that in the session, for whoever else has it open or opens it next.
+    pub fn leave_background(&mut self) {
+        self.save_finished_tasks();
+        if let Err(err) = left::end(&self.session, &self.ctx.tasks, &self.ctx.subagents) {
+            tracing::warn!("saving what the session left running: {err:#}");
+        }
+    }
+
     /// Take over what `old` runs in the background, so replacing it ends none of it.
     pub fn take_background(&mut self, old: &mut Agent) {
         std::mem::swap(&mut self.ctx.tasks, &mut old.ctx.tasks);
@@ -1892,6 +1901,7 @@ impl Agent {
     /// is reset. Session token counters go to zero with the history so the
     /// TUI context meter and `/cost` do not keep the wiped conversation.
     pub fn clear(&mut self) -> Result<()> {
+        self.leave_background();
         self.ctx.tasks.kill_all();
         self.ctx.subagents.kill_all();
         crate::llm::providers::close_idle_children();
@@ -2954,6 +2964,8 @@ impl Drop for Agent {
     /// every rebuild of the agent, which is every `/model`, every provider
     /// switch, every `/fusion` toggle and every `/reload`.
     fn drop(&mut self) {
+        // before the kill, which would read as each one ending by itself
+        self.leave_background();
         self.ctx.tasks.kill_all();
         self.ctx.subagents.kill_all();
     }

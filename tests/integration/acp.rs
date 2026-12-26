@@ -1373,7 +1373,7 @@ fn acp_load_beside_the_wizard_that_runs_the_work_says_so() {
         assert!(!load(&acp.session_id).contains("ended when Wizard quit"));
     }
     assert_eq!(
-        count("[background task #1 running in another Wizard] sleep 122"),
+        count("[background task #1 running in another Wizard when last heard of] sleep 122"),
         1
     );
     assert_eq!(count("ended when Wizard quit"), 0);
@@ -1388,6 +1388,51 @@ fn acp_load_beside_the_wizard_that_runs_the_work_says_so() {
         count("[background task #1 ended when Wizard quit] sleep 122"),
         1
     );
+}
+
+/// The Wizard that runs the work ends it when it quits, and writes that down, whether or not
+/// another still has the session open.
+#[test]
+fn acp_quitting_says_its_work_ended_though_the_session_is_open_elsewhere() {
+    let mut owner = AcpSession::start("owner-quits");
+    owner.background("sleep 123");
+    let id = owner.session_id.clone();
+    let home = owner._home.0.clone();
+    let mut beside = AcpSession::spawn(
+        TempDir(home.clone()),
+        Chats::default(),
+        serde_json::Value::Null,
+        |_, _| (),
+    );
+    let cwd = home.display().to_string();
+    let (reply, _) = beside.call(
+        "session/load",
+        serde_json::json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
+    );
+    assert!(reply["error"].is_null(), "session/load: {reply}");
+
+    let AcpSession {
+        stdin,
+        mut _server,
+        _home,
+        ..
+    } = owner;
+    drop(stdin);
+    wait_until("wizard acp to exit", || {
+        _server.0.try_wait().unwrap().is_some()
+    });
+    let text = std::fs::read_to_string(home.join(format!(".wizard/sessions/{id}.jsonl"))).unwrap();
+    assert_eq!(
+        text.matches("[background task #1 ended when Wizard quit] sleep 123")
+            .count(),
+        1,
+        "{text}"
+    );
+    // the directory is the owner's to remove
+    std::mem::forget(std::mem::replace(
+        &mut beside._home,
+        TempDir(PathBuf::new()),
+    ));
 }
 
 /// An OpenAI-compatible server that takes the key "good" alone. A prompt with "slowly" in it gets

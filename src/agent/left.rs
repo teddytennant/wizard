@@ -1,5 +1,7 @@
-//! Background work a session started and never heard the end of. The process that ran it has
-//! quit, so it is over, and the model, which was told it would be notified, has to hear that.
+//! Background work a session started and never heard the end of. The process that ran it
+//! writes that it is over on its way out ([`end`]); if it could not (`kill -9`), whoever opens
+//! the session next does ([`close`]). The model was told it would be notified, so it has to
+//! hear that it won't be.
 //!
 //! Read off the saved transcript: what the tools that start background work answer, and the
 //! notes and results that report one ended. Ids start at 1 again in every process, so the
@@ -12,14 +14,21 @@ use anyhow::Result;
 use crate::agent::session::Session;
 use crate::llm::{ChatMessage, ContentBlock, Role};
 use crate::tools::shell::moved_to_background;
+use crate::tools::subagent_tasks::SubagentTaskRegistry;
+use crate::tools::tasks::TaskRegistry;
 
 /// What a replayed call that was ended this way says in place of "you will be notified".
 pub const ENDED: &str = "ended when Wizard quit";
 
 /// First line of the note.
-const ELSEWHERE: &str = "This session is also open in another Wizard, and these are still running \
-                         there. They cannot be read or stopped from here, and how they end is \
-                         reported there:";
+const ELSEWHERE: &str = "This session is also open in another Wizard, and these were running \
+                         there when last heard of. They cannot be read or stopped from here, and \
+                         how they end is reported there:";
+
+/// [`ELSEWHERE`] as sessions saved before it was reworded have it.
+const ELSEWHERE_WAS: &str = "This session is also open in another Wizard, and these are still \
+                             running there. They cannot be read or stopped from here, and how \
+                             they end is reported there:";
 
 /// First line of the note.
 const NOTE: &str = "Wizard quit while these were running. They have ended and you will not be \
@@ -62,11 +71,7 @@ impl Scan {
     fn start(&mut self, kind: Kind, id: u32, what: &str, call: &str) {
         // the same id again is a new process's: the old one is gone either way
         self.end(kind, id);
-        let line = what.lines().next().unwrap_or_default();
-        let what = match line.char_indices().nth(80) {
-            Some((cut, _)) => format!("{}...", &line[..cut]),
-            None => line.to_string(),
-        };
+        let what = short(what);
         self.elsewhere = false;
         self.open.push(Started {
             kind,
@@ -97,7 +102,7 @@ impl Scan {
                     }
                 }
             }
-        } else if first == ELSEWHERE {
+        } else if first == ELSEWHERE || first == ELSEWHERE_WAS {
             self.elsewhere = true;
         } else if let Some(id) = numbered(first, "[background task #") {
             self.end(Kind::Task, id);
@@ -193,6 +198,15 @@ impl Scan {
     }
 }
 
+/// What a note calls a piece of work: its first line, cut short.
+fn short(what: &str) -> String {
+    let line = what.lines().next().unwrap_or_default();
+    match line.char_indices().nth(80) {
+        Some((cut, _)) => format!("{}...", &line[..cut]),
+        None => line.to_string(),
+    }
+}
+
 /// The number right after `prefix` at the start of `text`.
 fn numbered(text: &str, prefix: &str) -> Option<u32> {
     let rest = text.strip_prefix(prefix)?;
@@ -247,20 +261,56 @@ fn scan(history: &[ChatMessage]) -> Scan {
 }
 
 /// Tell `session`, which this process is about to open, that what it left in the background has
-/// ended, or that it runs on in the other Wizard that has the session open.
+/// ended, or that it was running in the other Wizard that has the session open.
 /// Once: the note is what the next look at the history goes by.
 pub fn close(session: &Session) -> Result<()> {
     let found = scan(&session.load_full_history()?);
-    if found.open.is_empty() {
+    match session.open_elsewhere() {
+        true if found.elsewhere => Ok(()),
+        true => note(
+            session,
+            ELSEWHERE,
+            "running in another Wizard when last heard of",
+            &found.open,
+        ),
+        false => note(session, NOTE, ENDED, &found.open),
+    }
+}
+
+/// Tell `session` that the work it started in these registries, which this process is about to
+/// drop, has ended. Whoever else has the session open: only the process that ran it knows.
+pub fn end(
+    session: &Session,
+    tasks: &TaskRegistry,
+    subagents: &SubagentTaskRegistry,
+) -> Result<()> {
+    let (tasks, subagents) = (tasks.list(), subagents.list());
+    if tasks.is_empty() && subagents.is_empty() {
         return Ok(());
     }
-    let (first, state) = match session.open_elsewhere() {
-        true if found.elsewhere => return Ok(()),
-        true => (ELSEWHERE, "running in another Wizard"),
-        false => (NOTE, ENDED),
-    };
+    // Ids start at 1 in every process, so another Wizard on this session may have used one
+    // of these since: what the work was has to match too.
+    let mut open = scan(&session.load_full_history()?).open;
+    open.retain(|started| match started.kind {
+        Kind::Task => tasks.iter().any(|task| {
+            // a workflow is registered by its own name, not by anything in the transcript
+            task.id == started.id
+                && (started.what == "workflow" || short(&task.command) == started.what)
+        }),
+        Kind::Subagent => subagents.iter().any(|run| {
+            // a call by Claude Code's name can reach the registry with more around its words
+            run.id == started.id && run.task.contains(started.what.trim_end_matches("..."))
+        }),
+    });
+    note(session, NOTE, ENDED, &open)
+}
+
+fn note(session: &Session, first: &str, state: &str, open: &[Started]) -> Result<()> {
+    if open.is_empty() {
+        return Ok(());
+    }
     let mut note = first.to_string();
-    for started in found.open {
+    for started in open {
         note.push_str(&format!(
             "\n[{} #{} {state}] {}",
             started.kind.noun(),
@@ -413,6 +463,33 @@ mod tests {
         );
         let ended = ended_calls(&history);
         assert_eq!(ended, ["b", "g"].map(String::from).into());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_owner_ends_its_own_work_and_not_a_namesake() {
+        let (dir, session) = session();
+        for message in call("a", "execute", json!({"command": "make one"}), &started(1)) {
+            session.append(&message).expect("append");
+        }
+        let subagents = SubagentTaskRegistry::new();
+        let notes = || {
+            let history = session.load_full_history().expect("history");
+            let said = |m: &&ChatMessage| m.role == Role::System && m.text().starts_with(NOTE);
+            history.iter().filter(said).count()
+        };
+
+        // another Wizard's task #1
+        let other = TaskRegistry::new();
+        let _kill = other.add_virtual("make other");
+        end(&session, &other, &subagents).expect("end");
+        assert_eq!(notes(), 0);
+
+        let own = TaskRegistry::new();
+        let _kill = own.add_virtual("make one");
+        end(&session, &own, &subagents).expect("end");
+        end(&session, &own, &subagents).expect("end again");
+        assert_eq!(notes(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 
