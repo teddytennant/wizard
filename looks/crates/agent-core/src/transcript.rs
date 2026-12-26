@@ -267,6 +267,15 @@ impl Transcript {
             HistoryItem::Assistant(t) => self.apply_quiet(Event::TextDelta(t.clone())),
             HistoryItem::Thought(t) => self.apply_quiet(Event::ThoughtDelta(t.clone())),
             HistoryItem::Tool(c) => self.apply_quiet(Event::Tool(c.clone())),
+            HistoryItem::Interrupted => {
+                let reply = self.messages.last_mut();
+                if let Some(m) = reply.filter(|m| m.role == Role::Assistant) {
+                    Self::close_thought(m);
+                    // how long it ran is not saved
+                    m.took = Some(Duration::ZERO);
+                    m.stop = Some(StopReason::Cancelled);
+                }
+            }
         }
     }
 

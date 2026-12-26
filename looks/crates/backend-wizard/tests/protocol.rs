@@ -1352,3 +1352,31 @@ fn a_sign_in_is_waited_on_until_cancel_ends_it() {
     run.line(&json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"cancelled"}}));
     assert!(drain(&mut run).is_empty());
 }
+
+#[test]
+fn a_reply_that_was_cut_off_replays_as_interrupted() {
+    let mut run = common::Run::new("/work/proj", Some("s1"));
+    run.out(&json!({"id": 1, "method": "initialize"}));
+    run.inbound(&json!({"jsonrpc":"2.0","id":1,"result":{}}));
+    let id = last_id(&run, "session/load");
+    run.line(
+        &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
+        "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It was a"},
+        "_meta":{"wizard":{"interrupted":true}}},"_meta":{"isReplay":true}}}),
+    );
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"configOptions":[]}}));
+    let Some(Event::History { items, .. }) = run
+        .events
+        .iter()
+        .find(|e| matches!(e, Event::History { .. }))
+    else {
+        panic!("{:?}", run.events)
+    };
+    assert_eq!(
+        items,
+        &vec![
+            HistoryItem::Assistant("It was a".into()),
+            HistoryItem::Interrupted
+        ]
+    );
+}

@@ -1550,7 +1550,13 @@ impl Core {
             .unwrap_or("");
         match kind {
             "user_message_chunk" => r.text(ReplayKind::User, text),
-            "agent_message_chunk" => r.text(ReplayKind::Assistant, text),
+            "agent_message_chunk" => {
+                r.text(ReplayKind::Assistant, text);
+                if u.pointer("/_meta/wizard/interrupted") == Some(&Value::Bool(true)) {
+                    r.flush();
+                    r.items.push(HistoryItem::Interrupted);
+                }
+            }
             "agent_thought_chunk" => r.text(ReplayKind::Thought, text),
             "tool_call" => {
                 r.flush();

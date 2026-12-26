@@ -1469,9 +1469,17 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
     let ended = crate::agent::left::ended_calls(messages);
     let mut records = 0;
     for message in messages {
-        // Written for the model, not something the user typed.
+        // Written for the model, not something the user typed. A client hears instead that
+        // the reply above was cut off.
         if message.role == Role::User && message.text() == crate::agent::session::INTERRUPTED_REPLY
         {
+            let reply = updates.iter_mut().rev().find_map(|update| match update {
+                SessionUpdate::AgentMessageChunk(chunk) => Some(chunk),
+                _ => None,
+            });
+            if let Some(chunk) = reply {
+                chunk.meta = interrupted_meta(true);
+            }
             continue;
         }
         // Only the summary of a compaction note: the rest repeats, for the
@@ -1561,7 +1569,7 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
 }
 
 /// `_meta.wizard.interrupted` on the update of a call that was stopped, so a client need not
-/// know the words it was stopped with.
+/// know the words it was stopped with, and in a replay on a reply that was cut off.
 fn interrupted_meta(stopped: bool) -> Option<Meta> {
     stopped.then(|| {
         Meta::from_iter([(
@@ -3443,6 +3451,19 @@ mod tests {
             panic!("expected the tool result: {:?}", updates[2]);
         };
         assert_eq!(update.fields.status, Some(ToolCallStatus::Completed));
+    }
+
+    #[test]
+    fn history_updates_mark_a_reply_that_was_cut_off() {
+        let history = [
+            ChatMessage::user("hello"),
+            ChatMessage::assistant_turn("It was a dark and", Vec::new(), Vec::new()),
+            ChatMessage::user(crate::agent::session::INTERRUPTED_REPLY),
+        ];
+        let updates = serde_json::to_value(history_updates(&history)).expect("serialize");
+        let updates = updates.as_array().expect("updates");
+        assert_eq!(updates.len(), 2, "the note is for the model: {updates:?}");
+        assert_eq!(updates[1]["_meta"]["wizard"]["interrupted"], true);
     }
 
     /// The placeholder for a call a killed run never answered carries no flag.

@@ -357,6 +357,8 @@ pub enum HistoryItem {
     Assistant(String),
     Thought(String),
     Tool(ToolCall),
+    /// The reply above was cut off: shown as one the user stopped.
+    Interrupted,
 }
 
 /// Backend-reported selectable settings that are not the model.

@@ -718,6 +718,24 @@ fn load_transcript_replays_the_agents_system_notes_as_notices() {
     ));
 }
 
+#[test]
+fn load_transcript_says_a_cut_off_reply_was_stopped() {
+    let mut app = app();
+    replay(
+        &mut app,
+        vec![
+            crate::llm::ChatMessage::user("hello"),
+            crate::llm::ChatMessage::assistant_turn("It was a", Vec::new(), Vec::new()),
+            crate::llm::ChatMessage::user(crate::agent::session::INTERRUPTED_REPLY),
+        ],
+    );
+    let last = app.transcript.last();
+    assert!(
+        matches!(last, Some(TranscriptItem::Notice(text)) if text == "turn stopped"),
+        "{last:?}"
+    );
+}
+
 /// The session file does not record whether a tool call failed, so a reloaded
 /// card reads it back out of the dispatcher's own phrasings. Hardcoding
 /// success would turn every ✗ in a resumed conversation into a ✓, which is

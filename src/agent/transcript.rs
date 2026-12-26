@@ -803,8 +803,9 @@ impl TranscriptModel {
         // A real prompt ends the previous turn's batch: nothing after it is
         // going to answer a call made before it.
         self.open.clear();
-        // Written for the model. The reply above it stops where it stopped.
+        // Written for the model. The screen says what it said when the reply stopped.
         if text == crate::agent::session::INTERRUPTED_REPLY {
+            self.notice("turn stopped".to_string());
             return;
         }
         // A `!` command comes back as it was shown: the command, and its card.

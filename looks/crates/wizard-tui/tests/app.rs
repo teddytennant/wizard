@@ -4358,3 +4358,18 @@ fn resume_with_an_id_opens_that_session() {
     app.submit("/resume abc".into());
     assert_eq!(sent(&mut rx), [Request::LoadSession("abc".into())]);
 }
+
+#[test]
+fn a_resumed_reply_that_was_cut_off_says_so() {
+    let (mut app, _rx) = app();
+    app.on_event(Event::History {
+        session_id: "s".into(),
+        items: vec![
+            agent_core::HistoryItem::User("tell a story".into()),
+            agent_core::HistoryItem::Assistant("It was a dark and".into()),
+            agent_core::HistoryItem::Interrupted,
+        ],
+    });
+    let sb = scrollback(&mut app);
+    assert!(sb.contains("◼ Stopped"), "{sb}");
+}

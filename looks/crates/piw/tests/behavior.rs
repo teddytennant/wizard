@@ -716,3 +716,18 @@ fn quitting_over_a_background_command_warns_first() {
     h.ctrl('d');
     assert!(h.app.quit);
 }
+
+#[test]
+fn a_resumed_reply_that_was_cut_off_says_so() {
+    let mut h = Harness::new(120, 36);
+    h.event(Event::History {
+        session_id: "s".into(),
+        items: vec![
+            agent_core::HistoryItem::User("tell a story".into()),
+            agent_core::HistoryItem::Assistant("It was a dark and".into()),
+            agent_core::HistoryItem::Interrupted,
+        ],
+    });
+    let t = h.text();
+    assert!(t.contains("Operation aborted"), "{t}");
+}

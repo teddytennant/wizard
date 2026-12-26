@@ -1117,3 +1117,18 @@ fn shift_up_and_down_step_the_reasoning_effort_like_alt_period_and_comma() {
         .on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
     assert_eq!(h.sent(), vec![Request::SetEffort("low".into())]);
 }
+
+#[test]
+fn a_resumed_reply_that_was_cut_off_says_so() {
+    let cells = codexw::app::replay_cells(&[
+        HistoryItem::User("tell a story".into()),
+        HistoryItem::Assistant("It was a dark and".into()),
+        HistoryItem::Interrupted,
+    ]);
+    let shown: String = cells
+        .iter()
+        .flat_map(|cell| cell.display_lines(80))
+        .map(|line| line.to_string() + "\n")
+        .collect();
+    assert!(shown.contains("Conversation interrupted"), "{shown}");
+}

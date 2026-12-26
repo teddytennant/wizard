@@ -50,6 +50,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - Opening a session that another Wizard still has open says its background commands were running there when last heard of. The model was told they had ended.
 - Quitting Wizard with a background command or subagent running writes in the session that it ended, though another Wizard has the session open. The model there was told it still ran.
 - A reply that was being written when the terminal closed, when `/ui` switched looks or when the client went away is kept up to there, as one stopped with Esc is.
+- Resuming a session with a reply that was cut off shows it as stopped, as Esc does, where the text just ended mid-sentence.
 - Switching the model or provider leaves background commands and subagents running. It ended them without a word.
 - `/ui <look>` asks once more before it switches over a reply in progress or a running background command or subagent, which switching ends.
 - After a resume, a `/ui` switch included, a background command or subagent that never reported back reads as ended when Wizard quit, not as running, and the model is told so with its next prompt.

@@ -1494,6 +1494,10 @@ pub fn read_history(path: &std::path::Path) -> Option<Vec<HistoryItem>> {
             continue;
         }
         match role {
+            // wizard's note to the model after a reply that was cut off
+            "user" if body.starts_with("(interrupted: the run stopped while this reply ") => {
+                out.push(HistoryItem::Interrupted);
+            }
             "user" => out.push(HistoryItem::User(body)),
             "assistant" => out.push(HistoryItem::Assistant(body)),
             _ => {}
