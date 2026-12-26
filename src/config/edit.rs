@@ -15,13 +15,21 @@ pub(super) fn merged(raw: &str, new: &Config) -> Result<String> {
     };
     let (old, want) = (table_of(&old)?, table_of(new)?);
     apply(doc.as_table_mut(), &old, &want);
-    let out = doc.to_string();
+    let out = same_newlines(raw, doc.to_string());
     // A key the file spells another way, or a table it could not take in part.
     let got = Config::from_toml(&out).ok().and_then(|c| table_of(&c).ok());
     if got.as_ref() != Some(&want) {
         bail!("could not change config.toml without rewriting it; make the change by hand");
     }
     Ok(out)
+}
+
+/// `out` with the line endings of `raw`, the text it was edited from.
+pub(super) fn same_newlines(raw: &str, out: String) -> String {
+    match raw.contains("\r\n") {
+        true => out.replace("\r\n", "\n").replace('\n', "\r\n"),
+        false => out,
+    }
 }
 
 fn table_of(config: &Config) -> Result<Table> {
@@ -206,5 +214,20 @@ mod tests {
     fn a_file_that_does_not_parse_is_left_alone() {
         let err = merged("api_key = \"sk-secret", &Config::default()).unwrap_err();
         assert!(!err.to_string().contains("secret"), "{err}");
+    }
+
+    #[test]
+    fn crlf_line_endings_are_kept() {
+        let raw = "# mine\r\nmodel = \"a\"\r\n";
+        let mut new = Config::from_toml(raw).unwrap();
+        new.model = "b".into();
+        new.ui.skin = Some("pi".into());
+        let out = merged(raw, &new).unwrap();
+        assert!(out.starts_with("# mine\r\nmodel = \"b\"\r\n"), "{out:?}");
+        assert_eq!(
+            out.matches('\n').count(),
+            out.matches("\r\n").count(),
+            "{out:?}"
+        );
     }
 }
