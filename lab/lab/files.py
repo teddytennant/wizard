@@ -589,6 +589,9 @@ class Files:
         for name in CONFIGS:
             if (dot / name).is_file():
                 (dot / name).write_bytes(Files(dest).settle(name, (dot / name).read_bytes()))
+        # Its index has the times of the original's files, and `git sparse-checkout` and `git diff-files` take any other time for an edit. Our own
+        # git compares the files as they are, with none of the filters the run may have set. What it can't do, `git status` does in the fork.
+        self.git("update-index", "-q", "--refresh", work=work, index=dot / "index", ok=(0, 1, 128))
         # The original's objects are mounted beside the fork: inside the box, their own path shows the fork's. Outside it is the other way
         # around. The oldest come first: git follows each to those it names in turn, and gives up at five deep, but not for one it has.
         (dest.path / "objects").mkdir()

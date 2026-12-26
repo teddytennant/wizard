@@ -19,7 +19,25 @@ INNER = ["n", "k", "d/m"]
 WHEN = "1700000000 +0000"  # so that the same commit has the same id
 
 
+def rarer(rng: random.Random) -> str:
+    """What git keeps besides files, branches and what is staged."""
+    path, n, x, y = rng.choice(PATHS), rng.randrange(999), *rng.sample(["br0", "br1", "br2", "br1/x", "br2/x/y", "br0/z"], 2)
+    return rng.choice([
+        f"git branch -m {x} {y}", f"git branch -M {y}", f"git branch -D {x}", f"git branch -f {x}", f"git tag -d t{n % 3}; git tag t{n % 3}/v", f"git tag -d t{n % 3}/v; git tag t{n % 3}",
+        "git checkout -q --detach", "git checkout -q main", "git commit -q --amend -m again", "git reset -q --soft HEAD~", f"git cherry-pick {x}", "git revert --no-edit HEAD", "git merge --abort",
+        "git stash drop -q stash@{1}", "git stash clear", "git stash -q --include-untracked", f"git stash push -q -m w{n}", "git stash pop -q stash@{1}",
+        f"git update-index --skip-worktree {path}", f"git update-index --no-skip-worktree {path}", f"git update-index --assume-unchanged {path}", f"git update-index --chmod=+x {path}",
+        "git sparse-checkout set d", "git sparse-checkout set v", "git sparse-checkout set --no-cone '/*' '!/b'", "git sparse-checkout disable",
+        "git refs migrate --ref-format=reftable", "git refs migrate --ref-format=files", "git pack-refs --all", "git gc -q",
+        f"git config lab.n {n}", "git config --unset lab.n", f"git notes add -f -m n{n}", "git bisect start HEAD HEAD~2", "git bisect reset",
+        "git remote add origin . && git fetch -q origin && git remote set-head origin main", "git remote rename origin up", "git remote remove up", "git fetch -q origin",
+        f"git symbolic-ref refs/heads/also refs/heads/{x}", "git symbolic-ref -d refs/heads/also", f"printf '*.x text\\n%s eol=crlf\\n' {path} > .gitattributes", f"echo '#!/bin/sh' > .git/hooks/pre-push; chmod +x .git/hooks/pre-push",
+    ])
+
+
 def command(rng: random.Random, named: Path) -> str:
+    if rng.random() < 0.35:
+        return rarer(rng)
     path, other, inner, n, ignored = rng.choice(PATHS), rng.choice(PATHS), rng.choice(INNER), rng.randrange(999), rng.choice(["v", "*.log", ".env", "d/e", "/a", "k/"])
     folder = os.path.dirname(path) or "."
     return rng.choice([
@@ -71,7 +89,8 @@ class Trial:
         return {path for path in self.sh(" ".join(("git ls-files -zoi --exclude-standard", *options)), root).split("\0") if path}
 
     def git(self, root: Path) -> str:
-        return self.sh("git for-each-ref --format='%(refname) %(objectname)'; git symbolic-ref HEAD; git rev-parse HEAD; git ls-files -s; git stash list", root)
+        return self.sh("git for-each-ref --format='%(refname) %(objectname) %(symref)'; git symbolic-ref HEAD; git rev-parse HEAD; git ls-files -v -s; git stash list --format='%H %gs'; "
+                       "git config --local --list | grep -vi 'repositoryformat\\|refstorage' | sort; ls .git/hooks | grep -v sample; cat .git/info/sparse-checkout", root)
 
     def all(self) -> tuple:
         return self.files(self.work), self.git(self.work)
@@ -88,6 +107,7 @@ class Trial:
         old = [path for path in INNER if (self.work / path / ".git").exists()]
         shared = (self.named / "dir").is_dir()  # the real one for a fork too
         shutil.copytree(self.work, self.twin, symlinks=True)
+        self.sh("git update-index -q --refresh", self.twin)  # its files have other times, which `git sparse-checkout` takes for edits
         shutil.copytree(self.named, self.twin_named, symlinks=True)
 
         self.lab("fork", "r1", "--say", script(self.plan["fork"], "y"))

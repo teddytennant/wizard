@@ -549,5 +549,5 @@ def layers(parent: Run, files: Files, run: Run) -> list:
             continue
         base = run.path / "over" / str(len(out))
         out.append({"path": path, "lower": lower, "upper": str(base / "upper"), "work": str(base / "work")})
-    run.update(copied=copied, **({"unread": sorted(unread)} if unread else {}))
+    run.update(ignored=copied, **({"unread": sorted(unread)} if unread else {}))
     return out

@@ -2022,6 +2022,27 @@ class Applying(Lab):
         self.lab("apply", "r2", code=2)
         self.assertIn("refs/stash", self.err)
 
+    def test_a_deleted_file_in_tmp_stays_deleted_in_a_fork_of_the_fork(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+            file = Path(folder, "f")
+            file.write_text("1\n")
+            self.lab("run", f"= {file}")
+            self.lab("fork", "r1", "--say", f"$ rm {file}\n= gone")
+            self.lab("fork", "r2", "--say", "$ true\n= still gone")
+            self.lab("apply", "r3")
+            self.lab("apply", "r2")
+            self.assertFalse(file.exists())
+
+    def test_a_fork_has_no_edits_to_git(self):
+        """`git diff-files` and `git sparse-checkout` go by the times in the index alone, and leave a file that looks edited where it is."""
+        (self.work / "b").write_text("1\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "two")
+        self.forked("$ git diff-files --name-only; git sparse-checkout set --no-cone '/*' '!/b'; ls")
+        self.assertNotIn("b", self.results("r2")[0].split())
+        self.lab("apply", "r2")
+        self.assertFalse((self.work / "b").exists())
+
     def test_a_sparse_checkout(self):
         """What git was told not to look at is in its index, and a file there that it isn't told of is work that nobody sees."""
         for name in ("in/a", "out/b"):

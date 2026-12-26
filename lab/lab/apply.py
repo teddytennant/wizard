@@ -750,7 +750,7 @@ def left(run: Run) -> list:
     unseen += [path for path in Files(run).ignored() if path.rstrip("/") not in there and not same(mine / path, files.work / path)]
     if unseen:
         out.append(f"git ignores these, or did when {run.id} was forked, so they were left in {run.path}: {some(sorted(unseen, key=lambda path: (path.endswith('/'), path)))}")
-    if gone := [path for path in run.head.get("copied", ()) if not os.path.lexists(mine / path) and os.path.lexists(files.work / path)]:
+    if gone := [path for path in run.head.get("ignored", ()) if not os.path.lexists(mine / path) and os.path.lexists(files.work / path)]:
         out.append(f"{run.id} deleted {some(gone)}, which git ignores, so here {'it stays' if len(gone) == 1 else 'they stay'}")
     if "git" in run.head["start"] and "git" not in run.head["final"]:
         out.append(f"{run.id} deleted .git, and here it stays")
