@@ -439,6 +439,7 @@ const WEB_SEARCH_OPTIONS: &[(&str, &str, &str)] = &[
     ("DuckDuckGo", "free · no API key", "duckduckgo"),
     ("Brave Search", "API key · brave.com/search/api", "brave"),
     ("Tavily", "API key · tavily.com", "tavily"),
+    ("Keenable", "API key · app.keenable.ai", "keenable"),
     ("Exa", "API key · exa.ai", "exa"),
     ("Serper (Google)", "API key · serper.dev", "serper"),
     ("xAI (Grok)", "your xAI sign-in, or an API key", "xai"),
