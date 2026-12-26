@@ -53,10 +53,10 @@ impl State {
 
 # Rules
 
-- `anyhow`, `sha2` and `std`. No other crates.
+- `anyhow`, `sha2` and `std`. No other crates, and nothing from `crate::` or `super::`.
 - No `unsafe`. It reads what a model and its commands wrote.
 - No IO, clocks, threads or environment. `default.json` and `system.md` come in with `include_str!` as they do now.
-- No state outside `State`: a `static` is a constant or a `LazyLock` of one, so no `Mutex`, atomics, `Arc` or `thread_local`. Nothing one log left behind may help with the next.
+- No state outside `State`: a `static` is a constant or a `LazyLock` of one, written `static NAME: LazyLock<T> = LazyLock::new(…)` and only read, so no `Mutex`, atomics, `Arc` or `thread_local`. Nothing one log left behind may help with the next.
 - What of `std`, which macros and which attributes it may use is listed at the top of `check.py`.
 - `Err` for a log or harness that makes no sense, never a panic.
 - It has to compile on Rust 1.95 without nightly features, and give the same bytes on x86-64 and aarch64.

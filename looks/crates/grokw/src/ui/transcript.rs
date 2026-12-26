@@ -874,6 +874,8 @@ fn marker_text(stop: StopReason, took: Duration) -> Option<String> {
     let d = fmt_duration(took);
     Some(match stop {
         StopReason::EndTurn => format!("Worked for {d}"),
+        // a resumed reply: how long it ran is not saved
+        StopReason::Cancelled if took.is_zero() => "Turn cancelled by user.".to_string(),
         StopReason::Cancelled => format!("Turn cancelled by user in {d}."),
         StopReason::MaxTurns => format!("Agent was unable to make progress. Turn ended in {d}."),
         StopReason::Error => format!("Turn failed in {d}."),

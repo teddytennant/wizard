@@ -35,6 +35,7 @@ use crate::ext::mcp::McpManager;
 use crate::llm::provider::{LlmProvider, probe_native_tools};
 use crate::tools::tasks::Task;
 use crate::tui::skin::Skin;
+use crate::tui::skin::handoff::{Handoff, Window};
 
 /// Cap on a command's answer, the same as a tool result's: `/diff` on a big
 /// tree should not flood the thread.
@@ -669,6 +670,7 @@ impl CommandSurface for AcpSurface<'_> {
     /// `/ui [name]`: the looks, or which one `wizard` starts in.
     async fn set_ui(&mut self, name: Option<String>) {
         let said = switch_ui(
+            Window::started_in(),
             name,
             &self.selection,
             self.agent.session(),
@@ -695,9 +697,10 @@ impl CommandSurface for AcpSurface<'_> {
 }
 
 /// `/ui [name]`: the looks, or which one `wizard` starts in. A full look is this server's
-/// client, so a switch made from inside one lands when it quits and the `wizard` that started it
-/// reads `[ui] skin` again, along with the handoff that carries this session into the next look.
+/// client, so a switch made from inside one lands when it quits: the `wizard` that started it
+/// finds the look asked for in its `window`, with the handoff that carries this session into it.
 fn switch_ui(
+    window: Option<&Window>,
     name: Option<String>,
     selection: &Selection,
     session: &Session,
@@ -715,20 +718,22 @@ fn switch_ui(
         .as_deref()
         .and_then(crate::tui::skin::Skin::from_key)
         .unwrap_or_default();
+    // Another window may have saved another look since this one started.
+    let current = window.map_or(saved, |window| window.look);
     let Some(name) = name else {
-        return crate::tui::skin::listing(saved);
+        return crate::tui::skin::listing(current);
     };
     let Some(skin) = crate::tui::skin::Skin::from_key(&name) else {
         return format!("error: unknown skin '{name}'. /ui lists them.");
     };
-    if config.ui.skin.is_some() && skin == saved {
+    if (window.is_some() || config.ui.skin.is_some()) && skin == current {
         return format!("already on the {} look", skin.key());
     }
     if let Some(warning) = ask(skin) {
         return warning;
     }
     config.ui.skin = Some(skin.key().to_string());
-    let handoff = crate::tui::skin::handoff::Handoff {
+    let handoff = Handoff {
         session: (!super::session_file_unused(session.path())).then(|| session.id.clone()),
         provider: selection.provider.clone(),
         model: selection.model.clone(),
@@ -737,15 +742,17 @@ fn switch_ui(
         plan,
         omakase,
     };
-    if let Err(err) = handoff.save() {
-        tracing::warn!("acp: saving the /ui handoff: {err:#}");
+    if let Some(window) = window
+        && let Err(err) = window.leave(skin, &handoff)
+    {
+        return format!("error: could not switch looks: {err:#}");
     }
+    let applies = match window {
+        Some(_) => "Quit this look to switch now.",
+        None => "It applies the next time wizard starts.",
+    };
     match config.save() {
-        Ok(()) => format!(
-            "saved [ui] skin = \"{}\". Quit this look to switch now; anywhere else it \
-             applies the next time wizard starts.",
-            skin.key()
-        ),
+        Ok(()) => format!("saved [ui] skin = \"{}\". {applies}", skin.key()),
         Err(err) => format!("error: could not save config: {err:#}"),
     }
 }
@@ -956,6 +963,7 @@ impl CommandSurface for BusySurface<'_> {
 
     async fn set_ui(&mut self, name: Option<String>) {
         let said = switch_ui(
+            Window::started_in(),
             name,
             &self.selection,
             &self.session,

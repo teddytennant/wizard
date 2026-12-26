@@ -1810,6 +1810,9 @@ pub fn replay_cells(items: &[HistoryItem]) -> Vec<BoxedCell> {
             HistoryItem::Assistant(t) => out.extend(log.apply(&Event::TextDelta(t.clone()))),
             HistoryItem::Thought(t) => out.extend(log.apply(&Event::ThoughtDelta(t.clone()))),
             HistoryItem::Tool(c) => out.extend(log.apply(&Event::Tool(c.clone()))),
+            HistoryItem::Interrupted => {
+                out.extend(log.apply(&Event::TurnEnd(StopReason::Cancelled)));
+            }
         }
     }
     out.extend(log.apply(&Event::TurnEnd(StopReason::EndTurn)));

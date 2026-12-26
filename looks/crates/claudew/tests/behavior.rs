@@ -1593,3 +1593,21 @@ fn quitting_over_a_background_command_warns_first() {
     hn.press(KeyCode::Enter);
     assert!(hn.app.quit);
 }
+
+#[test]
+fn a_resumed_reply_that_was_cut_off_says_so() {
+    let mut h = harness();
+    h.event(Event::History {
+        session_id: "s".into(),
+        items: vec![
+            agent_core::HistoryItem::User("tell a story".into()),
+            agent_core::HistoryItem::Assistant("It was a dark and".into()),
+            agent_core::HistoryItem::Interrupted,
+        ],
+    });
+    let screen = h.render().plain();
+    assert!(
+        screen.contains("Interrupted · What should Wizard do instead?"),
+        "{screen}"
+    );
+}

@@ -1881,6 +1881,15 @@ impl App {
                     });
                     self.log.push(LogEntry::Call(Box::new(c)));
                 }
+                // the payout line of a stopped turn, with no time: none was saved
+                HistoryItem::Interrupted => {
+                    self.gap(Block::Payout);
+                    self.commits.push(Piece::Rows(vec![Line::new(vec![
+                        plain(" ".repeat(INDENT)),
+                        span(feel::Landing::Stopped.glyph(), style::dim()),
+                        plain(" Stopped"),
+                    ])]));
+                }
             }
         }
         self.close_fold();

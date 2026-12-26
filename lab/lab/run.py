@@ -396,9 +396,25 @@ def shim():
         path.chmod(0o755)
 
 
+QUOTES = ("''", '""', "``", "“”", "‘’", "„“", "«»")
+AFTER = ".!…]}。，、！；：）」』】"  # what ends a sentence or closes a bracket after a path
+
+
 def named(text: str) -> list:
-    """The paths in /tmp a text mentions, and where one is a link, what it leads to if that is there as well. Not /var/tmp/x or ./tmp/x, but -I/tmp/x."""
-    found = {os.path.normpath(p.rstrip(".")) for p in re.findall(r"(?:(?<![\w.~}\-])|(?<=(?<![\w\-])-\w))/tmp/[^\s'\"`;|&<>()$*?,:\\]+", text)} - {"/tmp"}
+    """The paths in /tmp a text mentions, and where one is a link, what it leads to if that is there as well. Not /var/tmp/x or ./tmp/x, but -I/tmp/x.
+
+    One with spaces has to be in quotes or have backslashes. What is in quotes may be a command as well, so its words are looked at too."""
+    start = r"(?:(?<![\w.~}\-])|(?<=(?<![\w\-])-\w))/tmp/"
+    found = set()
+    for path in re.findall(start + r"""(?:\\.|[^\s'"`“”‘’„«»;|&<>()$*?,:\\])+""", text, re.ASCII):
+        plain = re.sub(r"\\(.)", r"\1", path)
+        short = plain.rstrip(AFTER)
+        while plain[len(short):len(short) + 1] in ("]", "}") and short.count("[{"["]}".index(plain[len(short)])]) > short.count(plain[len(short)]):
+            short += plain[len(short)]  # as in /tmp/a[1]
+        found |= {short, *([plain] if os.path.lexists(plain) else [])}
+    for left, right in QUOTES:
+        found |= {path for path in re.findall(rf"(?<!\w){left}(/tmp/[^{right}\n]*[^{right}\s]){right}", text, re.ASCII) if " " in path}
+    found = {os.path.normpath(path) for path in found} - {"/tmp"}
     return sorted(found | {real for path in found if os.path.islink(path) and (real := os.path.realpath(path)).startswith("/tmp/")})
 
 

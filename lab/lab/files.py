@@ -79,7 +79,7 @@ def git_dirs(work: Path):
 def git(own, *args, input=None, ok=(0,), objects=(), work=None) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_DIR=str(own), GIT_WORK_TREE=str(work or own), LC_ALL="C", GIT_ALTERNATE_OBJECT_DIRECTORIES=":".join(map(str, objects)))
-    ran = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", *args], cwd=work or own, env=env,
+    ran = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", f"core.hooksPath={os.devnull}", *args], cwd=work or own, env=env,
                          input=input and input.encode(errors="surrogateescape"), capture_output=True, pass_fds=HOLDS.get(),
                          start_new_session=True)  # what kills us and all we started lets it finish, or its lock on the repository would stay
     if ran.returncode not in ok:
@@ -287,7 +287,7 @@ class Files:
         env.update(PLAIN, GIT_DIR=str(self.store), GIT_OBJECT_DIRECTORY=str(objects()), GIT_INDEX_FILE=str(self.store / index), LC_ALL="C")
         if work:
             env["GIT_WORK_TREE"] = str(self.work if work == "work" else work)
-        run = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.quotePath=false", "-c", "gc.auto=0", "-c", f"core.excludesFile={self.excluded(index)}", *args],
+        run = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.quotePath=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", f"core.excludesFile={self.excluded(index)}", *args],
                              cwd=env.get("GIT_WORK_TREE", "/"), env=env, input=input, capture_output=True, pass_fds=HOLDS.get())
         if run.returncode not in ok:
             raise LabError(f"git {args[0]} failed on {self.work}: {run.stderr.decode(errors='replace').strip()[-1000:]}")

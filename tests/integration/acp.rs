@@ -1157,6 +1157,16 @@ impl AcpSession {
         (stop, updates)
     }
 
+    /// Run `command` as a `!` line.
+    fn shell(&mut self, command: &str) -> (serde_json::Value, Vec<serde_json::Value>) {
+        let params = serde_json::json!({
+            "sessionId": self.session_id,
+            "prompt": [{"type": "text", "text": command}],
+            "_meta": {"wizard": {"shell": true}},
+        });
+        self.call("session/prompt", params)
+    }
+
     fn model_turns(&self) -> Vec<String> {
         self.chats.lock().expect("chats lock").clone()
     }
@@ -1238,6 +1248,13 @@ fn acp_ui_saves_the_look_wizard_starts_in() {
 
     let (_, updates) = acp.prompt("/ui pi");
     assert_eq!(said(&updates), "already on the pi look");
+    // a client that is not in a look's window is left no handoff
+    let handoffs = std::fs::read_dir(acp._home.0.join(".wizard"))
+        .expect("wizard dir")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with("ui-handoff"))
+        .count();
+    assert_eq!(handoffs, 0);
 
     let (_, updates) = acp.prompt("/ui");
     let listing = said(&updates);
@@ -1298,6 +1315,38 @@ fn acp_ui_asks_before_it_kills_a_background_command() {
 
     let (_, updates) = acp.prompt("/ui pi");
     assert!(said(&updates).starts_with("saved [ui] skin = \"pi\""));
+}
+
+/// `/ui` goes by the look its window is in, not by `[ui] skin`, which every window writes, and
+/// leaves the handoff where that window's `wizard` waits for it.
+#[test]
+fn acp_ui_is_about_the_window_it_is_typed_in() {
+    let mut acp = AcpSession::start_in("ui-window", serde_json::Value::Null, |home, command| {
+        let config = home.join(".wizard/config.toml");
+        let mut text = std::fs::read_to_string(&config).expect("a config");
+        text.push_str("[ui]\nskin = \"codex\"\n");
+        std::fs::write(&config, text).expect("write the config");
+        command
+            .env("WIZARD_UI_LOOK", "pi")
+            .env("WIZARD_UI_HANDOFF", home.join("window.json"));
+    });
+    let place = acp._home.0.join("window.json");
+
+    let (_, updates) = acp.prompt("/ui pi");
+    assert_eq!(said(&updates), "already on the pi look");
+    let (_, updates) = acp.prompt("/ui");
+    assert!(said(&updates).contains("● pi"), "{}", said(&updates));
+
+    let (_, updates) = acp.prompt("/ui codex");
+    assert!(said(&updates).starts_with("saved [ui] skin = \"codex\""));
+    let left: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&place).expect("a handoff")).expect("json");
+    assert_eq!(left["look"], "codex");
+
+    // what a session runs is not another window of this wizard
+    let (_, updates) = acp.shell("echo window=[$WIZARD_UI_HANDOFF$WIZARD_UI_LOOK]");
+    let updates = serde_json::to_string(&updates).unwrap();
+    assert!(updates.contains("window=[]"), "{updates}");
 }
 
 /// A `/ui` typed during a turn asks too: the look quits, and the turn with it.
@@ -1379,7 +1428,7 @@ fn acp_load_beside_the_wizard_that_runs_the_work_says_so() {
         assert!(!load(&acp.session_id).contains("ended when Wizard quit"));
     }
     assert_eq!(
-        count("[background task #1 running in another Wizard] sleep 122"),
+        count("[background task #1 running in another Wizard when last heard of] sleep 122"),
         1
     );
     assert_eq!(count("ended when Wizard quit"), 0);
@@ -1394,6 +1443,51 @@ fn acp_load_beside_the_wizard_that_runs_the_work_says_so() {
         count("[background task #1 ended when Wizard quit] sleep 122"),
         1
     );
+}
+
+/// The Wizard that runs the work ends it when it quits, and writes that down, whether or not
+/// another still has the session open.
+#[test]
+fn acp_quitting_says_its_work_ended_though_the_session_is_open_elsewhere() {
+    let mut owner = AcpSession::start("owner-quits");
+    owner.background("sleep 123");
+    let id = owner.session_id.clone();
+    let home = owner._home.0.clone();
+    let mut beside = AcpSession::spawn(
+        TempDir(home.clone()),
+        Chats::default(),
+        serde_json::Value::Null,
+        |_, _| (),
+    );
+    let cwd = home.display().to_string();
+    let (reply, _) = beside.call(
+        "session/load",
+        serde_json::json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
+    );
+    assert!(reply["error"].is_null(), "session/load: {reply}");
+
+    let AcpSession {
+        stdin,
+        mut _server,
+        _home,
+        ..
+    } = owner;
+    drop(stdin);
+    wait_until("wizard acp to exit", || {
+        _server.0.try_wait().unwrap().is_some()
+    });
+    let text = std::fs::read_to_string(home.join(format!(".wizard/sessions/{id}.jsonl"))).unwrap();
+    assert_eq!(
+        text.matches("[background task #1 ended when Wizard quit] sleep 123")
+            .count(),
+        1,
+        "{text}"
+    );
+    // the directory is the owner's to remove
+    std::mem::forget(std::mem::replace(
+        &mut beside._home,
+        TempDir(PathBuf::new()),
+    ));
 }
 
 /// An OpenAI-compatible server that takes the key "good" alone. A prompt with "slowly" in it gets

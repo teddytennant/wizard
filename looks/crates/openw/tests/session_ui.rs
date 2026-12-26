@@ -632,3 +632,18 @@ fn scrolled_to_the_top_the_first_block_sits_one_row_below_the_edge() {
     );
     assert!(rows[2].contains("question 0"), "{:?}", rows[2]);
 }
+
+#[test]
+fn a_resumed_reply_that_was_cut_off_says_so() {
+    let mut h = Harness::new(120, 36);
+    h.event(Event::History {
+        session_id: "s".into(),
+        items: vec![
+            agent_core::HistoryItem::User("tell a story".into()),
+            agent_core::HistoryItem::Assistant("It was a dark and".into()),
+            agent_core::HistoryItem::Interrupted,
+        ],
+    });
+    let t = h.text();
+    assert!(t.contains("interrupted"), "{t}");
+}

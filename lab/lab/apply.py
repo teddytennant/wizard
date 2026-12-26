@@ -9,16 +9,18 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
 from .files import CONFIGS, MAKING, TMP, Changed, Files, exchange, git, git_dirs, hold, mode_of, named, odd, regular, shared, sight, through, under
 from .store import LabError, Run, runs
 
-PASSING = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "packed-refs", "gc.log", "gc.pid")  # handled below, or of no use to anyone else
+PASSING = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "packed-refs", "gc.log", "gc.pid", "info/refs")  # handled below, or of no use to anyone else
 
 KEPT = ("index", "objects", "refs", "logs", "reftable", *PASSING[1:])  # of a .git: what git says better itself, or keeps only for its own use
 
@@ -279,14 +281,25 @@ class Merge:
         """Where to prepare a folder, or put one out of sight, so that moving it is one step."""
         return self.files.staging(TMP if os.path.isabs(path) else self.files.work)
 
-    def prepare(self, made: Path, mode, run: Run = None):
+    def keep(self, into: Path):
+        """Store the git objects that only what is about to be replaced leads to: the next `git gc` deletes those, and `undo` needs them."""
+        if not (self.refs or self.index):
+            return
+        stay = {id for refs in (self.want.refs, {name: id for name, id in self.live.refs.items() if name not in self.refs}) for id in refs.values()}
+        stay = {id for id in stay if not id.startswith("refs/")}
+        (into / "pack").mkdir(parents=True, exist_ok=True)
+        # 128 is a repository that has lost some already
+        git(self.repo[0], "pack-objects", "-q", "--revs", "--non-empty", "--exclude-promisor-objects", str(into / "pack/pack"), ok=(0, 128), objects=self.objects,
+            input="".join([*(f"{id}\n" for id in commits(self.live) - stay), *(f"^{id}\n" for id in stay)]))
+
+    def prepare(self, made: Path, mode, whose: str, run: Run = None):
         """Everything that needs room on the disk. It changes nothing anyone can see. `mode` gives that of a new file, from its part and path."""
         for n, path in enumerate(self.come):
             shutil.copytree(in_fork(run, path), self.aside(path) / f".come{n}", symlinks=True, ignore=odd)
         if self.refs or self.index:
             bring(made, self.repo[1] / "objects")
-            if run and not has_all(self.repo[0], self.want, self.live):
-                raise LabError(f"git in {self.files.work} has deleted commits that those of {run.id} are built on, so nothing was written")
+            if not has_all(self.repo[0], self.want, self.live):
+                raise LabError(f"git in {self.files.work} has deleted commits or files {whose}, so nothing was written")
         for part, (root, want) in self.trees.items():
             self.files.stage(root, want, self.new[part], lambda path, part=part: mode(part, path))
             self.files.follow(part, want)
@@ -539,6 +552,20 @@ def put(repo: tuple, name: str, content):
 
 
 @contextmanager
+def deaf():
+    """No Ctrl-C in here: it is short, and half of it is worse than a second's wait."""
+    if threading.current_thread() is not threading.main_thread():  # which never gets one
+        yield
+        return
+    was = {what: signal.signal(what, signal.SIG_IGN) for what in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for what, handler in was.items():
+            signal.signal(what, handler)
+
+
+@contextmanager
 def held(files: Files):
     """One apply at a time for each directory."""
     try:
@@ -568,7 +595,7 @@ def parts(run: Run) -> tuple:
     parent = Run(run.head["parent"])
     mine = Files(run).repo()
     made = mine[1] / "objects" if mine else run.path / "none"
-    return parent, Files(parent), made, [made, *run.head.get("lent", {}).values()]
+    return parent, Files(parent), made, [made, run.path / "kept", *run.head.get("lent", {}).values()]
 
 
 def stop_at(clash: list, what: str, way_out: str):
@@ -632,19 +659,22 @@ def apply(run: Run, force=False, final: dict = None) -> list:
             git(dirs[0], "update-ref", f"refs/lab/{run.id}", id)
         if not merge.empty():
             applied = {"before": now, "old": old, "final": final, "force": force, "prior": prior, "private": merge.private(), "repos": merge.come, "there": merge.there}
-            merge.prepare(made, lambda part, path: mode_of((mine if part == "tree" else run.path / "tmp") / path), run)
+            merge.prepare(made, lambda part, path: mode_of((mine if part == "tree" else run.path / "tmp") / path), f"that those of {run.id} are built on", run)
+            merge.keep(run.path / "kept")
             run.update(applied={**applied, "under_way": True})  # first: an apply cut short can be undone as well
             try:
                 merge.write(f"lab apply {run.id}")
+                with deaf():
+                    grown(parent, files)
+                    run.update(applied=applied)
             except (Exception, KeyboardInterrupt) as error:  # whatever it is, a directory left in between would be worse
-                files.unstage()
-                take_back(run, *place, leave=isinstance(error, Changed))
+                with deaf():  # to a second Ctrl-C
+                    files.unstage()
+                    take_back(run, *place, leave=isinstance(error, Changed))
                 if isinstance(error, Changed):
                     raise LabError(f"{error} was changed while this was being applied, so that was taken back; `lab apply {run.id}` looks again") from None
                 why = "interrupted" if isinstance(error, KeyboardInterrupt) else str(error) if isinstance(error, (LabError, OSError)) else repr(error)
                 raise LabError(f"{why}\n{files.work} is as it was before") from None
-            grown(parent, files)
-            run.update(applied=applied)
         return merge.changes()
 
 
@@ -670,6 +700,7 @@ def undo(run: Run) -> list:
                 raise
         for dirs in held_for(run, place[1]).values():
             git(dirs[0], "update-ref", "-d", f"refs/lab/{run.id}")
+        shutil.rmtree(run.path / "kept", ignore_errors=True)
         return [(status, path) for path, status in changes.items()]
 
 
@@ -689,7 +720,9 @@ def take_back(run: Run, parent: Run, files: Files, made: Path, objects: list, le
     stop_at(merge.clash, f"{files.work} has changed since {run.id} was applied",
             f"put those back by hand (`lab show {run.id} --diff` has what {run.id} changed), or commit what you have and use git")
     modes = applied.get("private", {})
-    merge.prepare(made, lambda part, path: modes.get(part, {}).get(path))
+    if (merge.refs or merge.index) and (run.path / "kept").is_dir():
+        bring(run.path / "kept", merge.repo[1] / "objects")
+    merge.prepare(made, lambda part, path: modes.get(part, {}).get(path), f"that were there before {run.id} was applied")
     run.update(applied={**applied, "under_way": True})
     try:
         merge.write(f"lab apply --undo {run.id}")

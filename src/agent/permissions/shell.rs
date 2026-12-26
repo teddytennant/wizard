@@ -1,365 +1,20 @@
-//! Shell command text, split far enough for permission rules.
+//! What the commands [`split`] finds are, as far as permission rules go.
 //!
 //! Rules match command text, not a parsed program, and a rule is only as good
-//! as the text it can see. So the splitter is conservative in the direction
+//! as the text it can see. So this is conservative in the direction
 //! that matters: a deny or ask rule gets to look at every piece it can find
 //! (each subcommand, and whatever sits inside `$(...)`, `<(...)`, `>(...)`
 //! and backticks), and an allow rule must cover every piece or it does not
 //! apply at all.
 
+pub use super::split::split;
+use super::split::{flat, is_inside, reads_differently};
 use crate::platform::paths::Resolve as _;
 use crate::platform::shell::Language;
-
-/// Operators that end one command and start another.
-const SEPARATORS: [&str; 7] = ["&&", "||", "|&", ";", "|", "&", "\n"];
-
-/// A command line broken into the commands it runs.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Parts {
-    /// Each subcommand, trimmed, in order. Includes commands found inside
-    /// substitutions.
-    pub commands: Vec<String>,
-    /// True when the text could not be split with confidence (an unclosed
-    /// quote or substitution, a dangling `&&` or `||`). An allow rule must
-    /// not approve such a command.
-    pub unparseable: bool,
-    /// Each redirection that writes a file: the piece it is in, and the file,
-    /// or `None` when only the shell can say which.
-    pub writes: Vec<(String, Option<String>)>,
-}
-
-/// Split `line` on shell separators outside quotes, and descend into command
-/// substitutions.
-pub fn split(line: &str) -> Parts {
-    split_as(line, crate::platform::shell::language())
-}
-
-/// [`split`] for a shell that reads `language`.
-///
-/// Everything here reads a line as `sh` does. For another shell that is only
-/// trusted while the two agree on where each command ends, which a plain
-/// `git log | sort` does everywhere. A line on which they may not is
-/// unparseable, so no allow rule covers it, and the pieces the other shell
-/// would run are added for the deny rules to see.
-fn split_as(line: &str, language: Language) -> Parts {
-    let mut parts = split_posix(line);
-    if language == Language::Posix {
-        return parts;
-    }
-    // `\` separates directories
-    let slashed = line.replace('\\', "/");
-    parts.writes = split_posix(&slashed).writes;
-    if language == Language::PowerShell {
-        parts.writes.retain(|(piece, _)| !only_writes_null(piece));
-    }
-    if reads_differently(line) {
-        parts.unparseable = true;
-        let opened: String = slashed
-            .chars()
-            .filter(|c| *c != '`')
-            .map(|c| match c {
-                '{' | '}' | '(' | ')' | '\r' => ';',
-                '\u{2018}'..='\u{201b}' => '\'',
-                '\u{201c}'..='\u{201e}' => '"',
-                c => c,
-            })
-            .collect();
-        for piece in split_posix(&opened).commands {
-            if !parts.commands.contains(&piece) {
-                parts.commands.push(piece);
-            }
-        }
-    }
-    parts
-}
-
-/// `piece` redirects, and only ever to PowerShell's null device.
-fn only_writes_null(piece: &str) -> bool {
-    let targets = piece.split('>').skip(1);
-    !piece.contains(['\'', '"'])
-        && targets.clone().count() > 0
-        && targets.into_iter().all(|after| {
-            after
-                .trim_start()
-                .strip_prefix("$null")
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
-        })
-}
-
-/// Whether `line` holds anything another shell could take for a different set
-/// of commands than `sh` does: its escape character, blocks and expressions,
-/// a `\` that `sh` would let escape something, the quotes and spaces only
-/// PowerShell knows, and its two verbatim markers.
-fn reads_differently(line: &str) -> bool {
-    let chars: Vec<char> = line.chars().collect();
-    line.contains("--%")
-        || chars.iter().enumerate().any(|(i, &c)| {
-            let next = chars.get(i + 1).copied();
-            match c {
-                '`' | '{' | '}' | '(' | ')' | '@' | '#' | '%' | '^' => true,
-                '\\' => !next.is_some_and(|n| n.is_alphanumeric() || "._-*".contains(n)),
-                '\r' => next != Some('\n'),
-                '\u{2013}'..='\u{2015}' | '\u{2018}'..='\u{201e}' => true,
-                ' ' | '\t' | '\n' => false,
-                c => c.is_whitespace() || c.is_control(),
-            }
-        })
-}
-
-fn split_posix(line: &str) -> Parts {
-    let mut parts = Parts {
-        commands: Vec::new(),
-        unparseable: false,
-        writes: Vec::new(),
-    };
-    split_into(line, &mut parts, 0);
-    parts
-}
-
-fn split_into(line: &str, parts: &mut Parts, depth: usize) {
-    if depth > 8 {
-        parts.unparseable = true;
-        return;
-    }
-    let chars: Vec<char> = line.chars().collect();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut dangling = false;
-    // what the piece being read redirects output to
-    let mut writes = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        match quote {
-            Some(q) => {
-                // `$` stands for `$'…'`, where a backslash escapes a quote too.
-                if c == '\\' && q != '\'' && i + 1 < chars.len() {
-                    current.push(c);
-                    current.push(chars[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                if q == '"' && c == '$' && chars.get(i + 1) == Some(&'(') {
-                    i = take_substitution(&chars, i, &mut current, parts, depth);
-                    continue;
-                }
-                if q == '"' && c == '`' {
-                    i = take_backticks(&chars, i, &mut current, parts, depth);
-                    continue;
-                }
-                if c == q || (q == '$' && c == '\'') {
-                    quote = None;
-                }
-                current.push(c);
-            }
-            None => {
-                if c == '\\' && i + 1 < chars.len() {
-                    current.push(c);
-                    current.push(chars[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                if c == '$' && matches!(chars.get(i + 1), Some('\'' | '$')) {
-                    if chars[i + 1] == '\'' {
-                        quote = Some('$');
-                    }
-                    current.extend(&chars[i..i + 2]);
-                    i += 2;
-                    dangling = false;
-                    continue;
-                }
-                if c == '\'' || c == '"' {
-                    quote = Some(c);
-                    current.push(c);
-                } else if matches!(c, '$' | '<' | '>') && chars.get(i + 1) == Some(&'(') {
-                    i = take_substitution(&chars, i, &mut current, parts, depth);
-                    continue;
-                } else if c == '`' {
-                    i = take_backticks(&chars, i, &mut current, parts, depth);
-                    continue;
-                } else if matches!(c, '<' | '>') {
-                    let (end, write) = redirection(&chars, i);
-                    current.extend(&chars[i..end]);
-                    writes.extend(write);
-                    i = end;
-                    dangling = false;
-                    continue;
-                } else if let Some(op) = operator_at(&chars, i) {
-                    flush(&mut current, &mut writes, parts);
-                    dangling = op == "&&" || op == "||";
-                    i += op.chars().count();
-                    continue;
-                } else {
-                    current.push(c);
-                }
-            }
-        }
-        if !c.is_whitespace() {
-            dangling = false;
-        }
-        i += 1;
-    }
-    if quote.is_some() || dangling {
-        parts.unparseable = true;
-    }
-    flush(&mut current, &mut writes, parts);
-}
-
-/// The redirection operator at `chars[start]`: the index after it, and the
-/// file it writes, if it writes one. `>|` and `>&` are one operator, so their
-/// second character separates nothing.
-fn redirection(chars: &[char], start: usize) -> (usize, Option<Option<String>>) {
-    let mut end = start;
-    // `<(` and `>(` are substitutions, which the caller reads
-    while matches!(chars.get(end), Some('<' | '>')) && chars.get(end + 1) != Some(&'(') {
-        end += 1;
-    }
-    let op: String = chars[start..end].iter().collect();
-    let copies = chars.get(end) == Some(&'&');
-    if copies || (op.ends_with('>') && chars.get(end) == Some(&'|')) {
-        end += 1;
-    }
-    if !op.contains('>') {
-        return (end, None);
-    }
-    let target = redirect_target(&chars[end..]);
-    let harmless = target.as_deref().is_some_and(|t| {
-        matches!(t, "/dev/null" | "/dev/stdout" | "/dev/stderr")
-            || (copies && t.trim_end_matches('-').chars().all(|c| c.is_ascii_digit()))
-    });
-    (end, (!harmless).then_some(target))
-}
-
-/// The word a redirection names, as the shell would read it. `None` when it
-/// takes an expansion to know.
-fn redirect_target(chars: &[char]) -> Option<String> {
-    let mut raw = String::new();
-    let mut quote = None;
-    let mut rest = chars.iter().skip_while(|c| matches!(c, ' ' | '\t'));
-    while let Some(&c) = rest.next() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some('"') if c == '\\' => {
-                raw.push(c);
-                raw.extend(rest.next());
-                continue;
-            }
-            Some(_) => {}
-            None if " \t\n;&|<>()".contains(c) => break,
-            None if c == '\'' || c == '"' => quote = Some(c),
-            None if c == '\\' => {
-                raw.push(c);
-                raw.extend(rest.next());
-                continue;
-            }
-            None => {}
-        }
-        raw.push(c);
-    }
-    if quote.is_some() || raw.contains(['$', '`', '*', '?', '[', '{']) {
-        return None;
-    }
-    let word = bare_words(&raw).into_iter().next()?;
-    match raw.strip_prefix('~') {
-        None => Some(word),
-        // `~name` is someone's home, which is not looked up here
-        Some(rest) if rest.starts_with('/') => {
-            let home = crate::platform::paths::home_dir()?;
-            Some(format!("{}{}", home.display(), &word[1..]))
-        }
-        Some(_) => None,
-    }
-}
 
 /// Whether writing `path` lands in a repository's `.git`, links followed.
 pub fn in_git_dir(cwd: &std::path::Path, path: &str) -> bool {
     walked(&cwd.join(path)).is_none_or(|real| real.components().any(|c| c.as_os_str() == ".git"))
-}
-
-fn operator_at(chars: &[char], i: usize) -> Option<&'static str> {
-    SEPARATORS.iter().copied().find(|op| {
-        op.chars()
-            .enumerate()
-            .all(|(k, oc)| chars.get(i + k) == Some(&oc))
-    })
-}
-
-fn flush(current: &mut String, writes: &mut Vec<Option<String>>, parts: &mut Parts) {
-    let trimmed = current.trim();
-    let piece = |target| (trimmed.to_string(), target);
-    parts.writes.extend(writes.drain(..).map(piece));
-    if !trimmed.is_empty() {
-        parts.commands.push(trimmed.to_string());
-    }
-    current.clear();
-}
-
-/// Consume `$( ... )`, `<( ... )` or `>( ... )` starting at `chars[start]`;
-/// the inner text is split as its own command line. Returns the index after the closing paren.
-fn take_substitution(
-    chars: &[char],
-    start: usize,
-    current: &mut String,
-    parts: &mut Parts,
-    depth: usize,
-) -> usize {
-    let mut level = 0usize;
-    let mut quote: Option<char> = None;
-    let mut i = start + 1;
-    while i < chars.len() {
-        match chars[i] {
-            // A paren inside quotes opens and closes nothing.
-            '\\' if quote != Some('\'') => i += 1,
-            '\'' if quote == Some('$') => quote = None,
-            c if quote == Some(c) => quote = None,
-            _ if quote.is_some() => {}
-            '$' if matches!(chars.get(i + 1), Some('\'' | '$')) => {
-                i += 1;
-                if chars[i] == '\'' {
-                    quote = Some('$');
-                }
-            }
-            c @ ('\'' | '"') => quote = Some(c),
-            '(' => level += 1,
-            ')' => {
-                level -= 1;
-                if level == 0 {
-                    let inner: String = chars[start + 2..i].iter().collect();
-                    split_into(&inner, parts, depth + 1);
-                    current.extend(&chars[start..=i]);
-                    return i + 1;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    parts.unparseable = true;
-    current.extend(&chars[start..]);
-    chars.len()
-}
-
-fn take_backticks(
-    chars: &[char],
-    start: usize,
-    current: &mut String,
-    parts: &mut Parts,
-    depth: usize,
-) -> usize {
-    match chars[start + 1..].iter().position(|c| *c == '`') {
-        Some(offset) => {
-            let end = start + 1 + offset;
-            let inner: String = chars[start + 1..end].iter().collect();
-            split_into(&inner, parts, depth + 1);
-            current.extend(&chars[start..=end]);
-            end + 1
-        }
-        None => {
-            parts.unparseable = true;
-            current.extend(&chars[start..]);
-            chars.len()
-        }
-    }
 }
 
 /// A bare number, or one with a `timeout` unit suffix (`5s`, `2m`, `1h`, `1d`).
@@ -402,34 +57,59 @@ pub fn unwrapped(cmd: &str) -> String {
     program_words(cmd).join(" ")
 }
 
-/// What else `cmd` runs, for the rules that stop a command: the program without
-/// its directory, what `eval`, a shell's `-c` or a here-string is handed, and
-/// what `find` is told to run.
-pub fn also_runs(cmd: &str) -> Vec<String> {
-    let mut found = Vec::new();
+/// What else a command runs, for the rules that stop a command.
+#[derive(Default)]
+pub struct Also {
+    /// The program without its directory, what `eval`, a shell's `-c` or a
+    /// here-string is handed, and what `find` is told to run.
+    pub commands: Vec<String>,
+    /// Some of it was [`unparseable`](super::split::Parts::unparseable).
+    pub unparseable: bool,
+}
+
+pub fn also_runs(cmd: &str) -> Also {
+    let mut found = Also::default();
     find_also_run(cmd, 0, &mut found);
     found
 }
 
-fn find_also_run(cmd: &str, depth: u8, found: &mut Vec<String>) {
+/// Whether some of `command`, or of what it hands to a shell, cannot be read,
+/// so that no rule can say what it runs.
+pub fn unreadable(command: &str) -> bool {
+    let parts = split(command);
+    parts.unparseable || parts.commands.iter().any(|sub| also_runs(sub).unparseable)
+}
+
+fn find_also_run(cmd: &str, depth: u8, found: &mut Also) {
     run_by(program_words(cmd), cmd, depth, found);
 }
 
 /// `words` is a command, unwrapped, and `text` is it as typed.
-fn run_by(mut words: Vec<String>, text: &str, depth: u8, found: &mut Vec<String>) {
+fn run_by(mut words: Vec<String>, text: &str, depth: u8, found: &mut Also) {
     let Some(first) = words.first().cloned() else {
         return;
     };
     let plain = plain_name(&first, crate::platform::shell::language());
     if let Some(plain) = &plain {
         words[0] = plain.clone();
-        found.push(words.join(" "));
+        found.commands.push(words.join(" "));
     }
     let first = plain.unwrap_or(first);
     let name = program_name(&first);
     if name != first {
         words[0] = name.to_string();
-        found.push(words.join(" "));
+        found.commands.push(words.join(" "));
+    }
+    // `$SUDO rm x` and `$()rm x`: what an expansion with nothing in it leaves
+    let without = without_expansions(name);
+    if without != name && depth < 4 {
+        let mut rest = words[1..].to_vec();
+        if !without.is_empty() {
+            rest.insert(0, without);
+        }
+        let rest = without_wrappers(rest);
+        found.commands.push(rest.join(" "));
+        run_by(rest, "", depth + 1, found);
     }
     let rest = &words[1..];
     // a few levels is more than anyone writes by hand
@@ -444,9 +124,9 @@ fn run_by(mut words: Vec<String>, text: &str, depth: u8, found: &mut Vec<String>
                 .take_while(|w| !matches!(w.as_str(), ";" | "+"))
                 .cloned()
                 .collect();
-            found.push(run.join(" "));
+            found.commands.push(run.join(" "));
             let inner = without_wrappers(run);
-            found.push(inner.join(" "));
+            found.commands.push(inner.join(" "));
             run_by(inner, "", depth + 1, found);
         }
     }
@@ -483,12 +163,33 @@ fn run_by(mut words: Vec<String>, text: &str, depth: u8, found: &mut Vec<String>
         _ => None,
     };
     if let Some(script) = script {
-        for sub in split(&script).commands {
-            found.push(unwrapped(&sub));
+        let parts = split(&script);
+        found.unparseable |= parts.unparseable;
+        for sub in parts.commands {
+            found.commands.push(unwrapped(&sub));
             find_also_run(&sub, depth + 1, found);
-            found.push(sub);
+            found.commands.push(sub);
         }
     }
+}
+
+/// `word` with every `$name`, `${…}` and `$(…)` taken out.
+fn without_expansions(word: &str) -> String {
+    let mut left = String::new();
+    let word = flat(word).text.replace(is_inside, "");
+    let mut rest = word.as_str();
+    while let Some((before, after)) = rest.split_once('$') {
+        left.push_str(before);
+        rest = match after.chars().next() {
+            Some('{') => after.split_once('}').map_or("", |(_, rest)| rest),
+            Some(c) if c.is_alphabetic() || c == '_' => {
+                after.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+            }
+            Some(c) => &after[c.len_utf8()..],
+            None => "",
+        };
+    }
+    left + rest
 }
 
 /// What rules call `program`, when the shell or Windows takes another spelling
@@ -557,11 +258,15 @@ fn function_body(cmd: &str) -> &str {
 }
 
 /// [`unwrapped`] as words.
-fn program_words(cmd: &str) -> Vec<String> {
+pub(super) fn program_words(cmd: &str) -> Vec<String> {
     let cmd = function_body(cmd)
         .trim_start_matches(['(', '{', ' ', '\t', '\n'])
         .trim_end_matches([')', '}', ' ', '\t']);
-    without_wrappers(bare_words(cmd))
+    let flat = flat(cmd);
+    without_wrappers(bare_words(&flat.text))
+        .iter()
+        .map(|word| flat.restore(word))
+        .collect()
 }
 
 /// `words` with what only runs the program taken off the front.
@@ -695,7 +400,7 @@ fn ansi_quoted(chars: &[char]) -> (String, usize) {
 
 /// The words of `cmd` with quotes and backslashes removed and redirections,
 /// with the files they name, left out. Nothing is expanded.
-fn bare_words(cmd: &str) -> Vec<String> {
+pub(super) fn bare_words(cmd: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word: Option<String> = None;
     // the next word is what a redirection names
@@ -731,7 +436,11 @@ fn bare_words(cmd: &str) -> Vec<String> {
                 while let Some(c) = chars.next() {
                     match c {
                         '"' => break,
-                        '\\' => word.extend(chars.next()),
+                        '\\' => match chars.next() {
+                            Some('\n') | None => {}
+                            Some(c @ ('$' | '`' | '"' | '\\')) => word.push(c),
+                            Some(c) => word.extend(['\\', c]),
+                        },
                         c => word.push(c),
                     }
                 }
@@ -739,6 +448,8 @@ fn bare_words(cmd: &str) -> Vec<String> {
             '\\' => word
                 .get_or_insert_default()
                 .extend(chars.next().filter(|&c| c != '\n')),
+            // `&>`
+            '&' if chars.peek() == Some(&'>') => end(&mut word, &mut target),
             '<' | '>' => {
                 // `2>` names a descriptor, not an argument
                 if word
@@ -1701,7 +1412,11 @@ pub fn is_read_only(cmd: &str) -> bool {
     }
     match program.text.as_str() {
         // Nothing they are given can make them write or run anything.
-        "echo" | "true" | "false" | "test" => true,
+        "echo" | "true" | "false" => true,
+        // `test -v 'a[$(rm x)]'` runs `rm`: bash evaluates the subscript.
+        "test" => args
+            .iter()
+            .all(|w| w.kind == Kind::Exact && !matches!(w.text.as_str(), "-v" | "-R")),
         "git" => git_reads(args),
         "find" => args.iter().all(|w| match w.kind {
             Kind::Unknown | Kind::LongFlag => false,
@@ -2104,7 +1819,7 @@ const RUNS_WHAT_FOLLOWS: [&str; 17] = [
 ];
 
 /// `/bin/rm` is `rm`.
-fn program_name(word: &str) -> &str {
+pub(super) fn program_name(word: &str) -> &str {
     let word = word.trim_start_matches(['(', '{']);
     word.rsplit('/').next().unwrap_or(word)
 }
@@ -2449,6 +2164,7 @@ fn is_assignment(word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::split::split_as;
     use super::*;
 
     #[test]
@@ -2483,6 +2199,8 @@ mod tests {
             "echo (rm x)",
             "echo hi\rrm x",
             "r`m x",
+            "echo `#; rm x",
+            "echo <<EOF\nrm x\nEOF",
         ] {
             let commands = split_as(line, Language::PowerShell).commands;
             assert!(commands.iter().any(|c| c == "rm x"), "{line}: {commands:?}");

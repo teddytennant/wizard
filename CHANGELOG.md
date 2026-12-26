@@ -12,6 +12,23 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Added
 
+- Wizard runs on Windows without WSL, built from source: the TUI, `wizard -p` and the other commands. The agent's commands run in PowerShell, or in the shell `[shell] program` names ([docs/getting-started.md](docs/getting-started.md#windows)).
+
+### Fixed
+
+- `/ui <look>` in one window no longer changes what other windows do when they quit. They opened the look it saved, and several switching at once could end up with each other's conversations. `already on the … look` is about the window you type it in.
+- An apostrophe in a shell comment or here-document no longer hides the commands after it from `Bash` deny and ask rules, or from the check that decides what runs unasked. With such a rule set, a command that cannot be read to the end is refused, or asked about.
+- A hook's `allow` no longer answers for an `Edit` ask rule when the file is written by a redirection.
+- `test -v` is no longer taken for a read-only command: bash runs what is in the subscript it is given.
+- Quitting Wizard with a background command or subagent running writes in the session that it ended, though another Wizard has the session open. The model there was told it still ran.
+- Resuming a session with a reply that was cut off shows it as stopped, as Esc does, where the text just ended mid-sentence.
+- `wizard lab apply --undo` works after a `git gc`, which could throw away the objects it needed and leave the repository in between.
+- `wizard lab` gives a run a `/tmp` path that the task names in quotes, or with a comma or full stop after it.
+
+## [2026.12.26] - 2026-12-26
+
+### Added
+
 - `wizard lab`: agent runs that can be replayed, forked from any step onto a copy of the files as they were then, and bisected, and a bench that compares harnesses task by task with intervals. A harness is one JSON file, the agent can use the same commands on itself, and `lab search` tunes a harness for a model on some tasks and keeps the change only if tasks it hasn't seen agree. It is Python with nothing to install, and comes inside the binary ([docs/lab.md](docs/lab.md)).
 - `wizard sample` lets another program use any provider Wizard is set up with, one JSON line per request ([docs/sample.md](docs/sample.md)).
 - `wizard -p --harness FILE` runs a harness from the lab in the binary itself. `wizard core` is its logic on stdin and stdout, which `wizard lab verify` holds to the Python byte for byte. A model writes that Rust from the Python, and it is kept only if it is exactly right and faster than the last ([lab/codegen](lab/codegen/README.md)); the first one took 7 microseconds an event where the one written by hand took 2,400.
@@ -19,7 +36,6 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - Wizard says when Claude's safeguards flag a request. On a Claude subscription, where Claude Code can answer with another model, a notice names both models and the reason, and the Wizard TUI's footer shows the model that took over (`claude-opus-4-8 (fallback from Fable 5.2)`) until the chosen one is back. With an Anthropic API key, where nothing takes over, the notice gives the reason, and the request is no longer sent three more times ([docs/getting-started.md](docs/getting-started.md#using-a-claude-subscription)).
 - The ChatGPT subscription is in `/provider add` as "ChatGPT subscription": picking it opens the browser sign-in, then adds the provider and switches to it. `/login chatgpt [force]` does the same, and a sign-in already on disk shows up as found ([docs/getting-started.md](docs/getting-started.md)).
 - Wizard keeps Claude Code current. With a `claude-code` provider configured it runs `claude update` in the background every 6 hours (`[update] claude_code_interval_hours`), at startup and through a long session, and refreshes the claude-code model list when the version changes, so a new Claude model reaches `/model` without updating `claude` by hand. `[update] claude_code = false` or `DISABLE_AUTOUPDATER=1` turns it off ([docs/getting-started.md](docs/getting-started.md#updating)).
-- Wizard runs on Windows without WSL, built from source: the TUI, `wizard -p` and the other commands. The agent's commands run in PowerShell, or in the shell `[shell] program` names ([docs/getting-started.md](docs/getting-started.md#windows)).
 
 ### Changed
 

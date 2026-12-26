@@ -1050,6 +1050,7 @@ impl App {
                             let t = self.placed(t);
                             self.blocks.push(Block::Tool(t))
                         }
+                        HistoryItem::Interrupted => self.blocks.push(stopped_block()),
                     }
                 }
                 self.scroll = 0;
@@ -1382,12 +1383,7 @@ impl App {
                     });
                     return;
                 }
-                self.blocks.push(Block::Output {
-                    text: "Interrupted · What should Wizard do instead?".into(),
-                    accent: String::new(),
-                    dim: false,
-                    muted: true,
-                });
+                self.blocks.push(stopped_block());
                 let used_tools = self
                     .blocks
                     .iter()
@@ -3534,6 +3530,16 @@ fn toml_str(text: &str, key: &str) -> Option<String> {
         let v = v.trim();
         (k.trim() == key && v.starts_with('"')).then(|| v.trim_matches('"').to_string())
     })
+}
+
+/// What a reply that was cut off ends with.
+fn stopped_block() -> Block {
+    Block::Output {
+        text: "Interrupted · What should Wizard do instead?".into(),
+        accent: String::new(),
+        dim: false,
+        muted: true,
+    }
 }
 
 /// `◐ medium · /effort`, the notice over the prompt; none for wizard's unnamed default.

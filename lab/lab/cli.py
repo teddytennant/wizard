@@ -40,7 +40,7 @@ from .apply import apply, halfway, instead, left, some, undo
 from .attempts import Attempts, attempt, bisect, depth_left
 from .files import Files, prune
 from .model import Wizard
-from .run import Driver, asked, count, create, fork, span, watch
+from .run import Driver, asked, count, create, fork, named, span, watch
 from .store import Busy, LabError, Run, at_work, home, number as number_of, runs, write
 
 WORKED, FAILED, BROKE = 0, 1, 2
@@ -253,6 +253,12 @@ def background(args, run: Run) -> bool:
     return True
 
 
+def own_tmp(run: Run, info: dict) -> list:
+    """Where the files in /tmp are that a run says it wrote and nobody outside will find."""
+    mine = [(path, run.path / "tmp" / Path(path).relative_to("/tmp")) for path in named(info["answer"] or "")] if run.head["private"] else []
+    return [f"{path} is in its own /tmp, as {real}" for path, real in mine if real.exists() and not os.path.lexists(path)]
+
+
 def one(args, run: Run, words="") -> int:
     """Drive a run to its end here, check it, report it."""
     args.check = args.check or run.head.get("check", "")
@@ -269,7 +275,7 @@ def one(args, run: Run, words="") -> int:
         model.close()
     info = run.info()
     extra = without(run) + [f"`lab apply {run.id}` brings its files into {Run(run.head['parent']).head['files']}"] if run.head.get("parent") and code(info) == WORKED else []
-    tell(args, info, extra)
+    tell(args, info, own_tmp(run, info) + extra)
     return code(info)
 
 
@@ -1039,6 +1045,8 @@ def main(argv=None) -> int:
     def interrupt(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupt)
+    if signal.getsignal(signal.SIGHUP) == signal.SIG_DFL:  # its terminal was closed, and nobody said `nohup`
+        signal.signal(signal.SIGHUP, interrupt)
     sys.stdout.reconfigure(errors="backslashreplace")  # a file's name can be any bytes
     sys.stderr.reconfigure(errors="backslashreplace")
     try:

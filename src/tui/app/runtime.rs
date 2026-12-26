@@ -612,6 +612,13 @@ pub async fn run_tui(
     if let Some(agent) = session.agent_slot.as_ref() {
         agent.fire_session_end(None).await;
     }
+    // A turn still running holds the agent, and `main` exits without
+    // dropping the task it is in. Dropped here, it ends its background work
+    // and says so in the session.
+    if let Some(turn) = session.agent_task.take() {
+        turn.abort();
+        let _ = tokio::time::timeout(Duration::from_secs(2), turn).await;
+    }
 
     // Drop this session's heartbeat so it leaves the dashboard immediately.
     session_registry::remove(&session.app.session_id);

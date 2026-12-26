@@ -306,7 +306,7 @@ def tui(args) -> int:
     if not interface:
         raise LabError("no wizard-tui beside wizard or on PATH")
     shim()
-    os.environ.update(LAB_WIZARD=wizard, WIZARD_BIN=str(home() / "bin" / "lab"))
+    os.environ.update(LAB_WIZARD=wizard, WIZARD_BIN=str(home() / "bin" / "lab"), WIZARD_TUI_RESUME="wizard lab tui")
     from .cli import model_of
     os.environ["LAB_MODEL"] = model_of(args)
     os.execv(interface, [interface, *([f"--resume={args.id}"] if args.id else [])])

@@ -232,6 +232,11 @@ mod tests {
         );
         std::fs::write(&program, script).expect("script");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        // A child another test forked meanwhile holds the file open for writing until it execs.
+        let run = || std::process::Command::new(&program).output();
+        while run().is_err_and(|err| err.kind() == std::io::ErrorKind::ExecutableFileBusy) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         program
     }
 

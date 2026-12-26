@@ -1,6 +1,6 @@
 pkgbase = wizard-bin
 	pkgdesc = One line. Your sovereign agent. Self-extending. Bring any model
-	pkgver = 2026.12.18
+	pkgver = 2026.12.26
 	pkgrel = 1
 	url = https://github.com/teddytennant/wizard
 	arch = x86_64
@@ -12,11 +12,11 @@ pkgbase = wizard-bin
 	conflicts = wizard
 	options = !debug
 	options = !strip
-	source = LICENSE-MIT-2026.12.18::https://github.com/teddytennant/wizard/raw/v2026.12.18/LICENSE-MIT
+	source = LICENSE-MIT-2026.12.26::https://github.com/teddytennant/wizard/raw/v2026.12.26/LICENSE-MIT
 	sha256sums = 74b073d5ef3b24eb791fccbded9fceffb34bc4dabc37fb0a0e2613fc6b705477
-	source_x86_64 = wizard-bin-2026.12.18-x86_64.tar.gz::https://github.com/teddytennant/wizard/releases/download/v2026.12.18/wizard-x86_64-unknown-linux-gnu.tar.gz
-	sha256sums_x86_64 = 2411f3e2c99e6af3afd15beb0f77deae7c0de56e40f080f9405290c00abe345e
-	source_aarch64 = wizard-bin-2026.12.18-aarch64.tar.gz::https://github.com/teddytennant/wizard/releases/download/v2026.12.18/wizard-aarch64-unknown-linux-gnu.tar.gz
-	sha256sums_aarch64 = 14f3721358aaf373cf348ec37e4b007bd07a6911095dcd58b1ac29f99a8f713d
+	source_x86_64 = wizard-bin-2026.12.26-x86_64.tar.gz::https://github.com/teddytennant/wizard/releases/download/v2026.12.26/wizard-x86_64-unknown-linux-gnu.tar.gz
+	sha256sums_x86_64 = fb73c139ee6f0e9a4b970d07d0d896eee2ab7faf1c94e386b97e5e494c06f2f3
+	source_aarch64 = wizard-bin-2026.12.26-aarch64.tar.gz::https://github.com/teddytennant/wizard/releases/download/v2026.12.26/wizard-aarch64-unknown-linux-gnu.tar.gz
+	sha256sums_aarch64 = de98ad68692db1c59fb91b45f1478aadbc52b16d80f4daafcc190f96c33274f9
 
 pkgname = wizard-bin

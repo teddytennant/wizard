@@ -359,6 +359,8 @@ pub enum HistoryItem {
     Assistant(String),
     Thought(String),
     Tool(ToolCall),
+    /// The reply above was cut off: shown as one the user stopped.
+    Interrupted,
 }
 
 /// Backend-reported selectable settings that are not the model.
@@ -397,7 +399,7 @@ impl Config {
 
 /// The look a `/ui <name>` notice from `wizard acp` says it saved, if `text` is that notice
 /// (`saved [ui] skin = "grok". ...`). A look quits when this names a look other than itself:
-/// the `wizard` that started it reads `[ui] skin` on the way out and starts the new one.
+/// its `wizard acp` has told the `wizard` that started it which one to start next.
 pub fn switched_look(text: &str) -> Option<&str> {
     let rest = text.trim_start().strip_prefix("saved [ui] skin = \"")?;
     let (name, _) = rest.split_once('"')?;

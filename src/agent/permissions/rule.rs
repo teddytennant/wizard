@@ -154,18 +154,10 @@ impl Rule {
         };
         let candidates: Vec<String> = if widen {
             let mut all = vec![command.trim().to_string()];
-            // the `&` of `2>&1` and the `|` of `>|` end no command, and the
-            // splitter, which allow rules lean on too, takes them for one
-            let joined = command
-                .replace("&>", ">")
-                .replace(">&", ">")
-                .replace(">|", ">");
-            let mut subs = shell::split(command).commands;
-            subs.extend(shell::split(&joined).commands);
-            for sub in subs {
+            for sub in shell::split(command).commands {
                 all.push(shell::strip_prefixes(&sub));
                 all.push(shell::unwrapped(&sub));
-                all.extend(shell::also_runs(&sub));
+                all.extend(shell::also_runs(&sub).commands);
                 all.push(sub);
             }
             all
