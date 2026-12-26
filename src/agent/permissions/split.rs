@@ -6,7 +6,7 @@
 //! the text ends in the middle of one, or shells disagree, it says
 //! [`Parts::unparseable`] and the rules take that for the worst.
 
-use super::shell::{bare_words, program_name, program_words};
+use super::shell::{bare_words, is_assignment, program_name, program_words};
 
 /// Operators that end one command and start another.
 const SEPARATORS: [&str; 7] = ["&&", "||", "|&", ";", "|", "&", "\n"];
@@ -19,10 +19,12 @@ const ARITHMETIC: usize = 1 << 16;
 
 /// Programs that run what they are fed as commands. One of these anywhere in
 /// the line makes every here-document in it a script.
-const FED: [&str; 14] = [
-    "sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "source", "ssh", "su", "at", "batch",
-    "parallel", "busybox",
+const FED: [&str; 10] = [
+    "sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "ssh", "parallel", "busybox",
 ];
+
+/// Others that do, whose names are words people write: only as the program.
+const FED_AS_PROGRAM: [&str; 5] = [".", "source", "su", "at", "batch"];
 
 /// A command line broken into the commands it runs.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -173,12 +175,12 @@ impl Piece {
     /// The command runs what it is fed, or may.
     fn runs_input(&self) -> bool {
         let words = program_words(&self.bare);
-        words
-            .first()
-            .is_some_and(|first| first == "." || first.starts_with(|c| c == '$' || is_inside(c)))
-            || bare_words(&self.bare)
-                .iter()
-                .any(|word| FED.contains(&program_name(word)))
+        words.first().is_some_and(|first| {
+            FED_AS_PROGRAM.contains(&program_name(first))
+                || first.starts_with(|c| c == '$' || is_inside(c))
+        }) || bare_words(&self.bare)
+            .iter()
+            .any(|word| FED.contains(&program_name(word)))
     }
 }
 
@@ -286,7 +288,7 @@ impl<'a> Lexer<'a> {
                 break;
             };
             let in_arithmetic = self.at < arithmetic;
-            if !(c.is_whitespace() || c == '#' && fresh) {
+            if !(blank(c) || c == '#' && fresh) {
                 dangling = false;
             }
             let was_fresh = std::mem::replace(&mut fresh, false);
@@ -332,6 +334,13 @@ impl<'a> Lexer<'a> {
                     self.at = to;
                     fresh = true;
                 }
+                '(' if !in_arithmetic && gets_array(&piece.bare) => {
+                    let lines = self.at;
+                    self.array(&mut piece);
+                    if !heredocs.is_empty() && self.chars[lines..self.at].contains(&'\n') {
+                        self.found.unparseable = true;
+                    }
+                }
                 '(' => {
                     if was_fresh && !in_arithmetic {
                         arithmetic = arithmetic.max(self.arithmetic_end().unwrap_or(0));
@@ -372,7 +381,7 @@ impl<'a> Lexer<'a> {
                             line = self.found.pieces.len();
                         }
                     } else {
-                        fresh = c.is_whitespace();
+                        fresh = blank(c);
                         piece.push(c);
                         self.at += 1;
                     }
@@ -392,7 +401,7 @@ impl<'a> Lexer<'a> {
         heredocs: &mut [Heredoc],
     ) {
         let done = std::mem::take(piece);
-        let text = done.text.trim();
+        let text = done.text.trim_matches(blank);
         if text.is_empty() {
             return;
         }
@@ -509,10 +518,19 @@ impl<'a> Lexer<'a> {
                 _ => ahead += 1,
             }
         }
+        // `"${a[@]}"`: what is in the brackets is read below, with the rest
+        if self.peek(ahead) == Some('[') {
+            let subscript = |c: &char| c.is_alphanumeric() || "_@*${} +-".contains(*c);
+            let rest = &self.chars[self.at + ahead + 1..];
+            let len = rest.iter().take_while(|c| subscript(c)).count();
+            if rest.get(len) == Some(&']') {
+                ahead += len + 2;
+            }
+        }
         let singles = match self.peek(ahead) {
             _ if !quoted => true,
             Some('#' | '%' | '/' | '^' | ',') => true,
-            Some('}' | ':' | '-' | '+' | '=' | '?') => false,
+            Some('}' | ':' | '-' | '+' | '=' | '?' | '@' | '*') => false,
             _ => {
                 self.found.unparseable = true;
                 false
@@ -555,6 +573,45 @@ impl<'a> Lexer<'a> {
         };
         self.at += 1;
         self.deeper(|lexer| lexer.commands(end));
+        piece.substitution(&self.chars[from..self.at]);
+    }
+
+    /// The `(…)` of `a=(x y)`: words over any number of lines, and what they expand.
+    fn array(&mut self, piece: &mut Piece) {
+        let from = self.at;
+        let mut words = Piece::default();
+        let mut fresh = true;
+        self.at += 1;
+        loop {
+            let Some(c) = self.peek(0) else {
+                self.give_up();
+                break;
+            };
+            let was_fresh = std::mem::replace(&mut fresh, blank(c));
+            match c {
+                ')' => {
+                    self.at += 1;
+                    break;
+                }
+                '#' if was_fresh => {
+                    while self.peek(0).is_some_and(|c| c != '\n') {
+                        self.at += 1;
+                    }
+                }
+                '\\' => {
+                    fresh = was_fresh && self.peek(1) == Some('\n');
+                    self.skip(2);
+                }
+                '\'' | '"' | '$' | '`' => self.deeper(|lexer| lexer.word_part(&mut words, false)),
+                '<' | '>' if self.peek(1) == Some('(') => self.substitution(&mut words),
+                '(' | '<' | '>' | ';' | '&' | '|' => {
+                    self.found.unparseable = true;
+                    self.at += 1;
+                }
+                _ => self.at += 1,
+            }
+        }
+        self.at = self.at.min(self.chars.len());
         piece.substitution(&self.chars[from..self.at]);
     }
 
@@ -717,6 +774,18 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// What bash takes for a blank. To it, a carriage return or a no-break space is a letter, and
+/// a `#` after one starts no comment.
+fn blank(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n')
+}
+
+/// A `(` after `piece` begins an array: `a=(`, `a+=(`.
+fn gets_array(piece: &str) -> bool {
+    let word = piece.rsplit(blank).next().unwrap_or_default();
+    word.ends_with('=') && is_assignment(word)
+}
+
 /// `case` or `esac`, if that is the last word of `piece` and stands where a
 /// command does.
 fn keyword(piece: &str) -> Option<&'static str> {
@@ -729,11 +798,16 @@ fn keyword(piece: &str) -> Option<&'static str> {
         return None;
     }
     let before = before.trim_end();
-    let last = before.rsplit([' ', '\t']).next().unwrap_or_default();
+    let mut words = before.rsplit([' ', '\t']);
+    let last = words.next().unwrap_or_default();
+    // `function f case …`, `coproc NAME case …`
+    let named = words.find(|word| !word.is_empty());
     let starts = before.is_empty()
         || before.ends_with(['(', ')'])
+        || matches!(named, Some("function" | "coproc"))
         || [
-            "if", "then", "else", "elif", "while", "until", "do", "!", "{", "time", "in",
+            "if", "then", "else", "elif", "while", "until", "do", "!", "{", "time", "-p", "in",
+            "coproc",
         ]
         .contains(&last);
     starts.then_some(word)

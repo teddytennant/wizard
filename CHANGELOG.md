@@ -18,6 +18,9 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - `test -v` is no longer taken for a read-only command: bash runs what is in the subscript it is given.
 - Quitting Wizard with a background command or subagent running writes in the session that it ended, though another Wizard has the session open. The model there was told it still ran.
 - Resuming a session with a reply that was cut off shows it as stopped, as Esc does, where the text just ended mid-sentence.
+- The command a look prints on quitting to resume the session names it, `wizard --resume <id>`. Without the id it opened the project's latest session, which could be the one in another window.
+- Deny and ask rules see the command after `sudo --user NAME`, `sudo -nu NAME`, `env -S`, `time -f FORMAT` and an array such as `a=(x y z)`.
+- `lab tui`: a `!` command after Esc no longer leaves a history that providers refuse, and `lab say` holds a run made by `lab fork -n` or `lab try` to the check it was given.
 - `wizard lab apply --undo` works after a `git gc`, which could throw away the objects it needed and leave the repository in between.
 - `wizard lab` gives a run a `/tmp` path that the task names in quotes, or with a comma or full stop after it.
 

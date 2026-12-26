@@ -29,7 +29,8 @@ const WRAPPERS: [&str; 5] = ["time", "nohup", "nice", "timeout", "command"];
 pub fn strip_prefixes(cmd: &str) -> String {
     let mut words: Vec<&str> = cmd.split_whitespace().collect();
     while let Some(first) = words.first().copied() {
-        if is_assignment(first) {
+        // An allow rule goes by this too, and bash runs what is in the subscript of `a[…]=x`.
+        if is_assignment(first) && !first.contains('[') {
             words.remove(0);
         } else if WRAPPERS.contains(&first) {
             words.remove(0);
@@ -222,6 +223,45 @@ pub(super) fn program_words(cmd: &str) -> Vec<String> {
         .collect()
 }
 
+/// The value of `flag` is the word after it. `takes` lists the options that have one, and in
+/// `-nu root` the last letter is such an option, while `-uroot` holds its value itself.
+fn value_is_next(flag: &str, takes: &[&str]) -> bool {
+    if flag.starts_with("--") {
+        return takes.contains(&flag);
+    }
+    let takes = |c: char| takes.iter().any(|t| t.len() == 2 && t.ends_with(c));
+    let letters = flag.strip_prefix('-').unwrap_or_default();
+    letters
+        .find(takes)
+        .is_some_and(|at| at + 1 == letters.len())
+}
+
+/// The command line `env -S 'rm x' y` makes of its string and what comes after it.
+fn split_string(flag: &str, tail: &[String]) -> Option<Vec<String>> {
+    let (string, tail) = match flag.strip_prefix("--split-string") {
+        Some("") => tail
+            .split_first()
+            .map(|(next, tail)| (next.as_str(), tail))?,
+        Some(value) => (value.strip_prefix('=')?, tail),
+        None => {
+            let (before, value) = flag.strip_prefix('-')?.split_once('S')?;
+            if !before.chars().all(|c| "i0v".contains(c)) {
+                return None;
+            }
+            match value {
+                "" => tail
+                    .split_first()
+                    .map(|(next, tail)| (next.as_str(), tail))?,
+                value => (value, tail),
+            }
+        }
+    };
+    let mut words = vec!["env".to_string()];
+    words.extend(bare_words(string));
+    words.extend_from_slice(tail);
+    Some(words)
+}
+
 /// `words` with what only runs the program taken off the front.
 fn without_wrappers(words: Vec<String>) -> Vec<String> {
     let mut rest = words.as_slice();
@@ -231,7 +271,8 @@ fn without_wrappers(words: Vec<String>) -> Vec<String> {
         let name = program_name(first);
         let takes: &[&str] = match name {
             "" | "!" | "if" | "then" | "else" | "elif" | "while" | "until" | "do" | "builtin"
-            | "coproc" | "nohup" | "time" | "command" | "setsid" => &[],
+            | "coproc" | "nohup" | "command" | "setsid" => &[],
+            "time" => &["-f", "-o", "--format", "--output"],
             "env" => &["-a", "-u", "-C", "--unset", "--chdir"],
             "exec" => &["-a"],
             "nice" => &["-n", "--adjustment"],
@@ -239,7 +280,7 @@ fn without_wrappers(words: Vec<String>) -> Vec<String> {
             "chrt" => &["-T", "-P", "-D"],
             "timeout" => &["-s", "-k", "--signal", "--kill-after"],
             "stdbuf" => &["-i", "-o", "-e", "--input", "--output", "--error"],
-            "ionice" => &["-c", "-n", "-p"],
+            "ionice" => &["-c", "-n", "-p", "--class", "--classdata", "--pid"],
             "xargs" => &[
                 "-a",
                 "-d",
@@ -254,7 +295,30 @@ fn without_wrappers(words: Vec<String>) -> Vec<String> {
                 "--max-args",
                 "--max-procs",
             ],
-            "sudo" | "doas" => &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"],
+            "sudo" | "doas" => &[
+                "-u",
+                "-g",
+                "-C",
+                "-D",
+                "-h",
+                "-p",
+                "-r",
+                "-t",
+                "-R",
+                "-T",
+                "-U",
+                "--user",
+                "--group",
+                "--close-from",
+                "--chdir",
+                "--host",
+                "--prompt",
+                "--role",
+                "--type",
+                "--chroot",
+                "--command-timeout",
+                "--other-user",
+            ],
             // `function name`, then the body
             "function" => {
                 rest = after.get(1..).unwrap_or_default();
@@ -275,7 +339,12 @@ fn without_wrappers(words: Vec<String>) -> Vec<String> {
             .split_first()
             .filter(|(w, _)| w.starts_with('-') || is_assignment(w))
         {
-            after = match takes.contains(&flag.as_str()) {
+            if name == "env"
+                && let Some(split) = split_string(flag, tail)
+            {
+                return without_wrappers(split);
+            }
+            after = match value_is_next(flag, takes) {
                 true => tail.get(1..).unwrap_or_default(),
                 false => tail,
             };
@@ -1993,9 +2062,15 @@ pub fn changes_directory(commands: &[String]) -> bool {
         .any(|cmd| strip_prefixes(cmd).split_whitespace().next() == Some("cd"))
 }
 
-fn is_assignment(word: &str) -> bool {
+pub(super) fn is_assignment(word: &str) -> bool {
     match word.split_once('=') {
         Some((name, _)) => {
+            // `a+=x`, `a[0]=x`
+            let name = name.strip_suffix('+').unwrap_or(name);
+            let name = match name.split_once('[') {
+                Some((name, index)) if index.ends_with(']') => name,
+                _ => name,
+            };
             !name.is_empty()
                 && !name.starts_with(|c: char| c.is_ascii_digit())
                 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')

@@ -76,6 +76,26 @@ const RUN_RM: &[&str] = &[
     "eval \"a <(echo it\\'s | rm x # it's\n) #\"",
     "echo ${x:-${x:-<(rm x # it's\n)}}",
     "cat > s <<EOF\nit's\nEOF\nbash -c 'rm x'",
+    // only a space, a tab and a newline are blanks to bash
+    "echo a\r#b; rm x",
+    "echo a\u{a0}# note; rm x",
+    "echo a\u{b}#b; rm x",
+    "echo a\u{c}#b; rm x",
+    "echo \"$(function f case x in x) rm x;; esac; f)\"",
+    "echo \"$(coproc case x in x) rm x;; esac)\"",
+    "a=(x y z) rm x",
+    "a+=(x\n # it's\n y 'b)' z) rm x",
+    "a=(x y z)b rm x",
+    "a+=1 b[0]=2 rm x",
+    "a=(x $(rm x) y)",
+    "a=(x y); rm \"${a[@]}\" x",
+    "sudo --user root rm x",
+    "sudo -nu root rm x",
+    "sudo -uroot rm x",
+    "env -S'rm x'",
+    "env -i --split-string='rm x' y",
+    "env -vS 'A=1 rm' x",
+    "time -f %e rm x",
 ];
 
 #[test]
@@ -113,9 +133,17 @@ fn text_is_not_a_command() {
         "gh pr create --body \"it's `date`\" --title 'rm x'",
         "echo ${x:-; rm x}",
         "awk '{ print $1 # rm x\n}' f",
+        "a=(x y); echo \"${a[@]}\" \"${a[0]}\" \"${#a[@]}\" \"${!a[@]}\" \"${a[i + 1]:-it}\"",
+        "echo \"${BASH_REMATCH[1]}\" \"${PATH@Q}\" \"${!PATH@}\" \"${a[@]#x}\" \"${a[${i}]/b/c}\"",
+        "a=(x 'y)' # don't\n rm \"$z\") && echo it",
+        "echo look at this && cat <<'EOF' > n.md\nDon't\nEOF",
     ] {
         assert_eq!(check(&deny, command), Decision::Allow, "{command}");
     }
+    // Bash runs that `rm` as arithmetic: no rule for `echo` covers it.
+    let only_echo = policy(PermissionMode::DontAsk, "", "Bash(echo:*)");
+    let index = check(&only_echo, "a['b[$(rm x)]']=1 echo hi");
+    assert!(matches!(index, Decision::Deny(_)));
 }
 
 #[test]
@@ -141,6 +169,9 @@ fn what_cannot_be_read_counts_against_a_deny_rule() {
         };
         assert!(why.contains("Bash(rm:*)"), "{why:.200}");
     }
+    // Not read to the end either, but the `rm` was seen by then.
+    let seen = check(&deny, "echo \"${a[$(rm x)]}\"");
+    assert!(matches!(seen, Decision::Deny(_)));
     // Nobody asked to be told about commands, so a broken one may run and fail.
     let web = policy(
         PermissionMode::BypassPermissions,
@@ -350,6 +381,17 @@ fn bash_runs_nothing_the_rules_did_not_see() {
         "\\'",
         "\\\"",
         "\\\n",
+        "\r",
+        "\u{a0}",
+        "\u{c}",
+        "${a[@]}",
+        "\"${#a[0]}\"",
+        "a=(x y)",
+        "${a[",
+        "]",
+        "@",
+        "function g ",
+        "coproc ",
         ":",
         "!",
     ];
