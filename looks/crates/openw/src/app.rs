@@ -2694,8 +2694,8 @@ impl App {
         ));
         if !self.transcript.session_id.is_empty() {
             s.push_str(&format!(
-                "  \x1b[90mContinue  \x1b[0m\x1b[1mwizard-ui-opencode -s {}\x1b[0m\n",
-                shell_word(&self.transcript.session_id)
+                "  \x1b[90mContinue  \x1b[0m\x1b[1m{}\x1b[0m\n",
+                tuikit::width::resume_command("wizard-ui-opencode -s", &self.transcript.session_id)
             ));
         }
         s.push('\n');
@@ -2751,21 +2751,6 @@ pub fn spawn_backend(
 /// `s` as one line of plain text, safe to write to the real terminal outside ratatui.
 fn one_line(s: &str) -> String {
     tuikit::width::plain_text(s).replace('\n', " ")
-}
-
-/// `s` as one shell word: bare when it is plain, else single-quoted, so a pasted
-/// `openw -s <id>` cannot run anything the id spells.
-fn shell_word(s: &str) -> String {
-    let id = one_line(s);
-    if !id.is_empty()
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
-    {
-        id
-    } else {
-        format!("'{}'", id.replace('\'', "'\\''"))
-    }
 }
 
 /// Most files the `@` popup indexes.

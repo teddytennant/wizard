@@ -31,7 +31,7 @@ pub fn id_for(home: &str, name: &str) -> Option<String> {
 pub fn resume_hint(name: Option<&str>, id: &str) -> String {
     match name {
         Some(n) => format!("wizard-ui-codex resume, then select {n} ({id})"),
-        None => format!("wizard-ui-codex resume {id}"),
+        None => tuikit::width::resume_command("wizard-ui-codex resume", id),
     }
 }
 
