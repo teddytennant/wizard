@@ -528,18 +528,7 @@ fn choose(app: &mut App, kind: Kind, item: menu::Item, enter: bool) {
         Kind::Models => {
             app.set(Setting::Model, &item.value);
         }
-        Kind::Sessions => {
-            if app.turn.is_some() || app.hold.is_some() {
-                app.flash(match app.hold {
-                    Some(_) => "the session is still loading",
-                    None => "finish or stop the turn first (esc)",
-                });
-                return;
-            }
-            app.land_payout();
-            app.hold = Some(crate::app::Hold::Switch);
-            app.send(Request::LoadSession(item.value.clone()));
-        }
+        Kind::Sessions => app.open_session(item.value.clone()),
         Kind::Efforts => app.set(Setting::Effort, &item.value),
         Kind::Modes => app.set(Setting::Mode, &item.value),
         Kind::History => {

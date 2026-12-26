@@ -1820,6 +1820,20 @@ impl App {
         }
     }
 
+    /// Ask wizard for another session. A refusal is its notice, and this one stays.
+    pub(crate) fn open_session(&mut self, id: String) {
+        if self.turn.is_some() || self.hold.is_some() {
+            self.flash(match self.hold {
+                Some(_) => "the session is still loading",
+                None => "finish or stop the turn first (esc)",
+            });
+            return;
+        }
+        self.land_payout();
+        self.hold = Some(Hold::Switch);
+        self.send(Request::LoadSession(id));
+    }
+
     /// A resumed session: everything it said, straight into the scrollback.
     fn replay(&mut self, items: Vec<HistoryItem>, mut kept: crate::kept::Found) {
         for item in items {
@@ -2143,6 +2157,10 @@ impl App {
                 self.land_payout();
                 self.hold = Some(Hold::Switch);
                 self.send(Request::NewSession);
+                true
+            }
+            "resume" | "sessions" | "continue" if !arg.is_empty() => {
+                self.open_session(arg.to_string());
                 true
             }
             "resume" | "sessions" | "continue" => {

@@ -4351,3 +4351,10 @@ fn a_moved_command_says_so_on_its_row_and_shows_no_time() {
     let row = said.lines().find(|l| l.contains("run  make")).expect(&said);
     assert!(row.ends_with("in background as task 1"), "{said}");
 }
+
+#[test]
+fn resume_with_an_id_opens_that_session() {
+    let (mut app, mut rx) = app();
+    app.submit("/resume abc".into());
+    assert_eq!(sent(&mut rx), [Request::LoadSession("abc".into())]);
+}
