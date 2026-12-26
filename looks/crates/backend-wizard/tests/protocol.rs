@@ -858,20 +858,52 @@ fn rfc3339_parses_offsets_and_garbage() {
 
 #[test]
 fn usage_parser_reads_status_and_cost_text() {
-    let u = wire::parse_usage("usage: 27821 prompt + 196 completion tokens\ncontext: 9377 tokens")
-        .unwrap();
+    let none = Default::default();
+    let u = wire::parse_usage(
+        "usage: 27821 prompt + 196 completion tokens\ncontext: 9377 tokens",
+        &none,
+    )
+    .unwrap();
     assert_eq!(
         (u.input_tokens, u.output_tokens, u.context_tokens),
         (27821, 196, 9377)
     );
-    assert!(wire::parse_usage("model: x").is_none());
+    assert!(wire::parse_usage("model: x", &none).is_none());
 }
 
+fn background_count(run: &common::Run) -> Option<usize> {
+    run.events.iter().rev().find_map(|e| match e {
+        Event::Usage(u) => Some(u.background_tasks),
+        _ => None,
+    })
+}
+
+fn one_command_in_the_background(run: &mut common::Run) {
+    run.line(&json!({"jsonrpc":"2.0","method":"_wizard/tasks",
+        "params":{"sessionId":"s1","running":1,"ended":[]}}));
+}
+
+/// What the printed answer does not say, the count of background commands above all, stays as
+/// the protocol reported it.
 #[test]
-fn usage_parser_counts_the_background_shells() {
-    let u = wire::parse_usage("usage: 1 prompt + 2 completion tokens\nbackground tasks: 3 running")
-        .unwrap();
-    assert_eq!(u.background_tasks, 3);
+fn printed_usage_keeps_the_background_count() {
+    let mut run = ready();
+    one_command_in_the_background(&mut run);
+    run.line(
+        &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1",
+        "update":{"sessionUpdate":"available_commands_update",
+                  "availableCommands":[{"name":"cost","description":""}]}}}),
+    );
+    drain(&mut run);
+    run.request(Request::Prompt("/cost".into()));
+    let id = last_id(&run, "session/prompt");
+    run.line(&chunk(
+        "s1",
+        "agent_message_chunk",
+        "session usage: 3 prompt + 4 completion tokens",
+    ));
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+    assert_eq!(background_count(&run), Some(1));
 }
 
 #[test]

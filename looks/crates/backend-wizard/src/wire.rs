@@ -681,8 +681,11 @@ pub fn rewind_report(said: &str, exists: impl Fn(&str) -> bool) -> Option<String
 /// Parse `/status` or `/cost` text: `usage: 27821 prompt + 196 completion tokens`
 /// and `context: 9377 tokens`. ACP carries no usage notification, so this is
 /// the only per-session number the server will give.
-pub fn parse_usage(text: &str) -> Option<Usage> {
-    let mut u = Usage::default();
+///
+/// What the text does not say stays as it is in `base`. The count of background commands is
+/// never read from it: `_wizard/tasks` says that.
+pub fn parse_usage(text: &str, base: &Usage) -> Option<Usage> {
+    let mut u = base.clone();
     let mut found = false;
     for line in text.lines() {
         let toks: Vec<&str> = line.split_whitespace().collect();
@@ -696,12 +699,6 @@ pub fn parse_usage(text: &str) -> Option<Usage> {
                     u.output_tokens = c;
                     found = true;
                 }
-            }
-        }
-        if toks.starts_with(&["background", "tasks:"]) {
-            if let Some(Ok(n)) = toks.get(2).map(|t| t.parse::<usize>()) {
-                u.background_tasks = n;
-                found = true;
             }
         }
         if toks.first() == Some(&"context:") {

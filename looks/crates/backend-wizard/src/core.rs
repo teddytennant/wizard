@@ -1212,7 +1212,7 @@ impl Core {
             Pending::Probe => {
                 let text = self.probe.take().unwrap_or_default();
                 if err.is_none() {
-                    if let Some(u) = wire::parse_usage(&text) {
+                    if let Some(u) = wire::parse_usage(&text, &self.usage) {
                         self.usage = u.clone();
                         self.emit(Event::Usage(u));
                     }
@@ -1266,7 +1266,7 @@ impl Core {
         };
         self.emit(Event::TurnEnd(reason));
         if matches!(command.as_deref(), Some("status" | "cost")) {
-            if let Some(u) = wire::parse_usage(&text) {
+            if let Some(u) = wire::parse_usage(&text, &self.usage) {
                 self.usage = u.clone();
                 self.emit(Event::Usage(u));
             }
