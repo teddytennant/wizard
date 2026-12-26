@@ -58,7 +58,7 @@ class Attempts:
 
     def stop(self):
         self.over = True
-        for driver in self.live.values():
+        for driver in list(self.live.values()):  # others may be starting
             driver.cancel()
 
     def drive(self, first=False, jobs=8) -> list:

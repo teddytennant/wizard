@@ -14,7 +14,7 @@ from pathlib import Path
 from . import core
 from .apply import missing
 from .box import Box, private_mounts
-from .files import TMP, Files, checkout, git_dirs
+from .files import TMP, Files, checkout, copy_live, git_dirs
 from .files import named as named_in
 from .model import Refused, timed
 from .store import LabError, Run, clean, home, python, unlock, write
@@ -122,7 +122,14 @@ class Driver:
             made = self.run.path / "tmp" / os.path.relpath(path, "/tmp")
             if made.exists() and not os.path.exists(path):
                 os.makedirs(os.path.dirname(path), exist_ok=True)
-                shutil.copytree(made, path, symlinks=True) if made.is_dir() else shutil.copy2(made, path)
+                near = Path(f"{path}.lab-{self.run.id}")  # whole or not at all, or the rest would never follow
+                try:
+                    copy_live(made.resolve(), near)
+                    if not near.exists():  # a pipe, or gone by now
+                        continue
+                    os.rename(near, path)
+                finally:
+                    shutil.rmtree(near) if near.is_dir() else near.unlink(missing_ok=True)
                 self.bind({path: path})
 
     def __exit__(self, *_):
@@ -504,8 +511,9 @@ def asked(run: Run, nth: int) -> tuple:
 
 def layers(parent: Run, files: Files, run: Run) -> list:
     """An overlay for each ignored folder and each repository inside: the parent's below, this run's changes on top. Ignored
-    files are copied. A path is relative to the project, or absolute: something in the run's own directory, such as its /tmp, or in a .git elsewhere."""
+    files are copied, but for those that can't be read: the fork's `unread`. A path is relative to the project, or absolute: something in the run's own directory, such as its /tmp, or in a .git elsewhere."""
     ours = lambda path: str(run.path / Path(path).relative_to(parent.path)) if Path(path).is_relative_to(parent.path) else path
+    unread = [path for path in files.unread() if not os.access(files.work / path, os.R_OK)]
     out, above = [], {ours(l["path"]): l for l in parent.head.get("layers", ())}
     outside = lambda part: {p.rstrip("/") for p in files.ignored(part)} | {*files.loose(part)[0], *files.loose(part)[2]}
     paths = {path: Path(parent.head["files"]) / path for path in outside("tree") | set(above)}
@@ -530,8 +538,13 @@ def layers(parent: Run, files: Files, run: Run) -> list:
         else:
             target = run.path / "files" / path
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target, follow_symlinks=False)
+            if source.is_symlink() or os.access(source, os.R_OK):
+                copy_live(source, target)
+            elif source.exists():
+                unread.append(path)
             continue
         base = run.path / "over" / str(len(out))
         out.append({"path": path, "lower": lower, "upper": str(base / "upper"), "work": str(base / "work")})
+    if unread:
+        run.update(unread=sorted(unread))
     return out

@@ -6,6 +6,7 @@ import random
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -193,13 +194,15 @@ class Running(Lab):
         (self.root / "shut").mkdir(mode=0o500)
         self.lab("run", "= x", code=2, LAB_HOME=str(self.root / "shut/home"))
         self.assertEqual(self.err.count("\n"), 1, self.err)
+
+    def test_a_directory_that_somebody_else_deletes(self):
         gone = self.root / "gone"
         gone.mkdir()
         proc = self.start("run", "$ true\n~ 1 $ true\n= x", "--dir", str(gone))
         self.until(lambda: (self.root / "home/runs/r1/log.jsonl").exists() and len(self.log("r1")) > 3, "the first step")
         gone.rmdir()
         out, err = proc.communicate(timeout=20)
-        self.assertEqual((proc.returncode, out), (2, ""), err)
+        self.assertEqual((proc.returncode, out[:2]), (0, "x\n"), err)
         self.assertNotIn("Traceback", err)
 
     def test_a_number_is_used_once_and_strangers_are_ignored(self):
@@ -375,6 +378,31 @@ class Running(Lab):
     def test_bad_calls_are_answered_not_fatal(self):
         self.lab("run", '$ {"command": 5}\n$ {"nope": 1}\n$ {"command": "true", "timeout": "soon"}\n$ {"command": "a\\u0000b"}\n= x')
         self.assertTrue(all("bad arguments" in r for r in self.results("r1")))
+
+    def test_a_call_that_is_cut_off_is_shown_and_answered(self):
+        out = self.lab("run", '$ {"command": "ls"\n$ {"nope": 1}\n= x', "-v", "--check", "true")
+        self.assertIn("passed", out)
+        self.assertIn("ls", self.err)
+        self.assertTrue(all("bad arguments" in r for r in self.results("r1")))
+
+    def test_a_directory_that_is_deleted_under_it(self):
+        top = Path(tempfile.mkdtemp(dir="/var/tmp", prefix="labtest"))  # one in /tmp is mounted, and stays
+        self.addCleanup(shutil.rmtree, top)
+        work = top / "work"
+        work.mkdir()
+        self.lab("run", f"$ cd ..; rm -r {work}\n$ mkdir {work}; echo back > {work}/new\n$ cat new\n= x", cwd=work)
+        gone, back = self.results("r1")[1:]
+        self.assertIn(f"{work} is gone, so this ran in {top}", gone)
+        self.assertTrue(back.startswith("back"))
+        self.assertIn("passed", self.lab("run", f"$ cd ..; rm -r {work}\n= gone", "--check", "true", cwd=work))
+
+    def test_pipes_and_files_that_vanish_are_not_handed_over(self):
+        place = Path(tempfile.mkdtemp(dir="/tmp", prefix="labnamed"))
+        self.addCleanup(shutil.rmtree, place)
+        busy = f"$ mkdir -p {place}/new; cd {place}/new; mkfifo ctl; python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind(\"s\")'; echo ok > state"
+        self.assertIn("passed", self.lab("run", f"Keep it in {place}/new and {place}/pipe\n{busy}; mkfifo {place}/pipe; ls\n= all done", "--check", f"test -f {place}/new/state"))
+        self.assertEqual((sorted(p.name for p in place.iterdir()), [p.name for p in (place / "new").iterdir()]), (["new"], ["state"]) if not NO_FORKS else (["new", "pipe"], ["ctl", "s", "state"]))
+        self.lab("say", "r1", "= more")
 
     def test_several_calls_in_one_reply(self):
         self.lab("run", "$ echo a && $ echo b && $ echo c\n= x")
@@ -982,6 +1010,28 @@ class Forking(Lab):
         out = self.lab("fork", "r1", "--at", "2", "-n", "8", "--check", "grep three a.txt")
         self.assertIn("8 of 8 passed", out)
 
+    def test_what_a_fork_is_without(self):
+        """Sockets between the ignored files are skipped, and a file that can't be read is named."""
+        self.git("init", "-q")
+        (self.work / ".gitignore").write_text("*.sock\n*.log\nshut\n")
+        (self.work / "run").mkdir()
+        (self.work / "run/a.log").write_text("log")
+        (self.work / "a.txt").write_text("a")
+        with socket.socket(socket.AF_UNIX) as made:
+            os.chdir(self.work / "run")  # a socket's path may have 108 bytes
+            self.addCleanup(os.chdir, HERE)
+            made.bind("s.sock")
+        self.lab("run", "= x")
+        self.lab("fork", "r2", "--say", "$ ls run\n= x")
+        self.assertTrue(self.results("r3")[0].startswith("a.log\n"))
+        for name in ("shut", "secret"):
+            (self.work / name).write_text(name)
+            (self.work / name).chmod(0)
+            self.addCleanup((self.work / name).chmod, 0o600)
+        if os.access(self.work / "shut", os.R_OK):
+            return  # root reads everything
+        self.assertIn("r4 is without it: secret, shut\n", self.lab("fork", "r2", "--say", "= x"))
+
 
 @unittest.skipIf(NO_FORKS, NO_FORKS)
 class Applying(Lab):
@@ -1561,6 +1611,34 @@ class Applying(Lab):
         self.assertEqual(self.err.count("\n"), 1, self.err)
         self.assertIn("in/side is a repository of its own", self.err)
         self.assertEqual(self.git("status", "--short"), "?? top\n")
+
+    def test_a_link_that_becomes_the_folder_it_led_to(self):
+        (self.work / "e/sub").mkdir(parents=True)
+        for name in ("x", "sub/y"):
+            (self.work / "e" / name).write_text(f"{name}\n")
+        (self.work / "d").symlink_to("e")
+        self.forked("$ rm d; cp -r e d; echo more > d/z")
+        before = self.look()
+        self.assertEqual(self.lab("apply", "r2"), "D d\nA d/sub/y\nA d/x\nA d/z\n")
+        self.assertEqual({k: v for k, v in self.look().items() if k.startswith("d")}, {"d/x": "x\n", "d/sub/y": "sub/y\n", "d/z": "more\n"})
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(self.look(), before)
+
+    def test_a_folder_that_becomes_a_link_to_its_like(self):
+        for folder in "de":
+            (self.work / folder / "x").mkdir(parents=True)
+            (self.work / folder / "x/y").write_text("y\n")
+        self.forked("$ rm -r d; mkdir f; mv e/x f; rmdir e; ln -s f d")
+        before = self.look()
+        self.lab("apply", "r2")
+        self.assertEqual({k: v for k, v in self.look().items() if k[0] in "def"}, {"d": "-> f", "f/x/y": "y\n"})
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(self.look(), before)
+
+    def look(self) -> dict:
+        """The files as they are, links as links."""
+        paths = [p for p in self.work.rglob("*") if ".git" not in p.relative_to(self.work).parts and (p.is_symlink() or p.is_file())]
+        return {str(p.relative_to(self.work)): f"-> {os.readlink(p)}" if p.is_symlink() else p.read_text() for p in paths}
 
     def test_a_link_in_tmp_that_the_task_names(self):
         shared = Path(tempfile.mkdtemp(dir="/tmp", prefix="labnamed"))
@@ -2304,6 +2382,12 @@ class Measuring(Lab):
             rows = [json.loads(line) for line in log.read_text().splitlines()]
             self.assertEqual([row["passed"] for row in rows], [True] * 8)
 
+    def test_an_agent_that_ends_with_124_was_not_out_of_time(self):
+        self.lab("bench", "--tasks", self.make(1, "x"), "--harness", "other=cmd:exit 124", "-n", "1", "--log", self.root / "log")
+        self.assertEqual(json.loads((self.root / "log").read_text())["status"], "exit 124")
+        for limit, command, want in (("0", "sleep 0.1; exit 3", 3), ("0.2", "sleep 9", -signal.SIGALRM), ("9", "kill -ALRM $$", 128 + signal.SIGALRM)):
+            self.assertEqual(subprocess.run([*run.python("from lab.box import behind; behind()"), limit, command], cwd=self.work).returncode, want)
+
     def test_nothing_outlives_a_bench(self):
         tasks = self.make(1, "x")
         for sign in (signal.SIGTERM, signal.SIGKILL):
@@ -2518,6 +2602,26 @@ class Kernel(unittest.TestCase):
         for line in ("""// std::fs and unsafe""", """let _ = "std::fs::read(x) println!()";""", """let _ = r#"use libc; " Mutex"#;""", "/* extern /* asm */ */", "use std::{fmt, collections::{BTreeMap, HashMap}};",
                      "fn f<'a>(x: &'a str, c: char) -> &'a str { if c != '\\'' && c != '\"' { x } else { x } }"):
             check.rules(f"{source}\n{line}\n")
+
+
+    def test_a_kernel_that_goes_wrong_late(self):
+        """The logs it is timed on are longer than most, and one that is only wrong there would win."""
+        sys.path.insert(0, str(HERE.parent / "codegen"))
+        import check
+        with tempfile.TemporaryDirectory() as place:
+            for at, said in ((100, "timed log 0: after event"), (500, "a very long one: after event")):
+                kernel = Path(place, "kernel")
+                kernel.write_text(f"""#!{sys.executable}
+import sys
+sys.path.insert(0, {str(HERE.parent)!r})
+from lab import core, verify
+right = core.State.next
+core.State.next = lambda self: right(self) if self.step <= {at} else {{"do": "end", "status": "done"}}
+verify.serve()
+""")
+                kernel.chmod(0o755)
+                with self.assertRaisesRegex(store.LabError, said):
+                    check.same(kernel, 0, 1)
 
 
 class Protocol(Lab):

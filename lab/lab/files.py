@@ -189,6 +189,39 @@ def sight(path: Path):
     return None if stat.S_ISDIR(was.st_mode) else (stat.S_IFMT(was.st_mode), was.st_size, was.st_mtime_ns)
 
 
+def under(root: Path, path: str):
+    """The file at `path` in `root`, None if a folder on the way there is a link. What is behind it is another file, and it may be about to go."""
+    return None if any((root / above).is_symlink() for above in Path(path).parents[:-1]) else root / path
+
+
+def regular(path) -> bool:
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def odd(folder: str, names: list) -> list:
+    """What can't be copied: the sockets and pipes that git and others keep beside their files."""
+    paths = {name: os.path.join(folder, name) for name in names}
+    return [name for name, path in paths.items() if not (regular(path) or os.path.islink(path) or os.path.isdir(path))]
+
+
+def copy_live(source: Path, target: Path):
+    """Copy a folder or a file that somebody may still be at work in: what is deleted meanwhile is not in the copy, nor is what is `odd`."""
+    try:
+        if source.is_dir() and not source.is_symlink():
+            shutil.copytree(source, target, symlinks=True, ignore=odd)
+        elif source.is_symlink() or regular(source):
+            shutil.copy2(source, target, follow_symlinks=False)
+    except FileNotFoundError:
+        if os.path.lexists(source):
+            raise
+    except shutil.Error as error:
+        if left := [(path, why) for path, _, why in error.args[0] if os.path.lexists(path)]:
+            raise LabError(f"could not copy {left[0][0]}: {left[0][1]}" + (f" (and {len(left) - 1} more)" if len(left) > 1 else "")) from None
+
+
 def exchange(made: Path, target: Path, both=True) -> bool:
     """In one step, put `made` at `target` and what is there at `made`. Without `both` there must be nothing at `target`.
     False if the file system or the C library can't do that."""
@@ -366,6 +399,9 @@ class Files:
         return sorted(out)
 
     def tree(self, work: Path, index: str) -> str:
+        if not work.is_dir():  # the run deleted it
+            self.git("read-tree", "--empty", work=None, index=index)
+            return self.git("write-tree", work=None, index=index).decode().strip()
         others = []
         if index == "index":
             self.ignore()
@@ -648,10 +684,11 @@ class Files:
         for path, (status, mode, id) in todo.items():
             if status == "D":
                 continue
+            other = next((str(above) for above in reversed(Path(path).parents[:-1]) if os.path.lexists(root / above) and ((root / above).is_symlink() or not (root / above).is_dir())), None)
+            if other:  # not a folder, so what seems to be below it is somewhere else
+                out += [other] if other not in gone else []
+                continue
             target = root / path
-            for above in target.relative_to(root).parents:
-                if str(above) != "." and os.path.lexists(root / above) and (not (root / above).is_dir() or (root / above).is_symlink()) and str(above) not in gone:
-                    out.append(str(above))
             if target.is_symlink() or target.is_file():
                 if status == "A":  # there, but not in the snapshot, so ignored, or not ours to read
                     try:
@@ -709,7 +746,7 @@ class Files:
         (self.store / index).unlink()
         for path in kept:
             if todo[path][1] in ("100644", "100755"):
-                was = mode_of(root / path)
+                was = mode_of(there) if (there := under(root, path)) else None
                 was = mode(path) if was is None else was
                 if was is not None:
                     os.chmod(place / path, like(was, todo[path][1] == "100755"))

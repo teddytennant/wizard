@@ -25,6 +25,8 @@ def command(rng: random.Random, named: Path) -> str:
     return rng.choice([
         f"mkdir -p {folder}; echo {n} > {path}", f"mkdir -p {folder}; echo {n} >> {path}", f"mkdir -p {folder}; printf 'x\\0{n}' > {path}", f"rm -f {path}",
         f"rm -rf {folder if folder != '.' else 'v'}", f"chmod +x {path}", f"ln -sfn {other} l{n % 2}", f"mv {path} {other}",
+        # a link and the folder it leads to, in each other's place. A repository inside is mounted in a fork, and does not move
+        f"ln -sfn d l{n % 2}", f"test -L l{n % 2} -a ! -e d/m && cp -rL l{n % 2} t && rm l{n % 2} && mv t l{n % 2}", "test ! -L d -a ! -e d/m && rm -rf w && mv d w && ln -s w d", "test -L d -a ! -e w/m && rm d && cp -r w d",
         f"echo '{ignored}' >> .gitignore", f"echo '{ignored}' > .gitignore", "rm -f .gitignore",
         "git add -A", f"git add -f {path}", f"git add -N {path}", f"git rm -q --cached {path}", f"git commit -qm m{n}", f"mkdir -p {folder}; echo {n} > {path}; git add -A; git commit -qm s{n}",
         f"git checkout -qB br{n % 3}", f"git checkout -q br{n % 3}", f"git tag -f t{n % 3}", f"git merge -q br{n % 3}", f"git rebase -q br{n % 3}", "git reset -q --hard",
@@ -111,6 +113,8 @@ class Trial:
                  if after[0].get(path) != want[0].get(path) and not path.startswith(aside)}
         assert not wrong, f"files, as they are and as they should be: {wrong}"
         assert not (lost := {path for path in hidden & before[0].keys() & want[0].keys() if path not in after[0]}), f"ignored files are gone: {lost}"
+        if any(not (self.twin / path).exists() for path in old):  # mounted in the fork, which can empty it and not remove it, so its git still lists it
+            return "a repository inside is gone"
         assert after[1] == want[1], f"git, as it is and as it should be:\n{after[1]}\n{want[1]}"
         assert self.files(self.named) == self.files(self.twin_named), f"in /tmp: {self.files(self.named)}, not {self.files(self.twin_named)}"
         hidden = tuple(self.ignored(self.twin, "--directory"))

@@ -127,7 +127,7 @@ class Session:
                     log, info = run.log(), run.info()
                     call = next((c for e in reversed(log) if e["kind"] == "reply" for c in core.calls(e["message"])), None)
                     ended = None if info["status"] == "running" else int((run.path / "log.jsonl").stat().st_mtime)
-                    rows.append({"name": run.id, "started": run.head["created"], "ended": ended, "activity": str(call["function"]["arguments"].get("command", "")) if call else "",
+                    rows.append({"name": run.id, "started": run.head["created"], "ended": ended, "activity": str(args.get("command", "")) if call and isinstance(args := call["function"]["arguments"], dict) else "",
                                  "background": False, "failed": info["status"] if info["status"] in ("died", "model error") else "check failed" if info["passed"] is False else None})
             if rows != shown and (rows or shown):
                 self.server.send({"method": "_wizard/subagents", "params": {"sessionId": self.run.id, "subagents": rows}})
@@ -220,7 +220,7 @@ class Server:
         if not session.turn.acquire(blocking=False):
             raise RpcError("a turn is running")
         try:
-            return session.prompt(words, bool(params.get("_meta", {}).get("wizard", {}).get("shell")))
+            return session.prompt(words, bool(((params.get("_meta") or {}).get("wizard") or {}).get("shell")))
         finally:
             session.turn.release()
 

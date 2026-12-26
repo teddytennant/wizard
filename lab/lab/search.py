@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import core
 from .attempts import together
-from .box import private_mounts
+from .box import OVERTIME, private_mounts
 from .run import CHECK_TIMEOUT, Driver, create
 from .store import LabError, home, python
 
@@ -99,7 +99,7 @@ def outside(task: Path, model: str, command: str, max_secs=0.0, **_) -> dict:
     work = copy(task)
     env, start = {**os.environ, "MODEL": model}, time.monotonic()
     hide = [] if private_mounts() else out_of_sight(task)
-    code, output = finish(command, hide, work, env, (task / "task.md").read_text().strip(), max_secs or CHECK_TIMEOUT)
+    code, output = finish(command, hide, work, env, (task / "task.md").read_text().strip(), max_secs)
     secs, reply = time.monotonic() - start, {}
     try:
         reply = json.loads(output.strip().split("\n")[-1])
@@ -117,14 +117,14 @@ def outside(task: Path, model: str, command: str, max_secs=0.0, **_) -> dict:
 
 
 def finish(command: str, hide: list, cwd: Path, env: dict, given: str, timeout: float) -> tuple:
-    """The exit code (None when it ran out of time) and stdout."""
+    """The exit code (None when it ran out of time, which it can't with a `timeout` of 0) and stdout."""
     with tempfile.TemporaryFile("w+", errors="replace") as out, tempfile.TemporaryFile("w+") as told:
         told.write(given)
         told.seek(0)
         code = subprocess.run([*python("from lab.box import behind; behind()"), str(timeout), command, *hide], cwd=cwd, env=env, stdin=told, stdout=out,
                               stderr=subprocess.DEVNULL).returncode
         out.seek(0)
-        return None if code == 124 else code, out.read()
+        return None if code == -OVERTIME else code, out.read()
 
 
 SERIAL = itertools.count(1)

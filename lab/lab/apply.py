@@ -15,7 +15,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from .files import CONFIGS, MAKING, TMP, Changed, Files, exchange, git, git_dirs, hold, mode_of, named, shared, sight, through
+from .files import CONFIGS, MAKING, TMP, Changed, Files, exchange, git, git_dirs, hold, mode_of, named, odd, regular, shared, sight, through, under
 from .store import LabError, Run, runs
 
 PASSING = ("HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "index", "packed-refs", "gc.log", "gc.pid")  # handled below, or of no use to anyone else
@@ -149,7 +149,7 @@ class Merge:
                     self.clash += [name + path for path in want if path in since]
             for path in (theirs or {}).get(part, ()):
                 want.pop(path, None)
-            self.seen[part] = {path: sight(root / path) for path in want}  # and then that they are still as in `now`
+            self.seen[part] = {path: sight(there) if (there := under(root, path)) else None for path in want}  # and then that they are still as in `now`
             lost, self.there[part] = files.in_the_way(root, want)
             for path in self.there[part]:
                 del want[path]
@@ -335,23 +335,10 @@ def name_of(ref: str) -> str:
     return ref
 
 
-def regular(path) -> bool:
-    try:
-        return stat.S_ISREG(os.lstat(path).st_mode)
-    except OSError:
-        return False
-
-
 def same(a: Path, b: Path) -> bool:
     if a.is_symlink() or b.is_symlink():
         return a.is_symlink() and b.is_symlink() and os.readlink(a) == os.readlink(b)
     return regular(a) and regular(b) and filecmp.cmp(a, b, shallow=False)
-
-
-def odd(folder: str, names: list) -> list:
-    """What can't be copied: the sockets and pipes that git and others keep beside their files."""
-    paths = {name: os.path.join(folder, name) for name in names}
-    return [name for name, path in paths.items() if not (regular(path) or os.path.islink(path) or os.path.isdir(path))]
 
 
 def made_in(run: Run) -> list:

@@ -35,7 +35,7 @@ import traceback
 from pathlib import Path
 
 from . import core
-from .apply import apply, halfway, instead, left, undo
+from .apply import apply, halfway, instead, left, some, undo
 from .attempts import Attempts, attempt, bisect, depth_left
 from .files import Files, prune
 from .model import Wizard
@@ -208,7 +208,8 @@ def progress(args):
             return
         kind, line = event["kind"], ""
         if kind == "start":
-            line = f"$ {on_one_line(str(event['arguments'].get('command') or event['name'] + ' ' + str(event['arguments'].get('path', ''))), 100)}"
+            name, given = event["name"], event["arguments"]
+            line = on_one_line(f"edit {given['path']}" if name == "edit" and isinstance(given, dict) and "path" in given else called({"function": event}), 100)
         elif kind == "result" and event["exit"]:
             line = f"  exit {event['exit']}, {span(event['secs'])}"
         elif kind == "check":
@@ -266,7 +267,7 @@ def one(args, run: Run, words="") -> int:
     finally:
         model.close()
     info = run.info()
-    extra = [f"`lab apply {run.id}` brings its files into {Run(run.head['parent']).head['files']}"] if run.head.get("parent") and code(info) == WORKED else []
+    extra = without(run) + [f"`lab apply {run.id}` brings its files into {Run(run.head['parent']).head['files']}"] if run.head.get("parent") and code(info) == WORKED else []
     tell(args, info, extra)
     return code(info)
 
@@ -280,13 +281,19 @@ def several(args, parent: Run, n: int, changes=None) -> tuple:
         model.close()
 
 
+def without(run: Run) -> list:
+    """What a fork does not have of its parent's, in a line."""
+    names = run.head.get("unread")
+    return [f"{run.head['parent']} has what can't be read, so {run.id} is without it: {some(names)}"] if names else []
+
+
 def outcome(winner, infos: list) -> list:
     lines = [f"  {summary(i)}" + ("  <- kept" if winner and i["id"] == winner["id"] else f"  {first_line(i['error'])}" if i["error"] else "") for i in infos]
     if winner and "unapplied" not in winner:
         names = [f"{status} {path}" for status, path in winner["changed"]]
         if sum(bool(i["passed"]) for i in infos) > 1:
             lines.append("`lab apply ID --instead` takes another one")
-        lines += left(Run(winner["id"]))
+        lines += without(Run(winner["id"])) + left(Run(winner["id"]))
         lines.append("changed: " + (", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "") if names else "nothing"))
     return lines
 
@@ -377,6 +384,7 @@ def cmd_fork(args) -> int:
     args.check = args.check or parent.head.get("check", "")
     children = [fork(parent, args.at, args.say or "", changes, args.model or "", **limits(args)) for _ in range(args.n)]
     if args.no_run:
+        print("\n".join(without(children[0])), end="\n" if without(children[0]) else "", file=sys.stderr)
         print("\n".join(json.dumps(c.info()) if args.json else f"{c.id}  {c.head['files']}" for c in children))
         return WORKED
     if args.n == 1:

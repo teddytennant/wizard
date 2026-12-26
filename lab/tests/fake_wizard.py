@@ -22,6 +22,16 @@ def text(message):
     return "".join(b.get("text", "") for b in message["content"])
 
 
+def given(command):
+    """A call's arguments: JSON as it is, and as a string when it is cut off, which is how `wizard sample` passes it on."""
+    if command[:1] != "{":
+        return {"command": command}
+    try:
+        return json.loads(command)
+    except ValueError:
+        return command
+
+
 def answer(ask):
     messages, id = ask["messages"], ask["id"]
     at = max((i for i, m in enumerate(messages) if m["role"] == "user" and any(l[:2] in ("$ ", "= ", "! ", "~ ") for l in text(m).splitlines())), default=1)
@@ -44,7 +54,7 @@ def answer(ask):
         content.append({"type": "text", "text": line[2:]})
     else:
         for i, command in enumerate(line[2:].split(" && $ ")):
-            content.append({"type": "tool_use", "id": f"c{len(messages)}.{i}", "function": {"name": "bash", "arguments": json.loads(command) if command[:1] == "{" else {"command": command}}})
+            content.append({"type": "tool_use", "id": f"c{len(messages)}.{i}", "function": {"name": "bash", "arguments": given(command)}})
     if ask.get("stream"):
         send({"id": id, "text": "..."})
     size = len(json.dumps(messages)) // 4

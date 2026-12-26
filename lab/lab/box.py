@@ -25,6 +25,7 @@ from .store import LabError, python
 
 LINUX = sys.platform == "linux"
 GRACE = 10  # seconds an agent that ran out of time gets to stop by itself
+OVERTIME = signal.SIGALRM
 MOST = 1 << 30  # bytes a command may print before it is killed: `yes` fills a disk in a minute
 
 
@@ -219,8 +220,9 @@ def reveal(ask: dict, hidden: dict) -> dict:
 
 
 def behind():
-    """Run a command, given as its time limit, its text and the folders it should find empty. Nothing it started is left after it,
-    not even if we are killed. Past the limit it is asked to stop, and has a moment to say what it spent. Exit code 124 then.
+    """Run a command, given as its time limit (0 for none), its text and the folders it should find empty. Nothing it started is left
+    after it, not even if we are killed. Past the limit it is asked to stop, and has a moment to say what it spent. We end by `OVERTIME`
+    then, which no command can look like: one killed by a signal is 128 + the signal here, as in any shell.
     """
     limit, command, *folders = sys.argv[1:]
     signal.signal(signal.SIGTERM, leave)
@@ -233,9 +235,9 @@ def behind():
         syscall("prctl", 1, signal.SIGTERM, 0, 0, 0)  # PR_SET_PDEATHSIG, which entering a namespace clears
         syscall("prctl", 36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
     proc = subprocess.Popen(["bash", "-c", command], start_new_session=True)
-    code = 124
+    code = None
     try:
-        code = proc.wait(float(limit))
+        code = proc.wait(float(limit) or None)
     except (subprocess.TimeoutExpired, EOFError):
         os.killpg(proc.pid, signal.SIGTERM)
         try:
@@ -246,6 +248,9 @@ def behind():
     kill(proc)
     if LINUX:
         reap()
+    if code is None:
+        signal.signal(OVERTIME, signal.SIG_DFL)
+        os.kill(os.getpid(), OVERTIME)
     sys.exit(code if code >= 0 else 128 - code)
 
 
@@ -277,9 +282,14 @@ def kill(proc):
 
 
 def execute(ask: dict, dir: str) -> dict:
-    start = time.monotonic()
+    start, there = time.monotonic(), dir
+    while not os.path.isdir(there):  # a command before this one deleted it, and the next can only make it again if it runs
+        there = os.path.dirname(there)
     with open(ask["out"], "wb") as out:
-        proc = subprocess.Popen(["bash", "-c", ask["command"]], cwd=dir, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+        if there != dir:
+            out.write(f"[{dir} is gone, so this ran in {there}]\n".encode(errors="surrogateescape"))
+            out.flush()
+        proc = subprocess.Popen(["bash", "-c", ask["command"]], cwd=there, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                                 start_new_session=True, env={**os.environ, "LAB_LIMIT": str(ask["timeout"])})
     killed = ""
     while proc.poll() is None:
