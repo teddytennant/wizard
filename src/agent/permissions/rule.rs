@@ -437,6 +437,12 @@ mod tests {
             r#""rm" x"#,
             "'rm' x",
             r#"r""m x"#,
+            "$'rm' x",
+            r#"$"rm" x"#,
+            r"$'\x72\155' x",
+            r"r$'m' x",
+            r"echo $'\'' ; rm x #'",
+            r"echo $(printf $'\'' && rm x && echo \')",
             "case a in a) rm x;; esac",
             "case a in (a) rm x;; esac",
             "case a in\n b|c) ls;;\n *) rm x\nesac",
@@ -453,7 +459,14 @@ mod tests {
         ] {
             assert!(bash("Bash(rm:*)", line, true), "{line}");
         }
-        for line in ["echo '>x rm y'", "echo \">\" rm x", "ls rm", "cat < rm"] {
+        for line in [
+            "echo '>x rm y'",
+            "echo \">\" rm x",
+            "ls rm",
+            "cat < rm",
+            r"echo $'\'; rm x'",
+            r#"echo "$'" 'rm x'"#,
+        ] {
             assert!(!bash("Bash(rm:*)", line, true), "{line}");
         }
         for line in [r"\rm x", r#""rm" x"#, "setsid rm x", ">f rm x"] {

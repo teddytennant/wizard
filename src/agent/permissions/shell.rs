@@ -47,7 +47,8 @@ fn split_into(line: &str, parts: &mut Parts, depth: usize) {
         let c = chars[i];
         match quote {
             Some(q) => {
-                if c == '\\' && q == '"' && i + 1 < chars.len() {
+                // `$` stands for `$'…'`, where a backslash escapes a quote too.
+                if c == '\\' && q != '\'' && i + 1 < chars.len() {
                     current.push(c);
                     current.push(chars[i + 1]);
                     i += 2;
@@ -61,7 +62,7 @@ fn split_into(line: &str, parts: &mut Parts, depth: usize) {
                     i = take_backticks(&chars, i, &mut current, parts, depth);
                     continue;
                 }
-                if c == q {
+                if c == q || (q == '$' && c == '\'') {
                     quote = None;
                 }
                 current.push(c);
@@ -71,6 +72,15 @@ fn split_into(line: &str, parts: &mut Parts, depth: usize) {
                     current.push(c);
                     current.push(chars[i + 1]);
                     i += 2;
+                    continue;
+                }
+                if c == '$' && matches!(chars.get(i + 1), Some('\'' | '$')) {
+                    if chars[i + 1] == '\'' {
+                        quote = Some('$');
+                    }
+                    current.extend(&chars[i..i + 2]);
+                    i += 2;
+                    dangling = false;
                     continue;
                 }
                 if c == '\'' || c == '"' {
@@ -135,8 +145,15 @@ fn take_substitution(
         match chars[i] {
             // A paren inside quotes opens and closes nothing.
             '\\' if quote != Some('\'') => i += 1,
+            '\'' if quote == Some('$') => quote = None,
             c if quote == Some(c) => quote = None,
             _ if quote.is_some() => {}
+            '$' if matches!(chars.get(i + 1), Some('\'' | '$')) => {
+                i += 1;
+                if chars[i] == '\'' {
+                    quote = Some('$');
+                }
+            }
             c @ ('\'' | '"') => quote = Some(c),
             '(' => level += 1,
             ')' => {
@@ -292,10 +309,15 @@ fn here_string(cmd: &str) -> Option<String> {
     for (at, c) in cmd.char_indices() {
         match (quote, c) {
             _ if escaped => escaped = false,
-            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('\'' | '$'), '\'') | (Some('"'), '"') => quote = None,
             (Some('\''), _) => {}
             (_, '\\') => escaped = true,
             (Some(_), _) => {}
+            (None, '$') if cmd[at + 1..].starts_with('\'') => {
+                quote = Some('$');
+                // the quote itself is part of the `$'`
+                escaped = true;
+            }
             (None, '\'' | '"') => quote = Some(c),
             (None, '<') if cmd[at..].starts_with("<<<") => {
                 return bare_words(&cmd[at + 3..]).into_iter().next();
@@ -398,6 +420,59 @@ fn without_wrappers(words: Vec<String>) -> Vec<String> {
     words
 }
 
+/// The text of the `$'…'` whose opening quote `chars` follows, and how many
+/// of them it takes, the closing quote included.
+fn ansi_quoted(chars: &[char]) -> (String, usize) {
+    let mut text = String::new();
+    let mut i = 0;
+    while let Some(&c) = chars.get(i) {
+        i += 1;
+        match c {
+            '\'' => break,
+            '\\' => {}
+            c => {
+                text.push(c);
+                continue;
+            }
+        }
+        let Some(&escaped) = chars.get(i) else {
+            break;
+        };
+        i += 1;
+        // `\xHH` and `\NNN` name a byte
+        let (radix, from, most) = match escaped {
+            'x' => (16, i, 2),
+            '0'..='7' => (8, i - 1, 3),
+            _ => (0, i, 0),
+        };
+        let digits: String = chars[from..]
+            .iter()
+            .take(most)
+            .take_while(|d| d.is_digit(radix))
+            .collect();
+        if radix > 0
+            && let Ok(byte) = u8::from_str_radix(&digits, radix)
+        {
+            text.push(char::from(byte));
+            i = from + digits.len();
+            continue;
+        }
+        match escaped {
+            'a' => text.push('\x07'),
+            'b' => text.push('\x08'),
+            'e' | 'E' => text.push('\x1b'),
+            'f' => text.push('\x0c'),
+            'n' => text.push('\n'),
+            'r' => text.push('\r'),
+            't' => text.push('\t'),
+            'v' => text.push('\x0b'),
+            '\\' | '\'' | '"' | '?' => text.push(escaped),
+            other => text.extend(['\\', other]),
+        }
+    }
+    (text, i)
+}
+
 /// The words of `cmd` with quotes and backslashes removed and redirections,
 /// with the files they name, left out. Nothing is expanded.
 fn bare_words(cmd: &str) -> Vec<String> {
@@ -416,6 +491,18 @@ fn bare_words(cmd: &str) -> Vec<String> {
     while let Some(c) = chars.next() {
         match c {
             ' ' | '\t' | '\n' => end(&mut word, &mut target),
+            '$' if chars.peek() == Some(&'$') => {
+                chars.next();
+                word.get_or_insert_default().push_str("$$");
+            }
+            // `$"…"` is `"…"` to all but a translator
+            '$' if chars.peek() == Some(&'"') => {}
+            '$' if chars.peek() == Some(&'\'') => {
+                let rest: Vec<char> = chars.clone().skip(1).collect();
+                let (text, len) = ansi_quoted(&rest);
+                word.get_or_insert_default().push_str(&text);
+                chars.nth(len);
+            }
             '\'' => word
                 .get_or_insert_default()
                 .extend(chars.by_ref().take_while(|&c| c != '\'')),
@@ -1652,6 +1739,16 @@ fn words(cmd: &str) -> Option<Vec<Word>> {
                 i += 1;
             }
             '$' if next == Some('(') => return None,
+            '$' if next == Some('"') => {}
+            '$' if next == Some('\'') => {
+                let (text, len) = ansi_quoted(&chars[i + 2..]);
+                if chars.get(i + 1 + len) != Some(&'\'') {
+                    return None;
+                }
+                scan.started = true;
+                text.chars().for_each(|q| scan.literal(q));
+                i += len + 1;
+            }
             '$' => scan.expansion('$', true),
             '*' | '?' | '[' | '{' => scan.expansion(c, false),
             '~' if !scan.started => {
