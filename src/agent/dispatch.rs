@@ -939,7 +939,6 @@ impl ToolFailureCounter {
     }
 }
 
-/// A digest of `value`, for telling one attempt or result from another.
 /// The outcome of a call the interrupt caught before it started: the model is
 /// told it did not run, and so is the screen.
 async fn not_run(name: &str, args: &Value, sink: &Sink) -> DispatchOutcome {
@@ -957,6 +956,7 @@ async fn not_run(name: &str, args: &Value, sink: &Sink) -> DispatchOutcome {
     }
 }
 
+/// A digest of `value`, for telling one attempt or result from another.
 fn digest(value: impl std::hash::Hash) -> u64 {
     use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
