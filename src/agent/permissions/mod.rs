@@ -18,6 +18,9 @@ mod persist;
 mod prompt;
 mod rule;
 mod shell;
+mod split;
+#[cfg(test)]
+mod split_tests;
 
 use serde_json::Value;
 use std::path::PathBuf;
@@ -120,9 +123,15 @@ impl Policy {
                 None => format!("Permission to use {name}{what} has been denied."),
             });
         }
-        if self.ask.iter().any(|rule| {
-            rule.matches_call(tool, args, &self.cwd, true) || self.redirects_into(rule, tool, args)
-        }) {
+        if let Some(rule) = self.cannot_tell(&self.deny, tool, args) {
+            return Decision::Deny(format!(
+                "Permission to use {name}{what} has been denied: it cannot be read to the end (is a \
+                 quote, a substitution or a here-document left open?), so there is no telling \
+                 whether the deny rule {} applies. Write it more simply.",
+                rule.raw
+            ));
+        }
+        if self.ask_rule_matches(tool, args) {
             return Decision::Ask(if workflow {
                 REVIEW_WORKFLOW.to_string()
             } else {
@@ -298,9 +307,24 @@ impl Policy {
     /// `default` asking about a write) can be answered by a hook's `allow`;
     /// one an `ask` rule raised cannot.
     pub fn ask_rule_matches(&self, tool: &str, args: &Value) -> bool {
-        self.ask
+        self.cannot_tell(&self.ask, tool, args).is_some()
+            || self.ask.iter().any(|rule| {
+                rule.matches_call(tool, args, &self.cwd, true)
+                    || self.redirects_into(rule, tool, args)
+            })
+    }
+
+    /// The first of `rules` about some shell commands, when this is one that
+    /// cannot be read well enough to say whether it is among them.
+    fn cannot_tell<'a>(&self, rules: &'a [Rule], tool: &str, args: &Value) -> Option<&'a Rule> {
+        if toolmap::class(tool) != ToolClass::Shell {
+            return None;
+        }
+        let rule = rules
             .iter()
-            .any(|rule| rule.matches_call(tool, args, &self.cwd, true))
+            .find(|rule| rule.names(tool) && !rule.is_whole_tool())?;
+        let command = args.get("command").and_then(Value::as_str)?;
+        shell::unreadable(command).then_some(rule)
     }
 
     /// An allow rule covers this one shell subcommand.
@@ -349,14 +373,10 @@ impl Policy {
         if parts.unparseable || parts.commands.is_empty() {
             return false;
         }
-        // `&>f` is split at its `&`, leaving a piece that is only a redirection
-        let only_redirects = |sub: &str| sub.starts_with('>');
-        parts.commands.iter().any(|sub| !only_redirects(sub))
-            && parts.commands.iter().all(|sub| {
-                only_redirects(sub)
-                    || shell::is_read_only(sub)
-                    || self.covering(tool, sub).next().is_some()
-            })
+        parts
+            .commands
+            .iter()
+            .all(|sub| shell::is_read_only(sub) || self.covering(tool, sub).next().is_some())
             && parts.writes.iter().all(|(sub, target)| {
                 let named = self
                     .covering(tool, sub)

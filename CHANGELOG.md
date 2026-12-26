@@ -41,7 +41,10 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - Run from a deleted folder, Wizard says the folder is gone and to `cd` elsewhere, where it said `No such file or directory`.
 - With the key variable unset or empty, a refused request says `$NAME` is not set, where it said to check the key in it.
 - A deny rule on a command now applies when `flock`, `chrt` or `trap` runs it.
-- An allow rule such as `Bash(echo:*)` no longer lets the command redirect output anywhere: the file has to be one an edit could write unasked, and `.git` needs an `Edit` rule. `Edit`, `Write` and `Read` deny and ask rules apply to redirections too.
+- An allow rule such as `Bash(echo:*)` no longer lets the command redirect output anywhere: the file has to be one an edit could write unasked, and `.git` needs an `Edit` rule. `Edit`, `Write` and `Read` deny and ask rules apply to the files a command redirects output into, except under `bypassPermissions`.
+- An apostrophe in a shell comment or here-document no longer hides the commands after it from `Bash` deny and ask rules, or from the check that decides what runs unasked. With such a rule set, a command that cannot be read to the end is refused, or asked about.
+- A hook's `allow` no longer answers for an `Edit` ask rule when the file is written by a redirection.
+- `test -v` is no longer taken for a read-only command: bash runs what is in the subscript it is given.
 - `/cost`, `/status` and `/clear` no longer drop the background command from the footer, or the warning quitting gives about it.
 - `/provider add <name> <key>` puts the new key to use in the open conversation. It was saved, and the conversation went on with the refused one.
 - Opening a session that another Wizard still has open says its background commands are running there. The model was told they had ended.

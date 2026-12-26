@@ -1017,6 +1017,18 @@ fn a_redirection_is_held_to_the_rules_for_writing() {
         .push(Rule::parse("Edit(secret)", &policy.cwd).unwrap());
     assert!(matches!(run(&policy, "echo a > secret"), Decision::Deny(_)));
 
+    // A hook's `allow` may answer what the mode asks, not what an ask rule does.
+    let mut held = policy.clone();
+    held.mode = PermissionMode::Default;
+    held.ask
+        .push(Rule::parse("Edit(held)", &policy.cwd).unwrap());
+    let names = |file: &str| {
+        let command = format!("echo a > {file}");
+        held.ask_rule_matches("execute", &serde_json::json!({ "command": command }))
+    };
+    assert!(names("held"));
+    assert!(!names("other"));
+
     for rule in ["Bash", "Bash(echo hi > ../*)"] {
         let mut wide = policy.clone();
         wide.allow_rule(rule, "test");
@@ -1040,5 +1052,21 @@ fn a_deny_sees_through_flock_chrt_and_trap() {
         "trap -- 'cd /; rm x' INT",
     ] {
         assert!(policy_rule.matches_command(command, true), "{command}");
+    }
+}
+
+#[test]
+fn test_with_a_variable_to_look_up_is_not_read_only() {
+    for reads in ["test -f x", "test 'a b' = c && echo yes"] {
+        for part in shell::split(reads).commands {
+            assert!(shell::is_read_only(&part), "{part}");
+        }
+    }
+    for runs in [
+        "test -v 'a[$(rm x)]'",
+        "test -R x",
+        "test $FLAG 'a[$(rm x)]'",
+    ] {
+        assert!(!shell::is_read_only(runs), "{runs}");
     }
 }
