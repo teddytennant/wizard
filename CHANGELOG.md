@@ -10,6 +10,17 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ## [Unreleased]
 
+### Fixed
+
+- `/ui <look>` in one window no longer changes what other windows do when they quit. They opened the look it saved, and several switching at once could end up with each other's conversations. `already on the … look` is about the window you type it in.
+- An apostrophe in a shell comment or here-document no longer hides the commands after it from `Bash` deny and ask rules, or from the check that decides what runs unasked. With such a rule set, a command that cannot be read to the end is refused, or asked about.
+- A hook's `allow` no longer answers for an `Edit` ask rule when the file is written by a redirection.
+- `test -v` is no longer taken for a read-only command: bash runs what is in the subscript it is given.
+- Quitting Wizard with a background command or subagent running writes in the session that it ended, though another Wizard has the session open. The model there was told it still ran.
+- Resuming a session with a reply that was cut off shows it as stopped, as Esc does, where the text just ended mid-sentence.
+- `wizard lab apply --undo` works after a `git gc`, which could throw away the objects it needed and leave the repository in between.
+- `wizard lab` gives a run a `/tmp` path that the task names in quotes, or with a comma or full stop after it.
+
 ## [2026.12.26] - 2026-12-26
 
 ### Added
@@ -36,22 +47,16 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 ### Fixed
 
 - `/resume <id>` in the Wizard TUI opens that session, where it opened the picker.
-- `/ui <look>` in one window no longer changes what other windows do when they quit. They opened the look it saved, and several switching at once could end up with each other's conversations. `already on the … look` is about the window you type it in.
 - The pi look says once that a command is running in the background, not twice.
 - Writing a checkpoint no longer makes a deleted project folder again.
 - Run from a deleted folder, Wizard says the folder is gone and to `cd` elsewhere, where it said `No such file or directory`.
 - With the key variable unset or empty, a refused request says `$NAME` is not set, where it said to check the key in it.
 - A deny rule on a command now applies when `flock`, `chrt` or `trap` runs it.
-- An allow rule such as `Bash(echo:*)` no longer lets the command redirect output anywhere: the file has to be one an edit could write unasked, and `.git` needs an `Edit` rule. `Edit`, `Write` and `Read` deny and ask rules apply to the files a command redirects output into, except under `bypassPermissions`.
-- An apostrophe in a shell comment or here-document no longer hides the commands after it from `Bash` deny and ask rules, or from the check that decides what runs unasked. With such a rule set, a command that cannot be read to the end is refused, or asked about.
-- A hook's `allow` no longer answers for an `Edit` ask rule when the file is written by a redirection.
-- `test -v` is no longer taken for a read-only command: bash runs what is in the subscript it is given.
+- An allow rule such as `Bash(echo:*)` no longer lets the command redirect output anywhere: the file has to be one an edit could write unasked, and `.git` needs an `Edit` rule. `Edit`, `Write` and `Read` deny and ask rules apply to redirections too.
 - `/cost`, `/status` and `/clear` no longer drop the background command from the footer, or the warning quitting gives about it.
 - `/provider add <name> <key>` puts the new key to use in the open conversation. It was saved, and the conversation went on with the refused one.
-- Opening a session that another Wizard still has open says its background commands were running there when last heard of. The model was told they had ended.
-- Quitting Wizard with a background command or subagent running writes in the session that it ended, though another Wizard has the session open. The model there was told it still ran.
+- Opening a session that another Wizard still has open says its background commands are running there. The model was told they had ended.
 - A reply that was being written when the terminal closed, when `/ui` switched looks or when the client went away is kept up to there, as one stopped with Esc is.
-- Resuming a session with a reply that was cut off shows it as stopped, as Esc does, where the text just ended mid-sentence.
 - Switching the model or provider leaves background commands and subagents running. It ended them without a word.
 - `/ui <look>` asks once more before it switches over a reply in progress or a running background command or subagent, which switching ends.
 - After a resume, a `/ui` switch included, a background command or subagent that never reported back reads as ended when Wizard quit, not as running, and the model is told so with its next prompt.
