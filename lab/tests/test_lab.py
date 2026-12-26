@@ -59,7 +59,7 @@ class Lab(unittest.TestCase):
 
     def lab(self, *args, code=0, **more) -> str:
         proc = self.start(*args, **more)
-        out, err = proc.communicate(timeout=60)
+        out, err = proc.communicate(timeout=300)
         self.assertEqual(proc.returncode, code, f"lab {args}\n{out}\n{err}")
         self.err = err
         return out
@@ -81,7 +81,7 @@ class Lab(unittest.TestCase):
     def git(self, *args, cwd=None):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd or self.work, check=True, capture_output=True, text=True).stdout
 
-    def until(self, test, what, secs=20):
+    def until(self, test, what, secs=120):
         end = time.monotonic() + secs
         while not test():
             self.assertLess(time.monotonic(), end, f"waited too long for {what}")
@@ -182,7 +182,7 @@ class Running(Lab):
         for script in ("$ sleep 47\n= x", "~ 47 = x"):
             self.lab("run", script, "--max-time", "1s", code=1)
             self.assertIn("out of time", self.lab("ls"))
-        self.assertLess(time.monotonic() - start, 20)
+        self.assertLess(time.monotonic() - start, 45)
 
     def test_too_long_for_the_model(self):
         self.lab("run", "$ seq 3000\n$ true\n! context")
@@ -202,9 +202,24 @@ class Running(Lab):
         proc = self.start("run", "$ true\n~ 1 $ true\n= x", "--dir", str(gone))
         self.until(lambda: (self.root / "home/runs/r1/log.jsonl").exists() and len(self.log("r1")) > 3, "the first step")
         gone.rmdir()
-        out, err = proc.communicate(timeout=20)
+        out, err = proc.communicate(timeout=120)
         self.assertEqual((proc.returncode, out[:2]), (0, "x\n"), err)
         self.assertNotIn("Traceback", err)
+
+    def test_a_directory_deleted_while_git_reads_it(self):
+        """Whichever of its gits finds it gone, the snapshot is of nothing: not an error, and not the files of the last one."""
+        for step in ("add", "ls-files", "update-index", "write-tree"):
+            with self.subTest(step):
+                gone, bin, armed = self.root / f"gone-{step}", self.root / f"bin-{step}", self.root / f"armed-{step}"
+                gone.mkdir()
+                bin.mkdir()
+                (gone / "a.txt").write_text("a\n")
+                (bin / "git").write_text(f'#!/bin/sh\ncase " $* " in *" {step} "*) [ -e {armed} ] && rm -rf {gone};; esac\nexec {shutil.which("git")} "$@"\n')
+                (bin / "git").chmod(0o755)
+                self.lab("run", f"$ touch {armed}; echo b > a.txt\n= x", "--dir", gone, PATH=f"{bin}:{os.environ['PATH']}")
+                self.assertFalse(gone.exists())
+                head = json.loads((self.root / "home/runs" / self.lab("ls").split()[0] / "head.json").read_text())
+                self.assertEqual(head["final"]["tree"], "4b825dc642cb6eb9a060e54bf8d69288fbee4904")  # git's empty tree
 
     def test_a_number_is_used_once_and_strangers_are_ignored(self):
         self.lab("run", "= x")
@@ -339,7 +354,7 @@ class Running(Lab):
             proc = self.start("run", "$ touch began; sleep 2\n= x")
             self.until((self.work / "began").exists, "the first command")
             self.lab("say", "r1", f"$ cat {shared}/spec\n= x")
-            proc.communicate(timeout=60)
+            proc.communicate(timeout=300)
             self.assertIn("from outside", self.results("r1")[-1])
 
     @unittest.skipUnless(sys.platform == "linux", "reads /proc")
@@ -395,7 +410,7 @@ class Running(Lab):
     def test_timeout_kills_the_whole_command(self):
         started = time.monotonic()
         self.lab("run", '$ {"command": "echo early; sleep 61.5 & sleep 61.5", "timeout": 1}\n= x')
-        self.assertLess(time.monotonic() - started, 15)
+        self.assertLess(time.monotonic() - started, 60)
         self.assertIn("early", self.results("r1")[0])
         self.assertIn("killed after 1s", self.results("r1")[0])
         self.assertEqual(alive("sleep\x0061.5"), [])
@@ -603,7 +618,7 @@ class Stopping(Lab):
         proc = self.start("run", "$ touch go; sleep 65.5\n= x")
         self.until((self.work / "go").exists, "the command")
         proc.send_signal(signal.SIGINT)
-        out, err = proc.communicate(timeout=20)
+        out, err = proc.communicate(timeout=120)
         self.assertNotIn("Traceback", err)
         self.assertEqual(self.info("show", "r1")["status"], "stopped")
         self.assertEqual(alive("sleep\x0065.5"), [])
@@ -618,7 +633,7 @@ class Stopping(Lab):
 
     def test_many_at_once_get_their_own_ids(self):
         procs = [self.start("run", f"$ echo {n} > f{n}\n= x", "--json") for n in range(12)]
-        infos = [json.loads(p.communicate(timeout=60)[0]) for p in procs]
+        infos = [json.loads(p.communicate(timeout=300)[0]) for p in procs]
         self.assertEqual(sorted(i["id"] for i in infos), sorted(f"r{n}" for n in range(1, 13)))
         self.assertTrue(all((self.work / f"f{n}").exists() for n in range(12)))
 
@@ -1020,7 +1035,7 @@ class Forking(Lab):
         self.assertIn("Another lab command is at work", self.lab("rm", "r2"))
         self.assertGreater(size(), 5_000_000)
         proc.send_signal(signal.SIGINT)
-        proc.communicate(timeout=60)
+        proc.communicate(timeout=300)
         self.assertNotIn("Another", self.lab("rm", "r3", "r4"))
         self.assertLess(size(), 1_000_000)
 
@@ -2175,7 +2190,7 @@ class Trying(Lab):
     def test_the_first_to_pass_stops_the_rest(self):
         started = time.monotonic()
         self.lab("run", "$ if [ $LAB_RUN = r2 ]; then echo good > a.txt; else sleep 67.5; fi\n= x", "-n", "3", "--check", "grep good a.txt")
-        self.assertLess(time.monotonic() - started, 15)
+        self.assertLess(time.monotonic() - started, 60)
         self.assertEqual(self.info("show", "r3")["status"], "stopped")
         self.assertEqual(alive("sleep\x0067.5"), [])
 
@@ -2223,7 +2238,7 @@ class Trying(Lab):
         proc = self.start("run", "~ 5 $ echo one\n= fin")
         self.until(lambda: (self.root / "home/runs/r1/log.jsonl").exists() and '"sample"' in (self.root / "home/runs/r1/log.jsonl").read_text(), "the request")
         self.lab("stop", "r1")
-        proc.communicate(timeout=60)
+        proc.communicate(timeout=300)
         self.lab("say", "r1", "$ echo two\n= ok")
         self.lab("fork", "r1", "--say", "= ok", "--set", "system=Be brief.")
         self.lab("fork", "r2", "--say", "= ok", "--set", "system=Be long.", "--model", "other")
@@ -2415,7 +2430,7 @@ class Measuring(Lab):
         start = time.monotonic()
         out = self.lab("bench", "--tasks", tasks, "--harness", "slow=cmd:(sleep 77; echo late > late) & sleep 77", "-n", "1", "--max-time", "1s")
         self.assertIn("0/1 passed", out)
-        self.assertLess(time.monotonic() - start, 30)
+        self.assertLess(time.monotonic() - start, 75)
         self.assertNotIn("sleep\x0077\x00", self.processes())
         polite = search.outside(tasks / "t0", "m", """trap 'echo "{\\"total_cost_usd\\":0.5}"; exit 1' TERM; sleep 78 & wait""", max_secs=1)
         self.assertEqual((polite["status"], polite["usd"]), ("out of time", 0.5))

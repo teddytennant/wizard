@@ -414,9 +414,18 @@ class Files:
             self.git("update-index", "-z", "--index-info", work=None, index=index, input=b"\0".join([*late, b""]))
 
     def tree(self, work: Path, index: str) -> str:
-        if not work.is_dir():  # the run deleted it
+        try:
+            if work.is_dir():
+                self.add(work, index)
+        except (LabError, OSError):
+            if work.is_dir():
+                raise
+        if not work.is_dir():  # the run deleted it, or somebody did while git was at work in it
             self.git("read-tree", "--empty", work=None, index=index)
-            return self.git("write-tree", work=None, index=index).decode().strip()
+        return self.git("write-tree", work=None, index=index).decode().strip()
+
+    def add(self, work: Path, index: str):
+        """Bring an index up to what is in a directory."""
         self.reread(index)
         others = []
         if index == "index":
@@ -427,7 +436,6 @@ class Files:
         self.git("add", "-A", "--ignore-errors", ".", f":(exclude,top){STAGE}", *others, work=work, index=index, ok=(0, 1, 128))
         if index == "index":
             self.forced()
-        return self.git("write-tree", work=work, index=index).decode().strip()
 
     @contextmanager
     def saving(self):
@@ -456,7 +464,7 @@ class Files:
 
     def stored(self):
         """The id of the repository as it is now, None if there is none."""
-        return self.git("hash-object", "-w", "--stdin", input=self.pack(*dirs)).decode().strip() if (dirs := self.repo()) else None
+        return self.git("hash-object", "-w", "--stdin", work=None, input=self.pack(*dirs)).decode().strip() if (dirs := self.repo()) else None
 
     def pack(self, own: Path, common: Path) -> bytes:
         """A repository without its objects, as a tar with nothing in it that varies between two equal ones."""
