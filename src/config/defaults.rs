@@ -98,20 +98,26 @@ impl DefaultPick {
                 doc.remove("reasoning_effort");
             }
         }
-        Ok(doc.to_string())
+        Ok(super::edit::same_newlines(raw, doc.to_string()))
     }
 }
 
-/// The `[[providers]]` row called `name`.
+/// The `[[providers]]` row called `name`, or the one of an inline `providers = [..]`.
 fn provider_row<'a>(doc: &'a mut DocumentMut, name: &str) -> Result<&'a mut dyn TableLike> {
-    doc.get_mut("providers")
-        .and_then(Item::as_array_of_tables_mut)
-        .and_then(|rows| {
-            rows.iter_mut()
-                .find(|row| row.get("name").and_then(Item::as_str) == Some(name))
-        })
-        .map(|row| row as &mut dyn TableLike)
-        .with_context(|| format!("config.toml has no provider named '{name}'"))
+    let named = |row: &&mut dyn TableLike| row.get("name").and_then(Item::as_str) == Some(name);
+    match doc.get_mut("providers") {
+        Some(Item::ArrayOfTables(rows)) => rows
+            .iter_mut()
+            .map(|row| row as &mut dyn TableLike)
+            .find(named),
+        Some(Item::Value(Value::Array(rows))) => rows
+            .iter_mut()
+            .filter_map(Value::as_inline_table_mut)
+            .map(|row| row as &mut dyn TableLike)
+            .find(named),
+        _ => None,
+    }
+    .with_context(|| format!("config.toml has no provider named '{name}'"))
 }
 
 /// Set `key`, keeping the spacing and the comment around a value it replaces.
@@ -197,6 +203,16 @@ mod tests {
                 "{pick:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_provider_written_inline_takes_a_model() {
+        let raw =
+            "providers = [{ name = \"a\", kind = \"cursor\", base_url = \"\", model = \"old\" }]\n";
+        let new = model("a", "new").edit(raw).unwrap();
+        let config = Config::from_toml(&new).unwrap();
+        assert_eq!(config.active().model, "new");
+        assert!(new.starts_with("providers = [{"), "{new}");
     }
 
     #[test]

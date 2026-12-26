@@ -39,6 +39,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - The claude, codex, grok, opencode and pi looks warn and take a second press before quitting over a running background command or subagent.
 - The first save of `config.toml` writes only what differs from the defaults. It wrote nearly every one, a local `model` beside another provider among them.
 - Saving a `config.toml` with CRLF line endings keeps them.
+- `/model` works with `providers` written inline, `providers = [{ … }]`, where it said there was no provider of that name.
 - In setup, declining the Claude Code installer returns to the list of providers, where it quit Wizard, and Esc while setting up your own endpoint goes back one screen with what you typed, where it dropped the URL and key.
 - With `--fallback-model`, a model that fails during the run is reported by the notice that switches, with the reason. It was printed as `error:` first.
 - The codex look draws the lines of a failed subagent's report as lines. They ran together, `reported was:Let me do that`.
