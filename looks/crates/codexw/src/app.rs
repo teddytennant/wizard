@@ -767,7 +767,6 @@ impl<W: Write> App<W> {
         self.last_anim = Instant::now();
     }
 
-    /// Send text to the backend as a new turn and show it as a user cell.
     /// Quit, said twice, in the footer's words, when it would end work running in the
     /// background. `how` is what was pressed or typed.
     fn ask_quit(&mut self, how: &str) {
@@ -784,6 +783,7 @@ impl<W: Write> App<W> {
         }
     }
 
+    /// Send text to the backend as a new turn and show it as a user cell.
     pub fn submit_prompt(&mut self, text: String) {
         if self.dead {
             return self.not_sent(&text);

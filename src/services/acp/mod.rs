@@ -1111,7 +1111,7 @@ async fn build_session_agent(
     selection: &Selection,
     cwd: &Path,
     session: Session,
-    replacing: Option<&Agent>,
+    replacing: Option<&mut Agent>,
 ) -> Result<(Arc<Mutex<Agent>>, CancelHandle), acp::Error> {
     let mut config = selection.apply(&state.config());
     // Set up after this server started? `wizard computer setup` writes the
@@ -1137,6 +1137,8 @@ async fn build_session_agent(
         // drop them while the client still shows them
         agent.set_plan_mode(old.plan_mode());
         agent.set_omakase(old.omakase());
+        // nor end what it left running
+        agent.take_background(old);
     }
     // a model switch rebuilds the agent from the config, which would put back
     // the permission mode the client had changed
@@ -1215,7 +1217,8 @@ async fn set_config_option(
                 selection.provider = provider;
                 selection.model = model;
                 rebuilt = Some(
-                    build_session_agent(state, &selection, &cwd, session, Some(&agent)).await?,
+                    build_session_agent(state, &selection, &cwd, session, Some(&mut *agent))
+                        .await?,
                 );
             }
         }
@@ -2045,7 +2048,7 @@ async fn slash_command(
         let line = if switched == next {
             format!("already on {}", next.model_id())
         } else {
-            let build = build_session_agent(state, &switched, &cwd, session, Some(&agent));
+            let build = build_session_agent(state, &switched, &cwd, session, Some(&mut *agent));
             match watched(state, connection, false, build).await {
                 Ok(built) => {
                     let mut line = format!("switched to model {}", switched.model_id());

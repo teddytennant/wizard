@@ -34,6 +34,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 ### Fixed
 
 - `/cost`, `/status` and `/clear` no longer drop the background command from the footer, or the warning quitting gives about it.
+- Switching the model or provider leaves background commands and subagents running. It ended them without a word.
 - `/ui <look>` asks once more before it switches over a running background command or subagent, which switching ends.
 - After a resume, a `/ui` switch included, a background command or subagent that never reported back reads as ended when Wizard quit, not as running, and the model is told so with its next prompt.
 - The claude, codex, grok, opencode and pi looks warn and take a second press before quitting over a running background command or subagent.

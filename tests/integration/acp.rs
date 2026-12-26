@@ -1242,6 +1242,34 @@ fn acp_ui_saves_the_look_wizard_starts_in() {
     );
 }
 
+/// Another model is another agent over the same session, and what the old one left running
+/// is the new one's.
+#[test]
+fn acp_model_switch_keeps_a_background_command() {
+    let mut acp = AcpSession::start("switch-keeps");
+    acp.background("sleep 119");
+    let id = acp.session_id.clone();
+    let (reply, _) = acp.call(
+        "session/set_config_option",
+        serde_json::json!({"sessionId": id, "configId": "model", "value": "fake/another"}),
+    );
+    assert!(reply["error"].is_null(), "{reply}");
+    let (_, updates) = acp.prompt("/tasks");
+    let listed = said(&updates);
+    assert!(
+        listed.contains("running") && listed.contains("sleep 119"),
+        "{listed}"
+    );
+    let (_, updates) = acp.prompt("/model fake/third");
+    assert!(
+        said(&updates).contains("switched to model"),
+        "{}",
+        said(&updates)
+    );
+    let (_, updates) = acp.prompt("/tasks");
+    assert!(said(&updates).contains("sleep 119"), "{}", said(&updates));
+}
+
 /// Switching looks ends what runs in the background, so `/ui` asks first, as
 /// quitting does, and switches on the second go.
 #[test]
