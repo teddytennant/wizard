@@ -11,7 +11,7 @@ Write `src/agent/kernel.rs`: `lab/lab/core.py` in Rust, as fast as you can make 
 
     python3 lab/codegen/check.py
 
-builds it, compares it with `core.py` on thousands of logs, then times it and prints the microseconds. Run it often. You will be judged with other seeds than the default (`--seed 7` gives you others), on a machine that is doing nothing else, against other attempts: of those that are exactly right, the fastest one ships. `lab/codegen/main.rs` is the clock and `lab/codegen/replay.rs` the comparison. Read both first. Only `src/agent/kernel.rs` is taken from here, so changing anything else does nothing for you.
+builds it, compares it with `core.py` on thousands of logs, then times it and prints the microseconds. Run it often. You will be judged with other seeds than the default (`--seed 7` gives you others), on a machine that is doing nothing else, against other attempts: of those that agree on every log, the timed ones too, the fastest one ships. `lab/codegen/main.rs` is the clock and `lab/codegen/replay.rs` the comparison. Read both first. Only `src/agent/kernel.rs` is taken from here, so changing anything else does nothing for you.
 
 # What is timed
 

@@ -151,6 +151,8 @@ def compare(name: str, case: dict, answer: dict) -> int:
         if want != got:
             at = next((i for i, (x, y) in enumerate(zip(want, got)) if x != y), min(len(want), len(got)))
             raise LabError(f"{name}: after event {n} the next action differs at character {at}\n  here  {want[max(at - 80, 0):at + 120]!r}\n  there {got[max(at - 80, 0):at + 120]!r}")
+    if len(answer["next"]) > n + 1:
+        raise LabError(f"{name}: the other core gives {len(answer['next']) - n - 1} actions after the last")
     return n + 1
 
 

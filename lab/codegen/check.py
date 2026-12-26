@@ -2,8 +2,8 @@
 
     python3 lab/codegen/check.py [--fuzz N] [--seed N] [--under MICROSECONDS]
 
-Builds the kernel with the little crate here, compares it with core.py on recorded and made-up logs, and times a run's
-worth of steps. Exits 1 if anything differs, or if it takes longer than --under.
+Builds the kernel with the little crate here, compares it with core.py on recorded and made-up logs, among them those it is
+then timed on and one more than twice as long. Exits 1 if anything differs, or if it takes longer than --under.
 """
 import argparse
 import json
@@ -113,7 +113,9 @@ def same(binary: Path, fuzz: int, seed: int):
     fixture = ROOT / "tests/fixtures/kernel.jsonl"
     cases = [json.loads(line) for line in fixture.read_text(encoding="utf-8").splitlines()]
     logs = [(case["name"], {k: case[k] for k in ("spec", "model")} | {"dir": case.get("dir", "/work"), "log": case.get("log", [])}) for case in cases]
-    logs += [("a long run", long_run(random.Random(seed), 60))]
+    rng = random.Random(seed)
+    logs += [(f"timed log {n}", json.loads(line)) for n, line in enumerate(workload(seed).splitlines())]
+    logs += [("a long run", long_run(rng, 60)), ("a very long one", long_run(rng, rng.randrange(800, 1200), {"shrink_at": rng.choice([0, 20000])}, 2))]
     with subprocess.Popen([str(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         for name, case in logs:
             proc.stdin.write(json.dumps(case, ensure_ascii=False) + "\n")
@@ -131,8 +133,8 @@ SNIPPETS = ["def mean(xs):\n    return sum(xs) / len(xs)\n", "error[E0308]: mism
             "\x1b[32mpassed\x1b[0m 118 tests in 3.2s\n", "C:\\Users\\x\\repo> dir\n"]
 
 
-def long_run(rng, steps: int, spec=None) -> dict:
-    """A log like a real run's: replies with a call or two, and results from a line to a few pages."""
+def long_run(rng, steps: int, spec=None, pages=300) -> dict:
+    """A log like a real run's: replies with a call or two, and results from a line to a few pages (`pages` lines)."""
     spec = spec or {}
     case = {"spec": spec, "model": "claude-sonnet-5-6", "dir": "/work"}
     log, state = [], core.State(core.lower(spec, case["model"]), case, [])
@@ -149,7 +151,7 @@ def long_run(rng, steps: int, spec=None) -> dict:
         todo = state.next()
         if todo["do"] == "exec":
             for call in todo["calls"]:
-                text = page(300)
+                text = page(pages)
                 prompt += len(text) // 4
                 add({"kind": "result", "id": call["id"], "text": text, "exit": rng.choice([0, 0, 0, 1]), "secs": round(rng.random(), 3)})
         elif todo["do"] == "rewrite":
