@@ -1139,6 +1139,36 @@ async fn pre_tool_use_block_feeds_reason_to_model_as_tool_error() {
     assert!(feedback.text().contains("no echoing allowed"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_slow_pre_tool_use_hook_is_said() {
+    let tmp = TempDir::new();
+    let command = write_script(&tmp.0, "slow.sh", "sleep 1.5\n");
+    let (registry, _calls) = recording_registry();
+    let (mut agent, _provider) = test_agent_in(
+        &tmp,
+        vec![
+            vec![tool_call_chunk("echo", json!({ "text": "hi" }))],
+            vec![final_chunk("done")],
+        ],
+        vec![hook(HookEvent::PreToolUse, Some("echo"), command)],
+        registry,
+    );
+
+    let (tx, mut rx) = mpsc::channel(64);
+    agent.run_turn("go", tx).await.expect("turn ok");
+    let mut said = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::Notice(text) = event {
+            said.push(text);
+        }
+    }
+    assert!(
+        said.contains(&"running a PreToolUse hook for echo".to_string()),
+        "{said:?}"
+    );
+}
+
 #[tokio::test]
 async fn pre_tool_use_updated_args_rewrite_the_call() {
     let tmp = TempDir::new();

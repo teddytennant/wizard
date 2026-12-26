@@ -176,6 +176,9 @@ pub enum Before {
     NotRun,
 }
 
+/// How long the `PreToolUse` hooks run before the screen is told of them.
+const SLOW_HOOK: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Runs the configured hooks for lifecycle events. Built once per agent and
 /// shared (via `Arc`) by the dispatcher, the agent loop, and the subagent
 /// spawner, so every tool call in every mode sees the same hooks and the same
@@ -507,9 +510,22 @@ impl HookEngine {
         // Stopped here, the call has not started, and is said not to have.
         // The hooks are asked first: with none to wait for, the call goes on and
         // answers an interrupt in its own words.
+        // A slow hook is said, or the screen shows a spinner and no reason.
+        let hooks = async {
+            let run = self.run_event(fire);
+            tokio::pin!(run);
+            if let Ok(out) = tokio::time::timeout(SLOW_HOOK, &mut run).await {
+                return out;
+            }
+            if let Some(events) = events {
+                let said = format!("running a PreToolUse hook for {tool}");
+                let _ = events.send(AgentEvent::Notice(said)).await;
+            }
+            run.await
+        };
         let out = tokio::select! {
             biased;
-            out = self.run_event(fire) => out,
+            out = hooks => out,
             () = crate::agent::cancelled(cancel) => return Before::NotRun,
         };
         if let Some(reason) = hook_veto(&out) {
