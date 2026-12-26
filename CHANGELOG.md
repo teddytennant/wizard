@@ -50,7 +50,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - Esc keeps what a command had printed when something it started with `setsid` still holds its output open. The screen and the model got none of it.
 - A `model` in `~/.wizard/settings.json` is no longer copied into `config.toml` when a command saves it. It stayed there after the settings line was gone.
 - `/ui`, sign-ins, setup, `/provider` and the other commands that save `config.toml` change their own keys in it. They rewrote the file whole, which deleted its comments and unknown keys and wrote every default out.
-- Closing the terminal, or anything else that ends `wizard acp`, ends its background commands, background subagents and the turn still running. They could go on with nobody left to read them. After a `kill -9` of `wizard acp` they end about a second later, where they ran on.
+- Closing the terminal, or anything else that ends `wizard acp`, ends its background commands, background subagents and the turn still running. They could go on with nobody left to read them. After a `kill -9` of `wizard acp` each command's process group ends about a second later, where it ran on; what left the group with `setsid` goes on.
 - A command that moves to the background says so on its row in every look, `in background as task 1`, with no time beside it. It read as finished, with the note at the end of the output where a long one hid it.
 - In the grok and codex looks, after `wizard acp` dies a message stays in the composer and the screen says how to go on. The grok look showed `Waiting for response…` for ever, and nothing at all on its welcome screen; the codex look showed the message as sent.
 - When a model does not start and `--fallback-model` names another, the notice says why once, in words, where it printed the response body as JSON, or the URL and the error three times over.
@@ -61,7 +61,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - With `WIZARD_HOME` set, the looks read sessions, custom commands, skills, subagents and settings from there. The claude, codex and opencode looks read them from `~/.wizard`.
 - When `wizard acp` dies, the opencode and claude looks say how to go on, `wizard --resume <id>`, as the others do. The claude look said to run `wizard setup` whatever had gone wrong.
 - `wizard schedule add` refuses an empty prompt, and `--append-system-prompt-file` with a missing file says so once.
-- A command line that cannot be run as written exits 2, as an unknown flag does, where it exited 1: `-p` with no prompt, `wizard login` and a mistyped subcommand, a bad `--since`, cron expression, MCP header or `mcp add-json` argument.
+- A command line that cannot be run as written exits 2, as an unknown flag does, where it exited 1: `-p` with no prompt, `wizard login` and a subcommand one slip away from a real one, a bad `--since`, cron expression, MCP header or `mcp add-json` argument.
 - The claude look counts the commands that failed in its folded summary, `Ran 2 shell commands (1 failed)`, where a command that exited 1 read like any other.
 - Setup wraps a hint that does not fit the screen, where 80 columns cut it off before the file or command it named.
 - `--input-format stream-json` without the matching output format exits 2, as other bad flags do, where it exited 1.
