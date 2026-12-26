@@ -11,6 +11,13 @@
 
 use std::io::Write;
 
+const FOLDER_GONE: &str = "error: the folder this shell is in is gone (it was deleted). cd to \
+                           another folder and run wizard again.";
+
+fn folder_is_gone() -> bool {
+    std::env::current_dir().is_err_and(|why| why.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn main() {
     // A child of `wizard-tui` leaves when its parent does, even by `kill -9`.
     // Before the runtime: it edits the environment.
@@ -68,6 +75,12 @@ fn main() {
         default_hook(info);
     }));
 
+    // Bare `wizard` would open, and fail on the first thing it did.
+    if cli.command.is_none() && folder_is_gone() {
+        wizard::platform::stdio::eprint_line(FOLDER_GONE);
+        std::process::exit(1);
+    }
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -83,10 +96,13 @@ fn main() {
             // Make sure the error lands on a sane terminal even when the TUI
             // errored out mid-frame.
             wizard::tui::app::restore_terminal_best_effort();
-            wizard::platform::stdio::eprint_line(&format!(
-                "error: {}",
-                wizard::llm::plain_error(&err)
-            ));
+            // Whatever failed first, with no folder to run in it says only
+            // "No such file or directory".
+            wizard::platform::stdio::eprint_line(&if folder_is_gone() {
+                FOLDER_GONE.to_string()
+            } else {
+                format!("error: {}", wizard::llm::plain_error(&err))
+            });
             if err.is::<wizard::cli::Refused>() {
                 2
             } else {

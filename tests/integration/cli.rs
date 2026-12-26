@@ -969,3 +969,24 @@ fn doctor_reads_the_mcp_servers_and_hooks_the_listings_read() {
     assert!(!doctor.contains("no MCP servers configured"), "{doctor}");
     assert!(doctor.contains("hook(s) from"), "{doctor}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_deleted_folder_is_named_as_the_trouble() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in ["", "-p x", "doctor"] {
+        let gone = dir.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        let out = std::process::Command::new("sh")
+            .current_dir(&gone)
+            .env("HOME", dir.path())
+            .env("WIZARD_HOME", dir.path().join("home"))
+            .env_remove("OPENAI_API_KEY")
+            .args(["-c", &format!("rmdir \"$PWD\" && exec \"$W\" {args}")])
+            .env("W", env!("CARGO_BIN_EXE_wizard"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("cd to another folder"), "{args}: {said}");
+    }
+}
