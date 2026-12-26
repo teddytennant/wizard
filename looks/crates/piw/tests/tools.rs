@@ -571,4 +571,5 @@ fn a_moved_command_says_so_where_the_time_it_took_would_be() {
     let shown = plain(&rows(&moved_command(), &cx)).join("\n");
     assert!(shown.contains("in background as task 1"), "{shown}");
     assert!(!shown.contains("Took"), "{shown}");
+    assert_eq!(shown.matches("background").count(), 1, "{shown}");
 }

@@ -381,7 +381,11 @@ fn bash(call: &ToolCall, eff: &Eff, tcx: &ToolCx, c: &mut Ctx) {
         head.push(span(format!(" (timeout {t}s)"), th.fg(Tok::Muted)));
     }
     c.push_spans(head);
-    let out = eff.text.clone().unwrap_or_default().trim().to_string();
+    let mut out = eff.text.clone().unwrap_or_default().trim().to_string();
+    // the last row says the command goes on, so the note saying it too comes off the output
+    if agent_core::in_background(call).is_some() {
+        out.truncate(out.rfind('\n').unwrap_or(0));
+    }
     if !out.is_empty() {
         let style = th.fg(Tok::ToolOutput);
         c.blank();
