@@ -36,6 +36,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 ### Fixed
 
 - `/resume <id>` in the Wizard TUI opens that session, where it opened the picker.
+- `/ui <look>` in one window no longer changes what other windows do when they quit. They opened the look it saved, and several switching at once could end up with each other's conversations. `already on the … look` is about the window you type it in.
 - The pi look says once that a command is running in the background, not twice.
 - Writing a checkpoint no longer makes a deleted project folder again.
 - Run from a deleted folder, Wizard says the folder is gone and to `cd` elsewhere, where it said `No such file or directory`.

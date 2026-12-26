@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use super::Skin;
-use super::handoff::{self, Handoff};
+use super::handoff::{self, Handoff, Window};
 use crate::claude::statusline::PROJECT_ENV as PROJECT_STATUS_LINE;
 use crate::claude::trust::{self, Gate};
 use crate::cli::run_flags;
@@ -19,7 +19,7 @@ use crate::platform::process::{DieWithParentExt, PARENT_ENV};
 const WIZARD_BIN: &str = "WIZARD_BIN";
 
 /// Run the `wizard-ui-*` binary for `skin` with `args` and wait for it,
-/// carrying `handoff` into it. Returns its exit code.
+/// carrying `handoff` into it. Returns its exit code, and the switch of looks it asked for.
 ///
 /// The terminal must already be restored: the look sets it up for itself.
 pub async fn run(
@@ -27,13 +27,16 @@ pub async fn run(
     args: &[String],
     handoff: Option<&Handoff>,
     flags: Option<&str>,
-) -> Result<i32> {
+) -> Result<(i32, Option<(Skin, Handoff)>)> {
     let name = skin.companion_bin();
     let wizard = std::env::current_exe().context("finding this wizard binary")?;
     let program = find_companion(&wizard, name)?;
+    let window = Window::new(skin)?;
     let mut cmd = tokio::process::Command::new(&program);
     cmd.args(args);
     cmd.env(WIZARD_BIN, &wizard);
+    cmd.env(handoff::LOOK_ENV, skin.key());
+    cmd.env(handoff::FILE_ENV, &window.file);
     // `kill -9` of this process must not leave the look drawing on a terminal
     // the shell has taken back. SIGTERM, not SIGKILL: the look puts the
     // terminal right on the way out. Only wizard-tui reads the pid, to notice
@@ -71,7 +74,10 @@ pub async fn run(
     let mut child = cmd
         .spawn()
         .with_context(|| format!("starting {name} ({})", program.display()))?;
-    signals.wait(&mut child).await
+    let code = signals.wait(&mut child).await;
+    // taken however the look ended, so the file does not stay behind
+    let switch = window.take();
+    Ok((code?, switch))
 }
 
 /// The `statusLine` a trusted project's settings add to the user's, as JSON, for
@@ -298,7 +304,7 @@ mod tests {
             run(Skin::Pi, &args, None, None)
                 .await
                 .expect("the look runs"),
-            7
+            (7, None)
         );
     }
 

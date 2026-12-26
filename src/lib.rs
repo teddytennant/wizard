@@ -587,9 +587,9 @@ fn saved_sovereign_opens_the_tui(config: &Config, cli: &cli::Cli, terminal: bool
 }
 
 /// The look `[ui] skin` names, or the in-process TUI, until one of them quits
-/// for good. `/ui` in the TUI quits into a look. A look that changed
-/// `[ui] skin` while it ran (`/ui` over its `wizard acp`) hands over to what
-/// that now names when it exits; otherwise its exit code is this process's.
+/// for good. `/ui` in the TUI quits into a look. A look whose own `wizard acp`
+/// was asked for another (`/ui`) hands over to that one when it exits;
+/// otherwise its exit code is this process's.
 async fn run_interactive(
     mut config: Config,
     mut cli: cli::Cli,
@@ -618,21 +618,18 @@ async fn run_interactive(
     let mut handoff = look.and_then(|_| start_handoff(&config, &cli));
     loop {
         if let Some(skin) = look.take() {
-            let saved = config.ui.skin.clone();
-            // Only what this look leaves on its way out counts.
-            let _ = tui::skin::handoff::Handoff::take();
             let args = args.take().unwrap_or_default();
             match tui::skin::launch::run(skin, &args, handoff.take().as_ref(), Some(&flags.value))
                 .await
             {
-                Ok(code) => {
+                Ok((code, switch)) => {
+                    let Some((next, left)) = switch else {
+                        return Ok(code);
+                    };
                     config = apply_provider_flag(Config::load()?, &cli).await?;
                     config.apply_cli(&cli);
-                    if config.ui.skin == saved {
-                        return Ok(code);
-                    }
-                    handoff = tui::skin::handoff::Handoff::take();
-                    look = full_look(config_skin(&config));
+                    handoff = Some(left);
+                    look = full_look(Some(next));
                     if look.is_some() {
                         continue;
                     }
@@ -717,14 +714,6 @@ fn start_handoff(config: &Config, cli: &cli::Cli) -> Option<tui::skin::handoff::
 /// [`tui::skin::resolve_name`] documents: the config key (what `/ui` saves) first.
 fn chosen_skin(config: &Config, env: Option<&str>) -> Option<tui::skin::Skin> {
     tui::skin::Skin::from_key(&tui::skin::resolve_name(config.ui.skin.as_deref(), env))
-}
-
-fn config_skin(config: &Config) -> Option<tui::skin::Skin> {
-    config
-        .ui
-        .skin
-        .as_deref()
-        .and_then(tui::skin::Skin::from_key)
 }
 
 /// `skin` when it starts another process. Codex does only when its binary is

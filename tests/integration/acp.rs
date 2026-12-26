@@ -1151,6 +1151,16 @@ impl AcpSession {
         (stop, updates)
     }
 
+    /// Run `command` as a `!` line.
+    fn shell(&mut self, command: &str) -> (serde_json::Value, Vec<serde_json::Value>) {
+        let params = serde_json::json!({
+            "sessionId": self.session_id,
+            "prompt": [{"type": "text", "text": command}],
+            "_meta": {"wizard": {"shell": true}},
+        });
+        self.call("session/prompt", params)
+    }
+
     fn model_turns(&self) -> Vec<String> {
         self.chats.lock().expect("chats lock").clone()
     }
@@ -1232,6 +1242,13 @@ fn acp_ui_saves_the_look_wizard_starts_in() {
 
     let (_, updates) = acp.prompt("/ui pi");
     assert_eq!(said(&updates), "already on the pi look");
+    // a client that is not in a look's window is left no handoff
+    let handoffs = std::fs::read_dir(acp._home.0.join(".wizard"))
+        .expect("wizard dir")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with("ui-handoff"))
+        .count();
+    assert_eq!(handoffs, 0);
 
     let (_, updates) = acp.prompt("/ui");
     let listing = said(&updates);
@@ -1292,6 +1309,38 @@ fn acp_ui_asks_before_it_kills_a_background_command() {
 
     let (_, updates) = acp.prompt("/ui pi");
     assert!(said(&updates).starts_with("saved [ui] skin = \"pi\""));
+}
+
+/// `/ui` goes by the look its window is in, not by `[ui] skin`, which every window writes, and
+/// leaves the handoff where that window's `wizard` waits for it.
+#[test]
+fn acp_ui_is_about_the_window_it_is_typed_in() {
+    let mut acp = AcpSession::start_in("ui-window", serde_json::Value::Null, |home, command| {
+        let config = home.join(".wizard/config.toml");
+        let mut text = std::fs::read_to_string(&config).expect("a config");
+        text.push_str("[ui]\nskin = \"codex\"\n");
+        std::fs::write(&config, text).expect("write the config");
+        command
+            .env("WIZARD_UI_LOOK", "pi")
+            .env("WIZARD_UI_HANDOFF", home.join("window.json"));
+    });
+    let place = acp._home.0.join("window.json");
+
+    let (_, updates) = acp.prompt("/ui pi");
+    assert_eq!(said(&updates), "already on the pi look");
+    let (_, updates) = acp.prompt("/ui");
+    assert!(said(&updates).contains("● pi"), "{}", said(&updates));
+
+    let (_, updates) = acp.prompt("/ui codex");
+    assert!(said(&updates).starts_with("saved [ui] skin = \"codex\""));
+    let left: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&place).expect("a handoff")).expect("json");
+    assert_eq!(left["look"], "codex");
+
+    // what a session runs is not another window of this wizard
+    let (_, updates) = acp.shell("echo window=[$WIZARD_UI_HANDOFF$WIZARD_UI_LOOK]");
+    let updates = serde_json::to_string(&updates).unwrap();
+    assert!(updates.contains("window=[]"), "{updates}");
 }
 
 /// A `/ui` typed during a turn asks too: the look quits, and the turn with it.

@@ -1,18 +1,105 @@
 //! What `/ui` carries from one look to the next: the conversation, and the
 //! model and mode it runs on. A full look is another process, so the house
-//! TUI hands it over in [`ENV`], and a look's `wizard acp` leaves it in a file
-//! for the `wizard` that started the look to pick up when it quits.
+//! TUI hands it over in [`ENV`], and a look's `wizard acp` leaves it in the
+//! [`Window`]'s file for the `wizard` that started the look to pick up when it
+//! quits.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use super::Skin;
 use crate::config::{Config, Mode, ReasoningEffort};
 
 /// Set on a look's process. Its ACP client resumes `session`, and its
 /// `wizard acp` starts sessions on the rest.
 pub const ENV: &str = "WIZARD_HANDOFF";
+
+/// Set on a look's process with [`FILE_ENV`]: the look it is.
+pub const LOOK_ENV: &str = "WIZARD_UI_LOOK";
+
+/// Set on a look's process: where its `wizard acp` leaves the switch.
+pub const FILE_ENV: &str = "WIZARD_UI_HANDOFF";
+
+/// The terminal window a look was started in by `wizard`, which waits for it to quit.
+/// A switch of looks belongs to the window: `[ui] skin` is one file for all of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    pub look: Skin,
+    pub file: PathBuf,
+}
+
+/// What a [`Window`]'s file holds.
+#[derive(Serialize, Deserialize)]
+struct Switch {
+    look: String,
+    #[serde(flatten)]
+    handoff: Handoff,
+}
+
+static STARTED_IN: OnceLock<Option<Window>> = OnceLock::new();
+
+/// Read this process's window from the environment and take it out of there, so that
+/// nothing a session runs thinks it is in it.
+///
+/// # Safety
+///
+/// Call before any other thread is started.
+pub unsafe fn take_env() {
+    let look = std::env::var(LOOK_ENV)
+        .ok()
+        .and_then(|key| Skin::from_key(&key));
+    let file = std::env::var_os(FILE_ENV).map(PathBuf::from);
+    let _ = STARTED_IN.set(look.zip(file).map(|(look, file)| Window { look, file }));
+    // SAFETY: the caller has no other thread running.
+    unsafe {
+        std::env::remove_var(LOOK_ENV);
+        std::env::remove_var(FILE_ENV);
+    }
+}
+
+impl Window {
+    /// The window this process was started in. `None` for a `wizard acp` an editor
+    /// started.
+    pub fn started_in() -> Option<&'static Window> {
+        STARTED_IN.get().and_then(Option::as_ref)
+    }
+
+    /// A window for `look`, with a place of its own for the switch.
+    pub fn new(look: Skin) -> Result<Self> {
+        static OPENED: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "ui-handoff-{}-{}.json",
+            std::process::id(),
+            OPENED.fetch_add(1, Ordering::Relaxed)
+        );
+        let file = Config::wizard_dir()?.join(name);
+        // left by an earlier process that had this one's pid
+        let _ = std::fs::remove_file(&file);
+        Ok(Self { look, file })
+    }
+
+    /// Ask the `wizard` waiting on this window for `look` next.
+    pub fn leave(&self, look: Skin, handoff: &Handoff) -> Result<()> {
+        let switch = Switch {
+            look: look.key().to_string(),
+            handoff: handoff.clone(),
+        };
+        std::fs::write(&self.file, serde_json::to_vec(&switch)?)
+            .with_context(|| format!("writing {}", self.file.display()))
+    }
+
+    /// The switch left here, removing it so it is used once.
+    pub fn take(&self) -> Option<(Skin, Handoff)> {
+        let text = std::fs::read(&self.file).ok()?;
+        let _ = std::fs::remove_file(&self.file);
+        let switch: Switch = serde_json::from_slice(&text).ok()?;
+        Some((Skin::from_key(&switch.look)?, switch.handoff))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handoff {
@@ -32,24 +119,6 @@ pub struct Handoff {
 }
 
 impl Handoff {
-    fn path() -> Result<PathBuf> {
-        Ok(Config::wizard_dir()?.join("ui-handoff.json"))
-    }
-
-    /// Leave this for the `wizard` that started the look.
-    pub fn save(&self) -> Result<()> {
-        std::fs::write(Self::path()?, serde_json::to_vec(self)?)?;
-        Ok(())
-    }
-
-    /// What a look left, removing it so it is used once.
-    pub fn take() -> Option<Self> {
-        let path = Self::path().ok()?;
-        let text = std::fs::read(&path).ok()?;
-        let _ = std::fs::remove_file(&path);
-        serde_json::from_slice(&text).ok()
-    }
-
     pub fn from_env() -> Option<Self> {
         serde_json::from_str(&std::env::var(ENV).ok()?).ok()
     }
@@ -168,10 +237,13 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_handoff_is_taken_once() {
-        handoff().save().expect("save");
-        assert_eq!(Handoff::take(), Some(handoff()));
-        assert_eq!(Handoff::take(), None);
+    fn a_switch_is_taken_once_and_only_by_its_window() {
+        let window = Window::new(Skin::Wizard).expect("window");
+        let other = Window::new(Skin::Wizard).expect("another");
+        window.leave(Skin::Pi, &handoff()).expect("leave");
+        assert_eq!(other.take(), None);
+        assert_eq!(window.take(), Some((Skin::Pi, handoff())));
+        assert_eq!(window.take(), None);
     }
 
     #[test]

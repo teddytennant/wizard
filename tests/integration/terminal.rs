@@ -111,7 +111,15 @@ impl Tty {
                 Ok(())
             });
         }
-        let child = command.spawn().expect("wizard starts");
+        // a test that just wrote a script can find it busy while another one forks
+        let child = loop {
+            match command.spawn() {
+                Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                spawned => break spawned.expect("wizard starts"),
+            }
+        };
         drop(slave);
         let output = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&output);
@@ -231,6 +239,73 @@ fn a_signal_to_wizard_reaches_the_look_it_started() {
         assert_eq!(tty.exit_code(), Some(code), "signal {name}");
         tty.wait_for("restored");
     }
+}
+
+/// `wizard` set to start the Wizard TUI, with `looks` as the scripts that stand in for the looks.
+fn with_looks(home: &Home, looks: &[(&str, &str)]) -> Command {
+    let dir = home.0.join("looks");
+    std::fs::create_dir_all(&dir).expect("looks dir");
+    for (name, script) in looks {
+        use std::os::unix::fs::PermissionsExt;
+        let look = dir.join(name);
+        std::fs::write(&look, format!("#!/bin/sh\n{script}\n")).expect("write the look");
+        std::fs::set_permissions(&look, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let config = home.0.join(".wizard/config.toml");
+    let text = std::fs::read_to_string(&config).expect("config");
+    let text = text.replace("skin = \"codex\"", "skin = \"wizard\"");
+    std::fs::write(&config, text).expect("config");
+    // beside a copy of wizard, where it looks before a real look built into this target dir
+    let wizard = dir.join("wizard");
+    std::fs::copy(env!("CARGO_BIN_EXE_wizard"), &wizard).expect("copy wizard");
+    home.command_of(&wizard, &[])
+}
+
+/// `[ui] skin` is one file for every window: another one saving a look there is not this look
+/// asking for it.
+#[test]
+fn a_look_that_quits_does_not_open_what_another_window_saved() {
+    let mock = Mock::start(Vec::new());
+    let home = Home::new(&mock);
+    let command = with_looks(
+        &home,
+        &[
+            (
+                "wizard-tui",
+                "sed -i 's/skin = \"wizard\"/skin = \"pi\"/' \"$WIZARD_HOME/config.toml\"\nexit 7",
+            ),
+            ("wizard-ui-pi", "exit 9"),
+        ],
+    );
+    let mut tty = Tty::spawn(command);
+    assert_eq!(tty.exit_code(), Some(7));
+}
+
+/// What a look leaves in the place its launcher gave it starts the next one, once.
+#[test]
+fn a_look_hands_over_to_the_one_it_asked_for() {
+    let mock = Mock::start(Vec::new());
+    let home = Home::new(&mock);
+    let leave = r#"printf '{"look":"pi","session":null,"provider":"mock","model":"m","mode":"genie"}' > "$WIZARD_UI_HANDOFF""#;
+    let command = with_looks(
+        &home,
+        &[
+            ("wizard-tui", leave),
+            (
+                "wizard-ui-pi",
+                "echo \"in $WIZARD_UI_LOOK with $WIZARD_HANDOFF\"\nexit 5",
+            ),
+        ],
+    );
+    let mut tty = Tty::spawn(command);
+    tty.wait_for("in pi with {\"session\":null,\"provider\":\"mock\"");
+    assert_eq!(tty.exit_code(), Some(5));
+    let left: Vec<_> = std::fs::read_dir(home.0.join(".wizard"))
+        .expect("wizard dir")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with("ui-handoff"))
+        .collect();
+    assert_eq!(left, Vec::<String>::new());
 }
 
 #[test]

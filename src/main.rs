@@ -25,6 +25,8 @@ fn main() {
     // The flags a `wizard` above a look handed down, out of the environment
     // before anything is started. SAFETY: no other threads yet.
     unsafe { wizard::cli::run_flags::take_env() };
+    // And the window a look was started in, for its `wizard acp`. SAFETY: still none.
+    unsafe { wizard::tui::skin::handoff::take_env() };
     // The clock for `--timing` starts here; nothing is written unless the
     // flag, the config or the environment turns it on.
     wizard::platform::logging::timing::begin();
