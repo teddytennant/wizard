@@ -130,7 +130,9 @@ impl CheckpointStore {
     pub fn snapshot(&self, turn: u64, tool: &str, target: &Path) -> Result<bool> {
         let mut seen = self.seen.lock().unwrap();
         let key = (turn, target.to_path_buf());
-        if seen.contains(&key) {
+        // A deleted project is not to be made again for the sake of a
+        // snapshot, and nothing is left in it to take one of.
+        if seen.contains(&key) || !self.project.is_dir() {
             return Ok(false);
         }
         std::fs::create_dir_all(&self.root)
@@ -553,6 +555,18 @@ mod tests {
 
     fn read(path: &Path) -> String {
         std::fs::read_to_string(path).expect("read file")
+    }
+
+    #[test]
+    fn a_deleted_project_is_not_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("gone");
+        let store = CheckpointStore::open(&project, 3);
+        let turn = store.begin_turn();
+        store
+            .snapshot(turn, "edit_file", &project.join("a"))
+            .unwrap();
+        assert!(!project.exists());
     }
 
     #[test]

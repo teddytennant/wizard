@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- Writing a checkpoint no longer makes a deleted project folder again.
 - Run from a deleted folder, Wizard says the folder is gone and to `cd` elsewhere, where it said `No such file or directory`.
 - With the key variable unset or empty, a refused request says `$NAME` is not set, where it said to check the key in it.
 - A deny rule on a command now applies when `flock`, `chrt` or `trap` runs it.
