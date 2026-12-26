@@ -28,6 +28,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import sys
 import tempfile
 import time
@@ -716,11 +717,11 @@ def remove(args, alone: bool) -> int:
             shutil.rmtree(path, ignore_errors=True)
     for run in reversed(every):
         if run.id in chosen:
-            for path in run.path.rglob("*"):
-                if not path.is_symlink():
-                    freed += path.stat().st_size if path.is_file() else 0
-                    if path.is_dir() and not os.access(path, os.W_OK | os.X_OK):
-                        path.chmod(0o700)  # the kernel leaves an overlay's work folder closed
+            for _, folders, files, fd in os.fwalk(run.path):  # by their folder, since a path may be longer than the kernel takes
+                freed += sum(was.st_size for file in files if stat.S_ISREG((was := os.stat(file, dir_fd=fd, follow_symlinks=False)).st_mode))
+                for folder in folders:
+                    if not os.access(folder, os.W_OK | os.X_OK, dir_fd=fd) and not stat.S_ISLNK(os.stat(folder, dir_fd=fd, follow_symlinks=False).st_mode):
+                        os.chmod(folder, 0o700, dir_fd=fd)  # the kernel leaves an overlay's work folder closed
             gone = run.path.with_name(f".gone-{run.id}")  # in one step, so that there are no runs with only some of their files
             run.path.rename(gone)
             shutil.rmtree(gone)

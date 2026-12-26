@@ -29,7 +29,8 @@ def clip(done: dict, limit: int, path: str) -> str:
     head, tail = done["start"][: limit // 2], done["end"][-(limit // 2):]
     head = head[: head.rfind("\n") + 1] or head
     tail = tail[tail.find("\n") + 1:] or tail
-    return f"{head}\n[cut here: this is {count(done['size'])} bytes long, all of it in {path}]\n\n{tail}"
+    where = "and the file with all of it was deleted" if done["lost"] else f"all of it in {path}"
+    return f"{head}\n[cut here: this is {count(done['size'])} bytes long, {where}]\n\n{tail}"
 
 
 def span(secs: float) -> str:
@@ -311,7 +312,7 @@ class Driver:
         done = self.box.run(command, limit, f"{self.scratch}/{name}.txt", self.run.harness["output"])
         words = clip(done, self.run.harness["output"], f"{self.scratch}/{name}.txt").rstrip("\n")
         if done["writes"]:
-            words += f"\n[still running in the background; what it prints goes to {self.scratch}/{name}.txt]"
+            words += "\n[still running in the background; " + ("the file with what it prints was deleted]" if done["lost"] else f"what it prints goes to {self.scratch}/{name}.txt]")
         if done["killed"]:
             words += f"\n[killed {done['killed']}]"
         elif done["exit"]:
@@ -336,6 +337,8 @@ class Driver:
             if self.stop.is_set():
                 return False
             raise
+        if "trouble" in done:  # says nothing about the work
+            raise LabError(f"the check could not be run: {done['trouble']}")
         words = clip(done, 8000, path)
         if not done["end"]:
             write(Path(path), words)

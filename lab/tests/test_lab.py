@@ -1,5 +1,6 @@
 """End to end, through the command line, with a model that follows a script (fake_wizard.py)."""
 import ast
+import errno
 import json
 import os
 import random
@@ -349,11 +350,40 @@ class Running(Lab):
         self.assertEqual(second.split("\n")[:2], ["ready", "served"])
         self.assertNotIn("background", third)
 
+    @unittest.skipIf(NO_FORKS, "the /tmp would be the real one")
+    def test_rm_of_a_path_longer_than_the_kernel_takes(self):
+        self.lab("run", "$ cd /tmp; for i in $(seq 25); do mkdir $(printf %0200d 1); cd $(printf %0200d 1); done; echo x > y\n= x")
+        self.lab("rm", "r1")
+        self.assertFalse((self.root / "home/runs/r1").exists() or list((self.root / "home/runs").glob(".gone*")))
+
+    def test_a_run_that_deletes_its_output(self):
+        self.lab("run", "$ rm -rf /tmp/l?b; echo gone\n$ seq 30000; rm -rf /tmp/l?b\n$ wc -l < /tmp/l?b/2.1.txt\n"
+                        "$ sleep 62.25 > /dev/null 2>&1 & rm -rf /tmp/l?b\n$ (sleep 0.5; echo late; sleep 62.75) & rm -rf /tmp/l?b\n$ ls -d /tmp/l?b\n$ cd /tmp; rm -rf l?b; touch $(printf l; echo ab)\n$ echo no\n$ rm /tmp/l?b; echo x\n= x")
+        got = self.results("r1")
+        self.assertTrue(got[0].startswith("gone"), got[0])
+        self.assertIn("all of it in /tmp/lab/2.1.txt", re.findall(r"\[.*\]", got[1])[0])
+        self.assertTrue(got[2].startswith("30000"), got[2])
+        self.assertIn("still running in the background; the file with what it prints was deleted]", got[4])
+        self.assertEqual([got[7][:2], got[8][:1]], ["no", "x"])
+        self.assertEqual((alive("sleep\x0062.25"), alive("sleep\x0062.75")), ([], []))
+
+    def test_a_command_that_cannot_be_started(self):
+        self.patch(mock.patch.object(box.subprocess, "Popen", side_effect=OSError(errno.EAGAIN, "no more processes")))
+        done = box.execute({"command": "true", "timeout": 5, "out": str(self.root / "lab/1.txt"), "limit": 100}, str(self.work))
+        self.assertEqual((done["exit"], done["start"]), (126, "The command could not be run: [Errno 11] no more processes\n"))
+
+    def test_a_command_too_long_for_the_kernel(self):
+        long = "x" * 200_000
+        (self.work / "t.txt").write_text("$ " + json.dumps({"command": f"cat > big <<'E'\n{long}\nE\necho $0 $#; exit 3"}) + "\n= x")
+        self.lab("run", "t.txt")
+        self.assertEqual((self.work / "big").read_text(), long + "\n")
+        self.assertEqual(self.results("r1")[0].split("\n")[:2], ["bash 0", "[exit 3]"])
+
     @unittest.skipUnless(sys.platform == "linux", "reads /proc")
     def test_a_background_job_fills_no_disk(self):
         self.patch(mock.patch.object(box, "MOST", 1000))
         with open(self.root / "out", "w") as out, subprocess.Popen(["sleep", "64.5"], stdout=out) as job:
-            box.LOOSE.append(str(self.root / "out"))
+            box.LOOSE.append(open(self.root / "out", "rb"))
             box.tend()
             self.assertIsNone(job.poll())
             os.truncate(self.root / "out", 2000)
@@ -726,6 +756,20 @@ class Forking(Lab):
         self.git("commit", "-q", "--allow-empty", "-m", "mine")
         self.lab("apply", "r3", code=2)
         self.assertIn("refs/heads/main", self.err)
+
+    def test_a_fork_that_broke_its_repository(self):
+        self.git("init", "-q")
+        self.lab("run", "= x")
+        before = (self.work / "a.txt").read_text()
+        self.lab("fork", "r2", "--say", "$ echo b > a.txt; echo junk > .git/index\n= y")
+        self.lab("apply", "r3", code=2)
+        self.assertIn("lab: git ls-files failed on the fork's .git: fatal: the fork's .git/index: ", self.err)
+        self.assertEqual((self.work / "a.txt").read_text(), before)
+
+    def test_a_git_file_that_leads_nowhere(self):
+        for text in (b"gitdir: \xff\xfe\n", b"gitdir: /gone\n", b"gitdir: \0\n", b"\xff"):
+            (self.work / ".git").write_bytes(text)
+            self.lab("run", "= x")
 
     def test_in_a_git_worktree(self):
         main = self.root / "main"
@@ -2119,6 +2163,15 @@ class Trying(Lab):
         self.assertIn("r1 left no files to compare", self.lab("diff", "r1", "r2"))
         self.assertEqual((self.work / "a.txt").read_text(), "hello\n")
 
+    def test_a_copy_that_breaks_is_not_the_end_of_the_others(self):
+        out = self.lab("run", "$ if [ $LAB_RUN = r2 ]; then kill -9 $PPID; else echo good > a.txt; fi\n= x", "-n", "3", "--check", "sleep 1; grep good a.txt")
+        self.assertIn("r2  ", out)
+        self.assertIn("the process running this run's commands died", out)
+        self.assertRegex(out, "r[34]  passed .*<- kept")
+        self.assertEqual((self.work / "a.txt").read_text(), "good\n")
+        self.lab("run", "$ kill -9 $PPID\n= x", "-n", "2", "--check", "true", code=2)
+        self.assertIn("commands died", self.err)
+
     def test_the_first_to_pass_stops_the_rest(self):
         started = time.monotonic()
         self.lab("run", "$ if [ $LAB_RUN = r2 ]; then echo good > a.txt; else sleep 67.5; fi\n= x", "-n", "3", "--check", "grep good a.txt")
@@ -2702,6 +2755,13 @@ class Protocol(Lab):
         _, updates = self.ask("session/load", sessionId="r1", cwd=str(self.work))
         self.assertEqual([u["content"]["text"][:2] for u in updates if u["sessionUpdate"] == "user_message_chunk"], ["$ ", "= "])
         self.assertIn("result", self.prompt("= third")[0])
+
+    def test_a_box_that_died_is_replaced(self):
+        self.open()
+        self.assertIn("commands died", self.prompt("$ kill -9 $PPID\n= x")[0]["error"]["message"])
+        answer, updates = self.prompt("$ echo back\n= y")
+        self.assertIn("result", answer)
+        self.assertIn("back", [u["content"][0]["content"]["text"] for u in updates if u["sessionUpdate"] == "tool_call_update"])
 
     def test_parameters_of_the_wrong_kind(self):
         self.open()

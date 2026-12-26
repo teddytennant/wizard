@@ -44,9 +44,17 @@ class Attempts:
     def __init__(self, runs: list, source, check: str, listen=None):
         self.runs, self.check, self.live = runs, check, {}
         self.source, self.listen = source, listen or (lambda run, event: None)
-        self.over = False
+        self.over, self.trouble = False, {}
 
     def one(self, run: Run) -> dict:
+        """The info of a run that was driven. Trouble with this one is no reason to give up the others, so it is only its `error`."""
+        try:
+            return self.driven(run)
+        except LabError as error:
+            self.trouble[run.id] = error
+            return {**run.info(), "error": str(error), "passed": None}
+
+    def driven(self, run: Run) -> dict:
         if self.over:
             return run.info()
         with Driver(run, self.source, lambda event: self.listen(run, event)) as driver:
@@ -75,6 +83,8 @@ class Attempts:
             while any(run.running() for run in self.runs) and time.monotonic() < limit:
                 time.sleep(0.05)  # let each write down that it was stopped
             raise
+        if len(self.trouble) == len(self.runs):  # it was not theirs
+            raise next(iter(self.trouble.values()))
         return infos
 
 
@@ -111,7 +121,10 @@ def bisect(run: Run, check: str, source, n: int, report, jobs=8, **limits) -> di
     rates = {}
 
     def saved(step: int) -> bool:
-        infos = Attempts([fork(run, step, **limits) for _ in range(n)], source, check).drive(jobs=jobs)
+        attempts = Attempts([fork(run, step, **limits) for _ in range(n)], source, check)
+        infos = attempts.drive(jobs=jobs)
+        for error in attempts.trouble.values():  # nor does this say anything about the step
+            raise error
         failed = next((i for i in infos if i["status"] == "model error"), None)
         if failed:  # it says nothing about the step
             raise LabError(f"{failed['id']}, a run from step {step}, got no answer from the model, so there is no telling: {failed['error']}")

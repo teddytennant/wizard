@@ -64,12 +64,14 @@ def git_dirs(work: Path):
     dot = work / ".git"
     try:
         if dot.is_file():
-            own = (work / dot.read_text().split("gitdir:", 1)[1].strip()).resolve()
+            own = (work / os.fsdecode(dot.read_bytes()).split("gitdir:", 1)[1].strip()).resolve()
             common = own / "commondir"
-            return own, ((own / common.read_text().strip()).resolve() if common.exists() else own)
+            if not own.is_dir():  # a worktree whose repository is gone
+                return None
+            return own, ((own / os.fsdecode(common.read_bytes()).strip()).resolve() if common.exists() else own)
         if (dot / "HEAD").is_file():
             return dot, dot
-    except (OSError, IndexError):
+    except (OSError, IndexError, ValueError):  # not one of git's, or with a NUL in it
         pass
     return None
 

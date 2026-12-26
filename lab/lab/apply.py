@@ -27,14 +27,24 @@ MEANT, EMPTY = "meant to be added", ("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
 STASHES = ("log", "-g", "--format=%H %gs", "refs/stash", "--")  # the ones below the first are only in its log
 
 
+@contextmanager
+def unpacked(whose: str):
+    """A place to unpack a snapshot of a .git in. What git finds wrong with it is said of the .git and not of that place."""
+    with tempfile.TemporaryDirectory() as place:
+        try:
+            yield place
+        except LabError as error:
+            raise LabError(str(error).replace(place, whose)) from None
+
+
 class Git:
     """A snapshot of a .git, read by git itself: branches and tags, HEAD, the staged state of every file, and its other files."""
 
-    def __init__(self, files: Files, snap: dict, objects: list):
+    def __init__(self, files: Files, snap: dict, objects: list, whose="the .git in a snapshot"):
         self.refs, self.index, self.rest, self.stash = {}, {}, {}, None
         if "git" not in snap:
             return
-        with tempfile.TemporaryDirectory() as place:
+        with unpacked(whose) as place:
             files.unpack(snap, Path(place))
             for path in ("objects/info", "refs"):
                 Path(place, path).mkdir(parents=True, exist_ok=True)
@@ -170,7 +180,7 @@ class Merge:
         read = {}
         for state in (old, new, now, *(within or (old, new))):
             if state.get("git") not in read:
-                read[state.get("git")] = Git(files, state, self.objects)
+                read[state.get("git")] = Git(files, state, self.objects, f"{files.work}/.git" if state is now else "the fork's .git")
         a, b, live, first, last = (read[state.get("git")] for state in (old, new, now, *(within or (old, new))))
         self.want, self.live = b, live
         for part in ("refs", "index", "rest"):

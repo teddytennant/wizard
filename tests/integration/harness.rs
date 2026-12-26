@@ -440,6 +440,44 @@ fn what_a_background_job_prints_is_kept() {
     assert!(results[1].0.starts_with("ready\nserved"), "{results:?}");
 }
 
+/// `rm -rf /tmp/*` is what a tidy model does last.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_run_that_deletes_its_output_goes_on() {
+    let scratch = "../.wizard/lab/runs/r1/tmp/lab";
+    let long = "x".repeat(200_000);
+    let (url, _) = server(vec![
+        Turn::Calls(vec![run(format!("rm -rf {scratch}; seq 30000"))]),
+        Turn::Calls(vec![run(format!("wc -l < {scratch}/1.1.txt"))]),
+        Turn::Calls(vec![run(format!("rm -rf {scratch}; touch {scratch}"))]),
+        Turn::Calls(vec![run(format!("rm {scratch}; echo mended"))]),
+        Turn::Calls(vec![run(format!(
+            "cat > big <<'E'\n{long}\nE\necho $0 $#; exit 3"
+        ))]),
+        Turn::Calls(vec![run("rm -r ../work; echo bye")]),
+        Turn::Calls(vec![run("mkdir work; echo again")]),
+        Turn::Says("done"),
+    ]);
+    let home = Home::new(&url, json!({}));
+    let out = home.print(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let log = home.log("r1");
+    let results = results(&log);
+    assert!(results[0].0.contains("lab/1.1.txt]"), "{:?}", results[0]);
+    let starts = |at: usize, with: &str| {
+        assert!(results[at].0.starts_with(with), "{at}: {:?}", results[at]);
+    };
+    starts(1, "30000");
+    starts(3, "mended");
+    starts(4, "bash 0\n[exit 3]");
+    starts(5, "bye");
+    assert!(
+        results[6].0.contains(" is gone, so this ran in "),
+        "{results:?}"
+    );
+    assert!(results[6].0.contains("again"), "{results:?}");
+}
+
 #[test]
 fn a_bad_harness_or_flag_is_refused_before_a_run_is_made() {
     let (url, seen) = server(vec![Turn::Says("never")]);

@@ -42,9 +42,9 @@ class Session:
         return self.driver
 
     def close(self):
-        if self.driver:
-            self.driver.__exit__()
-            self.driver = None
+        driver, self.driver = self.driver, None
+        if driver:
+            driver.__exit__()
 
     def update(self, what: str, replay=False, **fields):
         params = {"sessionId": self.run.id, "update": {"sessionUpdate": what, **fields}}
@@ -109,6 +109,9 @@ class Session:
             status = driver.drive()
             for id in sorted(self.started):  # cut off with the turn, and answered in the log only when it goes on
                 self.finished(id, "Interrupted.", None)
+        except LabError:
+            self.close()  # the next prompt gets a new box
+            raise
         finally:
             self.prompting = False
             over.set()

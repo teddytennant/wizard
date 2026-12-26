@@ -121,7 +121,7 @@ def cases(ids: list, fuzz: int, seed: int):
     for n in range(fuzz):
         rng = random.Random(seed * 1_000_003 + n)
         spec, model = made_up_spec(rng), rng.choice(["claude-sonnet-5-6", "gpt-6", "x", "[", "a]b"])
-        head = {"model": model, "dir": "/work/{dir}"}
+        head = {"model": model, "dir": rng.choice(["/work/{dir}", "/work", '/a "b"\\c/{model}', "/tab\there\nand there", "/é ✓/\x01\u2028", "/" + words(rng)])}
         yield f"made up {n} (--seed {seed})", {"spec": spec, **head, "log": made_up_log(rng, core.lower(spec, model), head)}
 
 

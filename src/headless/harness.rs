@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -32,6 +32,11 @@ use crate::tools::{ToolAccess, ToolOutput};
 
 /// Bytes a command may print before it is killed: `yes` fills a disk in a minute.
 const MOST: u64 = 1 << 30;
+
+/// Bytes of a command. The kernel takes 128 KB in one argument.
+const LONG: usize = 100_000;
+/// The command from a file, as `bash -c` would run it.
+const LONG_WAY: &str = "set -- \"$(<\"$1\")\"; eval \"set --\n$1\"";
 
 const WHY_PLAIN: &str =
     "run by `wizard -p --harness`, which has no private mounts or file snapshots";
@@ -801,8 +806,7 @@ impl Run {
         }
     }
 
-    /// `tool_bash` in run.py with `execute` in box.py. `None` when the run was
-    /// stopped under the command.
+    /// `tool_bash` in run.py. `None` when the run was stopped under the command.
     async fn bash(&mut self, args: &Json, number: &str) -> Result<Option<Done>> {
         let harness = |key: &str| self.state.harness.get(key).and_then(Json::as_int);
         let (command, limit) = match bash_args(
@@ -819,7 +823,32 @@ impl Run {
         let limit = limit.min(i128::from(self.left().as_secs()) + 1);
         let output = usize::try_from(harness("output").unwrap_or(0)).unwrap_or(usize::MAX);
         let out = self.scratch.join(format!("{number}.txt"));
-        let file = File::create(&out).with_context(|| format!("creating {}", out.display()))?;
+        // What keeps a command from running is the model's to hear, and often its own doing.
+        Ok(match self.follow(command, limit, output, out).await {
+            Ok(done) => done,
+            Err(err) => {
+                let words = format!("The command could not be run: {err:#}\n[exit 126]");
+                Some((words, Some(126), 0.0))
+            }
+        })
+    }
+
+    /// `execute` in box.py.
+    async fn follow(
+        &mut self,
+        command: &str,
+        limit: i128,
+        output: usize,
+        out: PathBuf,
+    ) -> Result<Option<Done>> {
+        // By this and not by its name from here on, since the command may delete it.
+        let mut file = place_for(&out)?;
+        let there = self.dir.ancestors().find(|dir| dir.is_dir());
+        let there = there.unwrap_or(Path::new("/")).to_path_buf();
+        if there != self.dir {
+            let (dir, there) = (self.dir.display(), there.display());
+            writeln!(file, "[{dir} is gone, so this ran in {there}]")?;
+        }
         let depth: u64 = std::env::var("LAB_DEPTH")
             .ok()
             .and_then(|depth| depth.parse().ok())
@@ -829,12 +858,17 @@ impl Run {
         search.push(std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()));
 
         let mut bash = tokio::process::Command::new("bash");
-        bash.arg("-c")
-            .arg(command)
-            .current_dir(&self.dir)
+        let script = out.with_extension("txt.sh");
+        if command.len() > LONG {
+            std::fs::write(&script, command)?;
+            bash.args(["-c", LONG_WAY, "bash"]).arg(&script);
+        } else {
+            bash.arg("-c").arg(command);
+        }
+        bash.current_dir(&there)
             .stdin(Stdio::null())
             .stdout(file.try_clone()?)
-            .stderr(file)
+            .stderr(file.try_clone()?)
             .env("LAB_RUN", &self.id)
             .env("LAB_HOME", &self.home)
             .env("LAB_DEPTH", (depth + 1).to_string())
@@ -855,7 +889,7 @@ impl Run {
             });
         }
         let began = Instant::now();
-        let mut child = bash.spawn().context("starting bash")?;
+        let mut child = bash.spawn()?;
         let group = child.id().context("bash has no pid")?;
         self.groups.push(group);
         reap_group_with(std::process::id(), group);
@@ -866,7 +900,7 @@ impl Run {
             let left = allowed.saturating_sub(began.elapsed());
             if left.is_zero() {
                 killed = format!("after {limit}s; pass a longer timeout if it needs one");
-            } else if std::fs::metadata(&out).is_ok_and(|meta| meta.len() > MOST) {
+            } else if file.metadata().is_ok_and(|meta| meta.len() > MOST) {
                 killed = format!("because it printed more than {} GB", MOST >> 30);
             } else {
                 tokio::select! {
@@ -887,15 +921,20 @@ impl Run {
             .code()
             .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
         let secs = round(began.elapsed().as_secs_f64(), 3);
-        let writes = !writers(&out).is_empty();
-        let done = read(&out, output, writes)?;
+        if command.len() > LONG {
+            let _ = std::fs::remove_file(&script);
+        }
+        let writes = !writers(&file).is_empty();
+        let done = read(&out, &mut file, output, writes)?;
         let mut words = clip(&done, output, &out).trim_end_matches('\n').to_string();
         if writes {
-            words = format!(
-                "{words}\n[still running in the background; what it prints goes to {}]",
-                out.display()
-            );
-            self.loose.spawn(tend(out));
+            let goes = if done.lost {
+                "the file with what it prints was deleted".to_string()
+            } else {
+                format!("what it prints goes to {}", out.display())
+            };
+            words = format!("{words}\n[still running in the background; {goes}]");
+            self.loose.spawn(tend(file));
         }
         if !killed.is_empty() {
             words = format!("{words}\n[killed {killed}]");
@@ -963,46 +1002,64 @@ fn bash_args(args: &Json, default: i128, most: i128) -> Result<(&str, i128)> {
 }
 
 /// A command's output: its size, and all of it as `start` if it is short
-/// enough, else as much from the start and the end.
+/// enough, else as much from the start and the end. `lost` when there is more
+/// to it, or will be, and it is no longer at its path.
 struct Output {
     size: u64,
     start: String,
     end: String,
+    lost: bool,
+}
+
+/// A file for a command's output, or one without a name where a command put
+/// something else there: only another command can take that away.
+fn place_for(path: &Path) -> std::io::Result<File> {
+    let named = || {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let mut options = File::options();
+        options.read(true).write(true).create(true).truncate(true);
+        options.open(path)
+    };
+    named().or_else(|_| tempfile::tempfile())
+}
+
+/// Which file it is, whatever it is called.
+fn id(meta: std::io::Result<std::fs::Metadata>) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    meta.ok().map(|meta| (meta.dev(), meta.ino()))
 }
 
 /// The processes that have a file open as their output.
 #[cfg(target_os = "linux")]
-fn writers(path: &Path) -> Vec<libc::pid_t> {
-    use std::os::unix::fs::MetadataExt;
-    let id = |path: &Path| {
-        std::fs::metadata(path)
-            .ok()
-            .map(|meta| (meta.dev(), meta.ino()))
-    };
-    let Some(out) = id(path) else {
+fn writers(file: &File) -> Vec<libc::pid_t> {
+    let Some(out) = id(file.metadata()) else {
         return Vec::new();
     };
     std::fs::read_dir("/proc")
         .into_iter()
         .flatten()
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .filter(|pid| (1..=2).any(|fd| id(Path::new(&format!("/proc/{pid}/fd/{fd}"))) == Some(out)))
+        .filter(|pid| {
+            (1..=2).any(|fd| id(std::fs::metadata(format!("/proc/{pid}/fd/{fd}"))) == Some(out))
+        })
         .collect()
 }
 
 #[cfg(not(target_os = "linux"))]
-fn writers(_: &Path) -> Vec<libc::pid_t> {
+fn writers(_: &File) -> Vec<libc::pid_t> {
     Vec::new()
 }
 
 /// Hold what runs in the background to the same limit on what it prints.
-async fn tend(path: PathBuf) {
+async fn tend(file: File) {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let Ok(meta) = std::fs::metadata(&path) else {
+        let Ok(meta) = file.metadata() else {
             return;
         };
-        let pids = writers(&path);
+        let pids = writers(&file);
         if pids.is_empty() {
             return;
         }
@@ -1016,31 +1073,28 @@ async fn tend(path: PathBuf) {
 }
 
 /// With `keep` the file stays, however little is in it so far.
-fn read(path: &Path, limit: usize, keep: bool) -> Result<Output> {
-    let mut file = File::open(path).with_context(|| format!("reading {}", path.display()))?;
+fn read(path: &Path, file: &mut File, limit: usize, keep: bool) -> Result<Output> {
     // A character has at most 4 bytes.
     let most = u64::try_from(limit).unwrap_or(u64::MAX).saturating_mul(4);
-    let mut start = Vec::new();
-    (&mut file)
-        .take(most.saturating_add(4))
-        .read_to_end(&mut start)?;
     let size = file.metadata()?.len();
-    let mut end = Vec::new();
-    if size > start.len() as u64 {
-        file.seek(SeekFrom::Start(
-            size.saturating_sub(most).max(start.len() as u64),
-        ))?;
-        file.read_to_end(&mut end)?;
-    }
+    let start = span_of(file, 0, size.min(most.saturating_add(4)))?;
+    let from = size.saturating_sub(most).max(start.len() as u64);
+    let end = span_of(file, from, size.saturating_sub(from))?;
     let text = String::from_utf8_lossy(&start).into_owned();
-    if end.is_empty() && text.chars().count() <= limit {
-        if !keep {
-            std::fs::remove_file(path)?;
-        }
+    let whole = end.is_empty() && text.chars().count() <= limit;
+    let mut there = id(std::fs::metadata(path)) == id(file.metadata());
+    if whole && !keep && there {
+        std::fs::remove_file(path)?;
+    }
+    if !whole && !keep && !there {
+        there = put_back(path, file).is_ok(); // the model is told of it
+    }
+    if whole {
         return Ok(Output {
             size,
             start: text,
             end: String::new(),
+            lost: keep && !there,
         });
     }
     let both = text.clone() + &String::from_utf8_lossy(&end);
@@ -1048,7 +1102,32 @@ fn read(path: &Path, limit: usize, keep: bool) -> Result<Output> {
         size,
         start: text.chars().take(limit).collect(),
         end: last(&both, limit).to_string(),
+        lost: !there,
     })
+}
+
+/// Part of a file. Its offset stays: what the command left behind writes there.
+fn span_of(file: &File, from: u64, len: u64) -> Result<Vec<u8>> {
+    use std::os::unix::fs::FileExt;
+    let mut data = vec![0; usize::try_from(len)?];
+    let mut got = 0;
+    while got < data.len() {
+        match file.read_at(&mut data[got..], from + got as u64)? {
+            0 => break, // it was cut off meanwhile
+            n => got += n,
+        }
+    }
+    data.truncate(got);
+    Ok(data)
+}
+
+/// Write out again an output that the command deleted.
+fn put_back(path: &Path, file: &mut File) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    file.seek(SeekFrom::Start(0))?;
+    std::io::copy(file, &mut File::create(path)?).map(|_| ())
 }
 
 /// `text[-n:]`, which for 0 is all of it.
@@ -1075,11 +1154,13 @@ fn clip(done: &Output, limit: usize, path: &Path) -> String {
         Some(at) if at + 1 < tail.len() => &tail[at + 1..],
         _ => tail,
     };
-    format!(
-        "{head}\n[cut here: this is {} bytes long, all of it in {}]\n\n{tail}",
-        count(done.size.into()),
-        path.display()
-    )
+    let size = count(done.size.into());
+    let rest = if done.lost {
+        "and the file with all of it was deleted".to_string()
+    } else {
+        format!("all of it in {}", path.display())
+    };
+    format!("{head}\n[cut here: this is {size} bytes long, {rest}]\n\n{tail}")
 }
 
 fn span(secs: u64) -> String {
@@ -1154,19 +1235,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out");
         std::fs::write(&path, "short\n").unwrap();
-        let done = read(&path, 100, false).unwrap();
+        let done = read(&path, &mut File::open(&path).unwrap(), 100, false).unwrap();
         assert_eq!(clip(&done, 100, &path), "short\n");
         assert!(!path.exists(), "a short output leaves no file");
 
         let long: String = (0..100).map(|n| format!("line {n}\n")).collect();
         std::fs::write(&path, &long).unwrap();
-        let words = clip(&read(&path, 40, false).unwrap(), 40, &path);
+        let mut file = File::open(&path).unwrap();
+        let words = clip(&read(&path, &mut file, 40, false).unwrap(), 40, &path);
         let cut = format!(
             "line 0\nline 1\n\n[cut here: this is 790 bytes long, all of it in {}]\n\nline 98\nline 99\n",
             path.display()
         );
         assert_eq!(words, cut);
-        assert!(path.exists());
+        std::fs::remove_file(&path).unwrap();
+        let words = clip(&read(&path, &mut file, 40, false).unwrap(), 40, &path);
+        assert_eq!(words, cut);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), long, "put back");
     }
 
     #[test]

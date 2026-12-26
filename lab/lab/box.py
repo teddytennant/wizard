@@ -18,6 +18,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -58,7 +59,7 @@ class Box:
 
         Gives exit, secs, killed (why, or ""), whether something it left in the background still `writes`, the size of the output in
         bytes, and its text: all of it as `start` if it has at most `limit` characters, else as much from the `start` and the `end`.
-        A file with no more than that, and nobody writing to it, is removed.
+        A file with no more than that, and nobody writing to it, is removed. One that is still needed and was deleted is `lost`. With `trouble` it did not run.
         """
         return self.ask({"command": command, "timeout": timeout, "out": out, "limit": limit})
 
@@ -281,22 +282,56 @@ def kill(proc):
     proc.wait()
 
 
+LONG = 100_000  # bytes of a command. The kernel takes 128 KB in one argument
+LONG_WAY = 'set -- "$(<"$1")"; eval "set --\n$1"'  # the command from a file, as `bash -c` would run it
+
+
 def execute(ask: dict, dir: str) -> dict:
-    start, there = time.monotonic(), dir
+    """What keeps a command from running is the model's to hear, and often its own doing: a full /tmp, or none."""
+    try:
+        # By this and not by its name from here on, since the command may delete it or the folder it is in.
+        out = place_for(ask["out"])
+    except OSError as error:
+        return not_run(error)
+    try:
+        return follow(ask, dir, out)
+    except OSError as error:
+        return not_run(error)
+    finally:
+        if out not in LOOSE:
+            out.close()
+
+
+def place_for(path: str):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        return open(path, "w+b", buffering=0)
+    except OSError:  # a command put something else there, and only another can take it away
+        return tempfile.TemporaryFile(buffering=0)
+
+
+def not_run(error: OSError) -> dict:
+    words = f"The command could not be run: {error}\n"
+    return {"exit": 126, "killed": "", "secs": 0.0, "writes": False, "lost": False, "size": len(words), "start": words, "end": "", "trouble": str(error)}
+
+
+def follow(ask: dict, dir: str, out) -> dict:
+    start, there, script = time.monotonic(), dir, f"{ask['out']}.sh"
     while not os.path.isdir(there):  # a command before this one deleted it, and the next can only make it again if it runs
         there = os.path.dirname(there)
-    with open(ask["out"], "wb") as out:
-        if there != dir:
-            out.write(f"[{dir} is gone, so this ran in {there}]\n".encode(errors="surrogateescape"))
-            out.flush()
-        proc = subprocess.Popen(["bash", "-c", ask["command"]], cwd=there, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-                                start_new_session=True, env={**os.environ, "LAB_LIMIT": str(ask["timeout"])})
+    if there != dir:
+        out.write(f"[{dir} is gone, so this ran in {there}]\n".encode(errors="surrogateescape"))
+    argv, text = ["bash", "-c", ask["command"]], ask["command"].encode(errors="surrogateescape")
+    if len(text) > LONG:
+        Path(script).write_bytes(text)
+        argv = ["bash", "-c", LONG_WAY, "bash", script]
+    proc = subprocess.Popen(argv, cwd=there, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True, env={**os.environ, "LAB_LIMIT": str(ask["timeout"])})
     killed = ""
     while proc.poll() is None:
         left = ask["timeout"] - (time.monotonic() - start)
         if left <= 0:
             killed = f"after {ask['timeout']}s; pass a longer timeout if it needs one"
-        elif os.path.getsize(ask["out"]) > MOST:
+        elif os.fstat(out.fileno()).st_size > MOST:
             killed = f"because it printed more than {MOST >> 30} GB"
         else:
             # The driver only writes again after we answer, so stdin being readable means it is gone.
@@ -311,19 +346,21 @@ def execute(ask: dict, dir: str) -> dict:
             raise EOFError
     # A shell killed by a signal is 128 + the signal, as in any shell.
     code = proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
-    if writes := bool(writers(ask["out"])):
-        LOOSE.append(ask["out"])
-    return {"exit": code, "killed": killed, "secs": round(time.monotonic() - start, 3), "writes": writes, **read(ask["out"], ask["limit"], writes)}
+    if len(text) > LONG:
+        Path(script).unlink(missing_ok=True)
+    if writes := bool(writers(out)):
+        LOOSE.append(out)
+    return {"exit": code, "killed": killed, "secs": round(time.monotonic() - start, 3), "writes": writes, **read(ask["out"], out, ask["limit"], writes)}
 
 
 LOOSE = []  # the output of commands that left something behind which still writes to it
 
 
-def writers(path: str) -> list:
+def writers(file) -> list:
     """The processes below this one that have a file open as their output."""
     if not LINUX:
         return []
-    out, found, below = os.stat(path), [], children(os.getpid())
+    out, found, below = os.fstat(file.fileno()), [], children(os.getpid())
     for pid in below:
         below += children(pid)  # the loop comes to them too
         for fd in (1, 2):
@@ -338,31 +375,47 @@ def writers(path: str) -> list:
 
 def tend():
     """Hold what runs in the background to the same limit on what it prints."""
-    for path in LOOSE[:]:
-        try:
-            pids = writers(path)
-            for pid in pids if os.path.getsize(path) > MOST else ():
+    for file in LOOSE[:]:
+        pids = writers(file)
+        for pid in pids if os.fstat(file.fileno()).st_size > MOST else ():
+            try:
                 os.kill(pid, signal.SIGKILL)
-            if not pids:
-                LOOSE.remove(path)
-        except ProcessLookupError:
-            pass
-        except OSError:
-            LOOSE.remove(path)  # the file was deleted
+            except ProcessLookupError:
+                pass
+        if not pids:
+            LOOSE.remove(file)
+            file.close()
 
 
-def read(path: str, limit: int, keep=False) -> dict:
-    with open(path, "rb") as file:
-        start, end, size = file.read(4 * limit + 4), b"", os.fstat(file.fileno()).st_size  # a character has at most 4 bytes
-        if size > len(start):
-            file.seek(max(size - 4 * limit, len(start)))
-            end = file.read()
+def read(path: str, file, limit: int, keep=False) -> dict:
+    """What is in it, and whether it is `lost`: the text does not have all of it, or not yet, and it is no longer at its path."""
+    size = os.fstat(file.fileno()).st_size
+    start, end = os.pread(file.fileno(), 4 * limit + 4, 0), b""  # a character has at most 4 bytes
+    if size > len(start):
+        from_ = max(size - 4 * limit, len(start))
+        end = os.pread(file.fileno(), size - from_, from_)
     text = start.decode(errors="replace")
-    if not end and len(text) <= limit:
-        if not keep:
+    whole = not end and len(text) <= limit
+    try:
+        there = os.path.samestat(os.stat(path), os.fstat(file.fileno()))
+    except OSError:
+        there = False
+    if whole and not keep:
+        if there:
             os.unlink(path)
-        return {"size": size, "start": text, "end": ""}
-    return {"size": size, "start": text[:limit], "end": (text + end.decode(errors="replace"))[-limit:]}
+        return {"size": size, "start": text, "end": "", "lost": False}
+    if not there and not keep:  # put back, for the model is told of it
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            file.seek(0)
+            with open(path, "wb") as again:
+                shutil.copyfileobj(file, again)
+            there = True
+        except OSError:
+            pass
+    if whole:
+        return {"size": size, "start": text, "end": "", "lost": not there}
+    return {"size": size, "start": text[:limit], "end": (text + end.decode(errors="replace"))[-limit:], "lost": not there}
 
 
 def put(path: Path, data: bytes):
@@ -468,6 +521,7 @@ def serve():
         pass
     except BrokenPipeError:  # the driver is gone
         os.dup2(os.open(os.devnull, os.O_WRONLY), 1)  # or Python tries once more on the way out, and complains
-    if LINUX:
-        reap()
+    finally:
+        if LINUX:
+            reap()
 

@@ -15,14 +15,20 @@ pub fn replay(case: &Json) -> Result<(Map, Vec<String>)> {
     // run drives it, which never asks for that.
     let mut told = State::new(harness.clone(), case, &[])?;
     let mut run = State::new(harness.clone(), case, &[])?;
-    let mut actions = vec![step(&mut told, &mut run).context("before any event")?];
+    // The third too, but nothing is asked of it besides: no short cut may lean on another having
+    // been called.
+    let mut bare = State::new(harness.clone(), case, &[])?;
+    let mut actions = vec![step(&mut told, [&mut run, &mut bare]).context("before any event")?];
     for (n, event) in log.iter().enumerate() {
         if event.str_at("kind")? == "rewrite" && event.at("saved").is_ok() {
             rewrites(&mut run, event).with_context(|| format!("at event {n}"))?;
         }
         told.add(event)?;
         run.add(event)?;
-        actions.push(step(&mut told, &mut run).with_context(|| format!("after event {n}"))?);
+        bare.add(event)?;
+        actions.push(
+            step(&mut told, [&mut run, &mut bare]).with_context(|| format!("after event {n}"))?,
+        );
     }
     // And one is given the whole log at once, as when a run is continued.
     let mut whole = State::new(harness.clone(), case, log)?;
@@ -33,19 +39,27 @@ pub fn replay(case: &Json) -> Result<(Map, Vec<String>)> {
     Ok((harness, actions))
 }
 
-fn step(told: &mut State, run: &mut State) -> Result<String> {
+fn step(told: &mut State, driven: [&mut State; 2]) -> Result<String> {
     let action = told.action_text()?.to_string();
     ensure!(
         told.action_text()? == action,
         "`action_text` changes when asked twice"
     );
+    for run in driven {
+        drive(run, &action)?;
+    }
+    Ok(action)
+}
+
+/// What a run asks for before it acts, held against the text of the action.
+fn drive(run: &mut State, action: &str) -> Result<()> {
     let decided = canonical(&run.decide()?);
     let Some(request) = action
         .strip_prefix(r#"{"do":"sample","request":"#)
         .and_then(|rest| rest.strip_suffix('}'))
     else {
         ensure!(decided == action, "`decide` says {decided}, not {action}");
-        return Ok(action);
+        return Ok(());
     };
     ensure!(
         decided == r#"{"do":"sample"}"#,
@@ -66,7 +80,7 @@ fn step(told: &mut State, run: &mut State) -> Result<String> {
             .is_some_and(|rest| rest.starts_with(r#","model":"#))),
         "`messages_text` is not what the request has"
     );
-    Ok(action)
+    Ok(())
 }
 
 /// The event is what `rewrite` makes of its results, and `droppable` offers each of them.
