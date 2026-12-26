@@ -2269,7 +2269,7 @@ impl App {
             self.flash("nothing to show yet");
             return;
         }
-        if self.caps.in_rex() {
+        if cfg!(unix) && self.caps.in_rex() {
             // it is live, so there is one, and the same key closes it
             if self.pop_listener.take().is_some() {
                 self.pop = None;

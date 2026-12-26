@@ -187,8 +187,8 @@ pub async fn run_tui(
         app.notice(format!("wizard: {line}"));
     }
     app.project_root = project_root.clone();
-    if let Some(home) = std::env::var_os("HOME") {
-        app.load_claude_input(std::path::Path::new(&home), &project_root);
+    if let Some(home) = crate::platform::paths::home_dir() {
+        app.load_claude_input(&home, &project_root);
     }
     app.announce_interrupted_goal();
     if let Ok(dir) = crate::config::Config::sessions_dir() {
@@ -1770,7 +1770,7 @@ fn first_run_line() -> String {
     let path = Config::path()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| "~/.wizard/config.toml".to_string());
-    let home = dirs::home_dir().map(|home| home.display().to_string());
+    let home = crate::platform::paths::home_dir().map(|home| home.display().to_string());
     format!(
         "saved {} · /setup changes it",
         tilde(&path, home.as_deref())

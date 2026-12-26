@@ -1,4 +1,6 @@
 //! Process handling against a fake `wizard`, no network and no real binary.
+// the wizard in it is a shell script
+#![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;

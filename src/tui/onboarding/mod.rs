@@ -1419,7 +1419,7 @@ struct ProviderAnswers {
 /// `path` with the home directory written as `~`.
 fn tilde(path: &Path) -> String {
     let shown = path.display().to_string();
-    match dirs::home_dir().map(|home| home.display().to_string()) {
+    match crate::platform::paths::home_dir().map(|home| home.display().to_string()) {
         Some(home) if shown.starts_with(&home) => format!("~{}", &shown[home.len()..]),
         _ => shown,
     }
@@ -2166,6 +2166,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_plan_falls_back_to_a_fresh_llamacpp_download() {
         let plan = plan_local_auto(
@@ -2193,6 +2194,7 @@ mod tests {
     /// `kind = "llamacpp"` on a build that cannot serve one. The row is
     /// offered because Ollama is present, so what it resolves to has to be
     /// Ollama.
+    #[cfg(unix)]
     #[test]
     fn the_one_click_local_pick_skips_a_backend_this_build_lacks() {
         let dir = Path::new("/m");

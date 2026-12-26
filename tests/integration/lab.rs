@@ -8,6 +8,7 @@ fn lab(home: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_wizard"));
     command
         .env("HOME", home)
+        .env("USERPROFILE", home)
         .env("WIZARD_HOME", home.join(".wizard"))
         .env_remove("WIZARD_LAB_SRC")
         .env_remove("WIZARD_BIN")
@@ -94,6 +95,7 @@ fn every_argument_reaches_the_package_as_typed() {
             .args(before)
             .args(["lab", "-v"])
             .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
             .env("WIZARD_HOME", home.path().join(".wizard"))
             .env("WIZARD_LAB_SRC", &echo)
             .output()

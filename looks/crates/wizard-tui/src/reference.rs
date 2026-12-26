@@ -1,12 +1,22 @@
 //! Rex Changes asks the editor for one unsent edit. A terminal paste could
 //! land in a provider prompt, or in the shell after Wizard exits.
-use crate::{app::App, files, run::Msg};
+use crate::app::App;
+#[cfg(unix)]
+use crate::{files, run::Msg};
+#[cfg(unix)]
 use anyhow::{ensure, Result};
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::time::Duration;
+#[cfg(unix)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{mpsc::UnboundedSender, oneshot};
+#[cfg(unix)]
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
 
+#[cfg(unix)]
 fn path(pid: u32) -> Result<PathBuf> {
     let dir = files::socket_dir("wizard-tui-draft");
     files::private_dir(&dir)?;
@@ -16,6 +26,7 @@ fn path(pid: u32) -> Result<PathBuf> {
 type Location = (String, PathBuf, String, u32);
 pub struct Edit(Location, oneshot::Sender<&'static str>);
 
+#[cfg(unix)]
 /// The wizard process group leader is the PID Rex sees in the terminal.
 pub(crate) fn listen(tx: UnboundedSender<Msg>) -> Result<crate::pop::Listener> {
     // SAFETY: getppid has no preconditions.
@@ -31,6 +42,7 @@ pub(crate) fn listen(tx: UnboundedSender<Msg>) -> Result<crate::pop::Listener> {
     Ok(crate::pop::Listener { path, task })
 }
 
+#[cfg(unix)]
 async fn request(mut stream: UnixStream, tx: &UnboundedSender<Msg>) -> Result<()> {
     let mut bytes = Vec::new();
     (&mut stream).take(16384).read_to_end(&mut bytes).await?;
@@ -118,6 +130,7 @@ fn insert(app: &mut App, file: &str, line: u32) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[cfg(unix)]
 /// Private entry point for the Rex plugin on the same host.
 pub fn send(args: &[String]) -> Result<()> {
     use std::io::{Read, Write};

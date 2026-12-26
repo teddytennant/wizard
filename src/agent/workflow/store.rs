@@ -267,7 +267,7 @@ pub fn pid_alive(pid: u32) -> bool {
 
 #[cfg(not(unix))]
 pub fn pid_alive(pid: u32) -> bool {
-    pid == std::process::id()
+    pid != 0 && crate::platform::process::alive(pid)
 }
 
 /// The status to show for a record: a run marked running whose process is gone

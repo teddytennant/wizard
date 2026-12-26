@@ -734,10 +734,14 @@ fn numbered_bold_items(body: &str) -> Vec<String> {
 pub const DEFAULT_UI_THEME: &str = "minimal";
 
 fn environment_section(ui_theme: &str) -> String {
+    let syntax = match crate::platform::shell::syntax_note() {
+        Some(note) => format!(" {note}"),
+        None => String::new(),
+    };
     format!(
         "## Environment\n\n\
          - Shell: `{shell}`. Command lines from `execute` and background tasks \
-         are parsed by this shell, so write syntax it accepts.\n\
+         are parsed by this shell, so write syntax it accepts.{syntax}\n\
          - OS: {os} ({arch}).\n\
          - UI theme: `{theme}`.",
         shell = crate::platform::shell::name(),
@@ -1007,10 +1011,16 @@ fn min_sections(
     sections.push(PromptSection {
         name: "environment",
         text: format!(
-            "Shell: {}. OS: {} ({}).",
+            "Shell: {}. OS: {} ({}).{}{}",
             crate::platform::shell::name(),
             std::env::consts::OS,
-            std::env::consts::ARCH
+            std::env::consts::ARCH,
+            if crate::platform::shell::syntax_note().is_some() {
+                " "
+            } else {
+                ""
+            },
+            crate::platform::shell::syntax_note().unwrap_or_default(),
         ),
     });
     let skills_line = min_skills_line(skills);
@@ -1921,7 +1931,9 @@ mod tests {
                 .lines()
                 .filter(|line| !line.starts_with("- Working directory:"))
                 .collect::<Vec<_>>()
-                .join("\n");
+                .join("\n")
+                // only a shell that is not `sh` pays for this
+                .replace(crate::platform::shell::syntax_note().unwrap_or("\0"), "");
             let tokens = crate::llm::estimate_tokens_from_chars(prompt.chars().count());
             assert!(
                 tokens <= ceiling,

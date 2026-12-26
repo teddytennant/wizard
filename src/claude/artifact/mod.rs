@@ -88,7 +88,10 @@ impl Artifacts {
     }
 
     pub fn file_url(&self, slug: &str) -> String {
-        format!("file://{}", self.dir(slug).join(PAGE).display())
+        let page = crate::platform::paths::slashed(&self.dir(slug).join(PAGE));
+        // `C:/x` is `file:///C:/x`
+        let root = if page.starts_with('/') { "" } else { "/" };
+        format!("file://{root}{page}")
     }
 
     pub fn served_url(&self, slug: &str) -> String {
@@ -138,7 +141,12 @@ impl Artifacts {
         let path = if let Some(rest) = url.strip_prefix("file://") {
             let rest =
                 crate::platform::minihttp::decode_path(rest).unwrap_or_else(|| rest.to_string());
-            match Path::new(&rest).strip_prefix(&self.root) {
+            let rest = if cfg!(windows) {
+                rest.trim_start_matches('/')
+            } else {
+                &rest
+            };
+            match Path::new(rest).strip_prefix(&self.root) {
                 Ok(inside) => inside.to_string_lossy().into_owned(),
                 Err(_) => return Err(format!("{url} is not inside {}", self.root.display())),
             }
@@ -148,12 +156,14 @@ impl Artifacts {
         {
             let path = rest.split_once('/').map_or("", |(_, p)| p);
             crate::platform::minihttp::decode_path(path).unwrap_or_else(|| path.to_string())
+        } else if let Ok(inside) = Path::new(url).strip_prefix(&self.root) {
+            inside.to_string_lossy().into_owned()
         } else {
             url.to_string()
         };
         let slug = path
             .trim_start_matches('/')
-            .split(['/', '?', '#'])
+            .split(['/', '\\', '?', '#'])
             .next()
             .unwrap_or_default();
         if !valid_slug(slug) {

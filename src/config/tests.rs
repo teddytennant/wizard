@@ -22,7 +22,7 @@ fn tests_never_write_to_the_real_wizard_dir() {
     // running `cargo test` would silently overwrite the developer's own
     // config.toml, providers and all.
     let dir = Config::wizard_dir().expect("a wizard dir");
-    let home = dirs::home_dir().expect("a home dir");
+    let home = crate::platform::paths::home_dir().expect("a home dir");
     assert_ne!(dir, home.join(".wizard"));
     assert!(
         dir.starts_with(std::env::temp_dir()),

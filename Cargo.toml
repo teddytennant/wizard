@@ -152,6 +152,20 @@ rquickjs = { version = "0.15", default-features = false, features = ["bindgen"] 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Locks, process trees and owner-only ACLs (`src/platform/win.rs`)
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_IO",
+  "Win32_System_JobObjects",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
+
 # macOS desktop control for the `computer` tool (`src/tools/computer/macos.rs`).
 # `highsierra` gates `CGEvent::new_scroll_event`; nothing else turns it on.
 [target.'cfg(target_os = "macos")'.dependencies]

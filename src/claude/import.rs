@@ -110,7 +110,7 @@ pub fn claude_home() -> Option<PathBuf> {
 pub fn claude_json_path() -> Option<PathBuf> {
     let path = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
         Some(dir) => PathBuf::from(dir).join(".claude.json"),
-        None => dirs::home_dir()?.join(".claude.json"),
+        None => crate::platform::paths::home_dir()?.join(".claude.json"),
     };
     path.is_file().then_some(path)
 }

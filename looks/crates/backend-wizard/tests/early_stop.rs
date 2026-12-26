@@ -1,6 +1,8 @@
 //! Wizard answers one request at a time, so one that is slow holds up the prompt and the cancel
 //! behind it, and a cancel it reads before a turn has begun is forgotten when that turn begins.
 //! Its own test binary: it sets `WIZARD_BIN`.
+// the wizard in it is a shell script
+#![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};

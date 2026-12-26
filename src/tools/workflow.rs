@@ -172,7 +172,7 @@ impl Tool for WorkflowTool {
             args: args.get("args").filter(|v| !v.is_null()).cloned(),
             resume_from_run_id: text("resumeFromRunId"),
         };
-        let home = dirs::home_dir();
+        let home = crate::platform::paths::home_dir();
         let resolved = match launch::resolve(&input, &ctx.cwd, home.as_deref()) {
             Ok(resolved) => resolved,
             Err(message) => return Ok(ToolOutput::error(message)),

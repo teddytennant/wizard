@@ -55,6 +55,7 @@
 //! default and only ever installs anything when `[update].auto` is set. It is
 //! fire-and-forget so it never delays the TUI, and swallows every error.
 
+use crate::platform::paths::Resolve as _;
 use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -277,6 +278,10 @@ fn normalize_arch(arch: &str) -> Option<&'static str> {
 fn asset_candidates_for(os: &str, arch: &str, nixos: bool, termux: bool) -> Vec<String> {
     if os == "macos" {
         return vec![format!("wizard-{arch}-apple-darwin.tar.gz")];
+    }
+    // No Windows build is published yet, so `wizard update` builds one.
+    if os == "windows" {
+        return Vec::new();
     }
     // Termux is Android/Bionic: stock gnu/musl release binaries do not run.
     // Returning no candidates makes `wizard update` fail cleanly with a
@@ -501,7 +506,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 /// on the real file rather than a link.
 fn current_exe_canonical() -> Result<PathBuf> {
     let exe = std::env::current_exe().context("locating the current executable")?;
-    exe.canonicalize()
+    exe.resolved()
         .with_context(|| format!("canonicalizing {}", exe.display()))
 }
 
@@ -1425,7 +1430,10 @@ fn build_from_source(repo: &str, tag: &str, dest_exe: &Path, report: Report<'_>)
         bail!("cargo build --release --locked failed for {tag}");
     }
 
-    let built = src_dir.join("target").join("release").join("wizard");
+    let built = src_dir
+        .join("target")
+        .join("release")
+        .join(toolchain::program("wizard"));
     if !built.is_file() {
         let _ = std::fs::remove_dir_all(&src_dir);
         bail!("build succeeded but {} is missing", built.display());
@@ -1435,9 +1443,47 @@ fn build_from_source(repo: &str, tag: &str, dest_exe: &Path, report: Report<'_>)
         bail!("the binary built from {tag} does not run on this system");
     }
 
+    // Before the swap, so a look that does not build leaves the pair as it was.
+    let look = if cfg!(windows) {
+        match build_default_look(&cargo, &src_dir, report) {
+            Ok(look) => Some(look),
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&src_dir);
+                return Err(err);
+            }
+        }
+    } else {
+        None
+    };
+
     let result = install_over(&built, dest_exe, writable);
+    if result.is_ok()
+        && let Some(look) = look
+    {
+        install_companions(&[look], dest_exe, writable);
+    }
     let _ = std::fs::remove_dir_all(&src_dir);
     result
+}
+
+/// `wizard-tui` from the same checkout. Where a release is downloaded it comes
+/// with the looks; on Windows a source build is all there is.
+fn build_default_look(cargo: &Path, src_dir: &Path, report: Report<'_>) -> Result<PathBuf> {
+    report("building wizard-tui");
+    let looks = src_dir.join("looks");
+    let status = std::process::Command::new(cargo)
+        .args(["build", "--release", "--locked", "-p", "wizard-tui"])
+        .current_dir(&looks)
+        .env("PATH", toolchain::augmented_path())
+        .status()
+        .context("running cargo build for wizard-tui")?;
+    if !status.success() {
+        bail!("cargo build failed for wizard-tui");
+    }
+    Ok(looks
+        .join("target")
+        .join("release")
+        .join(toolchain::program("wizard-tui")))
 }
 
 /// Install `tag` at `dest_exe`: download when this binary can verify one,
@@ -1697,7 +1743,7 @@ fn rollback_binary(dest_exe: &Path) -> Result<i32> {
         .context("the current executable has no parent directory")?;
 
     if dir_is_writable(dest_dir) {
-        std::fs::rename(&backup, dest_exe).with_context(|| {
+        exe_swap::restore(&backup, dest_exe).with_context(|| {
             format!("restoring {} from {}", dest_exe.display(), backup.display())
         })?;
     } else if interactive() {
@@ -2232,6 +2278,12 @@ mod tests {
     }
 
     #[test]
+    fn asset_candidates_windows_is_empty() {
+        // There is no Windows asset, and the Linux ones do not run there.
+        assert!(asset_candidates_for("windows", "x86_64", false, false).is_empty());
+    }
+
+    #[test]
     fn parse_checksums_finds_the_asset() {
         let text = "\
 aaaa1111  wizard-x86_64-unknown-linux-gnu.tar.gz
@@ -2723,6 +2775,7 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
     /// these three cover is the updater's half: that `wizard update` and deep
     /// evolve name *different* rollback copies, and that a swap which cannot
     /// happen never leaves the user without a binary at the path they run.
+    #[cfg(unix)]
     #[test]
     fn install_executable_swaps_atomically_and_keeps_a_backup() {
         let tmp = TempDir::new();
@@ -3763,7 +3816,7 @@ done
             if let Some(path) = which(tool) {
                 let link = bin.join(tool);
                 let _ = std::fs::remove_file(&link);
-                std::os::unix::fs::symlink(path, link).expect("symlink tool");
+                crate::platform::paths::symlink(&path, &link).expect("symlink tool");
             }
         }
         bin
@@ -3896,6 +3949,7 @@ printf 'STATUS=%s\n' "$?"
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn install_sh_refuses_when_the_host_can_check_nothing() {
         // The remaining honest outcome. A host with no checker must still get

@@ -7,6 +7,9 @@
 //! and backticks), and an allow rule must cover every piece or it does not
 //! apply at all.
 
+use crate::platform::paths::Resolve as _;
+use crate::platform::shell::Language;
+
 /// Operators that end one command and start another.
 const SEPARATORS: [&str; 7] = ["&&", "||", "|&", ";", "|", "&", "\n"];
 
@@ -28,6 +31,82 @@ pub struct Parts {
 /// Split `line` on shell separators outside quotes, and descend into command
 /// substitutions.
 pub fn split(line: &str) -> Parts {
+    split_as(line, crate::platform::shell::language())
+}
+
+/// [`split`] for a shell that reads `language`.
+///
+/// Everything here reads a line as `sh` does. For another shell that is only
+/// trusted while the two agree on where each command ends, which a plain
+/// `git log | sort` does everywhere. A line on which they may not is
+/// unparseable, so no allow rule covers it, and the pieces the other shell
+/// would run are added for the deny rules to see.
+fn split_as(line: &str, language: Language) -> Parts {
+    let mut parts = split_posix(line);
+    if language == Language::Posix {
+        return parts;
+    }
+    // `\` separates directories
+    let slashed = line.replace('\\', "/");
+    parts.writes = split_posix(&slashed).writes;
+    if language == Language::PowerShell {
+        parts.writes.retain(|(piece, _)| !only_writes_null(piece));
+    }
+    if reads_differently(line) {
+        parts.unparseable = true;
+        let opened: String = slashed
+            .chars()
+            .filter(|c| *c != '`')
+            .map(|c| match c {
+                '{' | '}' | '(' | ')' | '\r' => ';',
+                '\u{2018}'..='\u{201b}' => '\'',
+                '\u{201c}'..='\u{201e}' => '"',
+                c => c,
+            })
+            .collect();
+        for piece in split_posix(&opened).commands {
+            if !parts.commands.contains(&piece) {
+                parts.commands.push(piece);
+            }
+        }
+    }
+    parts
+}
+
+/// `piece` redirects, and only ever to PowerShell's null device.
+fn only_writes_null(piece: &str) -> bool {
+    let targets = piece.split('>').skip(1);
+    !piece.contains(['\'', '"'])
+        && targets.clone().count() > 0
+        && targets.into_iter().all(|after| {
+            after
+                .trim_start()
+                .strip_prefix("$null")
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+        })
+}
+
+/// Whether `line` holds anything another shell could take for a different set
+/// of commands than `sh` does: its escape character, blocks and expressions,
+/// a `\` that `sh` would let escape something, the quotes and spaces only
+/// PowerShell knows, and its two verbatim markers.
+fn reads_differently(line: &str) -> bool {
+    let chars: Vec<char> = line.chars().collect();
+    line.contains("--%")
+        || chars.iter().enumerate().any(|(i, &c)| {
+            let next = chars.get(i + 1).copied();
+            match c {
+                '`' | '{' | '}' | '(' | ')' | '@' | '#' | '%' | '^' => true,
+                '\\' => !next.is_some_and(|n| n.is_alphanumeric() || "._-*".contains(n)),
+                '\r' => next != Some('\n'),
+                '\u{2013}'..='\u{2015}' | '\u{2018}'..='\u{201e}' => true,
+                ' ' | '\t' | '\n' => false,
+                c => c.is_whitespace() || c.is_control(),
+            }
+        })
+}
+
+fn split_posix(line: &str) -> Parts {
     let mut parts = Parts {
         commands: Vec::new(),
         unparseable: false,
@@ -185,7 +264,7 @@ fn redirect_target(chars: &[char]) -> Option<String> {
         None => Some(word),
         // `~name` is someone's home, which is not looked up here
         Some(rest) if rest.starts_with('/') => {
-            let home = dirs::home_dir()?;
+            let home = crate::platform::paths::home_dir()?;
             Some(format!("{}{}", home.display(), &word[1..]))
         }
         Some(_) => None,
@@ -341,6 +420,12 @@ fn run_by(mut words: Vec<String>, text: &str, depth: u8, found: &mut Vec<String>
     let Some(first) = words.first().cloned() else {
         return;
     };
+    let plain = plain_name(&first, crate::platform::shell::language());
+    if let Some(plain) = &plain {
+        words[0] = plain.clone();
+        found.push(words.join(" "));
+    }
+    let first = plain.unwrap_or(first);
     let name = program_name(&first);
     if name != first {
         words[0] = name.to_string();
@@ -368,6 +453,22 @@ fn run_by(mut words: Vec<String>, text: &str, depth: u8, found: &mut Vec<String>
     let script = match name {
         // `flock file -c script`: the file is already off the front
         "eval" | "-c" | "--command" => Some(rest.join(" ")),
+        "pwsh" | "powershell" => rest
+            .iter()
+            .position(|w| {
+                let flag = w.to_ascii_lowercase();
+                flag.len() > 1 && "-command".starts_with(&flag)
+            })
+            .map(|at| rest[at + 1..].join(" "))
+            .or_else(|| {
+                rest.first()
+                    .filter(|w| !w.starts_with('-'))
+                    .map(|_| rest.join(" "))
+            }),
+        "cmd" => rest
+            .iter()
+            .position(|w| w.eq_ignore_ascii_case("/c") || w.eq_ignore_ascii_case("/k"))
+            .map(|at| rest[at + 1..].join(" ")),
         "trap" => rest.iter().find(|w| !w.starts_with('-')).cloned(),
         "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => {
             let takes_script =
@@ -388,6 +489,29 @@ fn run_by(mut words: Vec<String>, text: &str, depth: u8, found: &mut Vec<String>
             found.push(sub);
         }
     }
+}
+
+/// What rules call `program`, when the shell or Windows takes another spelling
+/// of it: any case, an `.exe`, a `\` path, a cmdlet's own name for `rm`.
+/// `None` when it is spelled that way already.
+fn plain_name(program: &str, language: Language) -> Option<String> {
+    if language == Language::Posix {
+        return None;
+    }
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = name.to_ascii_lowercase();
+    let name = [".exe", ".cmd", ".bat", ".com", ".ps1"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(&name);
+    let name = match name {
+        "remove-item" | "ri" | "del" | "erase" | "rd" | "rmdir" => "rm",
+        "move-item" | "mi" | "move" | "ren" | "rni" | "rename-item" => "mv",
+        "copy-item" | "cpi" | "copy" => "cp",
+        "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" => "curl",
+        name => name,
+    };
+    (name != program).then(|| name.to_string())
 }
 
 /// The word after an unquoted `<<<`.
@@ -1571,6 +1695,10 @@ pub fn is_read_only(cmd: &str) -> bool {
     if program.kind != Kind::Exact {
         return false;
     }
+    let language = crate::platform::shell::language();
+    if language == Language::PowerShell && reads_only_cmdlet(&program.text) {
+        return true;
+    }
     match program.text.as_str() {
         // Nothing they are given can make them write or run anything.
         "echo" | "true" | "false" | "test" => true,
@@ -1601,6 +1729,41 @@ pub fn is_read_only(cmd: &str) -> bool {
             }
         }
     }
+}
+
+/// Cmdlets that change nothing whatever they are given. What they could be
+/// given that runs, a block or an expression, makes a line unparseable.
+fn reads_only_cmdlet(name: &str) -> bool {
+    [
+        "compare-object",
+        "convertfrom-json",
+        "convertto-json",
+        "format-list",
+        "format-table",
+        "get-childitem",
+        "get-command",
+        "get-content",
+        "get-date",
+        "get-filehash",
+        "get-item",
+        "get-itemproperty",
+        "get-location",
+        "get-process",
+        "measure-object",
+        "out-string",
+        "resolve-path",
+        "select-object",
+        "select-string",
+        "sort-object",
+        "split-path",
+        "test-path",
+        "write-output",
+        "gci",
+        "gc",
+        "gi",
+        "dir",
+    ]
+    .contains(&name.to_ascii_lowercase().as_str())
 }
 
 /// `git [-C dir] [--no-pager] <read-only subcommand> ...` with only
@@ -1901,9 +2064,37 @@ fn finish(scan: &mut Scan, redirect: &mut Option<char>, out: &mut Vec<Word>) -> 
 
 /// Programs that run other code: a shell, an interpreter, another machine. A
 /// rule for `bash:*` or `python:*` is a rule for anything at all.
-const RUNNERS: [&str; 17] = [
-    "sh", "bash", "zsh", "fish", "dash", "ksh", "eval", "source", ".", "ssh", "su", "python",
-    "python3", "node", "perl", "ruby", "parallel",
+const RUNNERS: [&str; 30] = [
+    "pwsh",
+    "powershell",
+    "cmd",
+    "nu",
+    "iex",
+    "invoke-expression",
+    "icm",
+    "invoke-command",
+    "start",
+    "saps",
+    "start-process",
+    "wsl",
+    "&",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "dash",
+    "ksh",
+    "eval",
+    "source",
+    ".",
+    "ssh",
+    "su",
+    "python",
+    "python3",
+    "node",
+    "perl",
+    "ruby",
+    "parallel",
 ];
 
 /// Wrappers [`program_words`] looks past.
@@ -1925,12 +2116,17 @@ pub fn runs_another(cmd: &str) -> bool {
         .into_iter()
         .find(|word| !is_assignment(word))
         .unwrap_or_default();
+    let language = crate::platform::shell::language();
+    let first = plain_name(&first, language).unwrap_or(first);
     let first = program_name(&first);
     if RUNS_WHAT_FOLLOWS.contains(&first) || first == "doas" {
         return true;
     }
     let words = program_words(cmd);
-    let program = words.first().map_or("", |word| program_name(word));
+    let plain = words.first().and_then(|word| plain_name(word, language));
+    let program = plain
+        .as_deref()
+        .unwrap_or_else(|| words.first().map_or("", |word| program_name(word)));
     RUNNERS.contains(&program)
         || (program == "find"
             && words
@@ -1941,7 +2137,10 @@ pub fn runs_another(cmd: &str) -> bool {
 /// True when one subcommand is `rm` with anything to remove.
 pub fn removes(cmd: &str) -> bool {
     let words = program_words(cmd);
-    words.len() > 1 && program_name(&words[0]) == "rm"
+    words.len() > 1 && {
+        let plain = plain_name(&words[0], crate::platform::shell::language());
+        plain.as_deref().unwrap_or(program_name(&words[0])) == "rm"
+    }
 }
 
 /// True when one subcommand throws work away with no way back: a recursive
@@ -1950,7 +2149,16 @@ pub fn removes(cmd: &str) -> bool {
 /// in front are looked past. This reads the text, so it is a seat belt and not a sandbox: a
 /// script that deletes is not seen.
 pub fn is_destructive(cmd: &str) -> bool {
-    let words = program_words(cmd);
+    let mut words = program_words(cmd);
+    if let Some(first) = words.first_mut()
+        && let Some(plain) = plain_name(first, crate::platform::shell::language())
+    {
+        *first = plain;
+        // `-Recurse`, or any start of it
+        words
+            .iter_mut()
+            .for_each(|word| word.make_ascii_lowercase());
+    }
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let Some((program, rest)) = words.split_first() else {
         return false;
@@ -2001,10 +2209,37 @@ pub fn is_file_command(cmd: &str, cwd: &std::path::Path) -> bool {
 
 /// [`is_file_command`] with more directories that count as inside.
 pub fn is_file_command_in(cmd: &str, cwd: &std::path::Path, extra: &[std::path::PathBuf]) -> bool {
+    is_file_command_as(cmd, cwd, extra, crate::platform::shell::language())
+}
+
+fn is_file_command_as(
+    cmd: &str,
+    cwd: &std::path::Path,
+    extra: &[std::path::PathBuf],
+    language: Language,
+) -> bool {
     if cmd.contains(['$', '~']) {
         return false;
     }
-    let Some(words) = words(&strip_prefixes(cmd)) else {
+    let mut cmd = strip_prefixes(cmd);
+    if language != Language::Posix {
+        // `-Destination:C:\x` and `a,b` hide paths from the check below, and
+        // `HKLM:\x` is one that is not a file
+        let hides = |word: &str| {
+            let word = word.trim_start_matches(['"', '\'']);
+            let drive = word.as_bytes().get(1) == Some(&b':');
+            word.contains(',')
+                || word.matches(':').count() > usize::from(drive)
+                || (word.starts_with('-')
+                    && !["-r", "-f", "-recurse", "-force"]
+                        .contains(&word.to_ascii_lowercase().as_str()))
+        };
+        if reads_differently(&cmd) || cmd.split_whitespace().any(hides) {
+            return false;
+        }
+        cmd = cmd.replace('\\', "/");
+    }
+    let Some(words) = words(&cmd) else {
         return false;
     };
     let Some((program, args)) = words.split_first() else {
@@ -2185,7 +2420,7 @@ fn walked(path: &std::path::Path) -> Option<std::path::PathBuf> {
             other => {
                 real.push(other.as_os_str());
                 if real.symlink_metadata().is_ok_and(|meta| meta.is_symlink()) {
-                    real = real.canonicalize().ok()?;
+                    real = real.resolved().ok()?;
                 }
             }
         }
@@ -2216,6 +2451,79 @@ fn is_assignment(word: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn powershell_lines_that_read_differently_are_never_allowed() {
+        for line in [
+            "echo a`;rm x",
+            "ls | % { rm $_ }",
+            "ls | ForEach-Object Delete #\nrm x",
+            r#"echo "C:\"; rm x"#,
+            "echo (rm x)",
+            "echo \u{2018}a; rm x\u{2019}",
+            "git log --% | rm x",
+            "echo hi\rrm x",
+        ] {
+            assert!(split_as(line, Language::PowerShell).unparseable, "{line}");
+        }
+        for line in [
+            r"Get-Content src\main.rs",
+            "git log -3 | sort",
+            "git status; git diff",
+            r"rm .\build",
+        ] {
+            assert!(!split_as(line, Language::PowerShell).unparseable, "{line}");
+        }
+    }
+
+    #[test]
+    fn powershell_deny_rules_see_inside_blocks_and_past_a_backslash() {
+        for line in [
+            "ls | % { rm x }",
+            r#"echo "C:\"; rm x"#,
+            "echo (rm x)",
+            "echo hi\rrm x",
+            "r`m x",
+        ] {
+            let commands = split_as(line, Language::PowerShell).commands;
+            assert!(commands.iter().any(|c| c == "rm x"), "{line}: {commands:?}");
+        }
+    }
+
+    #[test]
+    fn a_powershell_redirect_names_the_file_it_writes() {
+        let writes = |line| split_as(line, Language::PowerShell).writes;
+        assert_eq!(writes(r"echo a > ..\x")[0].1.as_deref(), Some("../x"));
+        assert!(writes("git log 2> $null").is_empty());
+        assert_eq!(writes("git log > $nullify").len(), 1);
+        assert_eq!(writes("git log > $null > x").len(), 2);
+    }
+
+    #[test]
+    fn windows_spellings_have_one_name() {
+        let plain = |name| plain_name(name, Language::PowerShell);
+        assert_eq!(plain("Remove-Item").as_deref(), Some("rm"));
+        assert_eq!(plain(r"C:\Git\bin\GIT.exe").as_deref(), Some("git"));
+        assert_eq!(plain("git"), None);
+        assert_eq!(plain_name("RM", Language::Posix), None);
+    }
+
+    #[test]
+    fn powershell_file_commands_stay_inside() {
+        let dir = tempfile::tempdir().unwrap();
+        let inside = |cmd| is_file_command_as(cmd, dir.path(), &[], Language::PowerShell);
+        assert!(inside(r"rm -Recurse build\out"));
+        assert!(inside("mkdir a"));
+        for cmd in [
+            r"rm ..\x",
+            r"cp a -Destination:C:\Windows",
+            r"rm a,..\b",
+            r"rm HKLM:\Software\x",
+            r"rm C:\Windows\x",
+        ] {
+            assert!(!inside(cmd), "{cmd}");
+        }
+    }
+
     fn cmds(line: &str) -> Vec<String> {
         split(line).commands
     }
@@ -2236,6 +2544,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn substitutions_are_commands_too() {
         let parts = split("echo $(rm x) `ls`");
@@ -2447,6 +2756,7 @@ mod tests {
         assert_eq!(strip_prefixes("rm FOO=1"), "rm FOO=1");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_quoted_paren_does_not_end_a_substitution() {
         let parts = split(r#"echo $(printf "(" ; rm x)"#);

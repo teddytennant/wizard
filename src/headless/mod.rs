@@ -26,6 +26,7 @@ use crate::cli::Cli;
 use crate::config::Config;
 use crate::headless::output::OutputFormat;
 
+#[cfg(unix)]
 pub mod harness;
 pub mod output;
 mod stream_input;
@@ -308,8 +309,6 @@ fn git_output(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
 /// out: a continuous run rewrites its mission every cycle.
 fn stamp_status(top: &Path, status: &[u8]) -> String {
     use std::fmt::Write;
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::MetadataExt;
 
     let mut stamp = String::new();
     let mut fields = status.split(|byte| *byte == 0);
@@ -317,20 +316,15 @@ fn stamp_status(top: &Path, status: &[u8]) -> String {
         let Some((code, path)) = entry.split_at_checked(3) else {
             continue;
         };
-        let path = Path::new(std::ffi::OsStr::from_bytes(path));
+        let path = crate::platform::git::path_from_bytes(path);
         if code.starts_with(b"??") && path.components().any(|part| part.as_os_str() == ".wizard") {
             continue;
         }
         let _ = write!(stamp, "{}", String::from_utf8_lossy(entry));
         if let Ok(meta) = std::fs::symlink_metadata(top.join(path)) {
-            let _ = write!(
-                stamp,
-                " {} {}.{} {}",
-                meta.len(),
-                meta.mtime(),
-                meta.mtime_nsec(),
-                meta.ino()
-            );
+            let _ = write!(stamp, " {} {:?}", meta.len(), meta.modified().ok());
+            #[cfg(unix)]
+            let _ = write!(stamp, " {}", std::os::unix::fs::MetadataExt::ino(&meta));
         }
         stamp.push('\n');
         // A rename or copy is followed by the path it came from.
@@ -600,43 +594,86 @@ pub(crate) fn persist(mission: &mission::Mission, project_root: &Path) {
 /// disposition never comes back, so leaving the second one to the default
 /// handler would mean a second Ctrl-C does nothing at all.
 fn install_shutdown_signals(agent: &Agent) {
-    #[cfg(unix)]
-    {
-        let cancel = agent.cancel_handle();
-        let (tasks, subagents) = (agent.task_registry(), agent.subagent_registry());
-        tokio::spawn(async move {
-            use tokio::signal::unix::{SignalKind, signal};
-            // A failure to register is not worth ending the run over: it costs
-            // the graceful path, not the run.
-            let (Ok(mut int), Ok(mut term), Ok(mut hup)) = (
-                signal(SignalKind::interrupt()),
-                signal(SignalKind::terminate()),
-                signal(SignalKind::hangup()),
-            ) else {
-                tracing::warn!("could not listen for shutdown signals");
-                return;
-            };
-            loop {
-                let signo = tokio::select! {
-                    _ = int.recv() => libc::SIGINT,
-                    _ = term.recv() => libc::SIGTERM,
-                    _ = hup.recv() => libc::SIGHUP,
-                };
-                if SHUTDOWN.swap(true, Ordering::SeqCst) {
-                    crate::llm::providers::close_idle_children();
-                    std::process::exit(128 + signo);
-                }
-                SIGNAL.store(signo, Ordering::SeqCst);
-                cancel.cancel();
-                // Background work goes now, not at the end of the run: a
-                // second signal would exit before the end got to it.
-                tasks.kill_all();
-                subagents.kill_all();
+    let cancel = agent.cancel_handle();
+    let (tasks, subagents) = (agent.task_registry(), agent.subagent_registry());
+    tokio::spawn(async move {
+        // A failure to register is not worth ending the run over: it costs
+        // the graceful path, not the run.
+        let Ok(mut signals) = ShutdownSignals::listen() else {
+            tracing::warn!("could not listen for shutdown signals");
+            return;
+        };
+        loop {
+            let signo = signals.next().await;
+            if SHUTDOWN.swap(true, Ordering::SeqCst) {
+                crate::llm::providers::close_idle_children();
+                #[cfg(windows)]
+                crate::platform::process::kill_children();
+                std::process::exit(128 + signo);
             }
-        });
+            SIGNAL.store(signo, Ordering::SeqCst);
+            cancel.cancel();
+            // Background work goes now, not at the end of the run: a
+            // second signal would exit before the end got to it.
+            tasks.kill_all();
+            subagents.kill_all();
+        }
+    });
+}
+
+/// What asks a run to stop, by its signal number.
+#[cfg(unix)]
+struct ShutdownSignals([(tokio::signal::unix::Signal, i32); 3]);
+
+#[cfg(unix)]
+impl ShutdownSignals {
+    fn listen() -> std::io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self([
+            (signal(SignalKind::interrupt())?, libc::SIGINT),
+            (signal(SignalKind::terminate())?, libc::SIGTERM),
+            (signal(SignalKind::hangup())?, libc::SIGHUP),
+        ]))
     }
-    #[cfg(not(unix))]
-    let _ = agent;
+
+    async fn next(&mut self) -> i32 {
+        let [(int, a), (term, b), (hup, c)] = &mut self.0;
+        tokio::select! {
+            _ = int.recv() => *a,
+            _ = term.recv() => *b,
+            _ = hup.recv() => *c,
+        }
+    }
+}
+
+/// The console's Ctrl-C and Ctrl-Break, and its window closing, by the number
+/// of the signal each is elsewhere. Commands run off this console, so none of
+/// these reaches them and they have to be ended here.
+#[cfg(windows)]
+struct ShutdownSignals {
+    int: tokio::signal::windows::CtrlC,
+    stop: tokio::signal::windows::CtrlBreak,
+    hup: tokio::signal::windows::CtrlClose,
+}
+
+#[cfg(windows)]
+impl ShutdownSignals {
+    fn listen() -> std::io::Result<Self> {
+        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+        Ok(Self {
+            int: ctrl_c()?,
+            stop: ctrl_break()?,
+            hup: ctrl_close()?,
+        })
+    }
+
+    async fn next(&mut self) -> i32 {
+        tokio::select! {
+            _ = self.int.recv() => 2,
+            _ = self.stop.recv() => 15,
+            _ = self.hup.recv() => 1,
+        }
+    }
 }
 
 /// Raised once a shutdown signal has been seen. Process-global because the
@@ -2179,7 +2216,6 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     }
 
     if reexec_after {
-        use std::os::unix::process::CommandExt;
         match reexec_args(
             &project_root,
             remaining_hours(deadline, Instant::now()),
@@ -2197,7 +2233,9 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 // `exec` skips destructors; dropping the sink first is what
                 // moves a reply it still holds to stderr instead of losing it.
                 drop(sink.take());
-                let err = std::process::Command::new(exe).args(&args).exec(); // never returns on success
+                let mut next = std::process::Command::new(exe);
+                next.args(&args);
+                let err = crate::platform::process::become_command(next);
                 return Err(anyhow::anyhow!("re-exec after evolve failed: {err}"));
             }
             None => {

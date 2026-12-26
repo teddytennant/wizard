@@ -5,8 +5,8 @@
 //! and `credentials.toml` at 0600 is the whole of Wizard's secret storage: no
 //! keyring, no encryption, just an owner-only file. `~/.wizard` holds session
 //! transcripts, logs and OAuth tokens beside it, so the directory modes carry
-//! the same weight. Windows expresses none of this with mode bits; the port
-//! is an ACL (or DPAPI for the credential file itself), which is why every
+//! the same weight. Windows expresses none of this with mode bits; there it
+//! is an ACL naming this user, SYSTEM and Administrators, which is why every
 //! function here takes a path and a *purpose* rather than a mode.
 //!
 //! ## Two failure policies, on purpose
@@ -124,10 +124,8 @@ fn create_dir_all_private(dir: &Path) -> Result<()> {
 
 /// Tighten an existing directory to owner-only.
 ///
-/// The Windows arm is not "do nothing": it is a DACL granting the current user
-/// and nothing else, replacing the inherited one. Until that exists, reporting
-/// success would claim a protection this platform is not providing, so the
-/// seam returns `Unsupported` and the caller's policy (warn or fail) decides.
+/// On Windows, a DACL that replaces the inherited one, unless what it inherits
+/// is private already.
 fn restrict_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -136,8 +134,7 @@ fn restrict_dir(dir: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        let _ = dir;
-        Err(unsupported())
+        super::win::restrict(dir)
     }
 }
 
@@ -159,6 +156,12 @@ pub fn create_private_file(path: &Path) -> Result<std::fs::File> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(PRIVATE_FILE_MODE);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // GENERIC_WRITE, and WRITE_DAC for `restrict_open_file`
+        options.access_mode(0x4000_0000 | 0x0004_0000);
     }
     let file = options
         .open(path)
@@ -210,8 +213,8 @@ pub fn harden_file(path: &Path) -> Result<()> {
     }
     #[cfg(not(unix))]
     {
-        Err(anyhow!(unsupported())
-            .context(format!("restricting permissions on {}", path.display())))
+        super::win::restrict(path)
+            .with_context(|| format!("restricting permissions on {}", path.display()))
     }
 }
 
@@ -225,8 +228,7 @@ fn restrict_open_file(file: &std::fs::File) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        let _ = file;
-        Err(unsupported())
+        super::win::restrict_open(file)
     }
 }
 
@@ -333,7 +335,14 @@ fn write_atomic_with(
     let write = || -> Result<()> {
         use std::io::Write;
         let mut file = match visibility {
-            Visibility::Private | Visibility::Like(_) => create_private_file(&tmp)?,
+            // On Windows who may read a file is not in its `Permissions`, and
+            // the directory it is in decides that again.
+            #[cfg(windows)]
+            Visibility::Like(_) => std::fs::File::create_new(&tmp)
+                .with_context(|| format!("creating {}", tmp.display()))?,
+            #[cfg(not(windows))]
+            Visibility::Like(_) => create_private_file(&tmp)?,
+            Visibility::Private => create_private_file(&tmp)?,
             // `create_new`, like the private variant, so a symlink planted at
             // this name is refused rather than followed.
             Visibility::Umask => std::fs::File::create_new(&tmp)
@@ -439,7 +448,7 @@ pub fn is_protected(path: &Path) -> Result<bool> {
     #[cfg(not(unix))]
     {
         let _ = meta;
-        Err(anyhow!(unsupported()).context(format!("inspecting {}", path.display())))
+        super::win::is_private(path).with_context(|| format!("inspecting {}", path.display()))
     }
 }
 
@@ -464,7 +473,7 @@ pub fn is_private_file(path: &Path) -> Result<bool> {
     #[cfg(not(unix))]
     {
         let _ = meta;
-        Err(anyhow!(unsupported()).context(format!("inspecting {}", path.display())))
+        super::win::is_private(path).with_context(|| format!("inspecting {}", path.display()))
     }
 }
 
@@ -482,7 +491,7 @@ pub fn is_private_dir(dir: &Path) -> Result<bool> {
     #[cfg(not(unix))]
     {
         let _ = meta;
-        Err(anyhow!(unsupported()).context(format!("inspecting {}", dir.display())))
+        super::win::is_private(dir).with_context(|| format!("inspecting {}", dir.display()))
     }
 }
 
@@ -511,7 +520,8 @@ pub fn expose_to_other_users(path: &Path) -> Result<()> {
     }
     #[cfg(not(unix))]
     {
-        Err(anyhow!(unsupported()).context(format!("loosening permissions on {}", path.display())))
+        super::win::expose(path)
+            .with_context(|| format!("loosening permissions on {}", path.display()))
     }
 }
 
@@ -536,18 +546,8 @@ pub fn protection_summary(path: &Path) -> String {
     #[cfg(not(unix))]
     {
         let _ = meta;
-        "a DACL this platform cannot yet describe".to_string()
+        format!("{:?}", super::win::allowed(path))
     }
-}
-
-/// The error the not-yet-written platform arms report. Kept as one function so
-/// the port has one place to grep for.
-#[cfg(not(unix))]
-fn unsupported() -> std::io::Error {
-    std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "owner-only permissions are not implemented on this platform yet",
-    )
 }
 
 /// The permission bits of `path`, for the tests that check what a file or

@@ -34,6 +34,7 @@ fn wizard(home: &Home, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_wizard"))
         .args(args)
         .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0)
         .env("WIZARD_HOME", home.0.join(".wizard"))
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("WIZARD_TRUST_PROJECT")
@@ -52,6 +53,12 @@ fn text(output: &Output) -> String {
 
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// `path` in a JSON string, without the `\\?\` Windows canonicalizes to.
+fn plain(path: &std::path::Path) -> String {
+    let path = path.display().to_string();
+    path.trim_start_matches(r"\\?\").replace('\\', "\\\\")
 }
 
 #[test]
@@ -103,7 +110,7 @@ fn servers_in_claude_json_are_listed_without_an_import() {
         format!(
             r#"{{"mcpServers":{{"from-user":{{"command":"echo"}}}},
                 "projects":{{"{}":{{"mcpServers":{{"from-local":{{"command":"echo"}}}}}}}}}}"#,
-            project.display()
+            plain(&project)
         ),
     )
     .unwrap();
@@ -189,7 +196,7 @@ fn purge_dry_run_lists_a_projects_conversations_and_deletes_nothing() {
         &mine,
         format!(
             "{{\"timestamp\":\"2026-01-01T00:00:00Z\",\"cwd\":\"{}\",\"version\":1}}\n",
-            project.display()
+            plain(&project)
         ),
     )
     .unwrap();
@@ -217,6 +224,7 @@ fn the_acp_child_of_a_look_applies_the_runs_provider() {
     let output = Command::new(env!("CARGO_BIN_EXE_wizard"))
         .arg("acp")
         .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0)
         .env("WIZARD_HOME", home.0.join(".wizard"))
         .env_remove("CLAUDE_CONFIG_DIR")
         .env(

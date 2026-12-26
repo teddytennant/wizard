@@ -327,6 +327,7 @@ fn summary_lists_rules_with_their_source() {
     assert!(text.contains("allow:\n  Bash(ls:*)  (test)"));
 }
 
+#[cfg(unix)]
 #[test]
 fn accept_edits_runs_file_commands_inside_the_project() {
     // oracle: acceptEdits ran touch, mkdir, mv, cp, rm and sed -i in the
@@ -355,6 +356,7 @@ fn accept_edits_runs_file_commands_inside_the_project() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn accept_edits_asks_when_a_file_command_could_run_or_write_elsewhere() {
     let p = policy(PermissionMode::AcceptEdits, &[], &[], &[]);
@@ -503,6 +505,7 @@ fn the_alias_names_are_checked_like_wizards() {
     )));
 }
 
+#[cfg(unix)]
 #[test]
 fn refusals_use_the_reference_words() {
     // oracle: the tool_result text of each refusal under --permission-mode default
@@ -529,6 +532,7 @@ fn refusals_use_the_reference_words() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn the_offer_names_a_rule_that_covers_what_was_asked() {
     let cwd = Path::new("/proj");
@@ -970,6 +974,7 @@ fn a_deny_rule_sees_what_find_a_function_and_a_fed_shell_run() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_redirection_is_held_to_the_rules_for_writing() {
     let dir = tempfile::tempdir().unwrap();

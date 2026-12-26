@@ -1,6 +1,7 @@
 //! Images in the composer: `@` references, pasted paths, staging and deleting.
 
 use super::*;
+use crate::platform::paths::Resolve as _;
 
 #[test]
 fn submit_attaches_image_at_refs() {
@@ -89,7 +90,7 @@ fn submitting_sends_the_pasted_image_with_the_prompt() {
     let Some(AppAction::Submit(prepared)) = action else {
         panic!("expected a submit, got {action:?}");
     };
-    assert_eq!(prepared.images, vec![png.canonicalize().unwrap()]);
+    assert_eq!(prepared.images, vec![png.resolved().unwrap()]);
     assert!(prepared.text.ends_with("what is this"), "{}", prepared.text);
     assert!(
         app.pending_images.is_empty(),

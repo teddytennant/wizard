@@ -132,11 +132,11 @@ fn load_with(
     // A file inside the project may be a symlink the repository committed to
     // somewhere private; its target would go into the system prompt like an
     // escaping include. Files above the project root are the user's own.
-    let real_root = std::fs::canonicalize(project_root).ok();
+    let real_root = crate::platform::paths::canonicalize(project_root).ok();
     chain.retain(|path| {
         let escapes = path.starts_with(project_root)
             && real_root.as_ref().is_some_and(|root| {
-                std::fs::canonicalize(path).is_ok_and(|real| !real.starts_with(root))
+                crate::platform::paths::canonicalize(path).is_ok_and(|real| !real.starts_with(root))
             });
         if escapes {
             tracing::warn!("{} points outside the project, skipped", path.display());
@@ -356,7 +356,10 @@ fn resolve_include(
     };
     // canonicalize() needs the path to exist. Failing here is the same
     // "unreadable include" case the loop has always had, so it keeps the line.
-    let (Ok(resolved), Ok(base)) = (std::fs::canonicalize(&raw), std::fs::canonicalize(dir)) else {
+    let (Ok(resolved), Ok(base)) = (
+        crate::platform::paths::canonicalize(&raw),
+        crate::platform::paths::canonicalize(dir),
+    ) else {
         return Err(IncludeRefusal::Unresolved);
     };
     if includes == Includes::Confined && !resolved.starts_with(&base) {
@@ -698,6 +701,7 @@ mod tests {
         assert!(out.contains("include refused"), "{out}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_refused_include_cannot_close_its_own_comment() {
         let tmp = TempDir::new();
@@ -736,6 +740,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_instructions_header_cannot_close_its_own_comment() {
         let tmp = TempDir::new();

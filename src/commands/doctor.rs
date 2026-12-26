@@ -2773,6 +2773,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn secret_storage_reports_an_unreadable_path_instead_of_calling_it_absent() {
         // `Path::exists()` is `metadata().is_ok()`, so a path that cannot be

@@ -217,7 +217,7 @@ pub fn route_with(block: &[(String, String)]) -> Option<Route> {
                 .map(|(_, v)| v.clone())
         })
     };
-    route(&get, dirs::home_dir().as_deref())
+    route(&get, crate::platform::paths::home_dir().as_deref())
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@
 //! Every operation is best-effort from the agent's point of view: a failed
 //! snapshot must never fail the tool call (see [`snapshot_edit_target`]).
 
+use crate::platform::paths::Resolve as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -449,7 +450,7 @@ impl CheckpointStore {
 /// `None` for a dangling link that would be followed.
 fn real_location(path: &Path, follow_last: bool) -> Option<PathBuf> {
     if follow_last {
-        if let Ok(real) = path.canonicalize() {
+        if let Ok(real) = path.resolved() {
             return Some(real);
         }
         if path.symlink_metadata().is_ok_and(|meta| meta.is_symlink()) {
@@ -722,7 +723,9 @@ mod tests {
         let file = tmp.0.join("notes.txt");
         write(&file, "A");
         let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
-        std::fs::File::open(&file)
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
             .and_then(|file| file.set_modified(long_ago))
             .unwrap();
         let turn = store.begin_turn();

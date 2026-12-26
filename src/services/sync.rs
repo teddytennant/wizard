@@ -229,10 +229,9 @@ fn add_dir(
 
 /// A relative path as the forward-slash string stored in the manifest.
 fn rel_string(rel: &Path) -> Result<String> {
-    Ok(rel
-        .to_str()
-        .with_context(|| format!("non-UTF-8 path under ~/.wizard: {}", rel.display()))?
-        .to_string())
+    rel.to_str()
+        .with_context(|| format!("non-UTF-8 path under ~/.wizard: {}", rel.display()))?;
+    Ok(crate::platform::paths::slashed(rel))
 }
 
 // ---------------------------------------------------------------------------
@@ -529,7 +528,12 @@ fn append_entry<W: Write>(tar: &mut tar::Builder<W>, path: &str, data: &[u8]) ->
 /// A sync manifest names the machine it came from by this: the only
 /// human-readable thing about a host that is not a key.
 pub(crate) fn host_name() -> String {
-    if let Ok(host) = std::env::var("HOSTNAME")
+    let name = if cfg!(windows) {
+        "COMPUTERNAME"
+    } else {
+        "HOSTNAME"
+    };
+    if let Ok(host) = std::env::var(name)
         && !host.trim().is_empty()
     {
         return host.trim().to_string();
@@ -1433,7 +1437,9 @@ mod tests {
                 .expect_err("unsafe manifest path must fail");
             let message = format!("{err:#}");
             assert!(
-                message.contains("..") || message.contains("absolute"),
+                message.contains("..")
+                    || message.contains("absolute")
+                    || message.contains("not a plain relative path"),
                 "{message}"
             );
         }
@@ -1751,6 +1757,8 @@ mod tests {
                 "{rel} must not be readable by other users"
             );
         }
+        // Windows has no umask: a file is as private as its directory.
+        #[cfg(unix)]
         assert!(
             !secrets::is_protected(&dst.path().join("config.toml")).expect("stat"),
             "non-secrets keep normal perms"

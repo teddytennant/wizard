@@ -25,10 +25,23 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 similar = { version = "2", features = ["inline", "unicode"] }
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+toml_edit = "0.22"
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 signal-hook = "0.3"
-toml_edit = "0.22"
 
 [dev-dependencies]
 vt100 = "0.15"
 tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }

@@ -1,6 +1,8 @@
 //! A turn that will not end must not leave the frontend busy forever, nor what it runs behind.
 //! Uses a fake `wizard` that ignores `session/cancel`, like one whose tool or provider stream
 //! does not return. Its own test binary: it sets `WIZARD_BIN`.
+// the wizard in it is a shell script
+#![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;

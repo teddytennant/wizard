@@ -215,7 +215,7 @@ impl Layer {
 pub fn claude_dir() -> Option<PathBuf> {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
-        _ => dirs::home_dir().map(|home| home.join(".claude")),
+        _ => crate::platform::paths::home_dir().map(|home| home.join(".claude")),
     }
 }
 
@@ -725,7 +725,10 @@ impl ClaudeSettings {
         self.claude_md_excludes.iter().any(|pattern| {
             let pattern = pattern.replacen(
                 '~',
-                &dirs::home_dir().unwrap_or_default().display().to_string(),
+                &crate::platform::paths::home_dir()
+                    .unwrap_or_default()
+                    .display()
+                    .to_string(),
                 1,
             );
             globset::Glob::new(&pattern).is_ok_and(|glob| glob.compile_matcher().is_match(path))

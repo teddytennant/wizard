@@ -58,6 +58,7 @@ impl Home {
         let mut command = Command::new(env!("CARGO_BIN_EXE_wizard"));
         command
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("WIZARD_HOME", self.0.join(".wizard"))
             .env("PATH", path)
             .env_remove("CLAUDE_CONFIG_DIR")

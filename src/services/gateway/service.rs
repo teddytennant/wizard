@@ -237,6 +237,7 @@ mod tests {
 
     /// The unit the gateway actually installs, checked end to end: the real
     /// spec builder, the real renderer, and no secret in the result.
+    #[cfg(unix)]
     #[test]
     fn the_gateway_unit_runs_this_binary_in_this_project_and_holds_no_token() {
         let project = tempfile::tempdir().expect("tempdir");

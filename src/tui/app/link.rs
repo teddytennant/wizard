@@ -162,11 +162,11 @@ pub(crate) fn web(url: &str) -> Option<String> {
 pub(crate) fn file(path: &str) -> Option<String> {
     let path = strip_line(path);
     let p = match path.strip_prefix("~/") {
-        Some(rest) => std::path::PathBuf::from(std::env::var_os("HOME")?).join(rest),
+        Some(rest) => crate::platform::paths::home_dir()?.join(rest),
         None => Path::new(path).to_path_buf(),
     };
     // What opens is the target, so a link is judged by both names.
-    let abs = std::fs::canonicalize(&p).ok()?;
+    let abs = crate::platform::paths::canonicalize(&p).ok()?;
     let meta = std::fs::metadata(&abs).ok()?;
     #[cfg(unix)]
     let runs = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
@@ -210,6 +210,10 @@ pub(crate) fn file(path: &str) -> Option<String> {
     });
     if !meta.is_file() || runs || runnable {
         return None;
+    }
+    if cfg!(windows) {
+        let slashed = abs.to_string_lossy().replace('\\', "/");
+        return Some(format!("file:///{}", encode(&slashed)));
     }
     Some(format!("file://{}", encode(&abs.to_string_lossy())))
 }
@@ -540,8 +544,15 @@ mod tests {
         std::fs::write(&f, "x").unwrap();
         std::fs::write(d.path().join("go.sh"), "x").unwrap();
         let p = format!("{}:3:1", f.display());
-        let canon = std::fs::canonicalize(&f).unwrap();
-        assert_eq!(file(&p), Some(format!("file://{}", canon.display())));
+        let canon = crate::platform::paths::canonicalize(&f).unwrap();
+        assert_eq!(
+            file(&p),
+            Some(if cfg!(windows) {
+                format!("file:///{}", crate::platform::paths::slashed(&canon))
+            } else {
+                format!("file://{}", canon.display())
+            })
+        );
         assert_eq!(file(&format!("{}/go.sh", d.path().display())), None);
         assert_eq!(file(&d.path().display().to_string()), None);
     }

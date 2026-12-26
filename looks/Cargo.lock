@@ -17,6 +17,7 @@ dependencies = [
  "serde_json",
  "similar",
  "tokio",
+ "windows-sys",
 ]
 
 [[package]]
@@ -2273,6 +2274,7 @@ dependencies = [
  "tree-sitter-yaml",
  "unicode-segmentation",
  "unicode-width 0.2.2",
+ "windows-sys",
 ]
 
 [[package]]
@@ -2642,6 +2644,7 @@ dependencies = [
  "tuikit",
  "unicode-segmentation",
  "vt100",
+ "windows-sys",
 ]
 
 [[package]]

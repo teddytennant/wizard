@@ -1,6 +1,7 @@
 //! The small Claude Code subcommands: `setup-token`, `install`, `import`,
 //! `purge`, `stop`/`kill`, `rm`, and the names that only explain themselves.
 
+use crate::platform::paths::Resolve as _;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
@@ -120,7 +121,7 @@ pub(crate) fn sessions_of(dir: &Path, project: Option<&Path>) -> Vec<Doomed> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let want = project.map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
+    let want = project.map(|p| p.resolved().unwrap_or_else(|_| p.to_path_buf()));
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
@@ -133,7 +134,7 @@ pub(crate) fn sessions_of(dir: &Path, project: Option<&Path>) -> Vec<Doomed> {
         let cwd = header_cwd(&path).unwrap_or_default();
         if let Some(want) = &want {
             let here = Path::new(&cwd);
-            let here = here.canonicalize().unwrap_or_else(|_| here.to_path_buf());
+            let here = here.resolved().unwrap_or_else(|_| here.to_path_buf());
             if &here != want {
                 continue;
             }
@@ -336,6 +337,7 @@ mod tests {
     }
 
     fn session(dir: &Path, id: &str, cwd: &str) {
+        let cwd = cwd.replace('\\', "\\\\");
         std::fs::write(
             dir.join(format!("{id}.jsonl")),
             format!("{{\"timestamp\":\"2026-01-01T00:00:00Z\",\"cwd\":\"{cwd}\",\"version\":1}}\n"),

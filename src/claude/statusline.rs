@@ -282,13 +282,31 @@ impl Session<'_> {
 /// Run the command with the payload on stdin; its lines (blank ones dropped, trailing space
 /// trimmed), or none when it fails.
 pub fn run(command: &str, payload: &str, at: &RunIn, max_rows: usize) -> Vec<String> {
+    #[cfg(unix)]
     let mut shell = Command::new("sh");
+    #[cfg(windows)]
+    let mut shell = Command::new("powershell");
+    #[cfg(windows)]
+    {
+        shell.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+        ]);
+        // no window, and not this terminal's console
+        std::os::windows::process::CommandExt::creation_flags(&mut shell, 0x0800_0000);
+    }
     // Its own group, so a timeout takes what it started and the pipe closes.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut shell, 0);
     let Ok(mut child) = shell
-        .arg("-c")
-        .arg(command)
+        .arg(if cfg!(windows) { "-Command" } else { "-c" })
+        .arg(if cfg!(windows) {
+            format!("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);{command}")
+        } else {
+            command.to_string()
+        })
         .current_dir(&at.cwd)
         .env("COLUMNS", at.cols.to_string())
         .env("LINES", at.rows.to_string())
@@ -327,6 +345,13 @@ pub fn run(command: &str, payload: &str, at: &RunIn, max_rows: usize) -> Vec<Str
                 unsafe {
                     libc::kill(-(child.id() as i32), libc::SIGKILL);
                 }
+                #[cfg(windows)]
+                Command::new("taskkill")
+                    .args(["/T", "/F", "/PID", &child.id().to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .ok();
                 child.kill().ok();
                 child.wait().ok();
                 break true;
@@ -523,6 +548,7 @@ mod tests {
         assert!(parse(&serde_json::json!({"command": "  "})).is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_command_gets_the_payload_and_the_terminal_size() {
         let lines = run(

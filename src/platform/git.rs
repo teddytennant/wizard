@@ -1,11 +1,21 @@
 //! Minimal async git helpers shared by fleet: ref resolution, dirty
 //! detection, and worktree lifecycle.
 
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use tokio::process::Command;
+
+/// A path as git's `-z` output writes it: raw bytes on Unix, UTF-8 on Windows.
+pub fn path_from_bytes(raw: &[u8]) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(raw).into()
+    }
+    #[cfg(not(unix))]
+    String::from_utf8_lossy(raw).into_owned().into()
+}
 
 /// Resolve `ref_` to a full commit sha in `repo`
 /// (`git rev-parse --verify <ref>^{commit}`).
@@ -145,9 +155,9 @@ fn cow_populate(repo: &Path, dest: &Path, ref_: &str) -> Result<()> {
         );
     }
     for rel in listing.stdout.split(|&b| b == 0).filter(|s| !s.is_empty()) {
-        let rel = Path::new(std::ffi::OsStr::from_bytes(rel));
-        let src = repo.join(rel);
-        let dst = dest.join(rel);
+        let rel = path_from_bytes(rel);
+        let src = repo.join(&rel);
+        let dst = dest.join(&rel);
         // A staged-but-deleted path is listed yet absent on disk; the final
         // `git reset --hard` restores it, so skip it here.
         let Ok(meta) = std::fs::symlink_metadata(&src) else {
@@ -159,7 +169,7 @@ fn cow_populate(repo: &Path, dest: &Path, ref_: &str) -> Result<()> {
         if meta.file_type().is_symlink() {
             let target = std::fs::read_link(&src)?;
             let _ = std::fs::remove_file(&dst);
-            std::os::unix::fs::symlink(target, &dst)?;
+            super::paths::symlink(&target, &dst)?;
         } else {
             // Per-file CoW; reflink_or_copy falls back to a byte copy itself if
             // an individual clone can't be shared.
@@ -233,7 +243,7 @@ pub async fn worktree_remove(repo: &Path, dest: &Path) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 

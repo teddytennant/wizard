@@ -34,6 +34,7 @@ impl Home {
         let mut command = Command::new(env!("CARGO_BIN_EXE_wizard"));
         command
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("WIZARD_HOME", self.wizard_dir())
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("WIZARD_TRUST_PROJECT")
@@ -156,6 +157,7 @@ fn artifacts_published_through_the_library_are_listed_and_served_by_the_binary()
     assert!(hidden.starts_with("HTTP/1.1 403"), "{hidden}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_trigger_is_scheduled_listed_fired_over_http_and_removed() {
     let home = Home::new("trigger");
@@ -263,7 +265,7 @@ fn a_session_teleports_between_two_machines() {
         sessions.join("2026-10-31T10-00-00.jsonl"),
         format!(
             "{{\"timestamp\":\"2026-10-31T10:00:00Z\",\"cwd\":\"{}\",\"version\":1}}\n{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"remember the plan\"}}]}}\n",
-            from.project().display()
+            from.project().display().to_string().replace('\\', "\\\\")
         ),
     )
     .unwrap();
@@ -287,6 +289,7 @@ fn a_session_teleports_between_two_machines() {
             .lines()
             .next()
             .unwrap()
+            .replace("\\\\", "\\")
             .contains(&to.project().display().to_string()),
         "the session now points at the directory it was pulled into: {landed}"
     );
@@ -299,6 +302,7 @@ fn a_session_teleports_between_two_machines() {
     assert!(!bad.status.success());
 }
 
+#[cfg(unix)]
 const FAKE_CLAUDE_EVENTS: &str = r#"{"type":"system","subtype":"init","tools":[],"model":"claude-haiku-5-5"}
 {"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":2}}}}
 {"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Plinth."}}}
@@ -306,6 +310,7 @@ const FAKE_CLAUDE_EVENTS: &str = r#"{"type":"system","subtype":"init","tools":[]
 {"duration_api_ms":1,"stop_reason":"end_turn","total_cost_usd":0.0,"usage":{"input_tokens":2,"output_tokens":7},"is_error":false,"type":"result","subtype":"success","result":"Plinth."}
 "#;
 
+#[cfg(unix)]
 #[test]
 fn the_claude_code_provider_hands_claude_the_cloud_route_from_settings() {
     let home = Home::new("route");

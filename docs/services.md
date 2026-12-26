@@ -93,7 +93,7 @@ On **OpenRC / runit / s6 / a container with no init**, point your own supervisor
 
 The refusal is not limited to `install`. Supervisor detection runs first for *every* subcommand, so on such a host `wizard gateway status` and `wizard gateway logs` also exit non-zero with the same message naming what to use instead. That is honest rather than broken (Wizard never reports a state it has no supervisor to ask about) but it does mean these subcommands are not usable as a probe there.
 
-Windows is not supported.
+On Windows there is no supervisor these commands know. Run `wizard --gateway` yourself, for example from Task Scheduler.
 
 ## Credentials: how the token reaches the service
 

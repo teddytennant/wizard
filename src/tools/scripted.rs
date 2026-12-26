@@ -9,6 +9,7 @@
 //! Shell/Python/JS tools still work when the manifest sets an external
 //! `interpreter`.
 
+use crate::platform::paths::Resolve as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -106,7 +107,7 @@ impl ScriptedTool {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let script_path = dir.join(&manifest.script).canonicalize().with_context(|| {
+        let script_path = dir.join(&manifest.script).resolved().with_context(|| {
             format!(
                 "script '{}' referenced by {} not found",
                 manifest.script,
@@ -360,6 +361,7 @@ mod tests {
         assert!(!out.content.contains("reached"), "{}", out.content);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn scripted_tool_passes_args_json() {
         let tmp = TempDir::new();

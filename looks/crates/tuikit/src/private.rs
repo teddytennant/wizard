@@ -3,19 +3,24 @@
 //! History holds every pasted body, stash holds drafts, `clips/` holds screenshots, and a
 //! prompt can carry a key someone just pasted. The default umask makes all of that readable
 //! by every account on the box, so state goes through here instead of `std::fs::write`.
+//!
+//! On Windows a new file is open to whoever its directory is, and that is under the user's
+//! profile, which other accounts cannot read.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// `dir` and its parents, with `dir` itself closed to everyone but the owner.
 pub fn create_dir_all(dir: &Path) -> io::Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
+    let mut new = fs::DirBuilder::new();
+    #[cfg(unix)]
+    new.mode(0o700);
+    new.recursive(true).create(dir)?;
     // a directory from an earlier version keeps its old mode otherwise
+    #[cfg(unix)]
     if fs::metadata(dir)?.permissions().mode() & 0o077 != 0 {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
@@ -25,11 +30,10 @@ pub fn create_dir_all(dir: &Path) -> io::Result<()> {
 /// A new file that did not exist before, mode 0600. Fails if `path` is taken, including by a
 /// symlink someone left there.
 pub fn create_new(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
+    let mut new = OpenOptions::new();
+    #[cfg(unix)]
+    new.mode(0o600);
+    new.write(true).create_new(true).open(path)
 }
 
 /// Replace `path` with `bytes`: write a 0600 sibling, then rename over it, so a kill in the
@@ -72,11 +76,11 @@ pub fn append(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         create_dir_all(dir)?;
     }
-    let mut f = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut open = OpenOptions::new();
+    #[cfg(unix)]
+    open.mode(0o600);
+    let mut f = open.create(true).append(true).open(path)?;
+    #[cfg(unix)]
     if f.metadata()?.permissions().mode() & 0o077 != 0 {
         f.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
@@ -93,10 +97,12 @@ mod tests {
         d
     }
 
+    #[cfg(unix)]
     fn mode(p: &Path) -> u32 {
         fs::metadata(p).unwrap().permissions().mode() & 0o777
     }
 
+    #[cfg(unix)]
     #[test]
     fn state_files_and_dirs_are_owner_only_whatever_the_umask() {
         let d = scratch("modes");
@@ -127,6 +133,7 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn create_new_refuses_a_name_that_is_taken_or_a_symlink() {
         let d = scratch("new");
@@ -134,10 +141,13 @@ mod tests {
         let p = d.join("f");
         create_new(&p).unwrap();
         assert!(create_new(&p).is_err());
-        let l = d.join("l");
-        std::os::unix::fs::symlink(d.join("elsewhere"), &l).unwrap();
-        assert!(create_new(&l).is_err());
-        assert!(!d.join("elsewhere").exists());
+        #[cfg(unix)]
+        {
+            let l = d.join("l");
+            std::os::unix::fs::symlink(d.join("elsewhere"), &l).unwrap();
+            assert!(create_new(&l).is_err());
+            assert!(!d.join("elsewhere").exists());
+        }
         let _ = fs::remove_dir_all(&d);
     }
 }

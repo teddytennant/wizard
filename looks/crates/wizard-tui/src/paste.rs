@@ -183,6 +183,8 @@ pub fn image_path(text: &str) -> Option<PathBuf> {
     if t.contains('\n') || width(t) > 1000 {
         return None;
     }
+    #[cfg(windows)]
+    let t = t.strip_prefix("file:///").unwrap_or(t);
     let t = t.strip_prefix("file://").unwrap_or(t);
     // as it is, or with the spaces a shell needs escaped
     [t.to_string(), t.replace('\\', "")]
@@ -190,6 +192,15 @@ pub fn image_path(text: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
         .find(|p| is_image(p) && p.is_file())
         .and_then(|p| p.canonicalize().ok())
+        .map(plain)
+}
+
+/// Without the `\\?\` Windows puts before a path it made absolute.
+pub(crate) fn plain(p: PathBuf) -> PathBuf {
+    match p.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        Some(rest) if cfg!(windows) && rest.as_bytes().get(1) == Some(&b':') => rest.into(),
+        _ => p,
+    }
 }
 
 fn is_image(p: &Path) -> bool {
@@ -216,16 +227,15 @@ fn plain_path(image: &Path, dir: &Path) -> std::io::Result<PathBuf> {
 
 /// A new empty file in `dir` that only the user can read, `name` at its end.
 fn private_file(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+    #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
     crate::files::private_dir(dir)?;
     for n in 0..10_000 {
         let path = dir.join(format!("{}-{n}-{name}", std::process::id()));
-        let new = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path);
-        match new {
+        let mut open = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        open.mode(0o600);
+        match open.write(true).create_new(true).open(&path) {
             Ok(_) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
@@ -241,6 +251,33 @@ pub fn image_dir() -> PathBuf {
 }
 
 /// The image on the clipboard of the machine the TUI runs on, written to a file in `dir`.
+#[cfg(windows)]
+pub async fn clipboard_image(dir: PathBuf) -> Option<PathBuf> {
+    // PowerShell reads the path from its environment, where nothing in it needs quotes
+    const SAVE: &str = "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; \
+        $i = [Windows.Forms.Clipboard]::GetImage(); if (!$i) { exit 1 }; \
+        $i.Save($env:WIZARD_IMAGE, [Drawing.Imaging.ImageFormat]::Png)";
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let path = private_file(&dir, "clipboard.png").ok()?;
+    let saved = tokio::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", SAVE])
+        .env("WIZARD_IMAGE", &path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .kill_on_drop(true)
+        .status();
+    let saved = tokio::time::timeout(std::time::Duration::from_secs(10), saved).await;
+    if matches!(saved, Ok(Ok(s)) if s.success()) {
+        return Some(path);
+    }
+    let _ = std::fs::remove_file(&path);
+    None
+}
+
+/// The image on the clipboard of the machine the TUI runs on, written to a file in `dir`.
+#[cfg(unix)]
 pub async fn clipboard_image(dir: PathBuf) -> Option<PathBuf> {
     const READ: &[&[&str]] = &[
         &["wl-paste", "--no-newline", "--type", "image/png"],
@@ -291,6 +328,7 @@ mod tests {
         assert_eq!(p.expand(&m), odd);
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_image_goes_out_as_a_path_wizard_reads() {
         let dir = std::env::temp_dir().join(format!("wizard-tui-image-{}", std::process::id()));

@@ -119,6 +119,7 @@ impl Fixture {
         let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
             .args(args)
             .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
             .env("WIZARD_HOME", self.home.join(".wizard"))
             .env("CLAUDE_CONFIG_DIR", self.home.join(".claude"))
             .env_remove("WIZARD_MODEL")

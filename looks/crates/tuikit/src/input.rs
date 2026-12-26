@@ -9,8 +9,10 @@
 //! [`Parser`] is a pure byte decoder and carries the tests. [`Input`] is the thread and the
 //! `SIGWINCH` listener around it, a `Stream` of [`Raw`] for `term::EventPump`.
 
+#[cfg(unix)]
 use std::ffi::c_void;
 use std::io;
+#[cfg(unix)]
 use std::os::raw::c_int;
 #[cfg(target_os = "linux")]
 use std::os::raw::c_ulong;
@@ -696,6 +698,7 @@ fn sgr_mouse(params: &[Vec<u32>], release: bool) -> Option<MouseEvent> {
 
 // ---- the reader -----------------------------------------------------------------------------
 
+#[cfg(unix)]
 #[repr(C)]
 struct PollFd {
     fd: c_int,
@@ -703,12 +706,106 @@ struct PollFd {
     revents: i16,
 }
 
+/// The terminal and the pipe that wakes the reader out of a wait for it.
+#[cfg(unix)]
+struct Source {
+    fd: c_int,
+    wake_rd: c_int,
+}
+
+/// The terminal and the event that wakes the reader out of a wait for it.
+#[cfg(windows)]
+struct Source {
+    reader: crate::console::Reader,
+    ctl: Arc<Ctl>,
+}
+
+/// What a wait for the terminal came to.
+enum Got {
+    Bytes(Vec<u8>),
+    /// Look at the flags again.
+    Again,
+    TimedOut,
+    /// The size may have changed.
+    #[cfg(windows)]
+    Resized,
+}
+
+#[cfg(windows)]
+impl Source {
+    fn read(&mut self, wait: Option<Duration>) -> io::Result<Got> {
+        use crate::console::Read;
+        // half a key of the console's is waited for as half a sequence is
+        let wait = wait.or(self.reader.pending().then_some(ESC_TIMEOUT));
+        Ok(match self.reader.read(Some(&self.ctl.waker), wait)? {
+            Read::Bytes(b) => Got::Bytes(b),
+            Read::Resized => Got::Resized,
+            Read::TimedOut => Got::TimedOut,
+            Read::Woken => Got::Again,
+        })
+    }
+
+    fn resized(&mut self) -> bool {
+        self.reader.resized()
+    }
+}
+
+#[cfg(unix)]
+impl Source {
+    fn read(&mut self, wait: Option<Duration>) -> io::Result<Got> {
+        let wait = wait.map_or(-1, |w| w.as_millis() as c_int);
+        let mut fds = [self.fd, self.wake_rd].map(|fd| PollFd {
+            fd,
+            events: POLLIN,
+            revents: 0,
+        });
+        // SAFETY: two valid pollfds.
+        let n = unsafe { poll(fds.as_mut_ptr(), 2, wait) };
+        if n > 0 && fds[1].revents & POLLIN != 0 {
+            // Drain the wake-up bytes; the flags are looked at at the top of the loop.
+            let mut sink = [0u8; 64];
+            // SAFETY: a buffer with its length.
+            unsafe {
+                read(self.wake_rd, sink.as_mut_ptr().cast(), sink.len());
+            }
+            return Ok(Got::Again);
+        }
+        if n <= 0 {
+            return Ok(if n == 0 { Got::TimedOut } else { Got::Again });
+        }
+        let mut buf = [0u8; 4096];
+        // SAFETY: a buffer with its length.
+        let got = unsafe { read(self.fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if got <= 0 {
+            if got < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                return Ok(Got::Again);
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "terminal closed",
+            ));
+        }
+        Ok(Got::Bytes(buf[..got as usize].to_vec()))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Source {
+    fn drop(&mut self) {
+        // SAFETY: ours, and closed once.
+        unsafe {
+            close(self.wake_rd);
+        }
+    }
+}
+
 /// `nfds_t`: `unsigned long` on Linux, `unsigned int` on the BSDs and macOS.
 #[cfg(target_os = "linux")]
 type Nfds = c_ulong;
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 type Nfds = std::os::raw::c_uint;
 
+#[cfg(unix)]
 extern "C" {
     fn poll(fds: *mut PollFd, n: Nfds, timeout: c_int) -> c_int;
     fn read(fd: c_int, buf: *mut c_void, n: usize) -> isize;
@@ -718,6 +815,7 @@ extern "C" {
     fn isatty(fd: c_int) -> c_int;
 }
 
+#[cfg(unix)]
 const POLLIN: i16 = 1;
 /// Wait this long for the rest of an escape sequence before calling it the escape key.
 pub const ESC_TIMEOUT: Duration = Duration::from_millis(25);
@@ -735,10 +833,19 @@ struct Ctl {
     cv: Condvar,
     /// Write end of the pipe that wakes the reader out of `poll`, so an idle reader sleeps
     /// until a key arrives instead of waking on a timer.
+    #[cfg(unix)]
     wake_wr: c_int,
+    #[cfg(windows)]
+    waker: crate::console::Waker,
 }
 
 impl Ctl {
+    #[cfg(windows)]
+    fn wake(&self) {
+        self.waker.wake();
+    }
+
+    #[cfg(unix)]
     fn wake(&self) {
         let b = 1u8;
         unsafe {
@@ -811,6 +918,31 @@ impl Input {
         Ok((Self::spawn_inner(typed_ahead, Some(tx))?, rx))
     }
 
+    #[cfg(windows)]
+    fn spawn_inner(
+        typed_ahead: Vec<u8>,
+        replies: Option<mpsc::UnboundedSender<Reply>>,
+    ) -> io::Result<Input> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let ctl = Arc::new(Ctl {
+            state: Mutex::new(State::default()),
+            cv: Condvar::new(),
+            waker: crate::console::Waker::new()?,
+        });
+        let source = Source {
+            reader: crate::console::Reader::open()?,
+            ctl: ctl.clone(),
+        };
+        let c = ctl.clone();
+        std::thread::Builder::new()
+            .name("input".into())
+            .spawn(move || read_loop(source, tx, c, typed_ahead, replies))?;
+        // the console says so itself when its size changes
+        let winch = tokio::spawn(async {});
+        Ok(Input { rx, ctl, winch })
+    }
+
+    #[cfg(unix)]
     fn spawn_inner(
         typed_ahead: Vec<u8>,
         replies: Option<mpsc::UnboundedSender<Reply>>,
@@ -841,7 +973,7 @@ impl Input {
         let t = tx.clone();
         std::thread::Builder::new()
             .name("input".into())
-            .spawn(move || read_loop(fd, wake_rd, t, c, typed_ahead, replies))?;
+            .spawn(move || read_loop(Source { fd, wake_rd }, t, c, typed_ahead, replies))?;
         let mut sig =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
         let winch = tokio::spawn(async move {
@@ -880,14 +1012,15 @@ impl Stream for Input {
 }
 
 fn read_loop(
-    fd: c_int,
-    wake_rd: c_int,
+    mut source: Source,
     tx: mpsc::UnboundedSender<io::Result<Raw>>,
     ctl: Arc<Ctl>,
     typed_ahead: Vec<u8>,
     replies: Option<mpsc::UnboundedSender<Reply>>,
 ) {
     let mut parser = Parser::new();
+    // what the startup queries took off the terminal came first
+    let typed_ahead = [crate::term::take_typed(), typed_ahead].concat();
     let forward = |parser: &mut Parser| {
         for r in parser.take_replies() {
             if let Some(sink) = &replies {
@@ -904,7 +1037,6 @@ fn read_loop(
             }
         }
     }
-    let mut buf = [0u8; 4096];
     loop {
         {
             let mut s = ctl.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -923,50 +1055,24 @@ fn read_loop(
         }
         // Sleep until a key comes or somebody wakes us; only a half-read escape sequence
         // sets a timer.
-        let wait: c_int = if parser.pending() {
-            ESC_TIMEOUT.as_millis() as c_int
-        } else {
-            -1
-        };
-        let mut fds = [
-            PollFd {
-                fd,
-                events: POLLIN,
-                revents: 0,
-            },
-            PollFd {
-                fd: wake_rd,
-                events: POLLIN,
-                revents: 0,
-            },
-        ];
-        let n = unsafe { poll(fds.as_mut_ptr(), 2, wait) };
-        if n > 0 && fds[1].revents & POLLIN != 0 {
-            // Drain the wake-up bytes; the flags are looked at at the top of the loop.
-            let mut sink = [0u8; 64];
-            unsafe {
-                read(wake_rd, sink.as_mut_ptr().cast(), sink.len());
-            }
-            continue;
-        }
-        let events = if n > 0 {
-            let got = unsafe { read(fd, buf.as_mut_ptr().cast(), buf.len()) };
-            if got <= 0 {
-                if got < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                let _ = tx.send(Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "terminal closed",
-                )));
+        let wait = parser.pending().then_some(ESC_TIMEOUT);
+        #[cfg_attr(unix, allow(unused_mut))]
+        let mut events = match source.read(wait) {
+            Ok(Got::Bytes(b)) => parser.feed(&b),
+            Ok(Got::TimedOut) if parser.pending() => parser.timeout(),
+            Ok(Got::TimedOut) => Vec::new(),
+            Ok(Got::Again) => continue,
+            #[cfg(windows)]
+            Ok(Got::Resized) => size_event(),
+            Err(e) => {
+                let _ = tx.send(Err(e));
                 break;
             }
-            parser.feed(&buf[..got as usize])
-        } else if n == 0 && parser.pending() {
-            parser.timeout()
-        } else {
-            Vec::new()
         };
+        #[cfg(windows)]
+        if source.resized() {
+            events.extend(size_event());
+        }
         forward(&mut parser);
         let mut gone = false;
         for e in events {
@@ -979,27 +1085,27 @@ fn read_loop(
             break;
         }
     }
-    unsafe {
-        close(wake_rd);
-    }
+}
+
+#[cfg(windows)]
+fn size_event() -> Vec<Raw> {
+    let size = crossterm::terminal::size().ok();
+    size.map(|(w, h)| Raw::Ct(CtEvent::Resize(w, h)))
+        .into_iter()
+        .collect()
 }
 
 /// The prompt as a file for `$EDITOR`: a name nobody can guess and nobody else can read, created
 /// with `O_EXCL` so an existing file or a planted symlink is never written through.
 pub fn write_editor_file(prefix: &str, text: &str) -> Option<std::path::PathBuf> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     for n in 0..8u32 {
         let path =
             std::env::temp_dir().join(format!("{prefix}-{}-{stamp}-{n}.md", std::process::id()));
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path);
+        let file = crate::private::create_new(&path);
         match file {
             Ok(mut f) => {
                 return match f.write_all(text.as_bytes()) {
@@ -1015,6 +1121,25 @@ pub fn write_editor_file(prefix: &str, text: &str) -> Option<std::path::PathBuf>
         }
     }
     None
+}
+
+/// `editor` is a command line, with arguments and quotes of its own, so a shell runs it.
+#[cfg(unix)]
+fn editor_command(editor: &str, path: &std::path::Path) -> std::process::Command {
+    let mut c = std::process::Command::new("sh");
+    c.arg("-c").arg(format!("{editor} \"$1\"")).arg("sh");
+    c.arg(path);
+    c
+}
+
+/// `editor` is a command line, with arguments and quotes of its own, so `cmd` runs it. With
+/// `/S` it takes off the outer quotes and nothing else.
+#[cfg(windows)]
+fn editor_command(editor: &str, path: &std::path::Path) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut c = std::process::Command::new("cmd");
+    c.raw_arg(format!("/D /S /C \"{editor} \"{}\"\"", path.display()));
+    c
 }
 
 /// How a round trip through `$VISUAL` or `$EDITOR` ended.
@@ -1053,13 +1178,7 @@ pub fn external_editor(
     };
     input.pause();
     guard.suspend();
-    let status = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!("{editor} \"$1\""))
-        .arg("sh")
-        .arg(&path)
-        .current_dir(cwd)
-        .status();
+    let status = editor_command(&editor, &path).current_dir(cwd).status();
     let _ = guard.resume();
     input.resume();
     let out = match status {
@@ -1067,7 +1186,7 @@ pub fn external_editor(
             Ok(b) => EditorOutcome::Edited(String::from_utf8_lossy(&b).into_owned()),
             Err(e) => EditorOutcome::Failed(format!("Could not read the edited file: {e}")),
         },
-        Ok(s) if s.code() == Some(127) => {
+        Ok(s) if s.code() == Some(if cfg!(windows) { 9009 } else { 127 }) => {
             EditorOutcome::Failed(format!("Could not run the editor `{editor}`"))
         }
         Ok(s) => EditorOutcome::Failed(format!("The editor exited with {s}")),
@@ -1081,6 +1200,7 @@ pub fn external_editor(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn the_editor_file_is_private_and_never_overwrites() {
         use std::os::unix::fs::PermissionsExt;

@@ -12,6 +12,8 @@
 //! Only worktrees this tool made can be removed by it. One entered by `path`
 //! can be left with `keep` and never deleted.
 
+#[cfg(test)]
+use crate::platform::paths::Resolve as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -181,7 +183,7 @@ impl Tool for EnterWorktreeTool {
         // repositories; the wording is the real tool's.
         if let Some(path) = path {
             let wanted = crate::tools::resolve_path(ctx, path);
-            if let Err(err) = std::fs::canonicalize(&wanted) {
+            if let Err(err) = crate::platform::paths::canonicalize(&wanted) {
                 let reason = if err.kind() == std::io::ErrorKind::NotFound {
                     format!("ENOENT: no such file or directory, realpath '{path}'")
                 } else {
@@ -256,7 +258,7 @@ impl EnterWorktreeTool {
         path: &str,
     ) -> Result<ToolOutput, ToolError> {
         let wanted = crate::tools::resolve_path(ctx, path);
-        let target = match std::fs::canonicalize(&wanted) {
+        let target = match crate::platform::paths::canonicalize(&wanted) {
             Ok(target) => target,
             Err(err) => {
                 return Ok(ToolOutput::error(format!(
@@ -271,7 +273,7 @@ impl EnterWorktreeTool {
         let known = listed
             .lines()
             .filter_map(|line| line.strip_prefix("worktree "))
-            .any(|p| std::fs::canonicalize(p).is_ok_and(|p| p == target));
+            .any(|p| crate::platform::paths::canonicalize(p).is_ok_and(|p| p == target));
         if !known {
             return Ok(ToolOutput::error(format!(
                 "Cannot enter worktree: {} is not in `git worktree list` for this repository.",
@@ -502,7 +504,7 @@ mod tests {
         // symlink (/var -> /private/var).
         let wt = dir
             .path()
-            .canonicalize()
+            .resolved()
             .unwrap()
             .join(".wizard/worktrees/probe");
         assert!(wt.join("a.txt").exists());
@@ -543,11 +545,7 @@ mod tests {
             .execute(json!({ "name": "w" }), &ctx)
             .await
             .unwrap();
-        let wt = dir
-            .path()
-            .canonicalize()
-            .unwrap()
-            .join(".wizard/worktrees/w");
+        let wt = dir.path().resolved().unwrap().join(".wizard/worktrees/w");
         std::fs::write(wt.join("new.txt"), "x").unwrap();
 
         let refused = ExitWorktreeTool

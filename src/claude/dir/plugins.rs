@@ -15,6 +15,7 @@
 //! A plugin's hooks (`hooks/hooks.json`, or the manifest's `hooks` key) go to
 //! the hooks engine like any other Claude-format hook; see [`hook_specs`].
 
+use crate::platform::paths::Resolve as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -506,7 +507,7 @@ pub fn marketplace_add_named(source: &str) -> Result<(String, String), String> {
     }
     let path = crate::platform::paths::expand_home(source);
     let (name, plugins) = read_marketplace(&path)?;
-    let canonical = path.canonicalize().map_err(|err| err.to_string())?;
+    let canonical = path.resolved().map_err(|err| err.to_string())?;
     std::fs::write(
         dir.join(format!("{name}.path")),
         canonical.display().to_string(),

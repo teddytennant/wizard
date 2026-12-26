@@ -5,17 +5,18 @@
 //! do not inherit it.
 
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
+
+use crate::platform::process::{ProcessGroupExt, kill_group};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Run `command` through the shell and return its trimmed stdout, or `None`
 /// when it fails, times out, or prints nothing.
 pub fn run_helper(command: &str, timeout: Duration) -> Option<String> {
-    let mut child = Command::new("sh")
-        .arg("-c")
-        .arg(command)
+    let mut child = crate::platform::shell::command(command)
+        .own_process_group()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -31,7 +32,7 @@ pub fn run_helper(command: &str, timeout: Duration) -> Option<String> {
         match child.try_wait().ok()? {
             Some(status) => break status,
             None if started.elapsed() > timeout => {
-                let _ = child.kill();
+                kill_group(child.id());
                 let _ = child.wait();
                 return None;
             }

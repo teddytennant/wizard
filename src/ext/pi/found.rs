@@ -70,8 +70,8 @@ pub(super) fn local(home: &Path, installed: &[PathBuf]) -> Vec<PathBuf> {
 /// Extensions pi itself would load for `project`.
 fn pi_side(project: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
-        out.extend(entries(&Path::new(&home).join(".pi/agent/extensions"), &[]));
+    if let Some(home) = crate::platform::paths::home_dir() {
+        out.extend(entries(&home.join(".pi/agent/extensions"), &[]));
     }
     out.extend(entries(&project.join(".pi/extensions"), &[]));
     out
@@ -210,7 +210,7 @@ mod tests {
         std::fs::write(dir.join("multi/index.ts"), "import './lib.ts';\n").unwrap();
         std::fs::write(dir.join("multi/lib.ts"), "\n").unwrap();
         let one = dir.join("one.ts");
-        let multi = dir.join("multi/index.ts");
+        let multi = dir.join("multi").join("index.ts");
 
         let undecided_here = || {
             let mut found = undecided(home.path(), project.path());

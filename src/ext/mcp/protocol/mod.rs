@@ -97,7 +97,49 @@ const MAX_STALE_RESPONSES: usize = 50;
 /// child's environment is otherwise cleared so servers don't inherit API
 /// keys and other secrets from the wizard process.
 const STDIO_ENV_ALLOWLIST: &[&str] = &[
-    "PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "SHELL", "TMPDIR",
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+    "USER",
+    "SHELL",
+    "TMPDIR",
+    // Windows: node, npx and uv do not start, or find no home, without these
+    #[cfg(windows)]
+    "SYSTEMROOT",
+    #[cfg(windows)]
+    "SYSTEMDRIVE",
+    #[cfg(windows)]
+    "WINDIR",
+    #[cfg(windows)]
+    "COMSPEC",
+    #[cfg(windows)]
+    "PATHEXT",
+    #[cfg(windows)]
+    "TEMP",
+    #[cfg(windows)]
+    "TMP",
+    #[cfg(windows)]
+    "USERNAME",
+    #[cfg(windows)]
+    "USERPROFILE",
+    #[cfg(windows)]
+    "HOMEDRIVE",
+    #[cfg(windows)]
+    "HOMEPATH",
+    #[cfg(windows)]
+    "APPDATA",
+    #[cfg(windows)]
+    "LOCALAPPDATA",
+    #[cfg(windows)]
+    "PROGRAMDATA",
+    #[cfg(windows)]
+    "PROGRAMFILES",
+    #[cfg(windows)]
+    "PROGRAMFILES(X86)",
+    #[cfg(windows)]
+    "PROCESSOR_ARCHITECTURE",
 ];
 
 /// Dynamic-linker variables never forwarded from `mcp.toml` to a stdio
@@ -176,11 +218,37 @@ struct StdioIo {
 /// Stdio transport state. The child handle lives behind its own lock so
 /// shutdown never contends with an in-flight request holding the I/O lock.
 struct StdioTransport {
-    child: Mutex<Child>,
+    child: Mutex<ServerChild>,
     io: Mutex<StdioIo>,
     /// Whether the one automatic respawn after a mid-session crash has been
     /// spent (see [`McpConnection::stdio_request`]).
     respawned: std::sync::atomic::AtomicBool,
+}
+
+/// `npx` is a script on Windows, so the server is below the process that was
+/// started, and killing that one alone leaves it running with our pipes.
+struct ServerChild(Child);
+
+impl std::ops::Deref for ServerChild {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ServerChild {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ServerChild {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.id() {
+            crate::platform::process::kill_tree(pid);
+        }
+    }
 }
 
 /// Streamable-HTTP transport state.
@@ -377,6 +445,10 @@ impl McpConnection {
     async fn shutdown(&self) {
         if let Transport::Stdio(transport) = &self.transport {
             let mut child = transport.child.lock().await;
+            #[cfg(windows)]
+            if let Some(pid) = child.id() {
+                crate::platform::process::kill_tree(pid);
+            }
             if let Err(err) = child.start_kill() {
                 debug!(
                     server = %self.config.name,
@@ -767,7 +839,7 @@ fn spawn_stdio(config: &McpServerConfig) -> Result<StdioTransport> {
             "dropping dynamic-linker environment variable from MCP server config"
         );
     }
-    let mut command = Command::new(&program);
+    let mut command = Command::new(crate::platform::host::spawnable(&program));
     command
         .args(&config.args)
         .env_clear()
@@ -775,6 +847,9 @@ fn spawn_stdio(config: &McpServerConfig) -> Result<StdioTransport> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    // Off this terminal's console, where it could read keys and change modes.
+    #[cfg(windows)]
+    crate::platform::process::ProcessGroupExt::own_process_group(&mut command);
     for key in STDIO_ENV_ALLOWLIST {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
@@ -807,7 +882,7 @@ fn spawn_stdio(config: &McpServerConfig) -> Result<StdioTransport> {
     }
 
     Ok(StdioTransport {
-        child: Mutex::new(child),
+        child: Mutex::new(ServerChild(child)),
         io: Mutex::new(StdioIo {
             stdin,
             stdout: BufReader::new(stdout),
@@ -2000,6 +2075,9 @@ done"#;
     /// A request the server never answers must hit the per-request timeout
     /// instead of hanging. Time is paused after the handshake so the 120s
     /// budget elapses instantly.
+    // On Windows a pipe is read on a blocking thread, which stops the paused
+    // clock from advancing.
+    #[cfg(unix)]
     #[tokio::test]
     async fn stdio_request_times_out_when_server_goes_silent() {
         let connection = McpConnection::connect(fake_server_config("quiet", "tool"))

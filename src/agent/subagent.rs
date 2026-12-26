@@ -4021,6 +4021,7 @@ mod tests {
     /// once the child has reported. With no time limit on background tasks,
     /// a reviewer's queued build would otherwise run on for the rest of the
     /// session.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_child_stops_its_background_commands_when_it_ends() {
         let tmp = TempDir::new();

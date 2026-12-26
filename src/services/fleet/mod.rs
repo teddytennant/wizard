@@ -491,6 +491,21 @@ pub fn worker_args(prompt: &str, worktree: &Path, max_minutes: u64) -> Vec<Strin
     args
 }
 
+/// Move `from` to `to` so that only one of several callers succeeds.
+///
+/// A Windows rename opens the file first and moves what it opened, so two at
+/// once can both succeed. Making a second name fails when it is there already.
+fn take_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if cfg!(windows) {
+        std::fs::hard_link(from, to)?;
+        return match std::fs::remove_file(from) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        };
+    }
+    std::fs::rename(from, to)
+}
+
 /// Atomically claim the next queued task: rename `queue/<id>.json` into
 /// `claimed/` (rename is atomic within a filesystem, so when two claimants
 /// race, exactly one wins; the loser sees `NotFound` and moves on). `None`
@@ -509,7 +524,7 @@ pub fn claim_next(queue: &Path, claimed: &Path) -> Result<Option<FleetTask>> {
     for name in names {
         let from = queue.join(&name);
         let to = claimed.join(&name);
-        match std::fs::rename(&from, &to) {
+        match take_file(&from, &to) {
             Ok(()) => {
                 let raw = std::fs::read_to_string(&to)
                     .with_context(|| format!("reading {}", to.display()))?;
@@ -518,7 +533,11 @@ pub fn claim_next(queue: &Path, claimed: &Path) -> Result<Option<FleetTask>> {
                 return Ok(Some(task));
             }
             // Another claimant renamed it first, try the next one.
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::AlreadyExists
+                ) => {}
             Err(err) => {
                 return Err(err).context(format!("claiming {}", from.display()));
             }

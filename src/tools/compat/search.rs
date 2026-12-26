@@ -224,7 +224,7 @@ fn limit_info(limit: Option<usize>, offset: usize) -> String {
 fn relative(path: &str, cwd: &Path) -> String {
     Path::new(path)
         .strip_prefix(cwd)
-        .map(|p| p.display().to_string())
+        .map(crate::platform::paths::slashed)
         .unwrap_or_else(|_| path.to_string())
 }
 
@@ -232,8 +232,10 @@ fn relative(path: &str, cwd: &Path) -> String {
 /// where a match line uses `:` after the path, and a path can hold either, so
 /// match against the search root instead of splitting on a separator.
 fn relativize_line(line: &str, cwd: &Path) -> String {
-    let prefix = format!("{}/", cwd.display());
-    line.strip_prefix(&prefix).unwrap_or(line).to_string()
+    line.strip_prefix(&cwd.display().to_string())
+        .and_then(|rest| rest.strip_prefix(['/', std::path::MAIN_SEPARATOR]))
+        .unwrap_or(line)
+        .to_string()
 }
 
 fn mtime(path: &str) -> SystemTime {

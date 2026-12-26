@@ -104,7 +104,11 @@ async fn voice<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S) {
     }
     let config = crate::tui::voice::VoiceConfig::load();
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let found = crate::tui::voice::detect(&config, &path, dirs::home_dir().as_deref());
+    let found = crate::tui::voice::detect(
+        &config,
+        &path,
+        crate::platform::paths::home_dir().as_deref(),
+    );
     if args == "status" || args == "setup" {
         let mut text = format!("voice dictation\n{}", found.report());
         text.push_str(&match found.missing() {
@@ -512,7 +516,7 @@ fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
                 .or_else(|| have("AWS_DEFAULT_REGION"))
                 .unwrap_or_else(|| "not set".into()),
             have("AWS_PROFILE").unwrap_or_else(|| "not set".into()),
-            if dirs::home_dir().is_some_and(|h| h.join(".aws").is_dir()) {
+            if crate::platform::paths::home_dir().is_some_and(|h| h.join(".aws").is_dir()) {
                 "present"
             } else {
                 "absent"
@@ -561,7 +565,7 @@ fn setup_vertex(file: &Path, args: &str) -> Result<String, String> {
         .or_else(|| bare.first().cloned());
     let Some(project) = project else {
         let have = |n: &str| std::env::var(n).ok().filter(|v| !v.is_empty());
-        let adc = dirs::home_dir().is_some_and(|h| {
+        let adc = crate::platform::paths::home_dir().is_some_and(|h| {
             h.join(".config/gcloud/application_default_credentials.json")
                 .is_file()
         });

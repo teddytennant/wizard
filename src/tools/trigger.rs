@@ -427,6 +427,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn run_and_the_run_listing() {
         let (dir, t) = tool();

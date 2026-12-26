@@ -109,6 +109,30 @@ pub fn on_path_in(program: &str, path: Option<&OsStr>) -> bool {
     })
 }
 
+/// `program` as something that can be spawned.
+///
+/// Windows starts a bare name only when it is an `.exe`, and `npx`, `npm`
+/// and most of what npm installs is a `.cmd`, so there it is looked up the way
+/// a shell would. Unchanged everywhere else, and when nothing is found.
+pub fn spawnable(program: &str) -> PathBuf {
+    #[cfg(windows)]
+    if Path::new(program).components().count() == 1
+        && let Some(path) = std::env::var_os("PATH")
+    {
+        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        for dir in std::env::split_paths(&path) {
+            let found = std::iter::once("")
+                .chain(pathext.split(';'))
+                .map(|suffix| dir.join(format!("{program}{suffix}")))
+                .find(|candidate| is_executable(candidate));
+            if let Some(found) = found {
+                return found;
+            }
+        }
+    }
+    PathBuf::from(program)
+}
+
 /// The first executable file called `name` in a directory of `PATH`.
 pub fn find_on_path(name: &str) -> Option<PathBuf> {
     find_in(name, &std::env::var_os("PATH")?)

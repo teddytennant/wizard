@@ -224,6 +224,7 @@ fn acp_writes_nothing_to_stdout_that_is_not_json_rpc() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
         .arg("acp")
         .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0)
         .env_remove("WIZARD_MODEL")
         .env_remove("WIZARD_OLLAMA_HOST")
         .env_remove("WIZARD_LLAMACPP_HOST")
@@ -252,7 +253,7 @@ fn acp_writes_nothing_to_stdout_that_is_not_json_rpc() {
     // Killed on drop from here on, however the assertions below go.
     let mut server = Server(child);
 
-    let cwd = home.0.display().to_string();
+    let cwd = home.0.display().to_string().replace('\\', "\\\\");
     let mut stdin = server.0.stdin.take().expect("piped stdin");
     stdin
         .write_all(
@@ -367,6 +368,7 @@ fn acp_asks_when_the_run_names_a_permission_mode() {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_wizard"));
         cmd.arg("acp")
             .env("HOME", &home.0)
+            .env("USERPROFILE", &home.0)
             .env_remove("WIZARD_HOME")
             .env_remove("WIZARD_RUN_PERMISSION_MODE")
             .current_dir(&home.0)
@@ -446,6 +448,7 @@ fn acp_names_a_rules_only_session_by_what_it_does() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
         .arg("acp")
         .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0)
         .env_remove("WIZARD_HOME")
         .env_remove("WIZARD_RUN_PERMISSION_MODE")
         .current_dir(&home.0)
@@ -499,6 +502,7 @@ fn acp_sessions_offer_model_options_and_probes_leave_no_file() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
         .arg("acp")
         .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0)
         .env_remove("WIZARD_HOME")
         .env_remove("WIZARD_MODEL")
         .env_remove("WIZARD_OLLAMA_HOST")
@@ -627,6 +631,7 @@ fn initialized_server(
     let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
         .arg("acp")
         .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0)
         .env_remove("WIZARD_HOME")
         .env_remove("WIZARD_MODEL")
         .env_remove("WIZARD_SYSTEM_PROMPT")
@@ -1008,6 +1013,7 @@ impl AcpSession {
         let mut child = cmd
             .arg("acp")
             .env("HOME", &home.0)
+            .env("USERPROFILE", &home.0)
             .env_remove("WIZARD_HOME")
             .env_remove("WIZARD_MODEL")
             .env_remove("WIZARD_OLLAMA_HOST")
@@ -1500,6 +1506,7 @@ fn acp_a_new_key_is_used_in_the_open_conversation() {
     assert_eq!(keys.lock().unwrap().last().unwrap(), "good");
 }
 
+#[cfg(unix)]
 /// What the user had read of a reply is still there when its client went away before the end,
 /// however it went.
 #[test]
@@ -2131,7 +2138,6 @@ fn alive(pid: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-#[cfg(unix)]
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = std::time::Instant::now() + REPLY_TIMEOUT;
     while !done() {

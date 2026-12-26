@@ -8,12 +8,10 @@
 //! `fs::copy` over the destination has exactly the failure this avoids: an
 //! interruption leaves a truncated 0755 file where the binary was.
 //!
-//! Windows cannot do this at all: an executing image is locked and cannot be
-//! replaced or deleted. The port is not a different `rename` call, it is a
-//! different sequence: rename the running `.exe` aside (Windows *does* allow
-//! that), rename the staged file into position, and delete the displaced file
-//! on the next start. [`swap_into_place`] is where that sequence goes, and
-//! until it exists the non-Unix arm refuses loudly rather than half-installing.
+//! Windows locks an executing image: it cannot be replaced or deleted, but it
+//! can be renamed. So there the running `.exe` is renamed aside, the staged
+//! file is renamed into position, and the next install deletes what the last
+//! one displaced.
 
 use std::path::{Path, PathBuf};
 
@@ -91,6 +89,22 @@ pub fn install_executable(source: &Path, dest: &Path, backup_suffix: &str) -> Re
     Ok(backup)
 }
 
+/// Put `backup` back over `dest`, which may be what is running. The backup is
+/// gone once it is in place, and is kept when that fails.
+pub fn restore(backup: &Path, dest: &Path) -> Result<()> {
+    #[cfg(unix)]
+    std::fs::rename(backup, dest)?;
+    #[cfg(not(unix))]
+    {
+        let scratch = backup_path(dest, &format!("restore.{}", std::process::id()))?;
+        let _ = std::fs::remove_file(&scratch);
+        copy_and_sync(backup, &scratch)?;
+        swap_into_place(&scratch, dest)?;
+        let _ = std::fs::remove_file(backup);
+    }
+    Ok(())
+}
+
 /// `<exe>.<suffix>` beside the executable. The suffix is the caller's
 /// (`wizard.bak` for an update, `wizard.prev` for a deep evolve) so the two
 /// never overwrite each other's way back.
@@ -136,17 +150,36 @@ fn swap_into_place(scratch: &Path, dest: &Path) -> Result<()> {
     })
 }
 
-/// See the module docs: an executing image is locked on Windows, so this is a
-/// different sequence rather than a different call, and half-installing is
-/// worse than not installing.
+/// See the module docs. A second rename that fails puts the first one back.
 #[cfg(not(unix))]
 fn swap_into_place(scratch: &Path, dest: &Path) -> Result<()> {
-    let _ = std::fs::remove_file(scratch);
-    anyhow::bail!(
-        "replacing the running executable ({}) is not supported on this platform yet; \
-         install the new binary manually",
-        dest.display()
-    )
+    let installing = || format!("installing the new binary to {}", dest.display());
+    let fail = |err: std::io::Error| {
+        let _ = std::fs::remove_file(scratch);
+        anyhow!(err).context(installing())
+    };
+    if !dest.exists() {
+        return std::fs::rename(scratch, dest).map_err(fail);
+    }
+    // still locked while a wizard that was started from it runs
+    let displaced = |n: u32| backup_path(dest, &format!("displaced.{n}"));
+    let mut aside = None;
+    for n in 0..64 {
+        let name = displaced(n)?;
+        let _ = std::fs::remove_file(&name);
+        if aside.is_none() && !name.exists() {
+            aside = Some(name);
+        }
+    }
+    let aside = aside.with_context(installing)?;
+    std::fs::rename(dest, &aside).map_err(fail)?;
+    std::fs::rename(scratch, dest).map_err(|err| {
+        let _ = std::fs::rename(&aside, dest);
+        fail(err)
+    })?;
+    // works unless it is what is running
+    let _ = std::fs::remove_file(&aside);
+    Ok(())
 }
 
 /// Mark `path` executable (0755 on Unix). A no-op where the filesystem carries
@@ -196,18 +229,25 @@ mod tests {
     fn the_swap_replaces_the_target_and_keeps_the_old_binary() {
         let dir = tempfile::tempdir().expect("tempdir");
         let source = dir.path().join("new-wizard");
-        let dest = dir.path().join("wizard");
+        let dest = dir
+            .path()
+            .join(format!("wizard{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&source, b"new binary").expect("write source");
         std::fs::write(&dest, b"old binary").expect("write dest");
 
         let backup = install_executable(&source, &dest, TEST_SUFFIX).expect("install");
         assert_eq!(std::fs::read(&dest).expect("read dest"), b"new binary");
         assert_eq!(std::fs::read(&backup).expect("read backup"), b"old binary");
-        assert_eq!(backup, dir.path().join("wizard.bak"));
+        assert_eq!(
+            backup,
+            backup_path(&dest, TEST_SUFFIX).expect("backup path")
+        );
         assert!(
             is_executable(&dest),
             "the installed binary must be runnable"
         );
+        // Windows goes by the extension
+        #[cfg(unix)]
         assert!(
             is_executable(&backup),
             "the way back must be runnable too: `--rollback` and the `.prev` \

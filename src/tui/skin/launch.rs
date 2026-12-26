@@ -13,7 +13,9 @@ use super::handoff::{self, Handoff};
 use crate::claude::statusline::PROJECT_ENV as PROJECT_STATUS_LINE;
 use crate::claude::trust::{self, Gate};
 use crate::cli::run_flags;
-use crate::platform::process::{DieWithParentExt, PARENT_ENV};
+#[cfg(unix)]
+use crate::platform::process::DieWithParentExt;
+use crate::platform::process::PARENT_ENV;
 
 /// The looks run this binary as `wizard acp`, and read its path from here.
 const WIZARD_BIN: &str = "WIZARD_BIN";
@@ -216,7 +218,7 @@ pub fn companion_installed(name: &str) -> bool {
 pub fn find_companion(wizard: &Path, name: &str) -> Result<PathBuf> {
     if let Some(found) = search_dirs(wizard)
         .into_iter()
-        .map(|dir| dir.join(name))
+        .map(|dir| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
         .find(|candidate| candidate.is_file())
     {
         return Ok(found);
@@ -382,10 +384,11 @@ mod tests {
         let _search = pin_search(dir.path());
         let wizard = dir.path().join("wizard");
         assert!(find_companion(&wizard, "wizard-tui").is_err());
-        std::fs::write(dir.path().join("wizard-tui"), "").expect("write");
+        let look = format!("wizard-tui{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(dir.path().join(&look), "").expect("write");
         assert_eq!(
             find_companion(&wizard, "wizard-tui").expect("found"),
-            dir.path().join("wizard-tui")
+            dir.path().join(look)
         );
     }
 

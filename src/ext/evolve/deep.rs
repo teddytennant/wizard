@@ -1,6 +1,7 @@
 //! Tier 2: propose a diff over Wizard's own source checkout, take it through
 //! the [`gate`], and install the binary that comes out the other side.
 
+use crate::platform::paths::Resolve as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -681,7 +682,7 @@ fn repo_url() -> String {
 /// `wizard.prev` nobody wrote.
 fn resolved_exe() -> Result<PathBuf> {
     let exe = std::env::current_exe().context("locating the current executable")?;
-    exe.canonicalize()
+    exe.resolved()
         .with_context(|| format!("canonicalizing {}", exe.display()))
 }
 
@@ -692,7 +693,10 @@ fn resolved_exe() -> Result<PathBuf> {
 /// read as "already installed", which would skip the install and report
 /// success.
 fn is_same_binary(left: &Path, right: &Path) -> bool {
-    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+    match (
+        crate::platform::paths::canonicalize(left),
+        crate::platform::paths::canonicalize(right),
+    ) {
         (Ok(left), Ok(right)) => left == right,
         _ => false,
     }
@@ -743,7 +747,9 @@ mod tests {
     }
 
     use super::*;
+    #[cfg(unix)]
     use crate::ext::evolve::gate::{CargoRun, test_verdict};
+    #[cfg(unix)]
     use crate::ext::evolve::history::read_events;
 
     #[test]
@@ -802,6 +808,7 @@ mod tests {
     }
 
     /// A git checkout with one committed file, for the revert tests.
+    #[cfg(unix)]
     fn git_checkout(dir: &Path) -> bool {
         if !command_exists("git") {
             return false;
@@ -825,6 +832,7 @@ mod tests {
             && git(&["commit", "-qm", "base"])
     }
 
+    #[cfg(unix)]
     #[test]
     fn deep_evolve_reverts_and_records_the_patch_that_failed_its_tests() {
         let tmp = tempfile::tempdir().unwrap();
@@ -899,6 +907,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn every_gate_stage_reverts_the_patch_and_records_what_it_saw() {
         // The tests rung is covered above; these are the other two, with the
@@ -1012,6 +1021,7 @@ mod tests {
         assert!(err.contains("sudo install -m755"), "{err}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_install_target_is_resolved_through_symlinks() {
         let tmp = tempfile::tempdir().unwrap();

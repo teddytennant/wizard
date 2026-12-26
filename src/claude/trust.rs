@@ -665,7 +665,7 @@ fn gate_with(store: &Path, project_root: &Path, ask: Option<Ask<'_>>, env_truste
 /// does not resolve: a root we cannot name is a root we cannot key a decision
 /// on, and every caller treats that as untrusted.
 fn canonical_root(root: &Path) -> Option<PathBuf> {
-    match std::fs::canonicalize(root) {
+    match crate::platform::paths::canonicalize(root) {
         Ok(path) => Some(path),
         Err(err) => {
             tracing::warn!(
@@ -921,7 +921,9 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::platform::paths::{self, rust_sources};
+    #[cfg(unix)]
+    use crate::platform::paths;
+    use crate::platform::paths::rust_sources;
 
     /// Temp directory tree removed on drop.
     struct TempDir(PathBuf);
@@ -1519,6 +1521,7 @@ mod tests {
         assert_eq!(status_in(&store, &root), Status::Trusted);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_dressed_or_symlinked_root_cannot_ride_another_projects_approval() {
         let tmp = TempDir::new();
@@ -1549,6 +1552,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_approved_hooks_file_that_disappears_stays_silent() {
         let tmp = TempDir::new();
@@ -1597,8 +1601,8 @@ mod tests {
         let tmp = TempDir::new();
         let store = tmp.store();
         let root = project_with_hooks(&tmp, "true");
-        let key = std::fs::canonicalize(&root).expect("canonicalise");
-        let key = key.display();
+        let key = crate::platform::paths::canonicalize(&root).expect("canonicalise");
+        let key = key.display().to_string().replace('\\', "\\\\");
         // Three ways a line can be wrong, all of them ending in "ask again":
         // unparseable, parseable but missing the fingerprint, and parseable
         // with a fingerprint that is not this project's.
@@ -1839,9 +1843,9 @@ mod tests {
                 continue;
             }
             if call_sites.contains(&rel.as_path()) {
-                wired.push(rel.display().to_string());
+                wired.push(crate::platform::paths::slashed(&rel));
             } else if !may_mention.contains(&rel.as_path()) {
-                offenders.push(rel.display().to_string());
+                offenders.push(crate::platform::paths::slashed(&rel));
             }
         }
         assert!(

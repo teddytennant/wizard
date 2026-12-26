@@ -44,7 +44,7 @@ pub fn log_path() -> PathBuf {
             return PathBuf::from(dir).join("log.jsonl");
         }
     }
-    dirs::home_dir()
+    crate::platform::paths::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".local/state/turing/log.jsonl")
 }
@@ -765,7 +765,7 @@ mod tests {
         let _guard = TestLogGuard::new();
         let path = log_path();
         assert!(path.ends_with("log.jsonl"));
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let home = crate::platform::paths::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         assert!(!path.starts_with(home.join(".local/state/turing")));
     }
 

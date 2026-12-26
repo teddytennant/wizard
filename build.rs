@@ -21,6 +21,12 @@ fn main() {
     if target == "aarch64-unknown-linux-musl" {
         println!("cargo:rustc-link-arg=-lgcc");
     }
+    // Windows gives a program's main thread 1 MiB of stack; everything else, 8.
+    if target.ends_with("-windows-msvc") {
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    } else if target.contains("-windows-gnu") {
+        println!("cargo:rustc-link-arg-bins=-Wl,--stack,8388608");
+    }
     if target.ends_with("-linux-android")
         && let Some(builtins) = android_builtins()
     {

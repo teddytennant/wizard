@@ -1173,6 +1173,7 @@ mod tests {
 
     /// oracle: under `--permission-mode plan` the real tool answers a write with
     /// "Cannot write to <path> while in plan mode." and still runs `ls`.
+    #[cfg(unix)]
     #[tokio::test]
     async fn plan_mode_words_a_write_refusal_and_runs_read_only_commands() {
         use crate::agent::turn::Sink;

@@ -8,6 +8,7 @@
 //! links, resolved on read against the entry files, there is no link
 //! database, just the directory.
 
+use crate::platform::paths::Resolve as _;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -142,13 +143,15 @@ impl MemoryStore {
     fn open_with(project_root: &Path, custom_dir: Option<&str>) -> Result<Self> {
         if let Some(raw) = custom_dir {
             let dir = match raw.strip_prefix("~/") {
-                Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+                Some(rest) => crate::platform::paths::home_dir()
+                    .unwrap_or_default()
+                    .join(rest),
                 None => project_root.join(raw),
             };
             return Ok(Self { dir });
         }
         let canonical = project_root
-            .canonicalize()
+            .resolved()
             .unwrap_or_else(|_| project_root.to_path_buf());
         let dir = Config::memory_dir()?.join(project_slug(&canonical));
         Ok(Self { dir })

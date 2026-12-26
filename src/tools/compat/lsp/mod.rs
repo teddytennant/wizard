@@ -78,7 +78,7 @@ impl LspTool {
         }
         let mut out = Vec::new();
         let mut files = vec![cwd.join(".lsp.json")];
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = crate::platform::paths::home_dir() {
             files.push(home.join(".wizard").join("lsp.json"));
         }
         for file in files {
@@ -380,6 +380,7 @@ impl Tool for EnterPlanModeTool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -549,6 +550,7 @@ while True:
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn lsp_reports_a_server_that_will_not_start() {
         use std::os::unix::fs::PermissionsExt;

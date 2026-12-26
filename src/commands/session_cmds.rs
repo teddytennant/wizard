@@ -1,6 +1,7 @@
 //! `/branch`, `/rename`, `/cd`, `/background` and `/stop`: commands about the
 //! session itself rather than what is in it.
 
+use crate::platform::paths::Resolve as _;
 use std::path::{Path, PathBuf};
 
 use crate::agent::session::Session;
@@ -77,7 +78,7 @@ pub fn change_dir(dir: &str, root: &Path) -> Result<String, String> {
         }
     };
     let target = target
-        .canonicalize()
+        .resolved()
         .map_err(|err| format!("{}: {err}", target.display()))?;
     if !target.is_dir() {
         return Err(format!("{} is not a directory", target.display()));
@@ -93,7 +94,7 @@ pub fn change_dir(dir: &str, root: &Path) -> Result<String, String> {
 /// `/background [task]`: continue this conversation in a detached headless
 /// session, on a copy so the two never write to one file.
 pub fn background(session: Option<&str>, task: &str, root: &Path) -> Result<String, String> {
-    use std::os::unix::process::CommandExt;
+    use crate::platform::process::ProcessGroupExt;
     let source = current(session)?;
     let copy = source
         .fork(&sessions_dir()?, None)
@@ -117,7 +118,7 @@ pub fn background(session: Option<&str>, task: &str, root: &Path) -> Result<Stri
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .process_group(0)
+        .own_process_group()
         .spawn()
         .map_err(|err| format!("could not start the background session: {err}"))?;
     Ok(format!(
@@ -154,13 +155,8 @@ pub fn stop(which: &str) -> Result<String, String> {
     match matches.as_slice() {
         [] => Err(format!("no running background session matches '{which}'")),
         [row] => {
-            let pid = row.pid as i32;
             // The session leads its own process group, so its tools go too.
-            unsafe {
-                if libc::kill(-pid, libc::SIGTERM) != 0 {
-                    libc::kill(pid, libc::SIGTERM);
-                }
-            }
+            crate::platform::process::terminate_group(row.pid);
             crate::agent::session_registry::remove(&row.id);
             Ok(format!("stopped {} ({})", row.id, row.name))
         }

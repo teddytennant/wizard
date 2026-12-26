@@ -227,7 +227,7 @@ pub struct SendFeedbackTool;
 
 impl SendFeedbackTool {
     fn dir() -> PathBuf {
-        dirs::home_dir()
+        crate::platform::paths::home_dir()
             .unwrap_or_else(std::env::temp_dir)
             .join(".wizard")
             .join("feedback")

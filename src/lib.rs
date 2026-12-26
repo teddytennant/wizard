@@ -43,6 +43,8 @@ pub mod services;
 pub mod tools;
 pub mod tui;
 
+#[cfg(test)]
+use crate::platform::paths::Resolve as _;
 use std::io::IsTerminal;
 
 use anyhow::{Context, Result};
@@ -438,6 +440,9 @@ async fn run_standalone(cli: &cli::Cli) -> Result<Option<i32>> {
         C::Core => headless::harness::core()?,
         #[cfg(not(unix))]
         C::Core => anyhow::bail!("`wizard core` needs Linux or macOS"),
+        #[cfg(not(unix))]
+        C::Lab { .. } => anyhow::bail!("`wizard lab` needs Linux or macOS"),
+        #[cfg(unix)]
         C::Lab { args } => {
             chdir()?;
             services::lab::run(args)?
@@ -867,7 +872,7 @@ mod tests {
                 };
                 let path = path.trim_end_matches("\"]");
                 let target = file.parent().expect("in a directory").join(path);
-                if let Ok(target) = target.canonicalize()
+                if let Ok(target) = target.resolved()
                     && target.starts_with(root.join("src"))
                 {
                     shared.insert(target);

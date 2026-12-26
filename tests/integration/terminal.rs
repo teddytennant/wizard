@@ -51,6 +51,7 @@ impl Home {
             .env("PATH", std::env::join_paths(dirs).expect("PATH"))
             .env("TERM", "xterm-256color")
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("WIZARD_HOME", self.0.join(".wizard"))
             .env("CLAUDE_CONFIG_DIR", self.0.join(".claude"))
             .current_dir(&self.0);

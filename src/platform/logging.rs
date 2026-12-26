@@ -979,7 +979,7 @@ mod tests {
             .as_str()
             .expect("the panic's location is recorded");
         assert!(
-            location.contains("platform/logging.rs"),
+            location.replace('\\', "/").contains("platform/logging.rs"),
             "location points at the panicking line: {location}"
         );
         assert!(

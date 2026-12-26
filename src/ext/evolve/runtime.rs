@@ -265,6 +265,12 @@ impl Evolver {
             _ => false,
         };
 
+        let interpreter = if cfg!(windows) && !wants_luajit {
+            interpreter.or_else(|| Some(windows_interpreter(&proposal.script_content)))
+        } else {
+            interpreter
+        };
+
         let script_file = match proposal.script_name.as_deref().map(str::trim) {
             Some(name) if !name.is_empty() => sanitize_file_name(name)?,
             _ => format!(
@@ -458,7 +464,34 @@ fn script_extension(interpreter: Option<&str>) -> &'static str {
         {
             "lua"
         }
+        Some(i) if i.contains("powershell") || i.contains("pwsh") => "ps1",
         _ => "sh",
+    }
+}
+
+/// What runs `script` on Windows, which does not read a shebang: the program
+/// the shebang names, or else PowerShell.
+fn windows_interpreter(script: &str) -> String {
+    let shebang = script
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("#!"));
+    let mut words = shebang.unwrap_or_default().split_whitespace().peekable();
+    let mut program = words
+        .next()
+        .map(|path| path.rsplit('/').next().unwrap_or(path));
+    if program == Some("env") {
+        while words.next_if(|word| word.starts_with('-')).is_some() {}
+        program = words.next();
+    }
+    match program {
+        None => "powershell -NoProfile -ExecutionPolicy Bypass -File".to_string(),
+        // the Windows installer has no `python3`
+        Some("python3") => "python".to_string(),
+        Some(program) => std::iter::once(program)
+            .chain(words)
+            .collect::<Vec<_>>()
+            .join(" "),
     }
 }
 
@@ -467,6 +500,22 @@ mod tests {
     use super::*;
     use crate::tools::Tool;
     use crate::tools::subagent_tasks::CHECK_IN_EVERY;
+
+    #[test]
+    fn windows_runs_a_script_with_what_its_shebang_names() {
+        for (script, program) in [
+            ("#!/bin/sh\necho", "sh"),
+            ("#!/usr/bin/env python3\n", "python"),
+            (
+                "#!/usr/bin/env -S node --no-warnings\n",
+                "node --no-warnings",
+            ),
+        ] {
+            assert_eq!(windows_interpreter(script), program);
+        }
+        let shell = windows_interpreter("Get-Date");
+        assert_eq!(script_extension(Some(&shell)), "ps1");
+    }
 
     #[test]
     fn slugify_normalizes_names() {

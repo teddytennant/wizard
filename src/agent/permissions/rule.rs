@@ -251,7 +251,9 @@ fn domain_matches(pattern: &str, host: &str) -> bool {
 /// the filesystem.
 pub fn absolutize(path: &str, cwd: &Path) -> PathBuf {
     let path = match path.strip_prefix("~/") {
-        Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+        Some(rest) => crate::platform::paths::home_dir()
+            .unwrap_or_default()
+            .join(rest),
         None => PathBuf::from(path),
     };
     let joined = if path.is_absolute() {
@@ -281,7 +283,7 @@ pub fn absolutize(path: &str, cwd: &Path) -> PathBuf {
 fn path_matches(pattern: &str, root: &Path, cwd: &Path, path: &str, widen: bool) -> bool {
     let target = absolutize(path, cwd);
     let mut candidates = vec![target.clone()];
-    if let Ok(real) = std::fs::canonicalize(&target)
+    if let Ok(real) = crate::platform::paths::canonicalize(&target)
         && widen
     {
         candidates.push(real);
@@ -290,7 +292,7 @@ fn path_matches(pattern: &str, root: &Path, cwd: &Path, path: &str, widen: bool)
         Some(format!("/{abs}"))
     } else if let Some(rest) = pattern.strip_prefix("~/") {
         Some(
-            dirs::home_dir()
+            crate::platform::paths::home_dir()
                 .unwrap_or_default()
                 .join(rest)
                 .to_string_lossy()
@@ -423,6 +425,7 @@ mod tests {
     }
 
     /// Spellings of `rm x` that the shell reads as `rm x`.
+    #[cfg(unix)]
     #[test]
     fn deny_sees_the_program_however_it_is_written() {
         for line in [

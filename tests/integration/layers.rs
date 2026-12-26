@@ -96,7 +96,7 @@ fn a_lower_layer_does_not_name_a_higher_one() {
             .strip_prefix(&src)
             .unwrap()
             .to_string_lossy()
-            .into_owned();
+            .replace('\\', "/");
         let from = rel.split(['/', '.']).next().unwrap();
         let Some(from_rung) = rung(from) else {
             continue;

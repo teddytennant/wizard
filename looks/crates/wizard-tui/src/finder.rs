@@ -145,7 +145,11 @@ fn walk(cwd: &Path, most: usize) -> (Vec<String>, bool) {
                 if out.len() >= most {
                     return (out, true);
                 }
-                out.push(rel.to_string());
+                out.push(if cfg!(windows) {
+                    rel.replace('\\', "/")
+                } else {
+                    rel.to_string()
+                });
             }
         }
     }
@@ -213,10 +217,15 @@ fn browse(cwd: &Path, query: &str) -> Option<Found> {
         });
     }
     let out = ["/", "~/", "./", "../"];
-    if !out.iter().any(|p| query.starts_with(p)) {
+    // `C:\` or `C:/`
+    let drive = cfg!(windows)
+        && query.starts_with(|c: char| c.is_ascii_alphabetic())
+        && matches!(query.get(1..3), Some(":/" | ":\\"));
+    if !drive && !out.iter().any(|p| query.starts_with(p)) {
         return None;
     }
-    let (dir, part) = query.split_at(query.rfind('/')? + 1);
+    let parts: &[char] = if drive { &['/', '\\'] } else { &['/'] };
+    let (dir, part) = query.split_at(query.rfind(parts)? + 1);
     let at = match dir.strip_prefix("~/") {
         Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
         None => cwd.join(dir),

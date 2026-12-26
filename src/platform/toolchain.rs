@@ -84,14 +84,22 @@ pub fn runs(path: &Path) -> bool {
 pub fn find_rustup() -> Option<PathBuf> {
     if let Some(path_os) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_os) {
-            let candidate = dir.join("rustup");
+            let candidate = dir.join(program("rustup"));
             if candidate.is_file() {
                 return Some(candidate);
             }
         }
     }
-    let candidate = dirs::home_dir()?.join(".cargo").join("bin").join("rustup");
+    let candidate = crate::platform::paths::home_dir()?
+        .join(".cargo")
+        .join("bin")
+        .join(program("rustup"));
     candidate.is_file().then_some(candidate)
+}
+
+/// The file name of the program `name` on this host.
+pub fn program(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 
 /// Locate a working `cargo`: each `PATH` entry first (so a Termux/distro
@@ -101,13 +109,16 @@ pub fn find_rustup() -> Option<PathBuf> {
 pub fn find_cargo() -> Option<PathBuf> {
     if let Some(path_os) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_os) {
-            let candidate = dir.join("cargo");
+            let candidate = dir.join(program("cargo"));
             if runs(&candidate) {
                 return Some(candidate);
             }
         }
     }
-    let candidate = dirs::home_dir()?.join(".cargo").join("bin").join("cargo");
+    let candidate = crate::platform::paths::home_dir()?
+        .join(".cargo")
+        .join("bin")
+        .join(program("cargo"));
     runs(&candidate).then_some(candidate)
 }
 
@@ -126,7 +137,7 @@ pub fn augmented_path() -> std::ffi::OsString {
         paths.insert(0, dir.clone());
         // Drop ~/.cargo/bin when it is not the chosen toolchain's dir,
         // so a leftover rustup proxy cannot win for rustc/clippy/etc.
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = crate::platform::paths::home_dir() {
             let cargo_bin = home.join(".cargo").join("bin");
             if cargo_bin != dir {
                 paths.retain(|p| p != &cargo_bin);
@@ -134,7 +145,7 @@ pub fn augmented_path() -> std::ffi::OsString {
         }
         return std::env::join_paths(paths).unwrap_or(current);
     }
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = crate::platform::paths::home_dir() {
         let cargo_bin = home.join(".cargo").join("bin");
         if !paths.contains(&cargo_bin) {
             paths.push(cargo_bin);
@@ -146,7 +157,9 @@ pub fn augmented_path() -> std::ffi::OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::{exe_swap, shell};
+    #[cfg(unix)]
+    use crate::platform::exe_swap;
+    use crate::platform::shell;
 
     /// A busy executable is retried; a failing one is not.
     ///
@@ -197,10 +210,11 @@ mod tests {
         assert_eq!(missing_tries, 1, "an absent binary must not be retried");
     }
 
+    #[cfg(unix)]
     #[test]
     fn runs_rejects_failing_shim() {
         let tmp = tempfile::tempdir().unwrap();
-        let bad = tmp.path().join("cargo");
+        let bad = tmp.path().join(program("cargo"));
         // Resolved rather than `#!/bin/sh`, for the reason `write_cargo_shim`
         // gives: a shim that cannot exec would read as "cargo is broken" here
         // whatever the code under test did.

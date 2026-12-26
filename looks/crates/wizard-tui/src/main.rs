@@ -137,18 +137,19 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
         backend_wizard::WizardBackend::spawn_with(o.cwd.clone(), o.resume.clone(), true)?
     };
     let (msg_tx, msg_rx) = unbounded_channel::<Msg>();
+    #[cfg(unix)]
     run::watch_job_signals(msg_tx.clone());
     let fwd_tx = msg_tx.clone();
     // WIZARD_TUI_LOG=file: every backend event, one per line, for a bug report
     let mut log = env("LOG").filter(|p| !p.is_empty()).and_then(|p| {
+        #[cfg(unix)]
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(p)
-            .ok()?;
+        let mut open = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        open.mode(0o600);
+        let f = open.create(true).append(true).open(p).ok()?;
         // the whole session is in it, and one that was there can be open to others
+        #[cfg(unix)]
         f.set_permissions(PermissionsExt::from_mode(0o600)).ok()?;
         Some(f)
     });
@@ -253,6 +254,7 @@ fn wizard_version() -> Option<String> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(unix)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--rex-reference")) {
         return match wizard_tui::reference::send(&std::env::args().skip(2).collect::<Vec<_>>()) {
             Ok(()) => ExitCode::SUCCESS,
@@ -263,7 +265,7 @@ fn main() -> ExitCode {
         };
     }
     // Before the runtime: it edits the environment, and `wizard` may be dead already.
-    #[cfg(unix)]
+    agent_core::home::settle();
     agent_core::parent::exit_with_parent();
     if let Some(bin) = env("WIZARD_BIN") {
         std::env::set_var("OPENW_WIZARD_BIN", bin);
@@ -291,6 +293,9 @@ fn main() -> ExitCode {
         }
     };
     let done = match &o.follow {
+        #[cfg(windows)]
+        Some(_) => Err(anyhow::anyhow!("--follow is not there on Windows")),
+        #[cfg(unix)]
         Some(socket) => rt.block_on(wizard_tui::pop::follow(socket)),
         None => rt.block_on(real_main(o)),
     };

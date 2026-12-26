@@ -280,7 +280,7 @@ elseif args.action == "key" and args.chord == "bad" then
   error("no such key")
 end
 "#,
-            log = log.display()
+            log = crate::platform::paths::slashed(&log)
         );
         let backend = ScriptedBackend::at(write_driver(&dir, &lua));
 

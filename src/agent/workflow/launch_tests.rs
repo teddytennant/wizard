@@ -375,6 +375,7 @@ async fn a_resume_that_dies_early_keeps_the_journal() {
     assert_eq!(store::read_journal(&run.run_id).len(), 2);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn resume_is_refused_while_another_process_runs_it() {
     let ctx = ToolContext::new(std::env::temp_dir());

@@ -217,6 +217,7 @@ impl Home {
         command
             .args(args)
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("WIZARD_HOME", self.0.join(".wizard"))
             .env("CLAUDE_CONFIG_DIR", self.0.join(".claude"))
             .env_remove("WIZARD_MODEL")
@@ -840,7 +841,11 @@ fn omakase_reaches_the_model_on_a_print_run() {
 fn a_failing_gate_sends_the_model_back_until_it_passes() {
     let mock = Mock::start(vec![Reply::Text("done"), Reply::Text("fixed")]);
     let home = Home::new(&mock);
-    let gate = "test -f gate-seen || { touch gate-seen; exit 1; }";
+    let gate = if cfg!(windows) {
+        "if (!(Test-Path gate-seen)) { New-Item gate-seen; exit 1 }"
+    } else {
+        "test -f gate-seen || { touch gate-seen; exit 1; }"
+    };
     let out = home.run(&["-p", "--gate", gate, "make it pass"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let requests = mock.requests.lock().unwrap();
