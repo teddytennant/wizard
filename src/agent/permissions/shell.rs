@@ -366,7 +366,9 @@ fn run_by(mut words: Vec<String>, text: &str, depth: u8, found: &mut Vec<String>
         }
     }
     let script = match name {
-        "eval" => Some(rest.join(" ")),
+        // `flock file -c script`: the file is already off the front
+        "eval" | "-c" | "--command" => Some(rest.join(" ")),
+        "trap" => rest.iter().find(|w| !w.starts_with('-')).cloned(),
         "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => {
             let takes_script =
                 |w: &String| w.starts_with('-') && !w.starts_with("--") && w.contains('c');
@@ -451,6 +453,8 @@ fn without_wrappers(words: Vec<String>) -> Vec<String> {
             "env" => &["-a", "-u", "-C", "--unset", "--chdir"],
             "exec" => &["-a"],
             "nice" => &["-n", "--adjustment"],
+            "flock" => &["-w", "-E", "--timeout", "--wait", "--conflict-exit-code"],
+            "chrt" => &["-T", "-P", "-D"],
             "timeout" => &["-s", "-k", "--signal", "--kill-after"],
             "stdbuf" => &["-i", "-o", "-e", "--input", "--output", "--error"],
             "ionice" => &["-c", "-n", "-p"],
@@ -494,7 +498,13 @@ fn without_wrappers(words: Vec<String>) -> Vec<String> {
                 false => tail,
             };
         }
-        if name == "timeout" && after.first().is_some_and(|w| is_duration(w)) {
+        // the duration, the lock file, the priority
+        let operand = match name {
+            "timeout" | "chrt" => after.first().is_some_and(|w| is_duration(w)),
+            "flock" => !after.is_empty(),
+            _ => false,
+        };
+        if operand {
             after = &after[1..];
         }
         rest = after;
@@ -1897,9 +1907,9 @@ const RUNNERS: [&str; 17] = [
 ];
 
 /// Wrappers [`program_words`] looks past.
-const RUNS_WHAT_FOLLOWS: [&str; 14] = [
+const RUNS_WHAT_FOLLOWS: [&str; 17] = [
     "builtin", "coproc", "nohup", "time", "command", "setsid", "env", "exec", "nice", "timeout",
-    "stdbuf", "ionice", "xargs", "sudo",
+    "stdbuf", "ionice", "xargs", "sudo", "flock", "chrt", "trap",
 ];
 
 /// `/bin/rm` is `rm`.

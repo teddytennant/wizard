@@ -1027,3 +1027,18 @@ fn a_redirection_is_held_to_the_rules_for_writing() {
         );
     }
 }
+
+#[test]
+fn a_deny_sees_through_flock_chrt_and_trap() {
+    let policy_rule = Rule::parse("Bash(rm:*)", std::path::Path::new("/p")).unwrap();
+    for command in [
+        "flock f rm x",
+        "flock -w 5 f rm x",
+        "flock f -c 'rm x'",
+        "chrt -o 0 rm x",
+        "trap \"rm x\" EXIT",
+        "trap -- 'cd /; rm x' INT",
+    ] {
+        assert!(policy_rule.matches_command(command, true), "{command}");
+    }
+}
