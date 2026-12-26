@@ -2006,9 +2006,8 @@ impl Config {
                 }
                 raw
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                toml::to_string_pretty(&new).context("serializing config")?
-            }
+            // only what differs from the defaults
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => edit::merged("", &new)?,
             Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
         };
         crate::platform::secrets::write_atomic(&path, raw.as_bytes())

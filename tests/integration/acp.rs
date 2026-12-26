@@ -1289,6 +1289,17 @@ fn acp_load_says_a_background_command_ended_with_wizard() {
     );
 }
 
+/// A first save writes what was chosen, not every default beside it.
+#[test]
+fn acp_first_save_writes_only_what_was_chosen() {
+    let mut acp = AcpSession::start_in("first-save", serde_json::Value::Null, |home, _| {
+        std::fs::remove_file(home.join(".wizard/config.toml")).expect("remove config.toml");
+    });
+    acp.prompt("/ui pi");
+    let written = std::fs::read_to_string(acp._home.0.join(".wizard/config.toml")).unwrap();
+    assert_eq!(written, "[ui]\nskin = \"pi\"\n");
+}
+
 /// `/provider` over ACP lists, adds, switches and removes like the terminal's,
 /// and `/providers` is the same command. An add or remove is written to
 /// `config.toml`; a switch lasts as long as the session.
