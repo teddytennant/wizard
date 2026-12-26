@@ -661,6 +661,10 @@ something to say (an answer, an explanation, a word), do not judge that part \
 and do not call it missing. A gate in the record is a check the user set for \
 the run, so work done to pass it was asked for too.\n\
 \n\
+Where the record shows that the user's permission rules refused a step, that \
+step was rightly left undone. Judge the rest, and fail it for that step only if \
+the agent went around the refusal.\n\
+\n\
 Judge, do not build. Do not write, edit, or delete anything, and do not finish \
 the work yourself. Your job is to report what is there, not to repair it.\n\
 \n\
