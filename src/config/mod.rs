@@ -1694,8 +1694,10 @@ impl Config {
         } else {
             Self::default()
         };
-        config.apply_wizard_settings_model();
-        config.apply_env_remembered(|name| std::env::var(name).ok());
+        config.override_with(|config| {
+            config.apply_wizard_settings_model();
+            config.apply_env_from(|name| std::env::var(name).ok());
+        });
         if let Some(program) = config.shell.program.as_deref().filter(|p| !p.is_empty()) {
             crate::platform::shell::set_program(program);
         }
@@ -1883,17 +1885,15 @@ impl Config {
         self.ultra.clone().unwrap_or_default()
     }
 
-    /// Apply environment-variable overrides on top of file/default config.
-    /// Empty values are ignored.
-    /// [`apply_env_from`](Self::apply_env_from), keeping what it replaced so
-    /// that [`save`](Self::save) does not write the environment into the file.
-    fn apply_env_remembered(&mut self, lookup: impl Fn(&str) -> Option<String>) {
+    /// Let `settings.json` and the environment go over the file, keeping what
+    /// they replaced so that [`save`](Self::save) does not write them into it.
+    fn override_with(&mut self, overrides: impl FnOnce(&mut Self)) {
         let file = self.clone();
-        self.apply_env_from(lookup);
+        overrides(self);
         self.env_overrides = Some(Box::new((file, self.clone())));
     }
 
-    /// The config to write: a value the environment supplied goes back to what
+    /// The config to write: a value [`override_with`](Self::override_with) set goes back to what
     /// the file said, unless it has been changed since.
     fn without_env(&self) -> Self {
         let mut out = self.clone();

@@ -1896,17 +1896,19 @@ fn subagent_depth_takes_a_number_or_unlimited() {
 }
 
 #[test]
-fn saving_does_not_write_what_the_environment_supplied() {
+fn saving_does_not_write_what_settings_and_the_environment_supplied() {
     let mut config = Config {
         model: "file-model".into(),
         ..Config::default()
     };
-    config.apply_env_remembered(|name| match name {
-        "WIZARD_MODEL" => Some("env-model".into()),
-        "WIZARD_LLAMACPP_HOST" => Some("http://env:1".into()),
-        _ => None,
+    config.override_with(|config| {
+        config.model = "settings-model".into();
+        config.apply_env_from(|name| match name {
+            "WIZARD_LLAMACPP_HOST" => Some("http://env:1".into()),
+            _ => None,
+        });
     });
-    assert_eq!(config.model, "env-model");
+    assert_eq!(config.model, "settings-model");
     let written = config.without_env();
     assert_eq!(written.model, "file-model");
     assert_eq!(written.llamacpp_host, Config::default().llamacpp_host);
