@@ -120,11 +120,9 @@ impl Policy {
                 None => format!("Permission to use {name}{what} has been denied."),
             });
         }
-        if self
-            .ask
-            .iter()
-            .any(|rule| rule.matches_call(tool, args, &self.cwd, true))
-        {
+        if self.ask.iter().any(|rule| {
+            rule.matches_call(tool, args, &self.cwd, true) || self.redirects_into(rule, tool, args)
+        }) {
             return Decision::Ask(if workflow {
                 REVIEW_WORKFLOW.to_string()
             } else {
@@ -223,7 +221,7 @@ impl Policy {
     /// A deny rule applies to the call, directly or through `Read`: a `Read`
     /// deny on a path also stops edits to it.
     fn denies(&self, rule: &Rule, tool: &str, args: &Value) -> bool {
-        if rule.matches_call(tool, args, &self.cwd, true) {
+        if rule.matches_call(tool, args, &self.cwd, true) || self.redirects_into(rule, tool, args) {
             return true;
         }
         rule.tool == "Read"
@@ -241,6 +239,59 @@ impl Policy {
                     true,
                 )
             })
+    }
+
+    /// A path rule for editing (or reading) names a file this shell command
+    /// redirects into. Not under `bypassPermissions`, which reads commands
+    /// only as commands.
+    fn redirects_into(&self, rule: &Rule, tool: &str, args: &Value) -> bool {
+        if self.mode == PermissionMode::BypassPermissions
+            || toolmap::class(tool) != ToolClass::Shell
+            || rule.spec.is_none()
+            || !matches!(rule.tool.as_str(), "Edit" | "Write" | "Read")
+        {
+            return false;
+        }
+        let Some(command) = args.get("command").and_then(Value::as_str) else {
+            return false;
+        };
+        let rule = Rule {
+            tool: match rule.tool.as_str() {
+                "Read" => "Edit".to_string(),
+                other => other.to_string(),
+            },
+            ..rule.clone()
+        };
+        shell::split(command)
+            .writes
+            .iter()
+            .filter_map(|(_, target)| target.as_deref())
+            .any(|path| {
+                let args = serde_json::json!({ "path": path });
+                rule.matches_call("write_file", &args, &self.cwd, true)
+            })
+    }
+
+    /// A redirection into `target` may run unasked: an edit of that file
+    /// would. `.git` takes an `Edit` rule of its own, since what is written
+    /// there can run later.
+    fn may_redirect_to(&self, target: Option<&str>, after_cd: bool) -> bool {
+        let Some(path) = target else {
+            return false;
+        };
+        if after_cd && !std::path::Path::new(path).is_absolute() {
+            return false;
+        }
+        let args = serde_json::json!({ "path": path });
+        if shell::in_git_dir(&self.cwd, path)
+            && !self
+                .allow
+                .iter()
+                .any(|rule| rule.matches_call("write_file", &args, &self.cwd, false))
+        {
+            return false;
+        }
+        self.check("write_file", ToolAccess::Edit, &args) == Decision::Allow
     }
 
     /// An `ask` rule names this call. A prompt the mode raised (Claude's
@@ -267,6 +318,13 @@ impl Policy {
         }
     }
 
+    /// The allow rules that cover this one shell subcommand.
+    fn covering<'a>(&'a self, tool: &'a str, sub: &'a str) -> impl Iterator<Item = &'a Rule> {
+        self.allow
+            .iter()
+            .filter(move |rule| rule.names(tool) && rule.matches_command(sub, false))
+    }
+
     /// Some allow rule covers the whole call. For a compound shell command
     /// every subcommand needs its own cover, and a command that could not be
     /// split is never covered by a scoped rule.
@@ -291,13 +349,24 @@ impl Policy {
         if parts.unparseable || parts.commands.is_empty() {
             return false;
         }
-        parts.commands.iter().all(|sub| {
-            shell::is_read_only(sub)
-                || self
-                    .allow
-                    .iter()
-                    .any(|rule| rule.names(tool) && rule.matches_command(sub, false))
-        })
+        // `&>f` is split at its `&`, leaving a piece that is only a redirection
+        let only_redirects = |sub: &str| sub.starts_with('>');
+        parts.commands.iter().any(|sub| !only_redirects(sub))
+            && parts.commands.iter().all(|sub| {
+                only_redirects(sub)
+                    || shell::is_read_only(sub)
+                    || self.covering(tool, sub).next().is_some()
+            })
+            && parts.writes.iter().all(|(sub, target)| {
+                let named = self
+                    .covering(tool, sub)
+                    .any(|rule| rule.spec.as_deref().is_some_and(|spec| spec.contains('>')));
+                named
+                    || self.may_redirect_to(
+                        target.as_deref(),
+                        shell::changes_directory(&parts.commands),
+                    )
+            })
     }
 
     /// Rules grouped for `/permissions`.

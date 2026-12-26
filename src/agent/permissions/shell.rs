@@ -20,6 +20,9 @@ pub struct Parts {
     /// quote or substitution, a dangling `&&` or `||`). An allow rule must
     /// not approve such a command.
     pub unparseable: bool,
+    /// Each redirection that writes a file: the piece it is in, and the file,
+    /// or `None` when only the shell can say which.
+    pub writes: Vec<(String, Option<String>)>,
 }
 
 /// Split `line` on shell separators outside quotes, and descend into command
@@ -28,6 +31,7 @@ pub fn split(line: &str) -> Parts {
     let mut parts = Parts {
         commands: Vec::new(),
         unparseable: false,
+        writes: Vec::new(),
     };
     split_into(line, &mut parts, 0);
     parts
@@ -42,6 +46,8 @@ fn split_into(line: &str, parts: &mut Parts, depth: usize) {
     let mut current = String::new();
     let mut quote: Option<char> = None;
     let mut dangling = false;
+    // what the piece being read redirects output to
+    let mut writes = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -92,8 +98,15 @@ fn split_into(line: &str, parts: &mut Parts, depth: usize) {
                 } else if c == '`' {
                     i = take_backticks(&chars, i, &mut current, parts, depth);
                     continue;
+                } else if matches!(c, '<' | '>') {
+                    let (end, write) = redirection(&chars, i);
+                    current.extend(&chars[i..end]);
+                    writes.extend(write);
+                    i = end;
+                    dangling = false;
+                    continue;
                 } else if let Some(op) = operator_at(&chars, i) {
-                    flush(&mut current, parts);
+                    flush(&mut current, &mut writes, parts);
                     dangling = op == "&&" || op == "||";
                     i += op.chars().count();
                     continue;
@@ -110,7 +123,78 @@ fn split_into(line: &str, parts: &mut Parts, depth: usize) {
     if quote.is_some() || dangling {
         parts.unparseable = true;
     }
-    flush(&mut current, parts);
+    flush(&mut current, &mut writes, parts);
+}
+
+/// The redirection operator at `chars[start]`: the index after it, and the
+/// file it writes, if it writes one. `>|` and `>&` are one operator, so their
+/// second character separates nothing.
+fn redirection(chars: &[char], start: usize) -> (usize, Option<Option<String>>) {
+    let mut end = start;
+    // `<(` and `>(` are substitutions, which the caller reads
+    while matches!(chars.get(end), Some('<' | '>')) && chars.get(end + 1) != Some(&'(') {
+        end += 1;
+    }
+    let op: String = chars[start..end].iter().collect();
+    let copies = chars.get(end) == Some(&'&');
+    if copies || (op.ends_with('>') && chars.get(end) == Some(&'|')) {
+        end += 1;
+    }
+    if !op.contains('>') {
+        return (end, None);
+    }
+    let target = redirect_target(&chars[end..]);
+    let harmless = target.as_deref().is_some_and(|t| {
+        matches!(t, "/dev/null" | "/dev/stdout" | "/dev/stderr")
+            || (copies && t.trim_end_matches('-').chars().all(|c| c.is_ascii_digit()))
+    });
+    (end, (!harmless).then_some(target))
+}
+
+/// The word a redirection names, as the shell would read it. `None` when it
+/// takes an expansion to know.
+fn redirect_target(chars: &[char]) -> Option<String> {
+    let mut raw = String::new();
+    let mut quote = None;
+    let mut rest = chars.iter().skip_while(|c| matches!(c, ' ' | '\t'));
+    while let Some(&c) = rest.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some('"') if c == '\\' => {
+                raw.push(c);
+                raw.extend(rest.next());
+                continue;
+            }
+            Some(_) => {}
+            None if " \t\n;&|<>()".contains(c) => break,
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '\\' => {
+                raw.push(c);
+                raw.extend(rest.next());
+                continue;
+            }
+            None => {}
+        }
+        raw.push(c);
+    }
+    if quote.is_some() || raw.contains(['$', '`', '*', '?', '[', '{']) {
+        return None;
+    }
+    let word = bare_words(&raw).into_iter().next()?;
+    match raw.strip_prefix('~') {
+        None => Some(word),
+        // `~name` is someone's home, which is not looked up here
+        Some(rest) if rest.starts_with('/') => {
+            let home = dirs::home_dir()?;
+            Some(format!("{}{}", home.display(), &word[1..]))
+        }
+        Some(_) => None,
+    }
+}
+
+/// Whether writing `path` lands in a repository's `.git`, links followed.
+pub fn in_git_dir(cwd: &std::path::Path, path: &str) -> bool {
+    walked(&cwd.join(path)).is_none_or(|real| real.components().any(|c| c.as_os_str() == ".git"))
 }
 
 fn operator_at(chars: &[char], i: usize) -> Option<&'static str> {
@@ -121,8 +205,10 @@ fn operator_at(chars: &[char], i: usize) -> Option<&'static str> {
     })
 }
 
-fn flush(current: &mut String, parts: &mut Parts) {
+fn flush(current: &mut String, writes: &mut Vec<Option<String>>, parts: &mut Parts) {
     let trimmed = current.trim();
+    let piece = |target| (trimmed.to_string(), target);
+    parts.writes.extend(writes.drain(..).map(piece));
     if !trimmed.is_empty() {
         parts.commands.push(trimmed.to_string());
     }

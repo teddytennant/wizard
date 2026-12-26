@@ -969,3 +969,61 @@ fn a_deny_rule_sees_what_find_a_function_and_a_fed_shell_run() {
         assert!(matches!(run(&asks, command), Decision::Ask(_)), "{command}");
     }
 }
+
+#[test]
+fn a_redirection_is_held_to_the_rules_for_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = Policy::new(dir.path().join("project"));
+    std::fs::create_dir(&policy.cwd).unwrap();
+    policy.mode = PermissionMode::AcceptEdits;
+    policy.allow_rule("Bash(echo:*)", "test");
+    let run = |policy: &Policy, command: &str| {
+        policy.check(
+            "execute",
+            ToolAccess::Execute,
+            &serde_json::json!({ "command": command }),
+        )
+    };
+    for runs in [
+        "echo hi",
+        "echo hi > out.txt",
+        "echo hi >> 'a b.txt' 2>&1",
+        "echo hi >| out.txt",
+        "echo hi &> out.txt",
+        "echo hi > /dev/null 2>/dev/stderr",
+        "echo '> ../x' \\> ../x",
+        "echo hi < ../in.txt",
+    ] {
+        assert_eq!(run(&policy, runs), Decision::Allow, "{runs}");
+    }
+    for asks in [
+        "echo hi > ../out.txt",
+        "echo hi >> .git/hooks/post-commit",
+        "echo hi >| ../x",
+        "echo hi &>> ../x",
+        "echo hi >& ../x",
+        "echo hi 2> ../x",
+        "echo hi <> ../x",
+        "echo hi > $OUT",
+        "echo \"$(echo '\"')\" > ../x",
+        "echo $(echo a > ../x)",
+        "cd .. && echo hi > x",
+        "> x",
+    ] {
+        assert!(matches!(run(&policy, asks), Decision::Ask(_)), "{asks}");
+    }
+    policy
+        .deny
+        .push(Rule::parse("Edit(secret)", &policy.cwd).unwrap());
+    assert!(matches!(run(&policy, "echo a > secret"), Decision::Deny(_)));
+
+    for rule in ["Bash", "Bash(echo hi > ../*)"] {
+        let mut wide = policy.clone();
+        wide.allow_rule(rule, "test");
+        assert_eq!(
+            run(&wide, "echo hi > ../out.txt"),
+            Decision::Allow,
+            "{rule}"
+        );
+    }
+}
