@@ -506,7 +506,7 @@ impl ExecCell {
             None => activity_marker(Some(call.started), self.animations),
         };
         let title = if let Some(moved) = &call.moved {
-            format!("I{}:", &moved[1..])
+            format!("{}:", agent_core::sentence(moved))
         } else if call.duration.is_none() {
             "Running".to_string()
         } else if call.user_shell {

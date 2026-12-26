@@ -54,6 +54,7 @@ pub(super) async fn build_agent(
 ) -> Result<Agent> {
     // Session first: the hook engine carries its id in every payload.
     let sessions_dir = Config::sessions_dir()?;
+    let reopened = !matches!(resume, SessionTarget::Fresh);
     let open_latest_or_fresh = || match Session::open_latest(&sessions_dir)? {
         Some(session) => Ok(session),
         None => Session::create(&sessions_dir),
@@ -68,6 +69,9 @@ pub(super) async fn build_agent(
             None => open_latest_or_fresh()?,
         },
     };
+    if reopened {
+        crate::agent::left::close(&session)?;
+    }
     let model = config.active().model;
     let native_tools = crate::llm::provider::probe_native_tools(client.as_ref(), &model).await;
     let mut agent = crate::agent::assemble_agent(

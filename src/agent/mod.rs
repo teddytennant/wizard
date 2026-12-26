@@ -19,6 +19,7 @@ pub mod fusion;
 pub mod gates;
 pub mod images;
 pub mod instructions;
+pub mod left;
 // Written by lab/codegen for speed, not for reading.
 #[allow(warnings, clippy::all)]
 #[forbid(unsafe_code)]
@@ -1865,6 +1866,22 @@ impl Agent {
             self.ctx.subagents.stop_all(grace),
             self.ctx.tasks.stop_all(grace),
         );
+    }
+
+    /// Before an exit: save the note of each background command that ended by itself and was
+    /// not read yet, so a resume does not count it among those the exit ended. One that died
+    /// to a signal may be the exit's own doing, and is left to the resume to name.
+    pub fn save_finished_tasks(&mut self) {
+        let by_itself = |status| matches!(status, crate::tools::tasks::TaskStatus::Done(0..=127));
+        for task in self.ctx.tasks.drain_completed_if(by_itself) {
+            self.push(ChatMessage::system(task_note(&task)));
+        }
+    }
+
+    /// Take over what `old` runs in the background, so replacing it ends none of it.
+    pub fn take_background(&mut self, old: &mut Agent) {
+        std::mem::swap(&mut self.ctx.tasks, &mut old.ctx.tasks);
+        std::mem::swap(&mut self.ctx.subagents, &mut old.ctx.subagents);
     }
 
     /// `/clear`: drop everything but the system prompt and start a fresh

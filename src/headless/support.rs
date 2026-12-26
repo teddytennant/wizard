@@ -31,9 +31,17 @@ async fn build_for(config: &Config, root: &Path, cli: &Cli) -> Result<Agent> {
             let dir = Config::sessions_dir()?;
             let session = Session::open_by_id(&dir, id)?
                 .with_context(|| format!("no session with the id '{id}'"))?;
+            crate::agent::left::close(&session)?;
             build_headless_agent_for_session(config, root, session, None).await
         }
-        None => build_headless_agent(config, root, cli.resume).await,
+        None => {
+            if cli.resume
+                && let Some(session) = Session::open_latest(&Config::sessions_dir()?)?
+            {
+                crate::agent::left::close(&session)?;
+            }
+            build_headless_agent(config, root, cli.resume).await
+        }
     }
 }
 

@@ -983,6 +983,26 @@ impl AcpSession {
         std::fs::create_dir_all(&home.0).expect("create temp dir");
         let (port, chats) = spawn_recording_ollama();
         write_config(&home.0, port);
+        let mut acp = Self::spawn(home, chats, meta, setup);
+        let cwd = acp._home.0.display().to_string();
+        let (reply, _) = acp.call(
+            "session/new",
+            serde_json::json!({"cwd": cwd, "mcpServers": []}),
+        );
+        acp.session_id = reply["result"]["sessionId"]
+            .as_str()
+            .expect("a session id")
+            .to_string();
+        acp
+    }
+
+    /// Start `wizard acp` over `home` and initialize it, with no session.
+    fn spawn(
+        home: TempDir,
+        chats: Chats,
+        meta: serde_json::Value,
+        setup: impl FnOnce(&Path, &mut Command),
+    ) -> Self {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_wizard"));
         setup(&home.0, &mut cmd);
         let mut child = cmd
@@ -1029,16 +1049,32 @@ impl AcpSession {
                 serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}, "_meta": meta}),
             )
             .0;
-        let cwd = acp._home.0.display().to_string();
-        let (reply, _) = acp.call(
-            "session/new",
-            serde_json::json!({"cwd": cwd, "mcpServers": []}),
-        );
-        acp.session_id = reply["result"]["sessionId"]
-            .as_str()
-            .expect("a session id")
-            .to_string();
         acp
+    }
+
+    /// Quit, then open the session again in a new `wizard acp`.
+    fn reopen(self) -> (Self, Vec<serde_json::Value>) {
+        let Self {
+            stdin,
+            mut _server,
+            _home,
+            chats,
+            session_id,
+            ..
+        } = self;
+        drop(stdin);
+        wait_until("wizard acp to exit", || {
+            _server.0.try_wait().unwrap().is_some()
+        });
+        let mut acp = Self::spawn(_home, chats, serde_json::Value::Null, |_, _| ());
+        let cwd = acp._home.0.display().to_string();
+        let (reply, updates) = acp.call(
+            "session/load",
+            serde_json::json!({"sessionId": session_id, "cwd": cwd, "mcpServers": []}),
+        );
+        assert!(reply["error"].is_null(), "session/load: {reply}");
+        acp.session_id = session_id;
+        (acp, updates)
     }
 
     /// Run `command` as a `!` line and move it to the background.
@@ -1228,6 +1264,29 @@ fn acp_ui_asks_before_it_kills_a_background_command() {
 
     let (_, updates) = acp.prompt("/ui pi");
     assert!(said(&updates).starts_with("saved [ui] skin = \"pi\""));
+}
+
+/// A background command the earlier process never reported is over: the
+/// replay says so, and the model is told once.
+#[test]
+fn acp_load_says_a_background_command_ended_with_wizard() {
+    let mut acp = AcpSession::start("left-running");
+    acp.background("sleep 120");
+
+    let (acp, replayed) = acp.reopen();
+    let replayed = serde_json::to_string(&replayed).unwrap();
+    assert!(replayed.contains("ended when Wizard quit"), "{replayed}");
+
+    let (mut acp, _) = acp.reopen();
+    acp.prompt("hello");
+    let turns = acp.model_turns();
+    let turn = turns.last().expect("a model turn");
+    assert_eq!(
+        turn.matches("[background task #1 ended when Wizard quit] sleep 120")
+            .count(),
+        1,
+        "{turn}"
+    );
 }
 
 /// `/provider` over ACP lists, adds, switches and removes like the terminal's,

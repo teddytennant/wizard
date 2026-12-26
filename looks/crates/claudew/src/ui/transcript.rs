@@ -848,7 +848,7 @@ fn tool(app: &App, t: &ToolCall, w: usize, detail: bool) -> Vec<Row> {
             };
             // above the output, where a long one does not push it out of sight
             let mut body = match agent_core::in_background(t).filter(|_| lines.len() > 1) {
-                Some(m) => format!("I{}\n", &m[1..]),
+                Some(m) => format!("{}\n", agent_core::sentence(&m)),
                 None => String::new(),
             };
             body.push_str(&lines[..shown].join("\n"));

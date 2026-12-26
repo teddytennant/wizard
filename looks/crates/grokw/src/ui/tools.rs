@@ -205,7 +205,11 @@ pub fn tool_entry(
             let what = input_str(call, &["description"])
                 .map(str::to_string)
                 .unwrap_or_else(|| first_line(&command_of(call)).to_string());
-            generic_row(key, body, "Task", &format!("started: {what}"), geo, th)
+            // one replayed from a wizard that has quit says so where it said it started
+            let how = agent_core::in_background(call)
+                .filter(|said| said.starts_with("ended"))
+                .unwrap_or_else(|| "started".into());
+            generic_row(key, body, "Task", &format!("{how}: {what}"), geo, th)
         }
         // an open read, list, search, web search or fetch shows what it found
         Class::Read | Class::List | Class::Search | Class::WebSearch | Class::Fetch

@@ -711,6 +711,15 @@ mod plan_mode_tests {
     }
 }
 
+/// `text` with its first letter capital, for a label that starts a line.
+pub fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 /// The lines `execute` writes to the model about a command, said to a person, or left out
 /// where the row already says it.
 pub fn command_said(out: &str) -> String {
@@ -769,6 +778,10 @@ pub fn in_background(call: &ToolCall) -> Option<String> {
     }
     let out = call.output.as_deref()?.trim_end();
     let last = out.rsplit('\n').next()?;
+    // a replayed one whose command went with the wizard that ran it
+    if last == "ended when Wizard quit" {
+        return Some(last.to_string());
+    }
     let (said, id) = last.rsplit_once(" as task ")?;
     let moved = ["you moved ", "you sent a message, ", "still running after "]
         .iter()

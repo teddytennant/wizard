@@ -497,11 +497,11 @@ async fn stop_sessions(state: &State) {
         sessions.values().map(|e| Arc::clone(&e.agent)).collect()
     };
     let stop = async {
-        futures_util::future::join_all(
-            agents
-                .iter()
-                .map(async |agent| agent.lock().await.stop_background().await),
-        )
+        futures_util::future::join_all(agents.iter().map(async |agent| {
+            let mut agent = agent.lock().await;
+            agent.save_finished_tasks();
+            agent.stop_background().await;
+        }))
         .await;
         // a moment for what was only told to stop: a subagent's own subagents
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1289,16 +1289,23 @@ async fn load_session(
     let session = Session::open_by_id(&sessions_dir, &id)
         .map_err(internal)?
         .ok_or_else(|| acp::Error::resource_not_found(Some(id.clone())))?;
+    // Rebuilding under a running turn would orphan its cancel handle and put
+    // a second writer on the session file.
+    let live = match state.sessions.lock().await.get(&id) {
+        Some(entry) if entry.agent.try_lock().is_err() => {
+            return Err(acp::Error::invalid_request().data("a turn is running on this session"));
+        }
+        entry => entry.map(|entry| Arc::clone(&entry.agent)),
+    };
+    // Not open here, so whatever it left running ran in a process that is gone.
+    if live.is_none()
+        && let Err(err) = crate::agent::left::close(&session)
+    {
+        tracing::warn!("acp: closing what the session left running: {err:#}");
+    }
     // The whole conversation, for the replay below. The agent loads its own
     // context, which starts at the last compaction.
     let history = session.load_full_history().map_err(internal)?;
-    // Rebuilding under a running turn would orphan its cancel handle and put
-    // a second writer on the session file.
-    if let Some(entry) = state.sessions.lock().await.get(&id)
-        && entry.agent.try_lock().is_err()
-    {
-        return Err(acp::Error::invalid_request().data("a turn is running on this session"));
-    }
 
     // Loading a session that is already live on this connection rebuilds it;
     // a turn still holding the old agent keeps it until the turn ends. It
@@ -1309,8 +1316,17 @@ async fn load_session(
     let (agent, cancel) =
         build_session_agent(state, &selection, &args.cwd, session.clone(), None).await?;
     selection.permission = permission_of(&*agent.lock().await);
+    // Opening it again, as a `/rewind` does, ends nothing it is running.
+    if let Some(old) = &live {
+        agent.lock().await.take_background(&mut *old.lock().await);
+    }
     let options = state.config_options(&selection).await;
-    state.sessions.lock().await.insert(
+    let mut sessions = state.sessions.lock().await;
+    let (board, tasks) = match sessions.remove(&id) {
+        Some(old) => (old.board, old.tasks),
+        None => Default::default(),
+    };
+    sessions.insert(
         id.clone(),
         SessionEntry {
             agent,
@@ -1323,11 +1339,12 @@ async fn load_session(
             tools_generation: crate::ext::pi::ext::generation(),
             commands_generation: crate::ext::pi::ext::generation(),
             steer: None,
-            board: Arc::default(),
+            board,
             busy: Busy::default(),
-            tasks: None,
+            tasks,
         },
     );
+    drop(sessions);
     state.watch_tasks_of(&id).await;
 
     // `_meta.isReplay` lets a client that already holds the transcript (T3
@@ -1441,6 +1458,8 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
     // `call-N` ids this connection mints for live turns.
     let call_id = |id: &str| ToolCallId::new(format!("history-{id}"));
     let mut updates = Vec::new();
+    let ended = crate::agent::left::ended_calls(messages);
+    let mut records = 0;
     for message in messages {
         // Written for the model, not something the user typed.
         if message.role == Role::User && message.text() == crate::agent::session::INTERRUPTED_REPLY
@@ -1459,7 +1478,13 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
             && let text = message.text()
             && let Some((command, output)) = crate::agent::parse_bash_record(&text)
         {
-            updates.extend(shell_updates(command, output, updates.len()));
+            let shown = if ended.contains(&crate::agent::left::shell_call(records)) {
+                crate::agent::left::ended_output(output).into()
+            } else {
+                std::borrow::Cow::Borrowed(output)
+            };
+            records += 1;
+            updates.extend(shell_updates(command, &shown, updates.len()));
             continue;
         }
         for block in shown {
@@ -1502,11 +1527,14 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
                     } else {
                         ToolCallStatus::Completed
                     };
-                    let shown = presented_output(
+                    let mut shown = presented_output(
                         &result.name,
                         crate::agent::shown_result(&result.content, failed),
                         failed,
                     );
+                    if ended.contains(&result.tool_use_id) {
+                        shown = crate::agent::left::ended_output(&shown).into();
+                    }
                     let fields = ToolCallUpdateFields::new().status(status).content(vec![
                         ToolCallContent::from(truncate(&shown, TOOL_OUTPUT_CAP)),
                     ]);

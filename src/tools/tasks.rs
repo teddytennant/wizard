@@ -579,10 +579,18 @@ impl TaskRegistry {
     /// Finished tasks not yet reported, each returned exactly once, ordered
     /// by id. The tail carries the last [`NOTIFY_TAIL_BYTES`] of output.
     pub fn drain_completed(&self) -> Vec<FinishedTask> {
+        self.drain_completed_if(|_| true)
+    }
+
+    /// [`drain_completed`](Self::drain_completed), taking only the tasks whose status
+    /// `take` accepts.
+    pub fn drain_completed_if(&self, take: impl Fn(TaskStatus) -> bool) -> Vec<FinishedTask> {
         let mut finished: Vec<FinishedTask> = self
             .lock()
             .iter_mut()
-            .filter(|(_, entry)| entry.status.is_finished() && !entry.reported)
+            .filter(|(_, entry)| {
+                entry.status.is_finished() && !entry.reported && take(entry.status)
+            })
             .map(|(id, entry)| {
                 entry.reported = true;
                 FinishedTask {
