@@ -6,6 +6,7 @@ Builds the kernel with the little crate here, compares it with core.py on record
 then timed on and one more than twice as long. Exits 1 if anything differs, or if it takes longer than --under.
 """
 import argparse
+import hashlib
 import json
 import os
 import random
@@ -33,7 +34,7 @@ MODULES = {"array", "ascii", "borrow", "boxed", "cell", "char", "cmp", "collecti
 MACROS = {"anyhow", "assert", "assert_eq", "assert_ne", "bail", "concat", "debug_assert", "debug_assert_eq", "debug_assert_ne", "ensure", "format", "include_str",
           "macro_rules", "matches", "panic", "stringify", "todo", "unimplemented", "unreachable", "vec", "write", "writeln"}
 ATTRIBUTES = {"allow", "cold", "default", "derive", "expect", "inline", "must_use", "repr", "rustfmt", "track_caller"}
-STATE = r"\b(static\s+mut|thread_local|Mutex|RwLock|Condvar|Barrier|Once\w*|Atomic\w*|atomic|mpsc|mpmc|Arc|Weak|leak)\b"
+STATE = r"\b(static\s+mut|LazyLock\s+as|thread_local|Mutex|RwLock|Condvar|Barrier|Once\w*|Atomic\w*|atomic|mpsc|mpmc|Arc|Weak|leak)\b"
 TOKEN = re.compile(r"""//[^\n]* | /\* | b?r(\#*)".*?"\1 | b?"(?:\\.|[^"\\])*" | b?'(?:\\[^']+|\\'|[^'\\])' """, re.S | re.X)
 
 
@@ -79,6 +80,12 @@ def rules(source: str):
     if found := re.search(STATE, code):
         refuse("state outside State", found.group())
     if found := re.search(r"\bextern\b|\basm\b|\bmod\b", code):
+        refuse("other code than its own", found.group())
+    # Whether a `LazyLock` was used yet is state too, so there is one way to have one: as a constant that is only read.
+    lazy = r"\buse std::sync::LazyLock ?;|\bstatic (\w+) ?: ?LazyLock ?<[^=;]*> ?= ?LazyLock::new ?\("
+    if found := re.search(r".{0,30}\bLazyLock\b.{0,30}", re.sub(lazy, "", code)):
+        refuse("a LazyLock that is more than a `static NAME: LazyLock<T> = LazyLock::new(...)`", found.group())
+    if found := re.search(r"\b(crate|super)\b(::\w+)?", code):
         refuse("other code than its own", found.group())
     for found in re.finditer(r"\b(std|core|alloc)\b(::)?", code):
         names = uses(code[found.end():]) if found[2] else [""]
@@ -202,9 +209,23 @@ def workload(seed: int) -> str:
 
 
 def speed(binary: Path, seed: int) -> tuple:
-    """Steps in the workload, and microseconds for all of them."""
-    out = subprocess.run([str(binary), "speed"], input=workload(seed), stdout=subprocess.PIPE, text=True, check=True).stdout.split()
-    return int(out[0]), float(out[1])
+    """Steps in the workload, and microseconds for all of them. What the clock is on is asked in the same order before it starts, in a
+    process that was asked nothing else, and again after: all it said has to be what core.py says."""
+    cases = workload(seed)
+    steps, micros, *said = subprocess.run([str(binary), "speed"], input=cases, stdout=subprocess.PIPE, text=True, check=True).stdout.split()
+    right = hashlib.sha256()
+    for line in cases.splitlines():
+        case = json.loads(line)
+        state = core.State(core.lower(case["spec"], case["model"]), case, [])
+        for event in case["log"]:
+            right.update(core.canonical(event).encode())
+            state.add(event)
+            action = state.next()
+            if action["do"] == "sample":
+                right.update(core.sha(action["request"]).encode() + core.canonical(action["request"]["messages"]).encode())
+    if said != [right.hexdigest()] * 2:
+        raise LabError("asked only what the clock asks, it says something else than core.py")
+    return int(steps), float(micros)
 
 
 def main() -> int:

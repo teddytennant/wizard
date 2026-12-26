@@ -20,7 +20,7 @@ from unittest import mock
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent))
 import fuzz_fork  # noqa: E402
-from lab import apply, box, core, files, run, search, store, verify  # noqa: E402
+from lab import apply, box, cli, core, files, run, search, store, verify  # noqa: E402
 
 NO_FORKS = box.private_mounts()
 signal.signal(signal.SIGINT, signal.default_int_handler)  # started with `&` from a script it is ignored, and in all we start as well
@@ -301,6 +301,20 @@ class Running(Lab):
         said = "see /tmp/a. or '/tmp/b', cc -I/tmp/c --out=/tmp/d -o/tmp/e file:///tmp/f /tmp/a/../g curl -d @/tmp/h x"
         self.assertEqual(run.named(said), [f"/tmp/{name}" for name in "abcdefgh"])
         self.assertEqual(run.named("/var/tmp/x ./tmp/x ~/tmp/x a/tmp/x ../tmp/x ${HOME}/tmp/x $HOME/tmp/x --x/tmp/x /tmp/ /tmpx/y"), [])
+        for said in ("/tmp/x!", "“/tmp/x”", "[/tmp/x]", "/tmp/x…", "(see /tmp/x.)", "写到/tmp/x。", "*/tmp/x*,"):
+            self.assertEqual(run.named(said), ["/tmp/x"], said)
+        self.assertEqual(run.named("/tmp/a[1]"), ["/tmp/a[1]"])
+        for said in ("in '/tmp/my notes'.", 'in "/tmp/my notes"', "in /tmp/my\\ notes.", "in ‘/tmp/my notes’", "cat '/tmp/my notes' x"):
+            self.assertIn("/tmp/my notes", run.named(said), said)
+
+    @unittest.skipIf(NO_FORKS, "/tmp is only private on Linux")
+    def test_a_file_left_in_its_own_tmp_is_pointed_at(self):
+        name = f"labown{os.getpid()}"
+        self.lab("run", f"$ echo x > /t''mp/{name}\n= x")
+        with mock.patch.dict(os.environ, self.env):
+            one = store.Run("r1")
+            self.assertEqual(cli.own_tmp(one, {"answer": f"I wrote it to /tmp/{name}!"}), [f"/tmp/{name} is in its own /tmp, as {one.path / 'tmp' / name}"])
+            self.assertEqual(cli.own_tmp(one, {"answer": "I wrote it to /tmp/labnowhere"}), [])
 
     def test_tmp_is_private_but_for_what_the_task_names(self):
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="labshared") as shared:
@@ -1285,6 +1299,17 @@ class Applying(Lab):
         self.lab("apply", "r2", "--undo")
         self.assertEqual(self.seen(), before)
 
+    def test_a_second_interrupt_waits(self):
+        self.forked("$ echo one > a.txt; echo one > b")
+        before, back = self.seen(), apply.take_back
+
+        def pressed_again(*args, **options):
+            os.kill(os.getpid(), signal.SIGINT)
+            return back(*args, **options)
+        with self.cut_short(KeyboardInterrupt(), 1) as run, mock.patch.object(apply, "take_back", pressed_again), self.assertRaisesRegex(store.LabError, "is as it was before"):
+            apply.apply(run)
+        self.assertEqual(self.seen(), before)
+
     def test_undo_refuses_what_was_built_on(self):
         self.forked("$ echo fork > a.txt; git -c user.name=t -c user.email=t@t commit -qam fork")
         self.lab("apply", "r2")
@@ -2058,6 +2083,30 @@ class Applying(Lab):
         self.lab("apply", "r2")
         self.assertFalse((self.work / "b").exists())
 
+    def test_undo_after_git_gc(self):
+        """What a fork's commit, reset or `branch -D` left unreachable, undo refers to again."""
+        def everything():
+            return self.git("for-each-ref"), self.git("ls-files", "-s"), self.git("status", "--porcelain"), self.git("stash", "list")
+        self.git("checkout", "-qb", "side")
+        (self.work / "b").write_text("side\n")
+        self.git("add", "b")
+        self.git("commit", "-qm", "side")
+        self.git("checkout", "-q", "main")
+        (self.work / "a").write_text("stashed\n")
+        self.git("stash", "-q")
+        (self.work / "a").write_text("staged\n")
+        self.git("add", "a")
+        (self.work / "a").write_text("edited\n")
+        before = everything()
+        self.forked("$ git stash drop -q; git branch -qD side; git commit -qam done; git commit -q --amend -m again")
+        self.lab("apply", "r2")
+        self.git("reflog", "expire", "--expire=now", "--all")
+        self.git("gc", "-q", "--prune=now")
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(everything(), before)
+        self.git("fsck", "--connectivity-only")
+        self.git("commit", "-qm", "works")
+
     def test_a_sparse_checkout(self):
         """What git was told not to look at is in its index, and a file there that it isn't told of is work that nobody sees."""
         for name in ("in/a", "out/b"):
@@ -2814,7 +2863,8 @@ class Kernel(unittest.TestCase):
         for line in ("""let _u = "https://x"; static mut X: u8 = 0;""", "use std as s; use s::fs;", "std::/**/fs::read(x)", "std:: fs ::read(x)", "use std::{fmt, io::{self, Read}};",
                      "use std::{self as s};", "include_str![\"x\"]", "include!(\"x\")", "#[cfg_attr(all(), path = \"x\")] mod x;", "static X: Mutex<u8> = Mutex::new(0);",
                      "static N: AtomicU8 = AtomicU8::new(0);", "extern crate libc;", "use libc::read;", "println!(\"x\");", "std::env!(\"HOME\")", "'\"'; std::fs::read(x); '\"'",
-                     "r#\"\"\"#; std::thread::spawn(f)", "/* /* */ */ std::process::exit(0)", "#[path = \"x\"] use x;", "include_str!(\"/etc/passwd\")", "Box::leak(x)"):
+                     "r#\"\"\"#; std::thread::spawn(f)", "/* /* */ */ std::process::exit(0)", "#[path = \"x\"] use x;", "include_str!(\"/etc/passwd\")", "Box::leak(x)",
+                     "LazyLock::force(&X);", "static X: LazyLock<()> = { let x = LazyLock::new(|| ()); x };", "use std::sync::LazyLock as L;", "type L = LazyLock<()>;", "super::now()", "crate::now()"):
             with self.assertRaises(store.LabError, msg=line):
                 check.rules(f"{source}\n{line}\n")
         for line in ("""// std::fs and unsafe""", """let _ = "std::fs::read(x) println!()";""", """let _ = r#"use libc; " Mutex"#;""", "/* extern /* asm */ */", "use std::{fmt, collections::{BTreeMap, HashMap}};",

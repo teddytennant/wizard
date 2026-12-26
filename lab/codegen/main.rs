@@ -6,6 +6,7 @@ use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use sha2::{Digest, Sha256};
 use kernel::{Json, Map, State, canonical, lower, plain, sha, strip, tools};
 
 #[path = "../../src/agent/kernel.rs"]
@@ -76,8 +77,17 @@ fn rest(case: &Json, harness: &Map) -> Result<Json> {
 }
 
 /// A pass over the cases does what `wizard -p --harness` does with the kernel, and nothing else.
-/// Prints the steps in one and the microseconds the best one took.
+/// Prints the steps in one, the microseconds the best one took, and a digest of all it said in one
+/// before those and one after.
 fn speed(lines: &[String]) -> Result<()> {
+    let said = || -> Result<String> {
+        let mut digest = Sha256::new();
+        for line in lines {
+            pass(line, |text| digest.update(text))?;
+        }
+        Ok(digest.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    };
+    let before = said()?;
     let (mut best, mut steps) = (Duration::MAX, 0);
     let began = Instant::now();
     let mut passes = 0;
@@ -85,27 +95,30 @@ fn speed(lines: &[String]) -> Result<()> {
         let start = Instant::now();
         steps = 0;
         for line in lines {
-            steps += pass(line)?;
+            steps += pass(line, |text| {
+                black_box(text);
+            })?;
         }
         best = best.min(start.elapsed());
         passes += 1;
     }
-    println!("{steps} {:.3}", best.as_secs_f64() * 1e6);
+    let micros = best.as_secs_f64() * 1e6;
+    println!("{steps} {micros:.3} {before} {}", said()?);
     Ok(())
 }
 
-fn pass(line: &str) -> Result<usize> {
+fn pass(line: &str, mut hear: impl FnMut(&str)) -> Result<usize> {
     let case = Json::parse(line)?;
     let harness = lower(case.at("spec")?, case.str_at("model")?)?;
     let mut state = State::new(harness, &case, &[])?;
     let log = case.list_at("log")?;
     for event in log {
-        black_box(canonical(event));
+        hear(&canonical(event));
         state.add(event)?;
         let action = state.decide()?;
         if action.str_at("do")? == "sample" {
-            black_box(state.request_sha()?);
-            black_box(state.messages_text()?);
+            hear(&state.request_sha()?);
+            hear(state.messages_text()?);
         }
     }
     Ok(log.len())

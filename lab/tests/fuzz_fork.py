@@ -141,6 +141,8 @@ class Trial:
         for path in INNER:
             if path not in old and (self.twin / path / ".git").exists() and not f"{path}/".startswith(hidden):
                 assert (self.work / path / ".git").exists() and self.git(self.work / path) == self.git(self.twin / path), f"the repository in {path} is another"
+        if self.rng.random() < 0.5:  # what only undo would need is not git's to keep
+            self.sh("git reflog expire --expire=now HEAD $(git for-each-ref --format='%(refname)' refs/heads); git gc -q --prune=now", self.work)
         self.lab("apply", "r2", "--undo", ok=(0, 2) if after == before else (0,))
         assert (*self.all(), self.files(self.named)) == (*before, named), f"undo left {self.all()}, not {before}"
         return "the same"

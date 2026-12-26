@@ -53,8 +53,12 @@ fn env(name: &str) -> Option<std::ffi::OsString> {
 
 /// What reopens this session, in this look. Started by `wizard` (with `[ui] skin = "wizard"`),
 /// `wizard --resume` comes back here with the newest session of the project; started on its
-/// own, it is this binary as it was typed, with the session's id.
+/// own, it is this binary as it was typed, with the session's id. `wizard lab tui` has sessions
+/// of its own and says how in `WIZARD_TUI_RESUME`.
 fn resume_command(by_wizard: bool, session: &str) -> String {
+    if let Some(command) = env("RESUME") {
+        return format!("{} {session}", command.to_string_lossy());
+    }
     if by_wizard {
         return "wizard --resume".to_string();
     }
