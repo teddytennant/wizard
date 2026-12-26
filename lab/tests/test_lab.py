@@ -1531,7 +1531,7 @@ class Applying(Lab):
         self.lab("run", f"$ true\n= {shared}/old, {shared}/new and {shared}/folder")
         self.lab("fork", "r1", "--say", f"$ echo mine > {shared}/old; echo new > {shared}/new; mkdir {shared}/folder; echo in > {shared}/folder/in\n"
                     "$ git config user.name t; git config user.email t; git checkout -qb feature; echo n > n; rm c; git add -A; git commit -qm new\n"
-                    "$ echo s1 > n; git stash -q; echo s2 > n; git stash -q; git branch -D old; git tag t; echo staged > a.txt; git add a.txt; echo loose > a.txt\n"
+                    "$ echo s1 > n; git stash -q; echo s2 > n; git stash -q; git branch -D old; git branch old/er; git tag t; echo staged > a.txt; git add a.txt; echo loose > a.txt\n"
                     "$ git init -q sub; echo s > sub/s; mkdir -p in; git init -q in/sub; git -C in/sub config user.name x\n= y")
         inner = lambda: [(self.work / name / ".git/config").exists() for name in ("sub", "in/sub")]
         seen = lambda: {**self.seen(), "stash": self.git("stash", "list", "--format=%gs %H"), "inner": inner(),
@@ -1991,6 +1991,114 @@ class Applying(Lab):
         self.assertIn("+1", self.git("stash", "show", "-p", "stash@{1}"))
         self.lab("apply", "r2", "--undo")
         self.assertEqual(self.git("stash", "list"), "")
+
+    def test_an_ignored_file_that_the_fork_deleted(self):
+        (self.work / ".gitignore").write_text(".env\n")
+        (self.work / ".env").write_text("KEY=1\n")
+        self.forked("$ rm .env; echo 2 > b")
+        out = self.lab("apply", "r2")
+        self.assertIn("r2 deleted .env, which git ignores, so here it stays", out + self.err)
+        self.assertTrue((self.work / ".env").exists())
+
+    def test_in_a_git_hook(self):
+        """Git tells a hook which repository it is of, and a run is of another."""
+        self.git("init", "-q", str(self.root / "outer"))
+        outer = str(self.root / "outer/.git")
+        self.lab("run", "$ git rev-parse --absolute-git-dir\n= x", GIT_DIR=outer, GIT_INDEX_FILE=f"{outer}/index", GIT_PREFIX="")
+        self.assertIn(f"{self.work}/.git", self.results("r1")[0])
+
+    def test_a_stash_below_the_first(self):
+        for n in "123":
+            (self.work / "b").write_text(n)
+            self.git("stash", "push", "-qm", f"s{n}")
+        stashes = lambda: self.git("stash", "list", "--date=raw", "--format=%gd %H %gs")
+        before = stashes()
+        self.forked("$ git stash drop -q stash@{1}")
+        self.assertEqual(self.lab("apply", "r2"), "M the stash\n")
+        self.assertEqual(self.git("stash", "list", "--format=%gs"), "On main: s3\nOn main: s1\n")
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual([line.split(" ", 2)[2] for line in stashes().splitlines()], [line.split(" ", 2)[2] for line in before.splitlines()])
+        self.git("stash", "drop", "-q", "stash@{2}")
+        self.lab("apply", "r2", code=2)
+        self.assertIn("refs/stash", self.err)
+
+    def test_a_sparse_checkout(self):
+        """What git was told not to look at is in its index, and a file there that it isn't told of is work that nobody sees."""
+        for name in ("in/a", "out/b"):
+            (self.work / name).parent.mkdir()
+            (self.work / name).write_text("1\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "two")
+        self.git("checkout", "-qb", "side")
+        (self.work / "out/b").write_text("side\n")
+        self.git("commit", "-qam", "side")
+        self.git("checkout", "-q", "main")
+        self.git("sparse-checkout", "set", "in")
+        self.git("update-index", "--assume-unchanged", "in/a")
+        before = self.git("ls-files", "-v", "-s"), self.git("status", "--porcelain")
+        self.forked("$ git sparse-checkout disable; echo fix >> out/b")
+        self.lab("apply", "r2")
+        self.assertEqual(self.git("status", "--porcelain"), " M out/b\n")
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual((self.git("ls-files", "-v", "-s"), self.git("status", "--porcelain")), before)
+        self.lab("fork", "r1", "--say", "$ git merge -q side; git status --porcelain\n= y")
+        self.lab("apply", "r3")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.git("show", ":out/b"), "side\n")
+        self.lab("apply", "r3", "--undo")
+        self.assertEqual((self.git("ls-files", "-v", "-s"), self.git("status", "--porcelain")), before)
+
+    def test_a_branch_in_the_way_of_its_new_name(self):
+        self.git("checkout", "-qb", "a")
+        self.git("tag", "x/y")
+        before = self.seen()
+        self.forked("$ git branch -m a a/b; git tag -d x/y; git tag x; echo n > n; git add n; git -c user.name=t -c user.email=t@t commit -qm new")
+        self.lab("apply", "r2")
+        self.assertEqual(self.git("for-each-ref", "--format=%(refname)"), "refs/heads/a/b\nrefs/heads/main\nrefs/tags/x\n")
+        self.assertEqual(self.git("log", "-1", "--format=%s %D"), "new HEAD -> a/b\n")
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(self.seen(), before)
+
+    def test_a_remote_with_a_new_name(self):
+        """refs/remotes/origin/HEAD names another ref, and it moves too."""
+        self.git("init", "-q", "--bare", "-b", "main", str(self.root / "there"))
+        self.git("remote", "add", "origin", str(self.root / "there"))
+        self.git("push", "-q", "origin", "main")
+        self.git("remote", "set-head", "origin", "main")
+        links = lambda: self.git("for-each-ref", "refs/remotes", "--format=%(refname) %(symref)")
+        before = links()
+        self.assertIn("refs/remotes/origin/HEAD refs/remotes/origin/main", before)
+        self.forked("$ git remote rename origin up")
+        self.lab("apply", "r2")
+        self.assertEqual(links(), before.replace("origin", "up"))
+        self.lab("apply", "r2", "--undo")
+        self.assertEqual(links(), before)
+
+    def test_a_fork_that_keeps_its_refs_another_way(self):
+        """`git refs migrate` is no change to the project, and its settings without its refs would break the original."""
+        if tuple(map(int, re.findall(r"\d+", self.git("version"))[:2])) < (2, 48):
+            self.skipTest("this git can't migrate a repository with a reflog")
+        for of, to, run, fork in (("files", "reftable", "r1", "r2"), ("reftable", "files", "r3", "r4")):
+            with self.subTest(to=to):
+                shutil.rmtree(self.work / ".git")
+                self.git("init", "-q", "-b", "main", f"--ref-format={of}")
+                (self.work / "b").write_text("b\n")
+                self.git("add", "-A")
+                self.git("commit", "-qm", "first")
+                (self.work / "b").write_text("stashed\n")
+                self.git("stash", "push", "-qm", "s1")
+                config = (self.work / ".git/config").read_bytes()
+                self.lab("run", "= x")
+                self.lab("fork", run, "--say", f"$ git refs migrate --ref-format={to} && git config lab.new yes && echo 2 > b && "
+                         "git -c user.name=t -c user.email=t@t stash push -qm s2 && git tag t\n= y")
+                self.lab("apply", fork)
+                self.assertEqual(self.git("rev-parse", "--show-ref-format"), f"{of}\n")
+                self.assertEqual(self.git("config", "lab.new"), "yes\n")
+                self.assertEqual(self.git("stash", "list", "--format=%gs"), "On main: s2\nOn main: s1\n")
+                self.assertEqual(self.git("log", "-1", "--format=%s %D"), "first HEAD -> main, tag: t\n")
+                self.lab("apply", fork, "--undo")
+                self.assertEqual((self.work / ".git/config").read_bytes(), config)
+                self.assertEqual(self.git("stash", "list", "--format=%gs"), "On main: s1\n")
 
     def test_stashes_in_the_other_ref_format(self):
         shutil.rmtree(self.work / ".git")
@@ -2678,6 +2786,17 @@ class Kernel(unittest.TestCase):
             check.rules(f"{source}\n{line}\n")
 
 
+    def test_a_kernel_that_writes_the_log_wrong(self):
+        """What it is timed on besides the next action, and what Wizard asks of it besides, is compared as well."""
+        sys.path.insert(0, str(HERE.parent / "codegen"))
+        import check
+        case = {"spec": {}, "model": "m", "dir": "/work", "log": [{"kind": "user", "text": " hi "}]}
+        right = check.asked(case)
+        check.rest("it", case, {"rest": right})
+        for what, wrong in (("log", ["{}"]), ("log", []), ("sha", [""]), ("strip", [" hi "]), ("plain", core.canonical(core.lower({}, "m"))), ("tools", "[]"), ("unanswered", False)):
+            with self.assertRaisesRegex(store.LabError, f"it: `{'canonical' if what == 'log' else what}` differs"):
+                check.rest("it", case, {"rest": {**right, what: wrong}})
+
     def test_a_kernel_that_goes_wrong_late(self):
         """The logs it is timed on are longer than most, and one that is only wrong there would win."""
         sys.path.insert(0, str(HERE.parent / "codegen"))
@@ -2687,11 +2806,12 @@ class Kernel(unittest.TestCase):
                 kernel = Path(place, "kernel")
                 kernel.write_text(f"""#!{sys.executable}
 import sys
-sys.path.insert(0, {str(HERE.parent)!r})
+sys.path[:0] = [{str(HERE.parent)!r}, {str(HERE.parent / "codegen")!r}]
 from lab import core, verify
+import check
 right = core.State.next
 core.State.next = lambda self: right(self) if self.step <= {at} else {{"do": "end", "status": "done"}}
-verify.serve()
+verify.serve(lambda case: {{"rest": check.asked(case)}})
 """)
                 kernel.chmod(0o755)
                 with self.assertRaisesRegex(store.LabError, said):

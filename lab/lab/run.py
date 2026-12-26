@@ -517,7 +517,7 @@ def layers(parent: Run, files: Files, run: Run) -> list:
     files are copied, but for those that can't be read: the fork's `unread`. A path is relative to the project, or absolute: something in the run's own directory, such as its /tmp, or in a .git elsewhere."""
     ours = lambda path: str(run.path / Path(path).relative_to(parent.path)) if Path(path).is_relative_to(parent.path) else path
     unread = [path for path in files.unread() if not os.access(files.work / path, os.R_OK)]
-    out, above = [], {ours(l["path"]): l for l in parent.head.get("layers", ())}
+    copied, out, above = [], [], {ours(l["path"]): l for l in parent.head.get("layers", ())}
     outside = lambda part: {p.rstrip("/") for p in files.ignored(part)} | {*files.loose(part)[0], *files.loose(part)[2]}
     paths = {path: Path(parent.head["files"]) / path for path in outside("tree") | set(above)}
     paths.update({str(run.path / "tmp" / path): parent.path / "tmp" / path for path in outside("tmp")})
@@ -543,11 +543,11 @@ def layers(parent: Run, files: Files, run: Run) -> list:
             target.parent.mkdir(parents=True, exist_ok=True)
             if source.is_symlink() or os.access(source, os.R_OK):
                 copy_live(source, target)
+                copied += [path] if not os.path.isabs(path) else []
             elif source.exists():
                 unread.append(path)
             continue
         base = run.path / "over" / str(len(out))
         out.append({"path": path, "lower": lower, "upper": str(base / "upper"), "work": str(base / "work")})
-    if unread:
-        run.update(unread=sorted(unread))
+    run.update(copied=copied, **({"unread": sorted(unread)} if unread else {}))
     return out

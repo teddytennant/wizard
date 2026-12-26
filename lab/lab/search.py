@@ -24,7 +24,7 @@ from . import core
 from .attempts import together
 from .box import OVERTIME, private_mounts
 from .run import CHECK_TIMEOUT, Driver, create
-from .store import LabError, home, python
+from .store import LabError, home, python, surroundings
 
 
 def tasks(folder: str, names=()) -> list:
@@ -97,7 +97,7 @@ def outside(task: Path, model: str, command: str, max_secs=0.0, **_) -> dict:
     can't stop it.
     """
     work = copy(task)
-    env, start = {**os.environ, "MODEL": model}, time.monotonic()
+    env, start = {**surroundings(), "MODEL": model}, time.monotonic()
     hide = [] if private_mounts() else out_of_sight(task)
     code, output = finish(command, hide, work, env, (task / "task.md").read_text().strip(), max_secs)
     secs, reply = time.monotonic() - start, {}
@@ -172,7 +172,7 @@ class Kept:
 BROKEN = ("model error", "lab error", "stopped")
 
 
-def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report, budget=0.0, seed=0, log=None, **limits) -> list:
+def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report, budget=0.0, share="", seed=0, log=None, **limits) -> list:
     """`n` trials of every task under every arm, shuffled inside each task so a slow hour hits all arms alike.
 
     An arm is a harness spec, or a command that runs some other agent. A trial the provider gave no answer in says nothing about
@@ -224,7 +224,7 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
             time.sleep(0.1)  # let each write down that it was stopped
         raise
     if None in rows:
-        report({"note": f"${budget:g} is spent, so {rows.count(None)} of the {len(order)} trials were not run"})
+        report({"note": f"${budget:g}{share} is spent, so {rows.count(None)} of the {len(order)} trials were not run"})
         rows = [row for row in rows if row]
     broken = [r for r in rows if r["status"] in BROKEN]
     if len(broken) * 10 > len(rows):
@@ -347,7 +347,7 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
         if name != "base" and core.lower(arm, model) != core.lower(found_for(spec, model, json.loads(name)), model):
             raise LabError(f"{name} would not run as it would be written down, so there is no use in measuring it")
     while len(arms) > 2:
-        got = bench(train, arms, model, source, trials, jobs, heard, budget * 0.6 - spent if budget else 0, seed=turn, **limits)
+        got = bench(train, arms, model, source, trials, jobs, heard, budget * 0.6 - spent if budget else 0, " of the budget, the share for this round,", seed=turn, **limits)
         turn += 1
         spent = sum(paid)
         rows += got
@@ -366,7 +366,7 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
             arms = {"base": base, keep[0]: arms[keep[0]]}
     best = next(a for a in arms if a != "base")
     say(f"held out: {best} against the base, {len(held)} tasks x {n}")
-    final = bench(held, arms, model, source, n, jobs, heard, max(budget - spent, 0.01) if budget else 0, seed=7, **limits)
+    final = bench(held, arms, model, source, n, jobs, heard, max(budget - spent, 0.01) if budget else 0, " of the budget, the share for the last round,", seed=7, **limits)
     score, cost = compare(final, "base", best, passed), compare(final, "base", best, price)
     better = score["p"] < 0.05 and score["diff"] > 0
     cheaper = cost["p"] < 0.05 and cost["diff"] < 0 and score["low"] > -MARGIN and score["diff"] >= 0

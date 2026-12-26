@@ -546,8 +546,8 @@ class Files:
             return copy.read_bytes()
 
     @contextmanager
-    def config(self, data: bytes):
-        copy = self.store / f"config-{os.getpid()}-{threading.get_ident()}"
+    def config(self, data: bytes, name="config"):
+        copy = self.store / f"{name}-{os.getpid()}-{threading.get_ident()}"
         copy.write_bytes(data)
         try:
             yield copy

@@ -478,6 +478,24 @@ fn a_run_that_deletes_its_output_goes_on() {
     assert!(results[6].0.contains("again"), "{results:?}");
 }
 
+/// Git tells a hook which repository it is of, and a run started from one may be of another.
+#[test]
+fn commands_are_not_told_of_the_repository_of_a_git_hook() {
+    let (url, _) = server(vec![
+        Turn::Calls(vec![run("env | grep -c ^GIT_DIR=")]),
+        Turn::Says("done"),
+    ]);
+    let home = Home::new(&url, json!({}));
+    let out = home
+        .wizard(&["-p", "--harness", "../h.json", "go"])
+        .env("GIT_DIR", "/nowhere/.git")
+        .output()
+        .expect("wizard runs");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let log = home.log("r1");
+    assert!(results(&log)[0].0.starts_with('0'), "{log:?}");
+}
+
 #[test]
 fn a_bad_harness_or_flag_is_refused_before_a_run_is_made() {
     let (url, seen) = server(vec![Turn::Says("never")]);

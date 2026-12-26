@@ -24,6 +24,10 @@ KEPT = ("index", "objects", "refs", "logs", "reftable", *PASSING[1:])  # of a .g
 
 MEANT, EMPTY = "meant to be added", ("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813")  # see `meant`
 
+SKIP, HELD = "skip-worktree", "assume-unchanged"  # what git was told of a file, in the words of `git update-index`. A sparse checkout is made of the first
+
+FORMAT, VERSION = "extensions.refstorage", "core.repositoryformatversion"  # how a repository keeps its refs, which is no change to them
+
 STASHES = ("log", "-g", "--format=%H %gs", "refs/stash", "--")  # the ones below the first are only in its log
 
 
@@ -41,7 +45,7 @@ class Git:
     """A snapshot of a .git, read by git itself: branches and tags, HEAD, the staged state of every file, and its other files."""
 
     def __init__(self, files: Files, snap: dict, objects: list, whose="the .git in a snapshot"):
-        self.refs, self.index, self.rest, self.stash = {}, {}, {}, None
+        self.refs, self.index, self.rest, self.stash, self.log, self.tables = {}, {}, {}, [], None, False
         if "git" not in snap:
             return
         with unpacked(whose) as place:
@@ -51,21 +55,28 @@ class Git:
             Path(place, "objects/info/alternates").write_text("".join(f"{path}\n" for path in objects))
             for line in git(place, "for-each-ref", "--format=%(refname) %(objectname) %(symref)").split("\n")[:-1]:
                 name, id, points = line.split(" ", 2)
-                if not points:
-                    self.refs[name] = id
+                self.refs[name] = points or id
             head = git(place, "symbolic-ref", "-q", "HEAD", ok=(0, 1)).strip()
             self.refs["HEAD"] = head or git(place, "rev-parse", "HEAD").strip()
-            for entry in git(place, "ls-files", "-s", "-z").split("\0")[:-1]:
+            told = {}
+            for entry in git(place, "ls-files", "-v", "-s", "-z").split("\0")[:-1]:
                 what, _, path = entry.partition("\t")
+                tag, _, what = what.partition(" ")
                 self.index[path] = (*self.index.get(path, ()), what)
-            for path in meant(place) if any(what.split()[1].startswith(EMPTY) for all in self.index.values() for what in all) else ():
+                if tag in "Shs":
+                    told[path] = (*((SKIP,) if tag in "Ss" else ()), *((HELD,) if tag in "hs" else ()))
+            empty = any(what.split()[1].startswith(EMPTY) for all in self.index.values() for what in all)
+            for path, flags in told.items():
+                self.index[path] += flags
+            for path in meant(place) if empty else ():
                 self.index[path] = (MEANT,)
+            if "refs/stash" in self.refs:
+                self.stash = [tuple(line.split(" ", 1)) for line in git(place, *STASHES).split("\n")[:-1]]
+            self.tables = Path(place, "reftable").is_dir()
             for path in Path(place).rglob("*"):
                 name = str(path.relative_to(place))
                 if name == "logs/refs/stash":
-                    self.stash = path.read_bytes()
-                elif name == "reftable" and "refs/stash" in self.refs:  # has no such file
-                    self.stash = git(place, *STASHES).encode(errors="surrogateescape")
+                    self.log = path.read_bytes()
                 elif name.startswith("hooks/") and path.is_file():
                     self.rest[name] = (path.read_bytes(), os.access(path, os.X_OK))
                 elif path.is_file() and name not in PASSING and not name.startswith(("refs/", "logs/", "reftable/", "objects/", "sharedindex.")):
@@ -89,8 +100,8 @@ def meant(own) -> list:
 
 def commits(git: Git) -> set:
     """The ids of everything a repository needs, but for what those lead to."""
-    staged = (what.split()[1] for all in git.index.values() for what in all if what != MEANT and not what.startswith("160000"))
-    stashed = (id for line in (git.stash or b"").splitlines() for id in re.match(rb"([0-9a-f]{40,}) ([0-9a-f]{40,} )?", line)[0].decode().split())
+    staged = (what.split()[1] for all in git.index.values() for what in all if what not in (MEANT, SKIP, HELD) and not what.startswith("160000"))
+    stashed = (id for id, _ in git.stash)
     return {id for id in (*git.refs.values(), *staged, *stashed) if not id.startswith("refs/") and id.strip("0")}
 
 
@@ -182,6 +193,9 @@ class Merge:
             if state.get("git") not in read:
                 read[state.get("git")] = Git(files, state, self.objects, f"{files.work}/.git" if state is now else "the fork's .git")
         a, b, live, first, last = (read[state.get("git")] for state in (old, new, now, *(within or (old, new))))
+        for state in read.values():
+            if state.tables != live.tables:
+                state.rest["config"] = self.as_kept(state.rest.get("config", b""), live)
         self.want, self.live = b, live
         for part in ("refs", "index", "rest"):
             then, goal, here = getattr(a, part), getattr(b, part), getattr(live, part)
@@ -200,8 +214,14 @@ class Merge:
                 self.refs -= {"HEAD", tip}
             else:
                 self.clash.append("HEAD")
-        if b.stash != live.stash and "refs/stash" in differ(a.refs, b.refs) and live.refs.get("refs/stash") == b.refs.get("refs/stash"):
-            self.refs.add("refs/stash")  # its log was still to come when an apply was killed
+        if "refs/stash" in self.refs or b.stash not in (a.stash, live.stash) and first.stash != last.stash:  # the ones below the first are not in its ref
+            killed = any(words.startswith("lab apply ") for _, words in live.stash)  # an apply was, before it wrote the log: those are the words of `write_refs`
+            if a.stash == live.stash or killed or force:
+                self.refs.add("refs/stash")
+            elif leave:
+                self.refs.discard("refs/stash")
+            elif "refs/stash" not in self.clash:
+                self.clash.append("refs/stash")
         for name in sorted(self.rest):
             if name.startswith("hooks/") and (self.repo[1] / name).is_symlink():
                 if leave:
@@ -217,6 +237,15 @@ class Merge:
         if (self.repo[0] / "index.lock").exists() and self.index:
             raise LabError(f"git is at work in {files.work} ({self.repo[0] / 'index.lock'} exists)")
 
+    def as_kept(self, config: bytes, live: Git) -> bytes:
+        """The settings of a repository that `git refs migrate` was run on, as if it still kept its refs the way that of the directory does."""
+        with self.files.config(config) as copy, self.files.config(live.rest.get("config", b""), "live") as here:
+            change = lambda *args: self.files.git("config", "--file", str(copy), *args, work=None, ok=(0, 5))
+            listed = lambda file: self.files.git("config", "--file", str(file), "--list", "-z", work=None)
+            for key in (VERSION, FORMAT):
+                change(key, was) if (was := self.files.setting(here, key)) else change("--unset", key)
+            return here.read_bytes() if listed(copy) == listed(here) else copy.read_bytes()
+
     def changes(self) -> list:
         """(status, what) of everything it will write: files by their path, the rest in words."""
         files = self.trees["tree"][1]
@@ -229,6 +258,9 @@ class Merge:
         short = lambda id: id[:7] if id and not id.startswith("refs/") else name_of(id)
         for name in sorted(self.refs):
             old, new = self.live.refs.get(name), self.want.refs.get(name)
+            if old == new:  # the first of the stashes stays, and others don't
+                out.append(("M", name_of(name)))
+                continue
             out.append(("M" if old and new else "A" if new else "D", f"{name_of(name)} ({' to '.join(short(id) for id in (old, new) if id)})"))
         staged = self.index - files.keys()
         if staged and not self.refs:  # moving a branch does it as well
@@ -279,8 +311,11 @@ class Merge:
             lines, none = [], "0" * len(git(self.repo[0], "hash-object", "--stdin", input="").strip())
             for path in sorted(self.index):
                 lines.append(f"0 {none}\t{path}\0")
-                lines += [f"{what}\t{path}\0" for what in self.want.index.get(path, ()) if what != MEANT]
+                lines += [f"{what}\t{path}\0" for what in self.want.index.get(path, ()) if what not in (MEANT, SKIP, HELD)]
             git(self.repo[0], "update-index", "-z", "--index-info", input="".join(lines), objects=self.objects)
+            for flag in (SKIP, HELD):
+                if told := [f"{path}\0" for path in sorted(self.index) if flag in self.want.index.get(path, ())]:
+                    git(self.repo[0], "update-index", "-z", f"--{flag}", "--stdin", input="".join(told), work=work)
             again = [path for path in sorted(self.index) if MEANT in self.want.index.get(path, ()) and os.path.lexists(work / path)]
             if again:
                 git(self.repo[0], "--literal-pathspecs", "add", "-N", "-f", "--pathspec-from-file=-", "--pathspec-file-nul", input="".join(f"{path}\0" for path in again), work=work)
@@ -300,27 +335,40 @@ class Merge:
                     raise Changed({"refs": name_of(name), "index": f"what is staged of {name}", "rest": f".git/{name}"}[part])
 
     def write_refs(self, why: str):
-        """Through git, so that each move is checked against what was read, and is in the reflog."""
+        """Through git, so that each move is checked against what was read, and is in the reflog.
+
+        What is new comes before what goes, but for a branch in the way of a new one: there is no `a` beside `a/b`.
+        """
         own, goal, here = self.repo[0], self.want.refs, self.live.refs
-        moved, none = sorted(self.refs - {"HEAD"}), "0" * len(next((id for name, id in {**goal, **here}.items() if name != "HEAD"), ""))
-        put_in = "".join(f"update {name} {goal[name]} {here.get(name, none)}\n" for name in moved if name in goal)
-        if put_in:
-            git(own, "update-ref", "-m", why, "--stdin", input=put_in, objects=self.objects)
+        moved, none = self.refs - {"HEAD"}, "0" * len(git(own, "hash-object", "--stdin", input="").strip())
+        link = lambda refs, name: refs.get(name, "").startswith("refs/")  # as origin/HEAD is one
+        for name in sorted(name for name in moved if link(here, name)):
+            git(own, "symbolic-ref", "-d", name)
+        gone = {name for name in moved if name in here and not link(here, name) and (name not in goal or link(goal, name))}
+        new = {name for name in moved if name in goal and name not in here}
+        above = lambda name: {name[:at] for at, c in enumerate(name) if c == "/"}
+        over = set().union(*map(above, new))
+        first = {name for name in gone if name in over or above(name) & new or link(goal, name)}
+
+        def send(lines: list):
+            if lines:
+                git(own, "update-ref", "-m", why, "--stdin", input="".join(lines), objects=self.objects)
+        send([f"delete {name} {here[name]}\n" for name in sorted(first)])
+        send([f"update {name} {goal[name]} {none if link(here, name) else here.get(name, none)}\n" for name in sorted(moved) if name in goal and not link(goal, name)])
+        for name in sorted(name for name in moved if link(goal, name)):
+            git(own, "symbolic-ref", name, goal[name])
         if "HEAD" in self.refs:
-            if goal["HEAD"].startswith("refs/"):
+            if link(goal, "HEAD"):
                 git(own, "symbolic-ref", "-m", why, "HEAD", goal["HEAD"])
             else:
                 git(own, "update-ref", "--no-deref", "-m", why, "HEAD", goal["HEAD"], objects=self.objects)
-        taken_out = "".join(f"delete {name} {here[name]}\n" for name in moved if name not in goal)
-        if taken_out:
-            git(own, "update-ref", "-m", why, "--stdin", input=taken_out, objects=self.objects)
+        send([f"delete {name} {here[name]}\n" for name in sorted(gone - first)])
         if "refs/stash" in self.refs and "refs/stash" in goal:  # the stashes below the first are only in its log
-            if not (self.repo[1] / "reftable").is_dir():
-                put(self.repo, "logs/refs/stash", self.want.stash)
+            if self.want.log and not self.live.tables:
+                put(self.repo, "logs/refs/stash", self.want.log)
                 return
             git(own, "update-ref", "-d", "refs/stash")
-            for line in reversed(self.want.stash.decode(errors="surrogateescape").splitlines()):
-                id, _, words = line.partition(" ")
+            for id, words in reversed(self.want.stash):
                 git(own, "stash", "store", "-m", words, id, objects=self.objects)
 
 
@@ -702,6 +750,8 @@ def left(run: Run) -> list:
     unseen += [path for path in Files(run).ignored() if path.rstrip("/") not in there and not same(mine / path, files.work / path)]
     if unseen:
         out.append(f"git ignores these, or did when {run.id} was forked, so they were left in {run.path}: {some(sorted(unseen, key=lambda path: (path.endswith('/'), path)))}")
+    if gone := [path for path in run.head.get("copied", ()) if not os.path.lexists(mine / path) and os.path.lexists(files.work / path)]:
+        out.append(f"{run.id} deleted {some(gone)}, which git ignores, so here {'it stays' if len(gone) == 1 else 'they stay'}")
     if "git" in run.head["start"] and "git" not in run.head["final"]:
         out.append(f"{run.id} deleted .git, and here it stays")
     return out + [f"{path} could not be read, or was written to after {run.id} ended, so it is still in {mine / path}" for path in Files(run).unread()]

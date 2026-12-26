@@ -156,7 +156,7 @@ def compare(name: str, case: dict, answer: dict) -> int:
     return n + 1
 
 
-def serve():
+def serve(more=lambda case: {}):
     """This core as the other side: what an implementation has to do, and a check of the checker."""
     for line in sys.stdin:
         case = json.loads(line)
@@ -165,10 +165,11 @@ def serve():
         except core.BadHarness as error:
             print(json.dumps({"error": str(error)}), flush=True)
             continue
-        print(json.dumps({"harness": harness, "next": [core.canonical(a) for a in actions(harness, case)]}), flush=True)
+        print(json.dumps({"harness": harness, "next": [core.canonical(a) for a in actions(harness, case)], **more(case)}), flush=True)
 
 
-def main(args) -> int:
+def main(args, also=lambda *_: None) -> int:
+    """`also` compares what else an answer has."""
     proc = subprocess.Popen(shlex.split(args.core), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     total = count = 0
     try:
@@ -181,7 +182,9 @@ def main(args) -> int:
                 line = ""
             if not line:
                 raise LabError(f"`{args.core}` died on {name}")
-            total += compare(name, case, json.loads(line))
+            answer = json.loads(line)
+            total += compare(name, case, answer)
+            also(name, case, answer)
             count += 1
     finally:
         proc.stdin.close()

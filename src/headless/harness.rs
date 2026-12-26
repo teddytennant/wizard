@@ -877,6 +877,22 @@ impl Run {
             .env("PAGER", "cat")
             .env("GIT_PAGER", "cat")
             .env("TERM", "dumb");
+        // In a git hook these name the repository the hook is of, and git would work on that
+        // one from anywhere.
+        for name in [
+            "DIR",
+            "WORK_TREE",
+            "INDEX_FILE",
+            "PREFIX",
+            "COMMON_DIR",
+            "OBJECT_DIRECTORY",
+            "ALTERNATE_OBJECT_DIRECTORIES",
+            "SHALLOW_FILE",
+            "GRAFT_FILE",
+            "NAMESPACE",
+        ] {
+            bash.env_remove(format!("GIT_{name}"));
+        }
         for name in crate::platform::shell::hidden_env() {
             bash.env_remove(name);
         }

@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use kernel::{Json, State, canonical, lower};
+use kernel::{Json, Map, State, canonical, lower, plain, sha, strip, tools};
 
 #[path = "../../src/agent/kernel.rs"]
 #[allow(warnings)]
@@ -21,9 +21,13 @@ fn main() -> Result<()> {
     }
     let mut out = std::io::stdout().lock();
     for line in lines {
-        let answer = Json::parse(&line?).and_then(|case| replay::replay(&case));
+        let answer = Json::parse(&line?).and_then(|case| {
+            let (harness, actions) = replay::replay(&case)?;
+            Ok((rest(&case, &harness)?, harness, actions))
+        });
         let answer = match answer {
-            Ok((harness, actions)) => Json::from([
+            Ok((rest, harness, actions)) => Json::from([
+                ("rest", rest),
                 ("harness", Json::Map(harness)),
                 (
                     "next",
@@ -36,6 +40,39 @@ fn main() -> Result<()> {
         out.flush()?;
     }
     Ok(())
+}
+
+/// What Wizard asks of the kernel besides the next action, each as text, for check.py to compare.
+fn rest(case: &Json, harness: &Map) -> Result<Json> {
+    let log = case.list_at("log")?;
+    let mut bare = harness.clone();
+    plain(&mut bare)?;
+    let state = State::new(harness.clone(), case, log)?;
+    let texts = |of: &dyn Fn(&Json) -> Option<String>| {
+        Json::List(log.iter().filter_map(of).map(Json::from).collect())
+    };
+    Ok(Json::from([
+        ("log", texts(&|event| Some(canonical(event)))),
+        ("sha", texts(&|event| Some(sha(event)))),
+        (
+            "strip",
+            texts(&|event| Some(strip(event.str_at("text").ok()?).to_string())),
+        ),
+        ("plain", canonical(&Json::Map(bare)).into()),
+        ("tools", canonical(&Json::List(tools(harness)?)).into()),
+        (
+            "droppable",
+            canonical(&Json::Map(state.droppable(None)?)).into(),
+        ),
+        (
+            "answered",
+            texts(&|event| {
+                let known = state.answered(event.str_at("id").ok()?);
+                Some(known.to_string())
+            }),
+        ),
+        ("unanswered", (!state.answered("no such call")).into()),
+    ]))
 }
 
 /// A pass over the cases does what `wizard -p --harness` does with the kernel, and nothing else.

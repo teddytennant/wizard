@@ -22,7 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .store import LabError, python
+from .store import LabError, python, surroundings
 
 LINUX = sys.platform == "linux"
 GRACE = 10  # seconds an agent that ran out of time gets to stop by itself
@@ -37,7 +37,7 @@ class Box:
         self.dir, self.tmp, self.private = dir, tmp, private
         setup = {"dir": dir, "top": top, "files": files, "tmp": str(tmp), "layers": list(layers), "private": private, "mounts": mounts or {}, "hide": list(hide)}
         self.proc = subprocess.Popen(python("from lab.box import serve; serve()"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     env={**os.environ, **(env or {})}, start_new_session=True, text=True)
+                                     env={**surroundings(), **(env or {})}, start_new_session=True, text=True)
         ready = self.ask(setup)
         if "error" in ready:
             self.close()

@@ -21,6 +21,13 @@ def python(code: str) -> list:
     return [sys.executable, "-c", f"import sys; sys.path[:sys.path[0] == ''] = [{str(Path(__file__).parent.parent)!r}]; {code}"]
 
 
+def surroundings() -> dict:
+    """The environment for what is started in the directory of a run. In a git hook these name the repository the hook is of, and git
+    would work on that one from anywhere."""
+    own = ("DIR", "WORK_TREE", "INDEX_FILE", "PREFIX", "COMMON_DIR", "OBJECT_DIRECTORY", "ALTERNATE_OBJECT_DIRECTORIES", "SHALLOW_FILE", "GRAFT_FILE", "NAMESPACE")
+    return {key: value for key, value in os.environ.items() if key not in {f"GIT_{name}" for name in own}}
+
+
 class LabError(Exception):
     """Something the caller has to fix. The message says what and how."""
 

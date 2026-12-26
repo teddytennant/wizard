@@ -109,6 +109,29 @@ def build(root: Path = ROOT) -> Path:
     return target / "release/kernel"
 
 
+def asked(case: dict) -> dict:
+    """What else Wizard has the kernel do: write the log, name the harness, list its tools. The clock is on the first of those too."""
+    log, harness = case["log"], core.lower(case["spec"], case["model"])
+    state = core.State(harness, case, log)
+    return {"log": [core.canonical(event) for event in log], "sha": [core.sha(event) for event in log],
+            "strip": [event["text"].strip() for event in log if isinstance(event.get("text"), str)],
+            "plain": core.canonical(core.plain(harness)), "tools": core.canonical(core.tools(harness)), "droppable": core.canonical(state.droppable()),
+            "answered": [str(event["id"] in state.where).lower() for event in log if isinstance(event.get("id"), str)], "unanswered": True}
+
+
+def rest(name: str, case: dict, answer: dict):
+    if "error" in answer:
+        return
+    for what, right in asked(case).items():
+        if (got := answer.get("rest", {}).get(what)) == right:
+            continue
+        says, of = f"`{'canonical' if what == 'log' else what}` differs", ""
+        if isinstance(right, list) and isinstance(got, list) and len(got) == len(right):
+            n = next(n for n, (a, b) in enumerate(zip(right, got)) if a != b)
+            of, right, got = f" for event {n}", right[n], got[n]
+        raise LabError(f"{name}: {says}{of}\n  here  {str(right)[:300]}\n  there {str(got)[:300]}")
+
+
 def same(binary: Path, fuzz: int, seed: int):
     fixture = ROOT / "tests/fixtures/kernel.jsonl"
     cases = [json.loads(line) for line in fixture.read_text(encoding="utf-8").splitlines()]
@@ -122,10 +145,12 @@ def same(binary: Path, fuzz: int, seed: int):
             proc.stdin.flush()
             if not (line := proc.stdout.readline()):
                 raise LabError(f"it died on {name}")
-            verify.compare(name, case, json.loads(line))
+            answer = json.loads(line)
+            verify.compare(name, case, answer)
+            rest(name, case, answer)
         proc.stdin.close()
     # --fuzz and the recorded runs of this machine
-    verify.main(argparse.Namespace(core=shlex.quote(str(binary)), ids=[], fuzz=fuzz, seed=seed))
+    verify.main(argparse.Namespace(core=shlex.quote(str(binary)), ids=[], fuzz=fuzz, seed=seed), rest)
 
 
 SNIPPETS = ["def mean(xs):\n    return sum(xs) / len(xs)\n", "error[E0308]: mismatched types\n  --> src/lib.rs:41:9\n", "ok   \t0.412s\n", "    \"name\": \"wizard\",\n",
