@@ -33,6 +33,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Fixed
 
+- With the key variable unset or empty, a refused request says `$NAME` is not set, where it said to check the key in it.
 - A deny rule on a command now applies when `flock`, `chrt` or `trap` runs it.
 - An allow rule such as `Bash(echo:*)` no longer lets the command redirect output anywhere: the file has to be one an edit could write unasked, and `.git` needs an `Edit` rule. `Edit`, `Write` and `Read` deny and ask rules apply to redirections too.
 - `/cost`, `/status` and `/clear` no longer drop the background command from the footer, or the warning quitting gives about it.

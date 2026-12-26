@@ -1057,12 +1057,28 @@ fn remedy(err: &anyhow::Error, provider: &ProviderConfig) -> Option<Remedy> {
     })
 }
 
+/// The variable this provider's key was to come from, when there is no key.
+fn unset_key_var(provider: &ProviderConfig) -> Option<String> {
+    provider
+        .key_env_name()
+        .filter(|_| provider.api_key().is_empty())
+}
+
 /// What to do about a turn `provider` failed, as a line to print under the
 /// error inside wizard. `None` for a failure that is not the provider's setup.
 pub fn advice(err: &anyhow::Error, provider: &ProviderConfig) -> Option<String> {
     Some(match remedy(err, provider)? {
         Remedy::NewKey => {
             let name = &provider.name;
+            if let Some(var) = unset_key_var(provider)
+                && !name.contains(char::is_whitespace)
+            {
+                return Some(format!(
+                    "${var} is not set (or is empty), so no key was sent. Set it and start \
+                     Wizard again, store a key with `/provider add {name} <key>`, or switch \
+                     with `/provider`."
+                ));
+            }
             // A name with a space in it cannot be typed as one word.
             if name.contains(char::is_whitespace) {
                 format!(
@@ -1096,6 +1112,10 @@ pub fn advise_shell(err: anyhow::Error, provider: &ProviderConfig) -> anyhow::Er
     let other = "or pick another provider with --provider <name>.";
     let advice = match remedy(&err, provider) {
         Some(Remedy::SignIn { shell, .. }) => format!("Sign in again with `{shell}`, {other}"),
+        Some(Remedy::NewKey) if let Some(var) = unset_key_var(provider) => format!(
+            "${var} is not set (or is empty), so no key was sent. Export ${var} and run \
+             again, {other}"
+        ),
         Some(Remedy::NewKey) => {
             let place = match provider.key_env_name() {
                 Some(var) => format!("in ${var}"),
@@ -1632,6 +1652,13 @@ mod tests {
             providers.append(&mut own);
         }
         let refused = anyhow::Error::new(crate::llm::ProviderError::http(401, "no"));
+        let mut keyless = providers.last().expect("a provider").clone();
+        keyless.api_key_env = Some("WIZARD_TEST_NEVER_SET".to_string());
+        let shell = anyhow::Error::new(crate::llm::ProviderError::http(401, "no"));
+        let shell = format!("{:#}", advise_shell(shell, &keyless));
+        for line in [shell, advice(&refused, &keyless).expect("advice")] {
+            assert!(line.contains("$WIZARD_TEST_NEVER_SET is not set"), "{line}");
+        }
         for provider in providers {
             let config = Config {
                 providers: vec![provider.clone()],
