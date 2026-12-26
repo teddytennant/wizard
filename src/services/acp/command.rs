@@ -34,6 +34,7 @@ use crate::config::{Config, Mode, ProviderConfig, ReasoningEffort};
 use crate::ext::mcp::McpManager;
 use crate::llm::provider::{LlmProvider, probe_native_tools};
 use crate::tools::tasks::Task;
+use crate::tui::skin::Skin;
 
 /// Cap on a command's answer, the same as a tool result's: `/diff` on a big
 /// tree should not flood the thread.
@@ -160,8 +161,36 @@ pub(super) struct AcpSurface<'a> {
     /// A sign-in to ask the client for: the provider, and whether to replace a
     /// session that is already signed in.
     pub sign_in: Option<(String, bool)>,
+    /// Set for a client that is one of Wizard's looks, which `/ui` makes quit.
+    pub look: Option<Look>,
     /// Everything the command said, in order. This is the answer.
     pub out: String,
+}
+
+/// What `/ui` has to know to ask before a look quits over running work.
+pub(super) struct Look {
+    /// Background commands and subagents of the connection's other sessions, which quitting
+    /// ends too.
+    pub others: (usize, usize),
+    /// The look the last `/ui` asked about.
+    pub asked: Arc<std::sync::Mutex<Option<Skin>>>,
+}
+
+impl Look {
+    /// What to say instead of switching to `skin`, once per switch.
+    fn ask(&self, skin: Skin, (commands, subagents): (usize, usize)) -> Option<String> {
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        if asked.take() == Some(skin) {
+            return None;
+        }
+        let warning = crate::tui::skin::switch_warning(
+            skin,
+            commands + self.others.0,
+            subagents + self.others.1,
+        )?;
+        *asked = Some(skin);
+        Some(warning)
+    }
 }
 
 impl AcpSurface<'_> {
@@ -642,6 +671,10 @@ impl CommandSurface for AcpSurface<'_> {
             self.agent.session(),
             self.agent.plan_mode(),
             self.agent.omakase(),
+            |skin| {
+                let running = (self.agent.running_tasks(), self.agent.running_subagents());
+                self.look.as_ref().and_then(|look| look.ask(skin, running))
+            },
         );
         self.say(said);
     }
@@ -667,6 +700,7 @@ fn switch_ui(
     session: &Session,
     plan: bool,
     omakase: bool,
+    ask: impl FnOnce(Skin) -> Option<String>,
 ) -> String {
     let mut config = match Config::load() {
         Ok(config) => config,
@@ -686,6 +720,9 @@ fn switch_ui(
     };
     if config.ui.skin.is_some() && skin == saved {
         return format!("already on the {} look", skin.key());
+    }
+    if let Some(warning) = ask(skin) {
+        return warning;
     }
     config.ui.skin = Some(skin.key().to_string());
     let handoff = crate::tui::skin::handoff::Handoff {
@@ -773,6 +810,7 @@ pub(super) struct BusySurface<'a> {
     pub selection: Selection,
     pub session: Session,
     pub cwd: PathBuf,
+    pub look: Option<Look>,
     pub out: String,
 }
 
@@ -920,6 +958,13 @@ impl CommandSurface for BusySurface<'_> {
             &self.session,
             self.view.plan,
             self.view.omakase,
+            |skin| {
+                let running = (
+                    self.view.running_tasks(),
+                    self.view.subagents.pending_count(),
+                );
+                self.look.as_ref().and_then(|look| look.ask(skin, running))
+            },
         );
         self.say(said);
     }

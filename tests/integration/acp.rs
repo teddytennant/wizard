@@ -1041,6 +1041,21 @@ impl AcpSession {
         acp
     }
 
+    /// Run `command` as a `!` line and move it to the background.
+    fn background(&mut self, command: &str) {
+        let frame = serde_json::json!({"jsonrpc": "2.0", "id": 900, "method": "session/prompt", "params": {
+            "sessionId": self.session_id,
+            "prompt": [{"type": "text", "text": command}],
+            "_meta": {"wizard": {"shell": true}},
+        }});
+        writeln!(self.stdin, "{frame}").expect("write prompt");
+        assert_eq!(self.update("tool_call")["kind"], "execute");
+        let press = serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/background",
+            "params": {"sessionId": self.session_id}});
+        writeln!(self.stdin, "{press}").expect("write notification");
+        while self.next_frame("the backgrounded command")["id"] != 900 {}
+    }
+
     /// Send a request; return its reply and the notifications before it.
     fn call(
         &mut self,
@@ -1189,6 +1204,30 @@ fn acp_ui_saves_the_look_wizard_starts_in() {
         acp.model_turns().is_empty(),
         "a command is not a model turn"
     );
+}
+
+/// Switching looks ends what runs in the background, so `/ui` asks first, as
+/// quitting does, and switches on the second go.
+#[test]
+fn acp_ui_asks_before_it_kills_a_background_command() {
+    let meta = serde_json::json!({"wizard": {"tasks": true}});
+    let mut acp = AcpSession::start_with("ui-kills", meta);
+    acp.background("sleep 120");
+    let config = acp._home.0.join(".wizard/config.toml");
+
+    let (_, updates) = acp.prompt("/ui pi");
+    let warning = said(&updates);
+    assert!(
+        warning.contains("kills the background command that is still running"),
+        "{warning}"
+    );
+    assert!(
+        !std::fs::read_to_string(&config).unwrap().contains("skin"),
+        "nothing is saved before the second /ui"
+    );
+
+    let (_, updates) = acp.prompt("/ui pi");
+    assert!(said(&updates).starts_with("saved [ui] skin = \"pi\""));
 }
 
 /// `/provider` over ACP lists, adds, switches and removes like the terminal's,

@@ -151,6 +151,7 @@ pub async fn run(config: Config) -> Result<()> {
         questions: std::sync::atomic::AtomicBool::new(false),
         told_config_problems: std::sync::atomic::AtomicBool::new(false),
         task_news: std::sync::atomic::AtomicBool::new(false),
+        ui_asked: Arc::default(),
         prompting: std::sync::Mutex::new(None),
     });
     if refresh_due {
@@ -638,6 +639,8 @@ struct State {
     told_config_problems: std::sync::atomic::AtomicBool,
     /// The client asked (`wizard.tasks`) to be told when background commands start and end.
     task_news: std::sync::atomic::AtomicBool,
+    /// The look a `/ui` asked about before ending background work, until something else is sent.
+    ui_asked: Arc<std::sync::Mutex<Option<crate::tui::skin::Skin>>>,
     /// The client asked (`wizard.questions`) to be put the `interview` tool's
     /// questions and pi extensions' dialogs. Other clients have them declined.
     questions: std::sync::atomic::AtomicBool,
@@ -752,6 +755,33 @@ impl State {
             sent.is_ok()
         };
         entry.tasks = Some(TaskWatch::start(registry, id.to_string(), replaced, tell));
+    }
+
+    /// For `/ui` in session `id`: whether the client is a look (it asked for task news), and
+    /// what the other sessions have running.
+    async fn look(&self, id: &str) -> Option<command::Look> {
+        if !self.task_news.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut others = (0, 0);
+        for (other, entry) in self.sessions.lock().await.iter() {
+            if other == id {
+                continue;
+            }
+            // a turn holds the agent; what it had as the turn began is near enough
+            let view = match entry.agent.try_lock() {
+                Ok(agent) => Some(agent.view()),
+                Err(_) => entry.busy.view.clone(),
+            };
+            if let Some(view) = view {
+                others.0 += view.running_tasks();
+                others.1 += view.subagents.pending_count();
+            }
+        }
+        Some(command::Look {
+            others,
+            asked: Arc::clone(&self.ui_asked),
+        })
     }
 
     /// Send every open session its options again, after a model list landed.
@@ -1608,6 +1638,10 @@ async fn run_prompt(
     drop(state.setting.lock().await);
     *state.prompting.lock().unwrap_or_else(|e| e.into_inner()) = Some(session_id.clone());
     let mut text = prompt_text(&args.prompt);
+    // only an answer to the question goes ahead, not a `/ui` after other things
+    if !text.trim_start().starts_with("/ui ") {
+        *state.ui_asked.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
     start_extensions(state, &session_id, connection).await?;
     // `!cmd` typed in the client, marked `"_meta": {"wizard": {"shell": true}}`: run as the
     // user's own `execute` call, through the same permission rules and hooks as the model's.
@@ -1948,6 +1982,7 @@ async fn slash_command(
                     goal_turn: None,
                     signs_in: state.signs_in.load(Ordering::Relaxed),
                     sign_in: None,
+                    look: state.look(&id).await,
                     out: String::new(),
                 };
                 crate::commands::surface::dispatch(parsed, &mut surface).await;
@@ -2143,6 +2178,7 @@ async fn run_during_turn(
                 selection,
                 session,
                 cwd,
+                look: state.look(&id).await,
                 out: String::new(),
             };
             crate::commands::surface::dispatch(command, &mut surface).await;

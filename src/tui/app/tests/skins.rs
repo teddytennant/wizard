@@ -254,6 +254,24 @@ fn the_grok_look_is_its_own_binary() {
 }
 
 #[test]
+fn switching_looks_over_a_background_command_asks_once() {
+    let _looks = installed_looks(&["wizard-ui-grok"]);
+    let mut app = app();
+    app.status.background_tasks = 1;
+    let notice = command::ui_command(&mut app, Some("grok"));
+    assert!(
+        notice.contains("kills the background command that is still running"),
+        "{notice}"
+    );
+    assert!(!app.should_quit);
+    assert_ne!(app.config.ui.skin.as_deref(), Some("grok"));
+
+    let notice = command::ui_command(&mut app, Some("grok"));
+    assert_eq!(notice, "starting wizard-ui-grok");
+    assert!(app.should_quit);
+}
+
+#[test]
 fn the_codex_look_starts_its_own_binary_when_it_is_installed() {
     let _looks = installed_looks(&["wizard-ui-codex"]);
     let mut app = app();

@@ -349,6 +349,8 @@ pub struct App {
     /// The full look `/ui` asked for. Started after the TUI has quit and given
     /// the terminal back.
     pub look: Option<crate::tui::skin::Skin>,
+    /// The look `/ui` asked about before ending background work.
+    pub ui_asked: Option<crate::tui::skin::Skin>,
     /// What a full look handed over when this TUI started from one: session
     /// state that [`Self::save_config`] keeps out of `config.toml`.
     pub handed_over: Option<crate::tui::skin::handoff::Overlay>,
@@ -707,6 +709,7 @@ impl App {
             stale: true,
             should_quit: false,
             look: None,
+            ui_asked: None,
             handed_over: None,
             tick: 0,
             suggestions: Vec::new(),
@@ -4036,6 +4039,9 @@ impl App {
         let pasted_command = !typed.starts_with(['!', '/']) && input.starts_with(['!', '/']);
         if input.is_empty() {
             return None;
+        }
+        if !input.starts_with("/ui ") {
+            self.ui_asked = None;
         }
         // A submitted prompt leaves the composer in INSERT, as `reset_to_insert`
         // documents; Enter in NORMAL reaches here without changing the mode.

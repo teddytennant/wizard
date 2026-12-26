@@ -26,7 +26,8 @@ Every look is its own program next to `wizard` that talks to `wizard acp`; the i
 six there from the release tarball. `codex` is also drawn by `wizard` itself when its program is
 missing, and any look whose program cannot start falls back to `codex` with a line saying how to
 install it. A saved `jcode` (that look is gone) opens `wizard`. Inside a look, `/ui <name>` saves the choice and quitting the look starts
-the new one.
+the new one. Leaving ends what runs in the background, so with a command or subagent still running
+`/ui <name>` says so first and switches on the second go.
 
 `wizard --prompt "task"` opens the Wizard TUI with that first message, and `--resume`, `-c`, `--plan` and
 `--mode` reach whichever look starts. `wizard agents` and the completion-review flags open the

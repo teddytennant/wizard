@@ -192,6 +192,17 @@ pub(super) fn ui_command(app: &mut App, name: Option<&str>) -> String {
         if let Err(err) = skin::launch::find_companion(&wizard, bin) {
             return format!("error: {err:#}");
         }
+        // Leaving ends what runs in the background: ask once first.
+        if app.ui_asked.take() != Some(switched)
+            && let Some(warning) = skin::switch_warning(
+                switched,
+                app.status.background_tasks,
+                app.status.background_subagents,
+            )
+        {
+            app.ui_asked = Some(switched);
+            return warning;
+        }
         if let Err(err) = save_skin(app, switched) {
             return format!("error: could not save config: {err:#}");
         }

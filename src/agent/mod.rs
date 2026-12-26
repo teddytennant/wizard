@@ -100,6 +100,7 @@ pub struct SideQuestionContext {
 pub struct AgentView {
     pub usage: Arc<crate::llm::usage::UsageTracker>,
     pub tasks: Arc<crate::tools::tasks::TaskRegistry>,
+    pub subagents: Arc<crate::tools::subagent_tasks::SubagentTaskRegistry>,
     pub todos: Arc<std::sync::Mutex<crate::tools::todo::TodoList>>,
     pub plan: bool,
     pub omakase: bool,
@@ -2117,6 +2118,7 @@ impl Agent {
         AgentView {
             usage: Arc::clone(&self.usage),
             tasks: Arc::clone(&self.ctx.tasks),
+            subagents: Arc::clone(&self.ctx.subagents),
             todos: Arc::clone(&self.ctx.todos),
             plan: self.plan_mode(),
             omakase: self.omakase(),
