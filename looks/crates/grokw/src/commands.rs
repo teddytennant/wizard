@@ -378,7 +378,7 @@ pub fn run(app: &mut App, name: &str, args: &str) {
     }
     match found {
         Command::Shared(Shared::Clear) => app.new_session(),
-        Command::Shared(Shared::Exit) => app.quit_now(),
+        Command::Shared(Shared::Exit) => app.ask_quit(),
         Command::Shared(Shared::Help) => {
             let text = format!(
                 "{}\n\nCtrl+. lists the keyboard shortcuts, Ctrl+p opens the command palette.",

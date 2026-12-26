@@ -2087,11 +2087,8 @@ impl App {
     }
 
     /// What leaving now would end, said before it does.
-    pub fn kills_on_quit(&self) -> String {
-        match self.usage.background_tasks {
-            1 => "quitting kills the background command that is still running".into(),
-            n => format!("quitting kills the {n} background commands that are still running"),
-        }
+    pub fn kills_on_quit(&self) -> Option<String> {
+        agent_core::kills_on_quit(&self.usage, &self.subagents)
     }
 
     pub fn start_prompt(&mut self, text: String) {
@@ -2121,14 +2118,15 @@ impl App {
         let arg = it.next().unwrap_or("").trim();
         match name {
             "quit" | "exit" | "q" => {
-                if self.usage.background_tasks == 0 || self.quit_warned {
-                    self.quit = true;
-                } else {
-                    self.quit_warned = true;
-                    self.on_notice(
-                        NoticeLevel::Warn,
-                        format!("{}. /quit again to quit.", self.kills_on_quit()),
-                    );
+                match self.kills_on_quit().filter(|_| !self.quit_warned) {
+                    Some(warning) => {
+                        self.quit_warned = true;
+                        self.on_notice(
+                            NoticeLevel::Warn,
+                            format!("{warning}. /quit again to quit."),
+                        );
+                    }
+                    None => self.quit = true,
                 }
                 true
             }

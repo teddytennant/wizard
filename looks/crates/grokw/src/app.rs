@@ -240,6 +240,8 @@ pub struct App {
     /// Wipe the screen and write the next frame in full.
     pub repaint: bool,
     pub quit: bool,
+    /// `/quit` has said what it would end.
+    pub quit_warned: bool,
     /// Quitting for a `/ui` switch: the look taking over is where the session goes on, so
     /// no resume hint is left behind.
     pub switched: bool,
@@ -327,6 +329,7 @@ impl App {
             dirty: true,
             repaint: false,
             quit: false,
+            quit_warned: false,
             switched: false,
             ready: false,
             focused: true,
@@ -825,6 +828,7 @@ impl App {
             self.ed.set_text(&text);
             return;
         }
+        self.quit_warned = false;
         self.enter_session();
         self.tr.push_user(&text);
         self.view.on_send(self.tr.messages.len());
@@ -946,6 +950,22 @@ impl App {
         self.home.unfocused = false;
         self.focus = Focus::Prompt;
         self.dirty = true;
+    }
+
+    /// `/quit`: said twice when it would end work running in the background.
+    pub fn ask_quit(&mut self) {
+        match self.kills_on_quit().filter(|_| !self.quit_warned) {
+            Some(warning) => {
+                self.quit_warned = true;
+                self.note(format!("{warning}. /quit again to quit."));
+            }
+            None => self.quit_now(),
+        }
+    }
+
+    /// What leaving now would end.
+    pub fn kills_on_quit(&self) -> Option<String> {
+        agent_core::kills_on_quit(&self.tr.usage, &self.tr.subagents)
     }
 
     pub fn quit_now(&mut self) {

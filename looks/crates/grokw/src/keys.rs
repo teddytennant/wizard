@@ -92,12 +92,11 @@ fn arm_quit(app: &mut App, key: &KeyEvent) {
         KeyCode::Char(c) => format!("Ctrl+{}", c.to_ascii_lowercase()),
         _ => "Ctrl+q".to_string(),
     };
-    arm(
-        app,
-        PendingAction::Quit,
-        key,
-        &format!("{name}:press again to quit"),
-    );
+    let label = match app.kills_on_quit() {
+        Some(warning) => format!("{name}:again, {warning}"),
+        None => format!("{name}:press again to quit"),
+    };
+    arm(app, PendingAction::Quit, key, &label);
 }
 
 fn modal_key(app: &mut App, key: KeyEvent) {
@@ -223,7 +222,7 @@ pub fn activate_menu(app: &mut App, i: usize) {
                 lines: vec!["The release notes are not built yet.".into()],
             })
         }
-        _ => app.quit_now(),
+        _ => app.ask_quit(),
     }
 }
 

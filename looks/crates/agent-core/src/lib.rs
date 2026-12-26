@@ -402,6 +402,34 @@ pub fn switched_look(text: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+/// What leaving now would end, for a look to say before it does: the background commands and
+/// background subagents still running. `None` when there are none.
+pub fn kills_on_quit(usage: &Usage, subagents: &[Subagent]) -> Option<String> {
+    let commands = usage.background_tasks;
+    let subagents = subagents
+        .iter()
+        .filter(|run| run.background && run.ended.is_none())
+        .count();
+    let named = |count: usize, noun: &str| match count {
+        1 => format!("the background {noun}"),
+        n => format!("the {n} background {noun}s"),
+    };
+    let what = match (commands, subagents) {
+        (0, 0) => return None,
+        (c, 0) => named(c, "command"),
+        (0, s) => named(s, "subagent"),
+        (c, s) => format!("{} and {}", named(c, "command"), named(s, "subagent")),
+    };
+    let running = if commands + subagents == 1 {
+        "is"
+    } else {
+        "are"
+    };
+    Some(format!(
+        "quitting kills {what} that {running} still running"
+    ))
+}
+
 /// How to go on once wizard is not running: a look does not start another. `quit` is the key
 /// that leaves the look.
 pub fn how_to_go_on(quit: &str, session: &str) -> String {

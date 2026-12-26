@@ -700,3 +700,19 @@ fn a_command_typed_in_full_runs_on_the_first_enter() {
         }
     }
 }
+
+#[test]
+fn quitting_over_a_background_command_warns_first() {
+    let mut h = Harness::new(100, 30);
+    h.event(Event::Usage(agent_core::Usage {
+        background_tasks: 1,
+        ..Default::default()
+    }));
+    h.ctrl('d');
+    assert!(!h.app.quit);
+    assert!(h
+        .text()
+        .contains("kills the background command that is still running"));
+    h.ctrl('d');
+    assert!(h.app.quit);
+}

@@ -156,6 +156,8 @@ pub struct App<W: Write> {
     /// Where a `!cmd` thread reports; `None` runs the command inline (headless tests).
     pub msg_tx: Option<UnboundedSender<Msg>>,
     pub should_exit: bool,
+    /// When the footer last said what quitting would end.
+    quit_warned: Option<std::time::Instant>,
     /// Quitting for a `/ui` switch: the look taking over is where the session goes on, so
     /// no resume hint is left behind.
     pub switched: bool,
@@ -288,6 +290,7 @@ impl<W: Write> App<W> {
             approval_quiet: Default::default(),
             msg_tx: None,
             should_exit: false,
+            quit_warned: None,
             switched: false,
             handed_plan: agent_core::handed_plan(),
             editor_requested: false,
@@ -765,6 +768,22 @@ impl<W: Write> App<W> {
     }
 
     /// Send text to the backend as a new turn and show it as a user cell.
+    /// Quit, said twice, in the footer's words, when it would end work running in the
+    /// background. `how` is what was pressed or typed.
+    fn ask_quit(&mut self, how: &str) {
+        let warning = agent_core::kills_on_quit(&self.usage, &self.pane.subagents);
+        let asked = self
+            .quit_warned
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(10));
+        match warning.filter(|_| !asked) {
+            Some(warning) => {
+                self.quit_warned = Some(std::time::Instant::now());
+                self.pane.footer.hint_override = Some(format!("{warning} · {how} again"));
+            }
+            None => self.should_exit = true,
+        }
+    }
+
     pub fn submit_prompt(&mut self, text: String) {
         if self.dead {
             return self.not_sent(&text);
@@ -906,6 +925,10 @@ impl<W: Write> App<W> {
         if self.pane.view.is_some() && !refuses && !self.approval_quiet.allows() {
             return;
         }
+        let quits = ctrl && matches!(key.code, KeyCode::Char('c' | 'd'));
+        if !quits && self.quit_warned.is_some() {
+            self.pane.footer.hint_override = None;
+        }
         // Anything but Esc resets the primed backtrack.
         if !matches!(key.code, KeyCode::Esc) {
             self.esc_primed = false;
@@ -918,13 +941,13 @@ impl<W: Write> App<W> {
                 } else if self.running {
                     self.interrupt();
                 } else {
-                    self.should_exit = true;
+                    self.ask_quit("ctrl + c");
                 }
             }
             KeyCode::Char('d')
                 if ctrl && self.pane.view.is_none() && self.pane.composer.is_empty() =>
             {
-                self.should_exit = true;
+                self.ask_quit("ctrl + d");
             }
             KeyCode::Char('g')
                 if ctrl && self.pane.view.is_none() && !self.pane.composer.popup_active() =>
@@ -1058,7 +1081,7 @@ impl<W: Write> App<W> {
             }
             PaneEvent::Command(t) => {
                 if self.run_slash(&t) == Outcome::Quit {
-                    self.should_exit = true;
+                    self.ask_quit("/quit");
                 }
             }
             PaneEvent::Shell(c) => self.run_shell(c),
@@ -1161,7 +1184,7 @@ impl<W: Write> App<W> {
             && text.trim_start().starts_with('/')
         {
             match self.run_slash(&text) {
-                Outcome::Quit => self.should_exit = true,
+                Outcome::Quit => self.ask_quit("/quit"),
                 Outcome::Done => {}
             }
             return;
@@ -1251,7 +1274,7 @@ impl<W: Write> App<W> {
             AppAction::StatusLineSet { items, colors } => self.set_status_line(items, colors),
             AppAction::TitleSet(items) => self.set_title_items(items),
             AppAction::ShowStatic { title, lines } => self.open_static(&title, lines),
-            AppAction::Quit => self.should_exit = true,
+            AppAction::Quit => self.ask_quit("ctrl + c"),
         }
     }
 

@@ -273,10 +273,12 @@ pub fn mode_label(name: &str) -> String {
 fn footer_row(app: &App) -> Row {
     let th = app.theme;
     let mut row = Row::of("  ", Style::new());
-    match app.hint {
-        Some((Hint::CtrlC, _)) => return row.with("Press Ctrl-C again to exit", th.dim()),
-        Some((Hint::CtrlD, _)) => return row.with("Press Ctrl-D again to exit", th.dim()),
-        _ => {}
+    if let Some((key @ (Hint::CtrlC | Hint::CtrlD), _)) = app.hint {
+        let key = if key == Hint::CtrlC { "C" } else { "D" };
+        return match app.kills_on_quit() {
+            Some(warning) => row.with(format!("{warning} · Ctrl-{key} again"), th.dim()),
+            None => row.with(format!("Press Ctrl-{key} again to exit"), th.dim()),
+        };
     }
     if app.bash_mode {
         return row.with("! for shell mode", th.fg(th.bash));

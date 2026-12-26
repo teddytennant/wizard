@@ -465,6 +465,8 @@ pub struct App {
     pub msg_tx: UnboundedSender<Msg>,
     pub pending: Vec<Deferred>,
     pub quit: bool,
+    /// When a quit last said what it would end.
+    quit_warned: Option<Instant>,
     /// Quitting for a `/ui` switch: the look taking over is where the session goes on, so
     /// no resume hint is left behind.
     pub switched: bool,
@@ -590,6 +592,7 @@ impl App {
             msg_tx,
             pending: Vec::new(),
             quit: false,
+            quit_warned: None,
             switched: false,
             handed_plan: agent_core::handed_plan(),
             dirty: true,
@@ -873,6 +876,21 @@ impl App {
     pub fn toast(&mut self, v: Variant, msg: impl Into<String>) {
         self.toasts.show(Toast::new(v, msg), Instant::now());
         self.dirty = true;
+    }
+
+    /// Quit, said twice when it would end work running in the background.
+    fn ask_quit(&mut self) {
+        let warning = agent_core::kills_on_quit(&self.transcript.usage, &self.transcript.subagents);
+        let asked = self
+            .quit_warned
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5));
+        match warning.filter(|_| !asked) {
+            Some(warning) => {
+                self.quit_warned = Some(Instant::now());
+                self.toast(Variant::Warning, format!("{warning}. Press again to quit."));
+            }
+            None => self.quit = true,
+        }
     }
 
     fn refuse_as_dead(&mut self) {
@@ -1835,7 +1853,7 @@ impl App {
             return;
         }
         if !self.prompt.shell && matches!(text.as_str(), "exit" | "quit" | ":q") {
-            self.quit = true;
+            self.ask_quit();
             return;
         }
         if self.prompt.shell {
@@ -1937,7 +1955,7 @@ impl App {
     fn run_slash(&mut self, name: &str, args: &str) {
         match (resolve(name, &self.extras), args.is_empty()) {
             (Cmd::Shared(Shared::Clear), _) => self.new_session(),
-            (Cmd::Shared(Shared::Exit), _) => self.quit = true,
+            (Cmd::Shared(Shared::Exit), _) => self.ask_quit(),
             (Cmd::Shared(Shared::Help), _) => self.slash_help(),
             (Cmd::Shared(Shared::Export), _) => {
                 let cwd = std::path::PathBuf::from(&self.cwd);
@@ -2163,7 +2181,7 @@ impl App {
         self.dirty = true;
         match a {
             Action::Leader | Action::Interrupt => {}
-            Action::Exit => self.quit = true,
+            Action::Exit => self.ask_quit(),
             Action::Palette => self.open_palette(),
             Action::Suspend => self.pending.push(Deferred::Suspend),
             Action::ChildFirst => ui::header::enter_first(self),

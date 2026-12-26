@@ -141,7 +141,7 @@ fn press(app: &mut App, mut key: KeyEvent) {
         }
         KeyCode::Char('d') if ctrl && app.editor.is_empty() => {
             // with something to kill, it asks once, the way ctrl+c does
-            if app.usage.background_tasks > 0 && app.quit_armed.is_none() {
+            if app.kills_on_quit().is_some() && app.quit_armed.is_none() {
                 app.quit_armed = Some(Instant::now());
             } else {
                 app.quit = true;

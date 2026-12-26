@@ -898,3 +898,17 @@ fn a_command_typed_in_full_runs_on_the_first_enter() {
         }
     }
 }
+
+#[test]
+fn quitting_over_a_background_command_warns_first() {
+    let mut h = Harness::new(120, 36);
+    h.event(Event::Usage(agent_core::Usage {
+        background_tasks: 1,
+        ..Default::default()
+    }));
+    h.key(KeyCode::Char('c'), CTRL);
+    assert!(!h.app.quit);
+    assert!(h.text().contains("Press again to quit"));
+    h.key(KeyCode::Char('c'), CTRL);
+    assert!(h.app.quit);
+}

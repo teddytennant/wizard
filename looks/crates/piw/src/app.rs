@@ -384,6 +384,8 @@ pub struct App {
     pub msg_tx: UnboundedSender<Msg>,
     pub pending: Vec<Deferred>,
     pub quit: bool,
+    /// A quit has said what it would end.
+    quit_warned: bool,
     /// Quitting for a `/ui` switch: the look taking over is where the session goes on, so
     /// no resume hint is left behind.
     pub switched: bool,
@@ -489,6 +491,7 @@ impl App {
             msg_tx,
             pending: Vec::new(),
             quit: false,
+            quit_warned: false,
             switched: false,
             handed_plan: agent_core::handed_plan(),
             dirty: true,
@@ -1132,6 +1135,21 @@ impl App {
         }
     }
 
+    /// Quit, said twice when it would end work running in the background.
+    pub fn ask_quit(&mut self, how: &str) {
+        match self.kills_on_quit().filter(|_| !self.quit_warned) {
+            Some(warning) => {
+                self.quit_warned = true;
+                self.warn(format!("{warning}. {how} again to quit."));
+            }
+            None => self.quit = true,
+        }
+    }
+
+    fn kills_on_quit(&self) -> Option<String> {
+        agent_core::kills_on_quit(&self.transcript.usage, &self.transcript.subagents)
+    }
+
     fn on_notice(&mut self, level: NoticeLevel, text: &str) {
         let text = text.trim_end();
         if agent_core::switched_look(text).is_some_and(|l| l != "pi") {
@@ -1260,6 +1278,7 @@ impl App {
     }
 
     pub fn send_prompt(&mut self, text: String) {
+        self.quit_warned = false;
         let mut sent = String::new();
         for c in self.bash_ctx.drain(..) {
             sent.push_str(&c);
@@ -2018,15 +2037,17 @@ impl App {
                 } else if self
                     .ctrlc_at
                     .is_some_and(|t| now.saturating_sub(t) < DOUBLE)
+                    || self.quit_warned
+                    || self.kills_on_quit().is_some()
                 {
-                    self.quit = true;
+                    self.ask_quit("ctrl+c");
                 } else {
                     self.ctrlc_at = Some(now);
                 }
             }
             Action::Exit => {
                 if self.editor.is_empty() {
-                    self.quit = true;
+                    self.ask_quit("ctrl+d");
                 } else {
                     return false;
                 }

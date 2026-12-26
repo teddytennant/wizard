@@ -1578,3 +1578,18 @@ fn a_moved_command_is_not_folded_and_says_so_above_its_output() {
     assert!(screen.contains("In background as task 1"), "{screen}");
     assert!(!screen.contains("Ran 1 shell command"), "{screen}");
 }
+
+#[test]
+fn quitting_over_a_background_command_warns_first() {
+    let mut hn = harness();
+    hn.event(Event::Usage(agent_core::Usage {
+        background_tasks: 1,
+        ..Default::default()
+    }));
+    hn.type_str("/exit");
+    hn.press(KeyCode::Enter);
+    assert!(!hn.app.quit);
+    hn.type_str("/exit");
+    hn.press(KeyCode::Enter);
+    assert!(hn.app.quit);
+}

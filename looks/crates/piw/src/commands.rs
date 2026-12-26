@@ -33,7 +33,7 @@ pub fn run(app: &mut App, text: &str) -> bool {
     };
     match shared::resolve(name, &extras()) {
         Command::Shared(Shared::Clear) => app.new_session(),
-        Command::Shared(Shared::Exit) => app.quit = true,
+        Command::Shared(Shared::Exit) => app.ask_quit("/quit"),
         Command::Shared(Shared::Help) => app.show_help(),
         Command::Shared(Shared::Model) => app.cmd_model(arg),
         Command::Shared(Shared::Resume) => app.cmd_resume(arg),

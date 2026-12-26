@@ -36,6 +36,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 - `/cost`, `/status` and `/clear` no longer drop the background command from the footer, or the warning quitting gives about it.
 - `/ui <look>` asks once more before it switches over a running background command or subagent, which switching ends.
 - After a resume, a `/ui` switch included, a background command or subagent that never reported back reads as ended when Wizard quit, not as running, and the model is told so with its next prompt.
+- The claude, codex, grok, opencode and pi looks warn and take a second press before quitting over a running background command or subagent.
 - In setup, declining the Claude Code installer returns to the list of providers, where it quit Wizard, and Esc while setting up your own endpoint goes back one screen with what you typed, where it dropped the URL and key.
 - With `--fallback-model`, a model that fails during the run is reported by the notice that switches, with the reason. It was printed as `error:` first.
 - The codex look draws the lines of a failed subagent's report as lines. They ran together, `reported was:Let me do that`.

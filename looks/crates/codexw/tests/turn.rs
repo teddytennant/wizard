@@ -159,3 +159,16 @@ fn after_wizard_dies_a_message_stays_in_the_composer() {
         "{screen}"
     );
 }
+
+#[test]
+fn quitting_over_a_background_command_warns_first() {
+    let mut h = harness(100, 30, 0);
+    h.app.on_backend(Event::Usage(agent_core::Usage {
+        background_tasks: 1,
+        ..Default::default()
+    }));
+    ctrl(&mut h, KeyCode::Char('d'));
+    assert!(!h.app.should_exit);
+    ctrl(&mut h, KeyCode::Char('d'));
+    assert!(h.app.should_exit);
+}

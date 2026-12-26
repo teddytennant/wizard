@@ -334,6 +334,8 @@ pub struct App {
     pub turns: usize,
     pub fatal: Option<String>,
     pub quit: bool,
+    /// `/exit` has said what it would end.
+    quit_warned: bool,
     /// Quitting for a `/ui` switch: the look taking over is where the session goes on, so
     /// no resume hint is left behind.
     pub switched: bool,
@@ -498,6 +500,7 @@ impl App {
             turns: 0,
             fatal: None,
             quit: false,
+            quit_warned: false,
             switched: false,
             export: Default::default(),
             dirty: true,
@@ -1453,9 +1456,10 @@ impl App {
             None => (String::new(), String::new()),
         };
         if matches!(name.as_str(), "exit" | "quit") {
-            self.quit = true;
+            self.ask_quit();
             return;
         }
+        self.quit_warned = false;
         if self.fatal.is_some() {
             self.blocks.push(Block::User { text, bash: false });
             self.blocks.push(Block::Notice {
@@ -1491,7 +1495,7 @@ impl App {
         }
         match name.as_str() {
             "exit" | "quit" => {
-                self.quit = true;
+                self.ask_quit();
                 return;
             }
             // a side question: answered in a panel, kept out of the conversation
@@ -1972,6 +1976,26 @@ impl App {
     pub fn scroll_by(&mut self, up: isize) {
         let max = self.last_view.0.saturating_sub(self.last_view.1) as isize;
         self.scroll = (self.scroll as isize + up).clamp(0, max.max(0)) as usize;
+    }
+
+    /// `/exit`: said twice when it would end work running in the background. The keys that
+    /// quit are pressed twice anyway, and their hint says the same.
+    fn ask_quit(&mut self) {
+        match self.kills_on_quit().filter(|_| !self.quit_warned) {
+            Some(warning) => {
+                self.quit_warned = true;
+                self.blocks.push(Block::Notice {
+                    level: NoticeLevel::Warn,
+                    text: format!("{warning}. /exit again to quit."),
+                });
+            }
+            None => self.quit = true,
+        }
+    }
+
+    /// What leaving now would end.
+    pub fn kills_on_quit(&self) -> Option<String> {
+        agent_core::kills_on_quit(&self.usage, &self.subagents)
     }
 
     fn ctrl_c(&mut self, prev: Option<Hint>) {
