@@ -396,6 +396,12 @@ class Running(Lab):
         self.assertTrue(back.startswith("back"))
         self.assertIn("passed", self.lab("run", f"$ cd ..; rm -r {work}\n= gone", "--check", "true", cwd=work))
 
+    def test_a_file_written_twice_in_a_second_with_its_time_put_back(self):
+        put = "touch -d @1700000000 a"
+        self.lab("run", "\n".join(f"$ echo {n % 10} > a; {put}" for n in range(12)) + "\n= x")
+        trees = [e["snap"]["tree"] for e in self.log("r1") if e.get("snap")]
+        self.assertEqual(sum(a != b for a, b in zip(trees, trees[1:])), 12 if len(trees) > 12 else 11, trees)
+
     def test_pipes_and_files_that_vanish_are_not_handed_over(self):
         place = Path(tempfile.mkdtemp(dir="/tmp", prefix="labnamed"))
         self.addCleanup(shutil.rmtree, place)

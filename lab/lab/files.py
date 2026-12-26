@@ -13,6 +13,7 @@ import fcntl
 import hashlib
 import io
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -398,10 +399,23 @@ class Files:
                     out.append(path)
         return sorted(out)
 
+    def reread(self, index: str):
+        """Have git read again what changed in the second of the last save. It compares times to the second, so a file written since, in that same
+        second, is the old one to it if the size is the same and the time of the content was put back, as `tar x` and `touch -r` do."""
+        try:
+            last = int((self.store / index).stat().st_mtime)
+        except FileNotFoundError:
+            return
+        listed = self.git("ls-files", "-s", "--debug", "-z", work=None, index=index)
+        late = [entry for entry, changed in re.findall(rb"(\d{6} [0-9a-f]+ \d\t[^\0]+)\0  ctime: (\d+):.*(?:\n  .*)*\n?", listed) if int(changed) >= last]
+        if late:  # put in anew without the times
+            self.git("update-index", "-z", "--index-info", work=None, index=index, input=b"\0".join([*late, b""]))
+
     def tree(self, work: Path, index: str) -> str:
         if not work.is_dir():  # the run deleted it
             self.git("read-tree", "--empty", work=None, index=index)
             return self.git("write-tree", work=None, index=index).decode().strip()
+        self.reread(index)
         others = []
         if index == "index":
             self.ignore()
