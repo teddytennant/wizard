@@ -10,6 +10,8 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ## [Unreleased]
 
+## [2026.12.26] - 2026-12-26
+
 ### Added
 
 - `wizard lab`: agent runs that can be replayed, forked from any step onto a copy of the files as they were then, and bisected, and a bench that compares harnesses task by task with intervals. A harness is one JSON file, the agent can use the same commands on itself, and `lab search` tunes a harness for a model on some tasks and keeps the change only if tasks it hasn't seen agree. It is Python with nothing to install, and comes inside the binary ([docs/lab.md](docs/lab.md)).
