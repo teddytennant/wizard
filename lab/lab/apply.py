@@ -318,7 +318,7 @@ class Merge:
                     git(self.repo[0], "update-index", "-z", f"--{flag}", "--stdin", input="".join(told), work=work)
             again = [path for path in sorted(self.index) if MEANT in self.want.index.get(path, ()) and os.path.lexists(work / path)]
             if again:
-                git(self.repo[0], "--literal-pathspecs", "add", "-N", "-f", "--pathspec-from-file=-", "--pathspec-file-nul", input="".join(f"{path}\0" for path in again), work=work)
+                git(self.repo[0], "-c", "core.sparseCheckout=false", "--literal-pathspecs", "add", "-N", "-f", "--pathspec-from-file=-", "--pathspec-file-nul", input="".join(f"{path}\0" for path in again), work=work)
         for name in sorted(self.rest):
             what = self.want.rest.get(name)
             put(self.repo, name, self.files.settle(name, what) if what and name in CONFIGS and self.files.head.get("parent") else what)

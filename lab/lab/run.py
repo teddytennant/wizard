@@ -91,10 +91,16 @@ class Driver:
         for path in self.run.head["named"]:  # a path in a folder that exists can be written to without making the folder first
             if os.path.isdir(os.path.dirname(path)):
                 (self.run.path / "tmp" / os.path.relpath(path, TMP)).parent.mkdir(parents=True, exist_ok=True)
+        for path in self.run.head.get("given", ()):
+            if not os.path.lexists(path):  # deleted since, so what is left of it here goes too, or it would be handed over again
+                mine = self.run.path / "tmp" / os.path.relpath(path, TMP)
+                shutil.rmtree(mine, ignore_errors=True) if mine.is_dir() and not mine.is_symlink() else mine.unlink(missing_ok=True)
         paths = {path: path for path in self.run.head["named"] if os.path.exists(path)}
         if self.run.head.get("parent"):
             own_copies(self.run)
             paths = {path: path for path in paths if os.path.isdir(path)}
+        else:
+            self.give(paths)
         for path in map(str, git_dirs(self.work) or () if not self.run.head.get("parent") else ()):  # it may be somewhere else
             if path.startswith("/tmp/"):
                 paths[path] = path
@@ -111,6 +117,11 @@ class Driver:
             self.scratch = "/tmp/.lab-output"
             (self.run.path / "tmp/.lab-output").mkdir(exist_ok=True)
         self.bind({path: real for path, real in self.shared().items() if path in found and path not in self.real})
+
+    def give(self, paths):
+        """Write down which paths in /tmp it works on the real ones of."""
+        if new := {*paths} - {*self.run.head.get("given", ())}:
+            self.run.update(given=sorted({*self.run.head.get("given", ()), *new}))
 
     def bind(self, paths: dict):
         for path in paths:
@@ -132,6 +143,10 @@ class Driver:
                 finally:
                     shutil.rmtree(near) if near.is_dir() else near.unlink(missing_ok=True)
                 self.bind({path: path})
+                self.give([path])
+                if made.is_file() and not made.is_symlink():
+                    made.chmod(0o600)
+                    os.truncate(made, 0)  # like the others that are mounted, or a fork would take it for the file as it is now
 
     def __exit__(self, *_):
         self.watch.set()

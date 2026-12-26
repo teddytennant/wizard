@@ -2022,6 +2022,21 @@ class Applying(Lab):
         self.lab("apply", "r2", code=2)
         self.assertIn("refs/stash", self.err)
 
+    def test_a_file_the_run_made_in_tmp_is_the_users_from_then_on(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+            file = Path(folder, "f")
+            self.lab("run", f"$ echo made > {file}; chmod 400 {file}\n= {file}")
+            self.assertEqual(file.read_text(), "made\n")
+            file.chmod(0o600)
+            file.write_text("edited\n")
+            self.lab("fork", "r1", "--say", f"$ cat {file}; echo forked >> {file}\n= x")
+            self.assertIn("edited", self.results("r2")[-1])
+            self.lab("apply", "r2")
+            self.assertEqual(file.read_text(), "edited\nforked\n")
+            file.unlink()
+            self.lab("say", "r1", f"$ cat {file}\n= y")
+            self.assertFalse(file.exists())
+
     def test_a_deleted_file_in_tmp_stays_deleted_in_a_fork_of_the_fork(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as folder:
             file = Path(folder, "f")
