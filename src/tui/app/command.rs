@@ -175,7 +175,7 @@ pub(super) fn ui_command(app: &mut App, name: Option<&str>) -> String {
     };
 
     let Some(switched) = skin::Skin::from_key(name) else {
-        return format!("error: unknown skin '{name}'. /ui lists them.");
+        return format!("error: unknown look '{name}'. /ui lists them.");
     };
 
     if let Some(gone) = skin::retired(name) {
