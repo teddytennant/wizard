@@ -14,6 +14,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::llm::{ChatMessage, Role};
+use crate::platform::lockfile::Shared;
 
 /// One line of a session file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -356,6 +357,8 @@ pub struct Session {
     path: PathBuf,
     /// Working directory recorded in the file header; `None` for old files.
     cwd: Option<String>,
+    /// Says to other processes that the session is open here; see [`Session::hold`].
+    mark: Option<std::sync::Arc<Shared>>,
 }
 
 impl Session {
@@ -420,6 +423,7 @@ impl Session {
             id: id.to_string(),
             path,
             cwd,
+            mark: None,
         })
     }
 
@@ -462,7 +466,12 @@ impl Session {
                 let line = serde_json::to_string(&header).context("serializing session header")?;
                 writeln!(file, "{line}").with_context(|| format!("writing {}", path.display()))?;
             }
-            return Ok(Self { id, path, cwd });
+            return Ok(Self {
+                id,
+                path,
+                cwd,
+                mark: None,
+            });
         }
         anyhow::bail!(
             "could not create a unique session file in {}",
@@ -514,7 +523,22 @@ impl Session {
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default();
         let cwd = read_header_cwd(&path);
-        Self { id, path, cwd }
+        Self {
+            id,
+            path,
+            cwd,
+            mark: None,
+        }
+    }
+
+    /// Have the session count as open for as long as this handle, or a clone of it, lives.
+    pub fn hold(&mut self) {
+        self.mark = Shared::hold(&self.path);
+    }
+
+    /// Whether another process has the session open, as far as can be told.
+    pub fn open_elsewhere(&self) -> bool {
+        Shared::hold(&self.path).is_some_and(|mark| !mark.alone())
     }
 
     /// File this session persists to.
@@ -767,6 +791,9 @@ impl Session {
         std::fs::write(&tmp, kept).with_context(|| format!("writing {}", tmp.display()))?;
         std::fs::rename(&tmp, &self.path)
             .with_context(|| format!("replacing {}", self.path.display()))?;
+        if let Some(mark) = &self.mark {
+            mark.moved();
+        }
         Ok(true)
     }
 }

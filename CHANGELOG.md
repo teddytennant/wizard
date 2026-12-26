@@ -34,6 +34,9 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 ### Fixed
 
 - `/cost`, `/status` and `/clear` no longer drop the background command from the footer, or the warning quitting gives about it.
+- `/provider add <name> <key>` puts the new key to use in the open conversation. It was saved, and the conversation went on with the refused one.
+- Opening a session that another Wizard still has open says its background commands are running there. The model was told they had ended.
+- A reply that was being written when the terminal closed, when `/ui` switched looks or when the client went away is kept up to there, as one stopped with Esc is.
 - Switching the model or provider leaves background commands and subagents running. It ended them without a word.
 - `/ui <look>` asks once more before it switches over a reply in progress or a running background command or subagent, which switching ends.
 - After a resume, a `/ui` switch included, a background command or subagent that never reported back reads as ended when Wizard quit, not as running, and the model is told so with its next prompt.

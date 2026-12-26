@@ -1283,10 +1283,11 @@ impl Agent {
         config: Config,
         skills: Vec<Skill>,
         project_root: PathBuf,
-        session: Session,
+        mut session: Session,
         native_tools: bool,
         hooks: Arc<HookEngine>,
     ) -> Result<Self> {
+        session.hold();
         let agents_md = crate::agent::instructions::load_with_style(&project_root, &hooks);
         let memory_index = read_memory_index(&project_root);
         let model = config.active().model;
@@ -1898,6 +1899,7 @@ impl Agent {
         self.ctx.subagents = Arc::new(crate::tools::subagent_tasks::SubagentTaskRegistry::new());
         self.ctx.todos = Arc::new(std::sync::Mutex::new(Vec::new()));
         self.session = Session::create(&Config::sessions_dir()?)?;
+        self.session.hold();
         // Images follow the session: the fresh conversation writes into its own
         // directory, and the old one's files stay where its transcript points.
         self.ctx.images = open_image_store(&self.session.id);

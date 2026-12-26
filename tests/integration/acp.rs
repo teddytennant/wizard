@@ -1338,6 +1338,214 @@ fn acp_load_says_a_background_command_ended_with_wizard() {
     );
 }
 
+/// While another Wizard has the session open, its background work goes on, and whoever opens the
+/// session a second time is not told that it ended. Not until it has.
+#[test]
+fn acp_load_beside_the_wizard_that_runs_the_work_says_so() {
+    let mut acp = AcpSession::start("open-twice");
+    acp.background("sleep 122");
+    let home = acp._home.0.clone();
+    let load = |id: &str| {
+        let home = TempDir(home.clone());
+        let mut beside =
+            AcpSession::spawn(home, Chats::default(), serde_json::Value::Null, |_, _| ());
+        let cwd = beside._home.0.display().to_string();
+        let (reply, updates) = beside.call(
+            "session/load",
+            serde_json::json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
+        );
+        assert!(reply["error"].is_null(), "session/load: {reply}");
+        // the directory is still the first one's
+        std::mem::forget(std::mem::replace(
+            &mut beside._home,
+            TempDir(PathBuf::new()),
+        ));
+        serde_json::to_string(&updates).unwrap()
+    };
+    let file = home.join(format!(".wizard/sessions/{}.jsonl", acp.session_id));
+    let count = |what: &str| {
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .matches(what)
+            .count()
+    };
+    for _ in 0..2 {
+        assert!(!load(&acp.session_id).contains("ended when Wizard quit"));
+    }
+    assert_eq!(
+        count("[background task #1 running in another Wizard] sleep 122"),
+        1
+    );
+    assert_eq!(count("ended when Wizard quit"), 0);
+
+    let (_acp, replayed) = acp.reopen();
+    assert!(
+        serde_json::to_string(&replayed)
+            .unwrap()
+            .contains("ended when Wizard quit")
+    );
+    assert_eq!(
+        count("[background task #1 ended when Wizard quit] sleep 122"),
+        1
+    );
+}
+
+/// An OpenAI-compatible server that takes the key "good" alone. A prompt with "slowly" in it gets
+/// the start of a reply and nothing more. Gives the port and the key of each chat request.
+fn spawn_keyed_server() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&keys);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let (mut first, mut key, mut length) = (String::new(), String::new(), 0);
+                reader.read_line(&mut first).expect("request line");
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).expect("header");
+                    let (name, value) = line.split_once(':').unwrap_or((line.as_str(), ""));
+                    match name.trim().to_ascii_lowercase().as_str() {
+                        "" => break,
+                        "content-length" => length = value.trim().parse().expect("a length"),
+                        "authorization" => key = value.replace("Bearer", "").trim().to_string(),
+                        _ => {}
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).expect("body");
+                let body = String::from_utf8_lossy(&body).into_owned();
+                let chat = first.contains("/chat/completions");
+                if chat {
+                    seen.lock().unwrap().push(key.clone());
+                }
+                let (status, kind, body) = if key != "good" {
+                    let refusal = r#"{"error":{"message":"bad key","code":"invalid_api_key"}}"#;
+                    ("401 Unauthorized", "application/json", refusal.to_string())
+                } else if chat {
+                    let text = match body.contains("slowly") {
+                        true => "Once upon a time",
+                        false => "done",
+                    };
+                    let mut sse = format!(
+                        "data: {{\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\
+                         \"model\":\"m\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{text}\"}},\
+                         \"finish_reason\":null}}]}}\n\n"
+                    );
+                    if text == "done" {
+                        sse.push_str("data: [DONE]\n\n");
+                    }
+                    ("200 OK", "text/event-stream", sse)
+                } else {
+                    let models = r#"{"object":"list","data":[{"id":"m","object":"model"}]}"#;
+                    ("200 OK", "application/json", models.to_string())
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nConnection: close\r\n\r\n{body}"
+                );
+                let _ = stream.flush();
+                if body.contains("Once upon") {
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+            });
+        }
+    });
+    (port, keys)
+}
+
+/// A session on [`spawn_keyed_server`], which Wizard has the key `key` for.
+fn start_keyed(tag: &str, port: u16, key: &str) -> AcpSession {
+    AcpSession::start_in(tag, serde_json::Value::Null, |home, command| {
+        std::fs::write(
+            home.join(".wizard/config.toml"),
+            format!(
+                "model = \"m\"\nactive_provider = \"keyed\"\n\n[[providers]]\nname = \"keyed\"\n\
+                 kind = \"openai\"\nbase_url = \"http://127.0.0.1:{port}/v1\"\n\
+                 model = \"m\"\napi_key_env = \"KEYED_TEST_KEY\"\n\n\
+                 [update]\nnotify = false\nauto = false\n"
+            ),
+        )
+        .expect("config");
+        command.env("KEYED_TEST_KEY", key);
+    })
+}
+
+/// The advice a refused key gets, `/provider add <name> <key>`, mends the conversation it is
+/// given in.
+#[test]
+fn acp_a_new_key_is_used_in_the_open_conversation() {
+    let (port, keys) = spawn_keyed_server();
+    let mut acp = start_keyed("new-key", port, "stale");
+    let refused = acp.call(
+        "session/prompt",
+        serde_json::json!({"sessionId": acp.session_id, "prompt": [{"type": "text", "text": "hi"}]}),
+    );
+    let refused = format!("{refused:?}");
+    assert!(refused.contains("/provider add keyed"), "{refused}");
+
+    let (_, updates) = acp.prompt("/provider add keyed good");
+    assert_eq!(
+        said(&updates),
+        "new key for keyed\n\nthis conversation uses it from now on"
+    );
+    let (stop, updates) = acp.prompt("hi again");
+    assert_eq!(
+        (stop.as_str(), said(&updates).as_str()),
+        ("end_turn", "done")
+    );
+    assert_eq!(keys.lock().unwrap().last().unwrap(), "good");
+}
+
+/// What the user had read of a reply is still there when its client went away before the end,
+/// however it went.
+#[test]
+fn acp_keeps_a_reply_that_its_client_left_half_way() {
+    let (port, _keys) = spawn_keyed_server();
+    for hang_up in [false, true] {
+        let mut acp = start_keyed(&format!("half-way-{hang_up}"), port, "good");
+        let frame = serde_json::json!({"jsonrpc": "2.0", "id": 900, "method": "session/prompt", "params": {
+            "sessionId": acp.session_id,
+            "prompt": [{"type": "text", "text": "tell it slowly"}],
+        }});
+        writeln!(acp.stdin, "{frame}").expect("write prompt");
+        let shown = acp.update("agent_message_chunk");
+        assert_eq!(shown["content"]["text"], "Once upon a time");
+        let file = acp
+            ._home
+            .0
+            .join(format!(".wizard/sessions/{}.jsonl", acp.session_id));
+        if hang_up {
+            // SAFETY: signalling our own child by pid.
+            unsafe { libc::kill(acp._server.0.id() as i32, libc::SIGHUP) };
+            wait_until("wizard acp to exit", || {
+                acp._server.0.try_wait().unwrap().is_some()
+            });
+        } else {
+            let (_acp, replayed) = acp.reopen();
+            let replayed = serde_json::to_string(&replayed).unwrap();
+            assert!(replayed.contains("Once upon a time"), "{replayed}");
+            assert_eq!(
+                std::fs::read_to_string(&file)
+                    .unwrap()
+                    .matches("Once upon")
+                    .count(),
+                1
+            );
+            continue;
+        }
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(saved.matches("Once upon a time").count(), 1, "{saved}");
+        assert!(
+            saved.contains("(interrupted: the run stopped while this reply"),
+            "{saved}"
+        );
+    }
+}
+
 /// A first save writes what was chosen, not every default beside it.
 #[test]
 fn acp_first_save_writes_only_what_was_chosen() {

@@ -2049,13 +2049,18 @@ async fn slash_command(
         let mut switched = next.clone();
         switched.provider = provider;
         switched.model = model;
-        let line = if switched == next {
+        // The same model on a provider that has a new key or address is another client.
+        let same = switched == next;
+        let line = if same && !providers_changed {
             format!("already on {}", next.model_id())
         } else {
             let build = build_session_agent(state, &switched, &cwd, session, Some(&mut *agent));
             match watched(state, connection, false, build).await {
                 Ok(built) => {
-                    let mut line = format!("switched to model {}", switched.model_id());
+                    let mut line = match same {
+                        true => "this conversation uses it from now on".to_string(),
+                        false => format!("switched to model {}", switched.model_id()),
+                    };
                     if fusion {
                         line.push_str(" (fusion off)");
                     }

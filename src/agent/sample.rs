@@ -298,6 +298,7 @@ impl Sampler {
                 sink,
                 None,
                 true,
+                None,
                 |_, _| async {},
             )
             .await

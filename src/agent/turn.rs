@@ -38,6 +38,7 @@ use tokio::sync::mpsc;
 
 use crate::agent::dispatch::DispatchOutcome;
 use crate::agent::images::ImageStore;
+use crate::agent::session::Session;
 use crate::ext::hooks::PromptSubmit;
 use crate::llm::provider::LlmProvider;
 use crate::llm::refusal::is_refusal;
@@ -665,6 +666,11 @@ pub(super) trait Host: Send {
 
     /// Append a message that is part of the record.
     fn push(&mut self, message: ChatMessage);
+
+    /// The file [`Host::push`] writes to, for a reply that is dropped with the turn.
+    fn record(&self) -> Option<&Session> {
+        None
+    }
 
     /// The last prompt size the backend *reported*, which is what decides when
     /// this run compacts.
@@ -1605,24 +1611,24 @@ fn cancelled_reason(policy: &Policy) -> DoneReason {
 /// cannot take back for want of a signature. A reply with nothing to read in it
 /// leaves nothing.
 fn keep_interrupted(host: &mut impl Host, partial: Option<Streamed>) {
-    let Some(partial) = partial else {
-        return;
-    };
+    for message in partial.and_then(interrupted).into_iter().flatten() {
+        host.push(message);
+    }
+}
+
+fn interrupted(partial: Streamed) -> Option<[ChatMessage; 2]> {
     if partial.content.trim().is_empty() {
-        return;
+        return None;
     }
     let reasoning = partial
         .reasoning
         .into_iter()
         .filter(|block| block.signature.is_some() || block.data.is_some())
         .collect();
-    host.push(assistant_message(
-        partial.content,
-        Vec::new(),
-        Vec::new(),
-        reasoning,
-    ));
-    host.push(ChatMessage::user(super::session::INTERRUPTED_REPLY));
+    Some([
+        assistant_message(partial.content, Vec::new(), Vec::new(), reasoning),
+        ChatMessage::user(super::session::INTERRUPTED_REPLY),
+    ])
 }
 
 /// Re-ask after a completion came back with nothing in it, in memory only
@@ -1856,6 +1862,7 @@ pub(super) async fn completion(
         sink,
         policy.cancel.as_ref(),
         policy.native_tools,
+        host.record(),
         |usage, model| async move { host.record_usage(&usage, model, sink).await },
     )
     .await
@@ -1870,6 +1877,7 @@ pub(super) async fn climb<F, Fut>(
     sink: &Sink,
     cancel: Option<&super::CancelHandle>,
     native_tools: bool,
+    record: Option<&Session>,
     billed: F,
 ) -> Result<retry::Climbed<Streamed>>
 where
@@ -1881,9 +1889,14 @@ where
             // A cancelled completion is a user interrupt, not a provider
             // outcome, and the ladder keeps it off the breaker.
             let began = std::time::Instant::now();
-            let mut streamed = match stream(client, request.clone(), sink, cancel, native_tools)
-                .await?
-            {
+            let mut reply = Underway {
+                streamed: Streamed::default(),
+                gate: (!native_tools).then(CallGate::default),
+                record,
+            };
+            let read = stream(client, request.clone(), sink, cancel, &mut reply).await;
+            reply.record = None;
+            let mut streamed = match read? {
                 retry::Climbed::Done(streamed) => streamed,
                 cut => {
                     // The prompt of an interrupted reply was read all the same.
@@ -1931,6 +1944,40 @@ where
 
 fn since(began: std::time::Instant) -> u64 {
     u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// A reply as it comes in. Dropped half way, as when the terminal closes or a client goes away in
+/// the middle of a turn, what the user had read of it is saved as an interrupt saves it.
+struct Underway<'a> {
+    streamed: Streamed,
+    gate: Option<CallGate>,
+    /// The session to save it in. `None` once the reply is over or was given up on.
+    record: Option<&'a Session>,
+}
+
+impl Underway<'_> {
+    /// Take what was shown. What the gate holds was not, and may be a call.
+    fn shown(&mut self) -> Streamed {
+        let mut streamed = std::mem::take(&mut self.streamed);
+        if let Some(gate) = &self.gate {
+            let shown = streamed.content.len().saturating_sub(gate.held.len());
+            streamed.content.truncate(shown);
+        }
+        streamed
+    }
+}
+
+impl Drop for Underway<'_> {
+    fn drop(&mut self) {
+        let Some(session) = self.record.take() else {
+            return;
+        };
+        for message in interrupted(self.shown()).into_iter().flatten() {
+            if let Err(err) = session.append(&message) {
+                tracing::warn!("saving an unfinished reply: {err:#}");
+            }
+        }
+    }
 }
 
 /// One completed model call: what the model said, what it asked to run, what it
@@ -1988,7 +2035,7 @@ async fn stream(
     request: ChatRequest,
     sink: &Sink,
     cancel: Option<&super::CancelHandle>,
-    native_tools: bool,
+    reply: &mut Underway<'_>,
 ) -> Result<retry::Climbed<Streamed>> {
     if cancel.is_some_and(super::CancelHandle::is_cancelled) {
         return Ok(retry::Climbed::Cancelled(None));
@@ -2007,8 +2054,7 @@ async fn stream(
     phase.advance(Kind::FirstToken, "");
     let mut waiting = true;
 
-    let mut streamed = Streamed::default();
-    let mut gate = (!native_tools).then(CallGate::default);
+    let Underway { streamed, gate, .. } = reply;
     loop {
         let next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next());
         let chunk = tokio::select! {
@@ -2017,12 +2063,7 @@ async fn stream(
             // [`Agent::turn_inner`]), so a reply still streaming when
             // `--max-hours` runs out is dropped rather than finished and acted on.
             () = super::cancelled(cancel) => {
-                // What the gate holds was never shown, and may be a call.
-                if let Some(gate) = &gate {
-                    let shown = streamed.content.len().saturating_sub(gate.held.len());
-                    streamed.content.truncate(shown);
-                }
-                return Ok(retry::Climbed::Cancelled(Some(streamed)));
+                return Ok(retry::Climbed::Cancelled(Some(reply.shown())));
             }
             chunk = next => match chunk {
                 // A stream that has gone silent is not a stream that ended:
@@ -2126,14 +2167,14 @@ async fn stream(
     }
     // What the gate held turned out not to be a call, so it was prose all
     // along.
-    if let Some(gate) = gate
+    if let Some(gate) = gate.take()
         && !gate.held.is_empty()
         && (!streamed.tool_calls.is_empty() || parse_json_tool_call(&streamed.content).is_none())
     {
         sink.text_delta(gate.held).await;
     }
     phase.end(true);
-    Ok(retry::Climbed::Done(streamed))
+    Ok(retry::Climbed::Done(std::mem::take(streamed)))
 }
 
 /// Holds back the part of a JSON-protocol reply that may be a tool call, so a
@@ -2470,6 +2511,10 @@ impl Host for TurnHost<'_> {
     /// lands in the session file as it arrives and comes back on `/resume`.
     fn push(&mut self, message: ChatMessage) {
         self.agent.push(message);
+    }
+
+    fn record(&self) -> Option<&Session> {
+        Some(self.agent.session())
     }
 
     fn last_prompt(&self) -> Option<u64> {

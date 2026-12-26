@@ -115,6 +115,78 @@ pub fn exclusive_dir(dir: &Path, wait: Duration) -> Option<Guard> {
     Some(Guard { _file: file })
 }
 
+/// A mark on a file that says "in use here", for as long as any handle to it lives. Any number of
+/// processes can hold one on the same file; [`Shared::alone`] tells whether another does.
+///
+/// It is on the file itself, so whoever replaces the file by `rename` calls [`Shared::moved`].
+#[derive(Debug)]
+pub struct Shared {
+    path: std::path::PathBuf,
+    file: std::sync::Mutex<std::fs::File>,
+}
+
+/// The marks this process holds, one per file however many handles share it: `flock` sees two open
+/// files of one process as two strangers.
+static SHARED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, std::sync::Weak<Shared>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+impl Shared {
+    /// Mark `path`. `None` when it cannot be opened or the platform has no locking.
+    pub fn hold(path: &Path) -> Option<std::sync::Arc<Self>> {
+        if !SUPPORTED {
+            return None;
+        }
+        let mut held = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(here) = held.get(path).and_then(std::sync::Weak::upgrade) {
+            return Some(here);
+        }
+        let file = std::fs::File::open(path).ok()?;
+        if !share(&file) {
+            return None;
+        }
+        let here = std::sync::Arc::new(Self {
+            path: path.to_path_buf(),
+            file: std::sync::Mutex::new(file),
+        });
+        held.retain(|_, one| one.strong_count() > 0);
+        held.insert(path.to_path_buf(), std::sync::Arc::downgrade(&here));
+        Some(here)
+    }
+
+    /// Whether no other process holds a mark on the file.
+    pub fn alone(&self) -> bool {
+        let file = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        let alone = take(&file);
+        // trying costs the shared lock whether or not it worked
+        share(&file);
+        alone
+    }
+
+    /// The file was replaced: mark the one there now.
+    pub fn moved(&self) {
+        if let Ok(new) = std::fs::File::open(&self.path)
+            && share(&new)
+        {
+            *self.file.lock().unwrap_or_else(|e| e.into_inner()) = new;
+        }
+    }
+}
+
+/// Take a shared lock. It waits only for a [`take`] under way elsewhere, which is over at once.
+#[cfg(unix)]
+fn share(file: &std::fs::File) -> bool {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: as in [`take`].
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH) == 0 }
+}
+
+#[cfg(not(unix))]
+fn share(file: &std::fs::File) -> bool {
+    let _ = file;
+    false
+}
+
 /// Open (creating if needed) the file the lock is taken on.
 ///
 /// Owner-only, through [`super::secrets::open_private_file`]: the file carries
@@ -192,6 +264,41 @@ mod tests {
             exclusive(&path, Duration::from_secs(5)).is_some(),
             "dropping the guard must release the lock"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_mark_is_seen_by_others_and_follows_a_replaced_file() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("session.jsonl");
+        std::fs::write(&path, "one").expect("write");
+        // a second open file stands in for another process
+        let other = |path: &Path| std::fs::File::open(path).expect("open");
+        let settles = |want: bool, mark: &Shared| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while mark.alone() != want && Instant::now() < end {
+                std::thread::sleep(RETRY_INTERVAL);
+            }
+            mark.alone() == want
+        };
+
+        let mark = Shared::hold(&path).expect("mark");
+        let again = Shared::hold(&path).expect("mark again");
+        assert!(settles(true, &again), "one's own mark is not another's");
+        let stranger = other(&path);
+        assert!(share(&stranger));
+        assert!(!mark.alone());
+        assert!(!mark.alone(), "asking does not give the mark up");
+        assert!(!take(&other(&path)), "nor is it lost to others");
+        drop(stranger);
+        assert!(settles(true, &mark));
+
+        std::fs::write(tmp.path().join("new"), "two").expect("write");
+        std::fs::rename(tmp.path().join("new"), &path).expect("rename");
+        mark.moved();
+        assert!(!take(&other(&path)), "the new file is marked");
+        drop((mark, again));
+        assert!(exclusive(&path, Duration::from_secs(5)).is_some());
     }
 
     #[cfg(unix)]

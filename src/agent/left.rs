@@ -17,6 +17,11 @@ use crate::tools::shell::moved_to_background;
 pub const ENDED: &str = "ended when Wizard quit";
 
 /// First line of the note.
+const ELSEWHERE: &str = "This session is also open in another Wizard, and these are still running \
+                         there. They cannot be read or stopped from here, and how they end is \
+                         reported there:";
+
+/// First line of the note.
 const NOTE: &str = "Wizard quit while these were running. They have ended and you will not be \
                     notified:";
 
@@ -49,6 +54,8 @@ struct Scan {
     open: Vec<Started>,
     /// Calls whose work a note says ended with Wizard.
     quit: HashSet<String>,
+    /// All of `open` was said to be running in another Wizard.
+    elsewhere: bool,
 }
 
 impl Scan {
@@ -60,6 +67,7 @@ impl Scan {
             Some((cut, _)) => format!("{}...", &line[..cut]),
             None => line.to_string(),
         };
+        self.elsewhere = false;
         self.open.push(Started {
             kind,
             id,
@@ -89,6 +97,8 @@ impl Scan {
                     }
                 }
             }
+        } else if first == ELSEWHERE {
+            self.elsewhere = true;
         } else if let Some(id) = numbered(first, "[background task #") {
             self.end(Kind::Task, id);
         } else if let Some(id) =
@@ -236,17 +246,23 @@ fn scan(history: &[ChatMessage]) -> Scan {
     scan
 }
 
-/// Tell `session`, which nothing is running, that what it left in the background has ended.
+/// Tell `session`, which this process is about to open, that what it left in the background has
+/// ended, or that it runs on in the other Wizard that has the session open.
 /// Once: the note is what the next look at the history goes by.
 pub fn close(session: &Session) -> Result<()> {
-    let left = scan(&session.load_full_history()?).open;
-    if left.is_empty() {
+    let found = scan(&session.load_full_history()?);
+    if found.open.is_empty() {
         return Ok(());
     }
-    let mut note = NOTE.to_string();
-    for started in left {
+    let (first, state) = match session.open_elsewhere() {
+        true if found.elsewhere => return Ok(()),
+        true => (ELSEWHERE, "running in another Wizard"),
+        false => (NOTE, ENDED),
+    };
+    let mut note = first.to_string();
+    for started in found.open {
         note.push_str(&format!(
-            "\n[{} #{} {ENDED}] {}",
+            "\n[{} #{} {state}] {}",
             started.kind.noun(),
             started.id,
             started.what
