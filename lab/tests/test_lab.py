@@ -150,6 +150,13 @@ class Running(Lab):
         self.assertIn("failed the check", self.lab("say", "r1", "= nor now", code=1))
         self.assertIn("passed", self.lab("say", "r1", "$ echo two >> a.txt\n= yes"))
 
+    def test_several_forks_keep_the_check_they_were_given(self):
+        self.lab("run", "$ echo a > a.txt\n= x")
+        self.lab("fork", "r1", "-n", "2", "--say", "$ echo two > a.txt\n= ok", "--check", "grep two a.txt")
+        self.assertIn("failed the check", self.lab("say", "r2", "$ rm a.txt\n= broke", code=1))
+        self.lab("fork", "r1", "-n", "2", "--say", "= x", "--bg", code=2)
+        self.assertFalse((self.root / "home/runs/r4").exists())
+
     def test_started_with_its_streams_closed(self):
         lab = f"{sys.executable} -m lab"
         for command, code in ((f"{lab} run '= x' >&-", 0), (f"{lab} run - <&-", 2), (f"{lab} ls >/dev/full", 2)):
@@ -3042,6 +3049,18 @@ class Protocol(Lab):
         self.assertEqual([u["status"] for u in updates if u["sessionUpdate"] == "tool_call_update"], ["failed"])
         self.assertEqual(alive("sleep\x0068.5"), [])
         self.assertEqual(self.prompt("= still here")[0]["result"], {"stopReason": "end_turn"})
+
+    def test_a_command_after_a_cancel(self):
+        """The call that was cut off is answered before anything else is said, or no provider takes the history."""
+        self.open()
+        id = self.prompt("$ touch go; sleep 69.5\n= x", wait=False)
+        self.until((self.work / "go").exists, "the command")
+        self.send("session/cancel", wait=False, sessionId=self.session)
+        self.reply(id)
+        self.prompt("echo hey", _meta={"wizard": {"shell": True}})
+        self.assertEqual(self.prompt("= still here")[0]["result"], {"stopReason": "end_turn"})
+        kinds = [e["kind"] for e in self.log("r1") if e["kind"] in ("user", "reply", "result")]
+        self.assertEqual(kinds, ["user", "reply", "result", "user", "user", "reply"])
 
     def test_steering(self):
         self.open()

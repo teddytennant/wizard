@@ -52,15 +52,15 @@ fn env(name: &str) -> Option<std::ffi::OsString> {
 }
 
 /// What reopens this session, in this look. Started by `wizard` (with `[ui] skin = "wizard"`),
-/// `wizard --resume` comes back here with the newest session of the project; started on its
-/// own, it is this binary as it was typed, with the session's id. `wizard lab tui` has sessions
+/// `wizard --resume` comes back here; started on its own, it is this binary as it was typed.
+/// With the session's id, since another window may have the project's latest one. `wizard lab tui` has sessions
 /// of its own and says how in `WIZARD_TUI_RESUME`.
 fn resume_command(by_wizard: bool, session: &str) -> String {
     if let Some(command) = env("RESUME") {
         return format!("{} {session}", command.to_string_lossy());
     }
     if by_wizard {
-        return "wizard --resume".to_string();
+        return format!("wizard --resume {session}");
     }
     let me = std::env::args()
         .next()
@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn the_way_back_names_this_session() {
-        assert_eq!(resume_command(true, "s1"), "wizard --resume");
+        assert_eq!(resume_command(true, "s1"), "wizard --resume s1");
         assert!(resume_command(false, "2026-11-28T17-13-54").ends_with(" -r 2026-11-28T17-13-54"));
     }
 

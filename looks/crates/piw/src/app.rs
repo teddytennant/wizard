@@ -2463,8 +2463,11 @@ impl App {
             out.push_str(&ui::ansi_line(&Line::from(vec![
                 ui::span("To resume this session:", dim),
                 ratatui::text::Span::raw(format!(
-                    " wizard-ui-pi --session {}",
-                    tuikit::width::shell_word(&self.transcript.session_id)
+                    " {}",
+                    tuikit::width::resume_command(
+                        "wizard-ui-pi --session",
+                        &self.transcript.session_id
+                    )
                 )),
             ])));
             out.push_str("\r\n");

@@ -724,7 +724,7 @@ fn switch_ui(
         return crate::tui::skin::listing(current);
     };
     let Some(skin) = crate::tui::skin::Skin::from_key(&name) else {
-        return format!("error: unknown skin '{name}'. /ui lists them.");
+        return format!("error: unknown look '{name}'. /ui lists them.");
     };
     if (window.is_some() || config.ui.skin.is_some()) && skin == current {
         return format!("already on the {} look", skin.key());

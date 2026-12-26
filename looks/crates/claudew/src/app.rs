@@ -3380,31 +3380,10 @@ impl App {
         if self.blocks.is_empty() || self.session_id.is_empty() || self.switched {
             return "\n".to_string();
         }
-        // wizard can only reopen the latest session, so it is named as that
-        let lead = if self.started_by_wizard() {
-            "Resume the most recent session with:"
-        } else {
-            "Resume this session with:"
-        };
         format!(
-            "\n\x1b[2m{lead}\x1b[0m\n\x1b[2m{}\x1b[0m\n",
-            self.resume_command()
+            "\n\x1b[2mResume this session with:\x1b[0m\n\x1b[2m{}\x1b[0m\n",
+            tuikit::width::resume_command("wizard-ui-claude --resume", &self.session_id)
         )
-    }
-
-    fn started_by_wizard(&self) -> bool {
-        std::env::var_os("WIZARD_BIN").is_some_and(|b| !b.is_empty())
-    }
-
-    /// What the user types to come back. Started by `wizard` (it sets WIZARD_BIN),
-    /// that is `wizard --resume`, which opens the session just closed, the latest in this
-    /// directory. Run on its own, it is this binary with the id.
-    pub fn resume_command(&self) -> String {
-        if self.started_by_wizard() {
-            "wizard --resume".to_string()
-        } else {
-            format!("wizard-ui-claude --resume {}", self.session_id)
-        }
     }
 }
 

@@ -1109,7 +1109,8 @@ impl App {
         }
         out.push_str("Resume this session with:\n");
         let flag = if minimal { "--minimal " } else { "" };
-        out.push_str(&format!("  wizard-ui-grok {flag}--resume {id}\n"));
+        let own = format!("wizard-ui-grok {flag}--resume");
+        out.push_str(&format!("  {}\n", tuikit::width::resume_command(&own, id)));
         out
     }
 }
