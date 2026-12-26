@@ -757,9 +757,9 @@ impl State {
         entry.tasks = Some(TaskWatch::start(registry, id.to_string(), replaced, tell));
     }
 
-    /// For `/ui` in session `id`: whether the client is a look (it asked for task news), and
-    /// what the other sessions have running.
-    async fn look(&self, id: &str) -> Option<command::Look> {
+    /// For `/ui` in session `id`, which is `replying` or not: whether the client is a look (it
+    /// asked for task news), and what the other sessions have running.
+    async fn look(&self, id: &str, mut replying: bool) -> Option<command::Look> {
         if !self.task_news.load(Ordering::Relaxed) {
             return None;
         }
@@ -771,7 +771,10 @@ impl State {
             // a turn holds the agent; what it had as the turn began is near enough
             let view = match entry.agent.try_lock() {
                 Ok(agent) => Some(agent.view()),
-                Err(_) => entry.busy.view.clone(),
+                Err(_) => {
+                    replying = true;
+                    entry.busy.view.clone()
+                }
             };
             if let Some(view) = view {
                 others.0 += view.running_tasks();
@@ -779,6 +782,7 @@ impl State {
             }
         }
         Some(command::Look {
+            replying,
             others,
             asked: Arc::clone(&self.ui_asked),
         })
@@ -2014,7 +2018,7 @@ async fn slash_command(
                     goal_turn: None,
                     signs_in: state.signs_in.load(Ordering::Relaxed),
                     sign_in: None,
-                    look: state.look(&id).await,
+                    look: state.look(&id, false).await,
                     out: String::new(),
                 };
                 crate::commands::surface::dispatch(parsed, &mut surface).await;
@@ -2210,7 +2214,7 @@ async fn run_during_turn(
                 selection,
                 session,
                 cwd,
-                look: state.look(&id).await,
+                look: state.look(&id, true).await,
                 out: String::new(),
             };
             crate::commands::surface::dispatch(command, &mut surface).await;

@@ -169,6 +169,8 @@ pub(super) struct AcpSurface<'a> {
 
 /// What `/ui` has to know to ask before a look quits over running work.
 pub(super) struct Look {
+    /// A turn is running, in this session or another of the connection's.
+    pub replying: bool,
     /// Background commands and subagents of the connection's other sessions, which quitting
     /// ends too.
     pub others: (usize, usize),
@@ -185,6 +187,7 @@ impl Look {
         }
         let warning = crate::tui::skin::switch_warning(
             skin,
+            self.replying,
             commands + self.others.0,
             subagents + self.others.1,
         )?;

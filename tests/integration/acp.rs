@@ -1294,6 +1294,27 @@ fn acp_ui_asks_before_it_kills_a_background_command() {
     assert!(said(&updates).starts_with("saved [ui] skin = \"pi\""));
 }
 
+/// A `/ui` typed during a turn asks too: the look quits, and the turn with it.
+#[test]
+fn acp_ui_asks_before_it_stops_a_running_turn() {
+    let meta = serde_json::json!({"wizard": {"tasks": true}});
+    let mut acp = AcpSession::start_with("ui-stops", meta);
+    let running = serde_json::json!({"jsonrpc": "2.0", "id": 900, "method": "session/prompt", "params": {
+        "sessionId": acp.session_id,
+        "prompt": [{"type": "text", "text": "sleep 121"}],
+        "_meta": {"wizard": {"shell": true}},
+    }});
+    writeln!(acp.stdin, "{running}").expect("write prompt");
+    assert_eq!(acp.update("tool_call")["kind"], "execute");
+    let (_, updates) = acp.prompt("/ui pi");
+    assert_eq!(
+        said(&updates).trim(),
+        "switching to pi stops the reply in progress. /ui pi again to switch."
+    );
+    let (_, updates) = acp.prompt("/ui pi");
+    assert!(said(&updates).starts_with("saved [ui] skin = \"pi\""));
+}
+
 /// A background command the earlier process never reported is over: the
 /// replay says so, and the model is told once.
 #[test]

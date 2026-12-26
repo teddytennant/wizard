@@ -272,6 +272,28 @@ fn switching_looks_over_a_background_command_asks_once() {
 }
 
 #[test]
+fn switching_looks_over_a_reply_asks_once() {
+    let _looks = installed_looks(&["wizard-ui-grok"]);
+    let mut app = app();
+    app.status.busy = true;
+    let notice = command::ui_command(&mut app, Some("grok"));
+    assert_eq!(
+        notice,
+        "switching to grok stops the reply in progress. /ui grok again to switch."
+    );
+    assert!(!app.should_quit);
+    app.status.background_tasks = 2;
+    app.ui_asked = None;
+    let notice = command::ui_command(&mut app, Some("grok"));
+    assert!(
+        notice.contains("stops the reply in progress and kills the 2 background commands"),
+        "{notice}"
+    );
+    let notice = command::ui_command(&mut app, Some("grok"));
+    assert_eq!(notice, "starting wizard-ui-grok");
+}
+
+#[test]
 fn the_codex_look_starts_its_own_binary_when_it_is_installed() {
     let _looks = installed_looks(&["wizard-ui-codex"]);
     let mut app = app();

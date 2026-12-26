@@ -150,14 +150,27 @@ pub fn retired(name: &str) -> Option<&'static str> {
     }
 }
 
-/// What a `/ui <skin>` that leaves this process asks first when work is running in the
-/// background, which the switch ends. `None` when nothing is.
-pub fn switch_warning(skin: Skin, commands: usize, subagents: usize) -> Option<String> {
+/// What a `/ui <skin>` that leaves this process asks first when a reply is being written
+/// (`replying`) or work is running in the background, which the switch ends. `None` when
+/// nothing is.
+pub fn switch_warning(
+    skin: Skin,
+    replying: bool,
+    commands: usize,
+    subagents: usize,
+) -> Option<String> {
+    let key = skin.key();
+    let stops = "stops the reply in progress";
     let named = |count: usize, noun: &str| match count {
         1 => format!("the background {noun}"),
         n => format!("the {n} background {noun}s"),
     };
     let what = match (commands, subagents) {
+        (0, 0) if replying => {
+            return Some(format!(
+                "switching to {key} {stops}. /ui {key} again to switch."
+            ));
+        }
         (0, 0) => return None,
         (c, 0) => named(c, "command"),
         (0, s) => named(s, "subagent"),
@@ -168,9 +181,12 @@ pub fn switch_warning(skin: Skin, commands: usize, subagents: usize) -> Option<S
     } else {
         "are"
     };
+    let stops = match replying {
+        true => format!("{stops} and "),
+        false => String::new(),
+    };
     Some(format!(
-        "switching to {key} kills {what} that {running} still running. /ui {key} again to switch.",
-        key = skin.key()
+        "switching to {key} {stops}kills {what} that {running} still running. /ui {key} again to switch."
     ))
 }
 
