@@ -1972,6 +1972,7 @@ async fn slash_command(
     save: bool,
     connection: &ConnectionTo<Client>,
 ) -> Result<(PromptResponse, Option<String>), acp::Error> {
+    let line = &*crate::commands::short_provider(line, &state.config().providers);
     let id = session_id.0.to_string();
     let (agent_cell, selection, cwd, session, fusion) = {
         let sessions = state.sessions.lock().await;

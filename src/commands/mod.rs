@@ -39,11 +39,12 @@
 //! through the same [`preprocess`] pipeline, so a prompt behaves identically
 //! on every surface.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use crate::agent::RewindWhat;
 use crate::claude::import::ImportSelection;
-use crate::config::{Config, Mode, ProviderKind, ReasoningEffort, UltraConfig};
+use crate::config::{Config, Mode, ProviderConfig, ProviderKind, ReasoningEffort, UltraConfig};
 
 pub mod claude;
 mod cloud;
@@ -525,6 +526,20 @@ fn parse_server(args: &[&str]) -> Result<SlashCommand, String> {
         }
     };
     Ok(SlashCommand::Server(action))
+}
+
+/// `/provider two`, for a configured `two`, is `/provider use two`.
+pub fn short_provider<'a>(line: &'a str, providers: &[ProviderConfig]) -> Cow<'a, str> {
+    let mut words = line.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some("/provider" | "/providers"), Some(name), None)
+            if !matches!(name, "list" | "use" | "add" | "remove")
+                && providers.iter().any(|p| p.name == name) =>
+        {
+            format!("/provider use {name}").into()
+        }
+        _ => line.into(),
+    }
 }
 
 impl SlashCommand {

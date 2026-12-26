@@ -4049,7 +4049,8 @@ impl App {
         if pasted_command {
             return self.submit_prompt_as(input, false);
         }
-        match SlashCommand::parse(&input) {
+        let line = crate::commands::short_provider(&input, &self.config.providers);
+        match SlashCommand::parse(&line) {
             Some(Ok(command)) => {
                 // A dispatched command counts as activity even though it adds
                 // no transcript entries; drop the welcome screen.

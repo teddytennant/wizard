@@ -1300,6 +1300,15 @@ fn acp_first_save_writes_only_what_was_chosen() {
     assert_eq!(written, "[ui]\nskin = \"pi\"\n");
 }
 
+#[test]
+fn acp_provider_takes_a_bare_name_as_use() {
+    let mut acp = AcpSession::start("bare-provider");
+    let (_, updates) = acp.prompt("/provider fake");
+    let bare = said(&updates);
+    let (_, updates) = acp.prompt("/provider use fake");
+    assert_eq!(bare, said(&updates));
+}
+
 /// `/provider` over ACP lists, adds, switches and removes like the terminal's,
 /// and `/providers` is the same command. An add or remove is written to
 /// `config.toml`; a switch lasts as long as the session.
