@@ -1870,6 +1870,7 @@ pub(super) async fn completion(
 
 /// `request` to `client` on the retry ladder, the one place that dials a model.
 /// `billed` hears what each attempt that got a reply cost.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn climb<F, Fut>(
     ladder: &retry::Ladder<'_>,
     client: &Arc<dyn LlmProvider>,
