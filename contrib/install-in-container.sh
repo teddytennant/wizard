@@ -10,8 +10,8 @@
 # .github/workflows/ci.yml).
 #
 # Usage: install-in-container.sh [flavor]
-#   flavor  "default" (binary + loadout; the curl|bash one-liner) or
-#           "minimal" (binary only). Defaults to "default".
+#   flavor  "default" (wizard + wizard-tui + loadout; the curl|bash one-liner) or
+#           "minimal" (wizard and wizard-tui only). Defaults to "default".
 #
 # Environment:
 #   SIMULATE_NIXOS=1  create /etc/NIXOS before running, so install.sh takes
@@ -151,9 +151,9 @@ fi
 # --- run the installer --------------------------------------------------
 
 case "$FLAVOR" in
-    default) log "running install.sh (default flavor: binary + loadout)" ;;
+    default) log "running install.sh (default flavor: wizard + wizard-tui + loadout)" ;;
     minimal)
-        log "running install.sh (WIZARD_MINIMAL=1: binary only)"
+        log "running install.sh (WIZARD_MINIMAL=1: wizard and wizard-tui only)"
         WIZARD_MINIMAL=1
         export WIZARD_MINIMAL
         ;;
@@ -187,6 +187,10 @@ case "$version" in
     *wizard*) ;;
     *) die "unexpected --version output: ${version}" ;;
 esac
+
+tui="${bin%/*}/wizard-tui"
+version="$("$tui" --version)" || die "${tui} is missing or does not run in this container"
+log "wizard-tui --version -> ${version}"
 
 # The default flavor promises a loadout; the minimal flavor promises the
 # absence of one. Asserting both directions is what keeps this from being a

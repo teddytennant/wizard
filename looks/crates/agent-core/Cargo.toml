@@ -2,6 +2,7 @@
 name = "agent-core"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 similar = { version = "2", features = ["inline", "unicode"] }

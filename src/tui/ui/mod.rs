@@ -1,7 +1,4 @@
-//! Ratatui rendering: pure functions from [`App`] state to widgets. The
-//! frame is the codex look in [`looks`]; what is here is shared with it:
-//! the transcript's blocks and tool cards, markdown, the pickers, the
-//! overlays, a subagent pane and the session dashboard.
+//! Wizard’s built-in terminal UI and shared rendering widgets.
 //!
 //! Design rules (do not regress):
 //! - **Tokens, never colors**: nothing here names a ratatui `Color`. It asks
@@ -29,8 +26,7 @@ use ratatui::layout::{Alignment, Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
-use syntect::easy::ScopeRegionIterator;
-use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
+use syntect::parsing::SyntaxSet;
 use syntect::util::LinesWithEndings;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -42,7 +38,7 @@ use crate::config::Mode;
 use crate::llm::usage::unix_now;
 use crate::tui::app::{App, PaneStatus, Selection, SubagentPane, TranscriptView};
 use crate::tui::image_view::{self, ImageBlock, ImageBox, ImageCache};
-use crate::tui::skin::{self, BlockKind};
+use crate::tui::skin;
 // An ordinary import: the theme layer is declared once, as `pub mod theme;` in
 // `src/lib.rs`. Declaring the module a second time
 // (`#[path = "theme.rs"] pub mod theme;`) would compile and build two unrelated
@@ -51,11 +47,11 @@ use crate::tui::skin::{self, BlockKind};
 use crate::tui::theme::{self, Token};
 
 mod diff;
-mod looks;
 pub(crate) mod motion;
 mod overlay;
 pub(crate) mod permission_prompt;
 pub(crate) mod rows;
+mod wizard;
 pub(crate) mod workflow_panel;
 
 pub(crate) use motion::fmt_tokens;
@@ -65,7 +61,7 @@ pub(crate) fn spinner_frame(tick: u64) -> char {
     if reduced_motion() {
         return skin::glyphs::still();
     }
-    let frames = skin::SPINNER;
+    let frames = ['|', '/', '-', '\\'];
     frames[(tick as usize) % frames.len()]
 }
 
@@ -123,15 +119,24 @@ pub(super) fn warning() -> Style {
 
 /// Render one frame. The only entry point the main loop calls.
 ///
-/// The frame is [`looks::codex`]'s; the transcript blocks, pickers, diff sidebar
-/// and subagent pane it calls are helpers here.
 pub fn draw(frame: &mut Frame, app: &App) {
     app.text_origins.borrow_mut().clear();
     app.rows.borrow_mut().begin();
-    looks::codex::draw(frame, app);
+    app.card_hits.borrow_mut().clear();
+    app.group_hits.borrow_mut().clear();
+    wizard::draw(frame, app);
     // A drag over an overlay copies the overlay, which has no gutter.
     if overlay_open(app) {
         app.text_origins.borrow_mut().clear();
+    }
+    if let Some(selection) = app.selection {
+        let area = frame.area();
+        paint_selection(
+            frame.buffer_mut(),
+            &selection,
+            area,
+            &app.text_origins.borrow(),
+        );
     }
 }
 
@@ -211,9 +216,7 @@ pub(super) fn paint_found(buf: &mut Buffer, row: Rect, app: &App) {
 
 /// Paint the drag-selection overlay onto a finished frame.
 ///
-/// Codex cells are `Reset` on `Reset`: reverse video is the highlight, same
-/// as the terminal's own. Grok (and any other skin that paints a page
-/// background) leaves `Reset` fg on a concrete bg; reverse of that is
+/// On a concrete background, reverse video with a Reset foreground is
 /// terminal-defined and often invisible over SSH. Swap the concrete colors
 /// instead, filling a missing fg from `Token::Muted` so the selection is a
 /// dark-on-light slab the user can actually see.
@@ -375,9 +378,7 @@ struct SelectedRow {
 /// cells so that what is shown selected is exactly what lands on the clipboard.
 ///
 /// `origins` is the frame's [`App::text_origins`](crate::tui::app::App): on a
-/// transcript row, the cells left of the text are gutter (the side margin,
-/// the `· `/`❯ `/`• ` marker, the grok rail) and the cells from the recorded
-/// end on are the scrollbar. Neither is taken. Trailing blanks are dropped
+/// transcript row only the recorded text column is taken. Trailing blanks are dropped
 /// per row, so the copy isn't padded out to the row width. Shared leading
 /// spaces across the rows are then skipped too, which is what handles a code
 /// block's inset and rows with no recorded origin.
@@ -445,10 +446,7 @@ pub fn selection_text(buf: &Buffer, selection: &Selection, origins: &[(u16, u16,
 /// How many leading spaces to drop from each line: the run every non-blank
 /// line shares.
 ///
-/// A drag across a Wizard transcript almost always includes the gutter: the
-/// body is inset one column from the terminal edge, assistant rows start
-/// `· `, user rows `❯ `, grok rows a rail plus two pads. Those columns are
-/// chrome. Relative indent inside the selection (code fences, nested lists)
+/// Relative indent inside the selection (code fences, nested lists)
 /// is left alone because it is not shared.
 ///
 /// `starts` is the screen column each line was read from. Stream selection
@@ -565,7 +563,9 @@ pub(super) fn image_box(inner: Rect) -> ImageBox {
 /// overlay rather than a card underneath, and nothing of the transcript's own,
 /// its images least of all, should paint through.
 pub(super) fn overlay_open(app: &App) -> bool {
-    app.picker.is_some()
+    !app.permission_prompts.is_empty()
+        || app.workflow_panel.is_some()
+        || app.picker.is_some()
         || app.plan_review.is_some()
         || app.interview.is_some()
         || app.show_dashboard
@@ -584,11 +584,7 @@ fn image_caption(source: &ImageSource, image: &ImageRef) -> Vec<Line<'static>> {
         Some(tool) => format!("image from `{tool}`"),
         None => "image".to_string(),
     };
-    // The caption hangs off the same marker the message that produced the
-    // image does, so it lines up under whatever said it. Under the skins whose
-    // marker is blanks this is the two-column indent it always was.
-    let marker = skin::block(BlockKind::Assistant).marker;
-    let mark = move || Span::styled(marker.rest, marker.style());
+    let mark = || Span::raw("  ");
     vec![
         Line::from(vec![
             mark(),
@@ -746,26 +742,13 @@ fn item_rows(
     // `(row, slot, rows)` for each image block reserved below.
     let mut image_rows: Vec<(usize, usize, u16)> = Vec::new();
 
-    // Which block this is, and therefore how it is decorated. The content
-    // below is built to fit *inside* that decoration and wrapped to it,
-    // because the marker and the accent column go on afterwards, see
-    // [`crate::tui::skin::layout`] for why that order is the whole point.
-    let kind = match item {
-        TranscriptItem::User { .. } => BlockKind::User,
-        TranscriptItem::Thinking(_) => BlockKind::Thinking,
-        TranscriptItem::Tool(_) => BlockKind::Tool,
-        TranscriptItem::Notice(_) => BlockKind::Notice,
-        _ => BlockKind::Assistant,
-    };
-    let style = skin::block(kind);
-    let content_width = style.content_width(width as u16) as usize;
-
+    let content_width = width;
     let content: Vec<Line<'static>> = match item {
         TranscriptItem::TurnMarker { .. } => Vec::new(),
         // The user's attachments go under the message, after decoration;
         // see `push_user_images` at the end of this function.
         TranscriptItem::User { text, .. } => {
-            let ink = muted();
+            let ink = accent().bold();
             wrap_all(
                 text.lines()
                     .map(|line| Line::from(Span::styled(line.to_string(), ink)))
@@ -828,20 +811,14 @@ fn item_rows(
             )
         }
     };
-    out.indents.resize(out.lines.len(), 0);
-    if !content.is_empty() {
-        out.lines
-            .extend(skin::layout::decorate(style, content, width as u16));
+    if matches!(item, TranscriptItem::User { .. }) && !content.is_empty() {
+        out.lines.push(Line::styled("You", muted()));
     }
-    out.indents.resize(out.lines.len(), style.indent());
-
-    // A tool card's header line is clickable, an image block's rows are
-    // paintable, everything else is text. The header is the block's first
-    // *content* row, so it sits below whatever vertical padding the skin
-    // asked for, click the slab's margin and nothing should fold.
+    out.lines.extend(content);
+    out.indents.resize(out.lines.len(), 0);
     out.tags.resize(out.lines.len(), RowTag::Text);
-    let header = style.pad_y as usize;
-    if header < out.lines.len() {
+    let header = 0;
+    if !out.lines.is_empty() {
         if summary {
             out.tags[header] = RowTag::Group(index);
         } else if matches!(item, TranscriptItem::Tool(_)) {
@@ -929,9 +906,6 @@ fn relative_to_root(path: &str) -> String {
 /// `output` being `None`: a foreground command streams its output into the card
 /// while it runs (see [`crate::agent::transcript::ToolItem::progress`]), so a card can
 /// have a body and still be waiting.
-/// Returns the card's *content* rows, already wrapped to `width`, the block's
-/// own decoration (accent column, pads, slab) goes on afterwards, in
-/// [`crate::tui::skin::layout::decorate`].
 fn tool_card_lines(
     tool: &ToolItem,
     collapsed: bool,
@@ -1009,13 +983,13 @@ fn card_lines(tool: &ToolItem, collapsed: bool, tick: u64, width: usize) -> Vec<
     };
 
     let glyph = match (running, is_error) {
-        _ if denial.is_some() => Span::styled(skin::TOOL_MARK, muted()),
+        _ if denial.is_some() => Span::styled("-", muted()),
         (true, _) => Span::styled(
             spinner_frame(tick).to_string(),
             theme::style(Token::ToolRunning),
         ),
-        (false, false) => Span::styled(skin::TOOL_MARK, theme::style(Token::Success)),
-        (false, true) => Span::styled(skin::TOOL_MARK, theme::style(Token::ToolFailed).bold()),
+        (false, false) => Span::styled("✓", theme::style(Token::Success)),
+        (false, true) => Span::styled("✗", theme::style(Token::ToolFailed).bold()),
     };
 
     let (label, mut summary) = tool_label(name, args);
@@ -1024,7 +998,7 @@ fn card_lines(tool: &ToolItem, collapsed: bool, tick: u64, width: usize) -> Vec<
         .and_then(crate::tools::shell::moved_to_background)
     {
         Some(id) => format!("In background as task {id}: {label}"),
-        None => format!("Ran {label}"),
+        None => label,
     };
     // An edit names its file once, here, with the line it landed on; the body
     // below is the change itself rather than a sentence about it.
@@ -1089,13 +1063,7 @@ fn card_lines(tool: &ToolItem, collapsed: bool, tick: u64, width: usize) -> Vec<
     // that wraps onto a second line has stopped being one.
     lines.push(truncate_line(Line::from(card), width));
 
-    let (first_arm, rest_arm) = skin::TOOL_OUTPUT;
-    // The arm is drawn once, on the first body row, and replaced by blanks
-    // of the same width below it, that is what makes Claude Code's `⎿`
-    // and Codex's `└` read as one arm rather than a column of them. The
-    // body is wrapped to what is left *after* the arm and prefixed
-    // afterwards, so a long output line keeps the indent when it wraps.
-    let body_width = width.saturating_sub(first_arm.width()).max(1);
+    let body_width = width.saturating_sub(2).max(1);
     if cap == 0 {
         return lines;
     }
@@ -1108,12 +1076,7 @@ fn card_lines(tool: &ToolItem, collapsed: bool, tick: u64, width: usize) -> Vec<
             rows.truncate(cap);
             rows.push(Line::from(Span::styled(format!("… +{over} lines"), dim())));
         }
-        lines.extend(prefix_rows(
-            wrap_all(rows, body_width),
-            first_arm,
-            rest_arm,
-            dim(),
-        ));
+        lines.extend(wrap_all(rows, body_width));
         return lines;
     }
     if let Some(text) = display.as_deref() {
@@ -1124,7 +1087,7 @@ fn card_lines(tool: &ToolItem, collapsed: bool, tick: u64, width: usize) -> Vec<
                 .and_then(fmt_elapsed)
                 .unwrap_or_default();
             if let Some(bar) = motion::command_line(&summary, text, &elapsed, body_width, tick) {
-                lines.extend(prefix_rows(vec![bar], first_arm, rest_arm, dim()));
+                lines.push(bar);
                 return lines;
             }
         }
@@ -1153,17 +1116,10 @@ fn card_lines(tool: &ToolItem, collapsed: bool, tick: u64, width: usize) -> Vec<
                 .map(|line| Line::from(Span::styled((*line).to_string(), muted()))),
         );
         if over > 0 && !tail {
-            // Codex names the key that reveals the rest; Wizard's is Ctrl-T,
-            // which toggles the last tool card, so the hint names that one.
             let hint = format!("… +{over} lines (ctrl + t to expand)");
             body.push(Line::from(Span::styled(hint, dim())));
         }
-        lines.extend(prefix_rows(
-            wrap_all(body, body_width),
-            first_arm,
-            rest_arm,
-            dim(),
-        ));
+        lines.extend(wrap_all(body, body_width));
     }
     lines
 }
@@ -1277,40 +1233,13 @@ pub(super) fn fmt_elapsed(took: std::time::Duration) -> Option<String> {
     }
 }
 
-/// Wrap every line to `width`, keeping them in order. The rows that come out
-/// all fit, which is what lets [`crate::tui::skin::layout::decorate`] put chrome in
-/// front of each one without anything reflowing afterwards.
+/// Wrap every line to `width`, keeping them in order.
 pub(super) fn wrap_all(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
     let mut out = Vec::with_capacity(lines.len());
     for line in lines {
         out.append(&mut wrap_lines(Text::from(vec![line]), width));
     }
     out
-}
-
-/// Prefix already-wrapped rows: `head` on the first, `rest` on the others.
-///
-/// The Rust of `prefix_lines` from `codex-rs/tui/src/render/line_utils.rs`
-/// (openai/codex, Apache-2.0), which is where the wrap-then-prefix order comes
-/// from. See `docs/ui-skins.md`.
-pub(super) fn prefix_rows(
-    rows: Vec<Line<'static>>,
-    head: &'static str,
-    rest: &'static str,
-    style: Style,
-) -> Vec<Line<'static>> {
-    rows.into_iter()
-        .enumerate()
-        .map(|(index, line)| {
-            let mark = if index == 0 { head } else { rest };
-            let mut spans = Vec::with_capacity(line.spans.len() + 1);
-            if !mark.is_empty() {
-                spans.push(Span::styled(mark, style));
-            }
-            spans.extend(line.spans);
-            Line::from(spans)
-        })
-        .collect()
 }
 
 /// Git diff sidebar (`/diff`): separated from the chat by a single dim
@@ -2357,73 +2286,58 @@ fn highlight_with(
     lines
 }
 
-/// grok-build `R/src/syntax.rs` `highlight_line`, with syntect scopes mapped
-/// onto theme tokens instead of RGB. Innermost matching TextMate prefix wins;
-/// unmatched regions keep `fallback` so a Read body stays primary, not muted.
+/// Let syntect resolve its own syntax rules. Use opaque IDs as the theme's
+/// foregrounds so only Wizard styles reach the terminal, including in mono.
 fn highlight_scopes(
     syntax: &syntect::parsing::SyntaxReference,
     syntaxes: &SyntaxSet,
-    code: &str,
+    source: &str,
     fallback: Style,
 ) -> Vec<Line<'static>> {
-    let mut parse_state = ParseState::new(syntax);
-    let mut stack = ScopeStack::new();
-    LinesWithEndings::from(code)
-        .map(|line| match parse_state.parse_line(line, syntaxes) {
-            Ok(ops) => {
-                let mut spans = Vec::new();
-                for (text, op) in ScopeRegionIterator::new(&ops, line) {
-                    let _ = stack.apply(op);
-                    let text = text.trim_end_matches(['\r', '\n']);
-                    if text.is_empty() {
-                        continue;
-                    }
-                    let style = match token_for_scopes(&stack) {
-                        Some(token) => theme::style(token),
-                        None => fallback,
-                    };
-                    spans.push(Span::styled(text.to_string(), style));
+    use syntect::highlighting::{Color as Id, StyleModifier, Theme, ThemeItem};
+    let rules = [
+        ("keyword, storage", Token::Accent),
+        ("string", Token::Success),
+        ("comment", Token::Muted),
+        ("constant", Token::Link),
+        ("invalid", Token::Error),
+    ];
+    let mut mapping = Theme::default();
+    for (index, (selector, _)) in rules.iter().enumerate() {
+        mapping.scopes.push(ThemeItem {
+            scope: selector.parse().expect("static syntax selector"),
+            style: StyleModifier {
+                foreground: Some(Id {
+                    r: index as u8 + 1,
+                    g: 0,
+                    b: 0,
+                    a: 255,
+                }),
+                ..Default::default()
+            },
+        });
+    }
+    let mut highlighter = syntect::easy::HighlightLines::new(syntax, &mapping);
+    LinesWithEndings::from(source)
+        .map(|line| {
+            let Ok(parts) = highlighter.highlight_line(line, syntaxes) else {
+                return Line::styled(line.trim_end_matches(['\n', '\r']).to_owned(), fallback);
+            };
+            let mut result = Line::default();
+            for (style, text) in parts {
+                let text = text.trim_end_matches(['\n', '\r']);
+                if text.is_empty() {
+                    continue;
                 }
-                Line::from(spans)
+                let ink = match style.foreground.r {
+                    1..=5 => theme::style(rules[style.foreground.r as usize - 1].1),
+                    _ => fallback,
+                };
+                result.spans.push(Span::styled(text.to_owned(), ink));
             }
-            Err(_) => Line::from(Span::styled(
-                line.trim_end_matches('\n').to_string(),
-                fallback,
-            )),
+            result
         })
         .collect()
-}
-
-fn token_for_scopes(stack: &ScopeStack) -> Option<Token> {
-    for scope in stack.as_slice().iter().rev() {
-        if let Some(token) = token_for_scope(&scope.build_string()) {
-            return Some(token);
-        }
-    }
-    None
-}
-
-fn token_for_scope(name: &str) -> Option<Token> {
-    if name.starts_with("comment") {
-        Some(Token::Muted)
-    } else if name.starts_with("string") {
-        Some(Token::Success)
-    } else if name.starts_with("constant") {
-        Some(Token::Warning)
-    } else if name.starts_with("keyword") || name.starts_with("storage") {
-        Some(Token::Accent)
-    } else if name.starts_with("entity.name.function") || name.starts_with("support.function") {
-        Some(Token::Heading)
-    } else if name.starts_with("entity.name")
-        || name.starts_with("support.class")
-        || name.starts_with("support.type")
-    {
-        Some(Token::Link)
-    } else if name.starts_with("invalid") {
-        Some(Token::Error)
-    } else {
-        None
-    }
 }
 
 // ---------------------------------------------------------------------------

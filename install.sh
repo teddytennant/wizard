@@ -6,7 +6,7 @@
 #
 # Default (no flags):
 #   1. Detect OS and CPU architecture
-#   2. Download the `wizard` binary from GitHub releases
+#   2. Download `wizard` and `wizard-tui` from GitHub releases
 #   3. Lay down the default loadout: ~/.wizard/mcp.toml (Playwright browser MCP)
 #      and ~/.wizard/subagents/*.toml (reviewer, researcher, tester, documenter)
 #      — each file only if absent, never overwriting
@@ -36,19 +36,18 @@
 #                     auto-tiered model) and implies this flavor — no need to
 #                     also set WIZARD_LOCAL.
 #   WIZARD_BYOM=1     bring your own model — install Ollama if absent, start
-#                     it, and install the binary. Model choice happens in
+#                     it, and install both binaries. Model choice happens in
 #                     wizard's onboarding on the first run, which pulls the
 #                     tag you pick. Set WIZARD_MODEL=<tag> for a headless
 #                     install: the tag is pulled and the config written here,
 #                     no prompts. You choose the model: Wizard does not ship,
 #                     endorse, or maintain third-party model weights; you are
 #                     responsible for their licenses.
-#   WIZARD_MINIMAL=1  wizard and its TUI only — like the default but
-#                     also skips the loadout and the other looks; the first
-#                     `wizard` run starts onboarding
+#   WIZARD_MINIMAL=1  wizard and wizard-tui only: skip the loadout; the
+#                     first `wizard` run starts onboarding
 #
 # Environment variables:
-#   WIZARD_INSTALL_DIR           where to place the binary    (default /usr/local/bin;
+#   WIZARD_INSTALL_DIR           where to place the binaries  (default /usr/local/bin;
 #                                ~/.local/bin on NixOS; $PREFIX/bin on Termux)
 #   WIZARD_LOCAL                 1 = preinstall the llama.cpp stack and a model
 #                                    (see above)               (default 0)
@@ -68,8 +67,7 @@
 #                                    (implies WIZARD_LOCAL)    (default 0)
 #   WIZARD_SKIP_OLLAMA_INSTALL   1 = Ollama managed elsewhere (default 0)
 #   WIZARD_WITH_TOOLCHAIN        1 = eagerly install a Rust toolchain for deep evolve (default 0)
-#                                    (WIZARD_APP is the old name, still honored.)
-#                                    (default 0)
+#   WIZARD_NATIVE, WIZARD_APP    1 = show where to get the separate desktop app
 #   WIZARD_VERSION               release tag to install, e.g. v0.4.0 (default: the
 #                                latest release). Pins the download to
 #                                releases/download/<tag>/ — use it for
@@ -155,13 +153,6 @@ WIZARD_REF="${WIZARD_REF:-}"
 WIZARD_MIRROR="${WIZARD_MIRROR:-}"
 WIZARD_BUILD_FROM_SOURCE="${WIZARD_BUILD_FROM_SOURCE:-0}"
 
-# WIZARD_NATIVE and WIZARD_APP used to install a second binary with a window
-# in it. The desktop app is Wizard GUI now, a separate release asset, so say
-# where it is rather than silently installing nothing.
-if [ "${WIZARD_NATIVE:-0}" = "1" ] || [ "${WIZARD_APP:-0}" = "1" ]; then
-    WIZARD_GUI_HINT=1
-fi
-
 # Termux cannot run the published gnu/musl release binaries (Android/Bionic).
 # Force a source build unless the user already asked for one.
 if is_termux; then
@@ -227,6 +218,7 @@ GGUF_PATH=""
 MEM_GB=0
 MEM_SOURCE=""
 BINARY_INSTALLED=0
+TUI_INSTALLED=0
 INSTALLED_PATH=""
 PLACED_PATH=""
 
@@ -1654,7 +1646,7 @@ download_binary() {
             INSTALLED_PATH="$PLACED_PATH"
             BINARY_INSTALLED=1
             say "Installed wizard to ${INSTALLED_PATH} (from ${DOWNLOAD_SOURCE})"
-            install_bundled_looks "$unpack"
+            install_bundled_tui "$unpack"
             return
         fi
     done
@@ -1665,7 +1657,8 @@ download_binary() {
     printf '\n' >&2
     printf '    git clone https://github.com/%s ~/.wizard/src\n' "$REPO" >&2
     printf '    cd ~/.wizard/src && cargo build --release\n' >&2
-    printf '    install -m 755 target/release/wizard %s/wizard\n' "$WIZARD_INSTALL_DIR" >&2
+    printf '    cargo build --release --manifest-path looks/Cargo.toml -p wizard-tui\n' >&2
+    printf '    install -m 755 target/release/wizard looks/target/release/wizard-tui %s/\n' "$WIZARD_INSTALL_DIR" >&2
     printf '\n' >&2
 }
 
@@ -1850,124 +1843,57 @@ build_from_source() {
     say "Installed wizard (built from source) to ${INSTALLED_PATH}"
 }
 
-# --- full looks ---------------------------------------------------------
-#
-# Current releases ship wizard-ui-opencode, wizard-ui-pi, wizard-ui-codex,
-# wizard-ui-grok, wizard-ui-claude and wizard-tui in the same tarball as
-# wizard. install_bundled_looks places those. The clone-and-build below is only the fallback for an old release, a
-# source install, or a tarball that did not contain them. A missing toolchain
-# or a failed build is a warning: wizard itself is already installed, and /ui
-# says which look is missing.
+# --- native terminal UI -------------------------------------------------
 
-# A look's installed name and the cargo package that builds it. `tui` is
-# Wizard's own TUI, the others are the borrowed looks.
-look_bin() {
-    case "$1" in
-        tui) echo "wizard-tui" ;;
-        *) echo "wizard-ui-$1" ;;
-    esac
-}
-
-look_pkg() {
-    case "$1" in
-        tui) echo "wizard-tui" ;;
-        opencode) echo "openw" ;;
-        *) echo "${1}w" ;;
-    esac
-}
-
-# Names already placed from the release tarball, space-padded so a substring
-# match is exact.
-BUNDLED_LOOKS=" "
-
-look_bundled() {
-    case "$BUNDLED_LOOKS" in
-        *" $1 "*) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-install_bundled_looks() {
-    local unpack="$1" name bin
-    for name in opencode pi codex grok claude tui; do
-        bin="$(find "$unpack" -type f -name "$(look_bin "$name")" | head -n1 || true)"
-        if [ -z "$bin" ]; then
-            continue
-        fi
-        chmod 755 "$bin"
-        if ! "$bin" --version >/dev/null 2>&1; then
-            warn "$(look_bin "$name") is in the release but did not run on this system"
-            continue
-        fi
-        place_binary "$bin" "$(look_bin "$name")"
-        BUNDLED_LOOKS="${BUNDLED_LOOKS}${name} "
-        say "Installed $(look_bin "$name") to ${PLACED_PATH}"
-    done
-}
-
-install_looks() {
-    # the TUI is the look wizard opens, so a minimal install still gets it
-    local wanted="codex grok opencode pi claude tui"
-    if [ "$WIZARD_MINIMAL" = "1" ]; then
-        say "Minimal install: only the Wizard TUI (wizard-tui)"
-        wanted="tui"
-    fi
-    local missing=0 name
-    for name in $wanted; do
-        look_bundled "$name" || missing=1
-    done
-    if [ "$missing" = 0 ]; then
+# Only wizard-tui belongs to the core distribution. Even when installing an
+# older release, leave separately installed clients and their versions alone.
+install_bundled_tui() {
+    local bin
+    bin="$(find "$1" -type f -name wizard-tui | head -n1 || true)"
+    [ -n "$bin" ] || return 0
+    chmod 755 "$bin"
+    if ! "$bin" --version >/dev/null 2>&1; then
+        warn "wizard-tui is in the release but did not run on this system"
         return
     fi
+    place_binary "$bin" wizard-tui
+    TUI_INSTALLED=1
+    say "Installed wizard-tui to ${PLACED_PATH}"
+}
+
+# Reuse a source install's checkout. For an older tarball without wizard-tui,
+# try the matching source if a toolchain is available.
+build_tui_if_missing() {
+    [ "$TUI_INSTALLED" = 0 ] || return 0
     if ! cargo_works; then
-        warn "this release did not include every look, and cargo is not available to build the rest."
-        warn "wizard still runs. /ui names the missing look. Re-run the installer against a current release, or build looks/ in ${WIZARD_REPO} and copy wizard-ui-codex, wizard-ui-grok, wizard-ui-opencode, wizard-ui-pi, wizard-ui-claude, wizard-tui next to wizard."
+        warn "wizard is installed, but cargo is not available to build wizard-tui"
         return
     fi
-    # A source install has already cloned the tree the looks are in.
-    local src="${TMP_DIR}/wizard-src"
-    if [ ! -d "${src}/looks" ]; then
+    local src="${TMP_DIR}/wizard-src" ref
+    if [ ! -d "$src" ]; then
         command -v git >/dev/null 2>&1 || {
-            warn "git is not available, so the full looks were not built"
+            warn "git is not available, so wizard-tui was not built"
             return
         }
-        local ref
         ref="$(resolve_source_ref)"
-        rm -rf "$src"
-        # A repo GitHub cannot find answers 401, and git would stop the install
-        # to ask for a username on /dev/tty.
         if ! GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch "$ref" "https://github.com/${WIZARD_REPO}" "$src"; then
-            warn "could not clone ${WIZARD_REPO}@${ref}; wizard is installed, the full looks are not"
-            return
-        fi
-        if [ ! -d "${src}/looks" ]; then
-            warn "${WIZARD_REPO}@${ref} has no looks/; wizard is installed, the full looks are not"
+            warn "could not clone ${WIZARD_REPO}@${ref} to build wizard-tui"
             return
         fi
     fi
-    local packages=""
-    for name in $wanted; do
-        packages="$packages -p $(look_pkg "$name")"
-    done
-    say "Building the looks ($wanted) ..."
-    # shellcheck disable=SC2086 # one word per package flag
-    if ! ( cd "${src}/looks" && cargo build --release $packages ); then
-        warn "the looks failed to build; wizard is installed without them and draws the codex look"
+    say "Building wizard-tui ..."
+    if ! ( cd "${src}/looks" && cargo build --release -p wizard-tui ); then
+        warn "wizard is installed, but wizard-tui failed to build"
         return
     fi
-    local bin
-    for name in $wanted; do
-        if look_bundled "$name"; then
-            continue
-        fi
-        bin="${src}/looks/target/release/$(look_pkg "$name")"
-        if [ ! -f "$bin" ]; then
-            warn "build produced no ${name} binary"
-            continue
-        fi
-        place_binary "$bin" "$(look_bin "$name")"
-        say "Installed $(look_bin "$name") to ${PLACED_PATH}"
-    done
+    local bin="${src}/looks/target/release/wizard-tui"
+    if ! "$bin" --version >/dev/null 2>&1; then
+        warn "the build did not produce a working wizard-tui"
+        return
+    fi
+    place_binary "$bin" wizard-tui
+    TUI_INSTALLED=1
+    say "Installed wizard-tui to ${PLACED_PATH}"
 }
 
 # --- config -------------------------------------------------------------
@@ -2336,10 +2262,10 @@ disable_mcp_servers() {
 main() {
     say "Wizard installer"
     if [ "$WIZARD_MINIMAL" = "1" ] && [ "$WIZARD_BYOM" = "1" ]; then
-        die "WIZARD_MINIMAL=1 and WIZARD_BYOM=1 conflict — pick one: minimal installs the binary only (onboarding on first run), BYOM also sets up Ollama"
+        die "WIZARD_MINIMAL=1 and WIZARD_BYOM=1 conflict: pick one: minimal installs wizard and wizard-tui only (onboarding on first run), BYOM also sets up Ollama"
     fi
     if [ "$WIZARD_LOCAL" = "1" ] && [ "$WIZARD_MINIMAL" = "1" ]; then
-        die "WIZARD_LOCAL=1 and WIZARD_MINIMAL=1 conflict — pick one: local preinstalls llama.cpp and an auto-tiered model, minimal installs the binary only (onboarding on first run)"
+        die "WIZARD_LOCAL=1 and WIZARD_MINIMAL=1 conflict: pick one: local preinstalls llama.cpp and an auto-tiered model, minimal installs wizard and wizard-tui only (onboarding on first run)"
     fi
     if [ "$WIZARD_LOCAL" = "1" ] && [ "$WIZARD_BYOM" = "1" ]; then
         die "WIZARD_LOCAL=1 and WIZARD_BYOM=1 conflict — pick one: local preinstalls llama.cpp with an auto-tiered model, BYOM sets up Ollama and leaves the model choice to onboarding"
@@ -2363,7 +2289,7 @@ main() {
             WIZARD_LOCAL=0
         fi
         if [ "$WIZARD_BYOM" = "1" ] || [ "$WIZARD_USE_OLLAMA" = "1" ]; then
-            warn "Ollama install flavors are not supported on Termux — installing the binary only."
+            warn "Ollama install flavors are not supported on Termux: installing wizard and wizard-tui without Ollama."
             WIZARD_BYOM=0
             WIZARD_USE_OLLAMA=0
             WIZARD_LOCAL=0
@@ -2387,9 +2313,9 @@ main() {
     fi
 
     if [ "$WIZARD_MINIMAL" = "1" ]; then
-        say "Minimal install (WIZARD_MINIMAL=1): binary only — no model runtime, model, config, or loadout"
+        say "Minimal install (WIZARD_MINIMAL=1): wizard and wizard-tui only: no model runtime, model, config, or loadout"
     elif [ "$WIZARD_BYOM" = "1" ]; then
-        say "BYOM install (WIZARD_BYOM=1): Ollama + binary — model choice happens in onboarding"
+        say "BYOM install (WIZARD_BYOM=1): Ollama + wizard + wizard-tui: model choice happens in onboarding"
         install_ollama
         start_ollama
         # WIZARD_MODEL=<tag> is the headless path: pull the tag and write the
@@ -2413,7 +2339,7 @@ main() {
         select_model
         download_gguf
     else
-        say "Default install: binary + loadout — pick a provider in onboarding on first run"
+        say "Default install: wizard + wizard-tui + loadout: pick a provider in onboarding on first run"
     fi
 
     if [ "$WIZARD_BUILD_FROM_SOURCE" = "1" ]; then
@@ -2432,11 +2358,11 @@ main() {
     install_toolchain
     write_config
     install_loadout
-    install_looks
+    build_tui_if_missing
 
     printf '\n'
-    if [ "${WIZARD_GUI_HINT:-0}" = "1" ]; then
-        say "The desktop app is Wizard GUI, a separate download: https://github.com/${WIZARD_REPO}/releases/latest"
+    if [ "${WIZARD_NATIVE:-0}" = "1" ] || [ "${WIZARD_APP:-0}" = "1" ]; then
+        say "The desktop app is a separate download: https://github.com/teddytennant/wizard-clients"
     fi
     if [ "$BINARY_INSTALLED" = "1" ]; then
         say "Done. Run: wizard"

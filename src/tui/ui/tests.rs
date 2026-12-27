@@ -201,17 +201,12 @@ fn the_highlight_covers_exactly_the_cells_a_copy_takes() {
 fn selection_highlight_swaps_painted_backgrounds() {
     // A themed slab paints a background and leaves fg Reset. Reverse of
     // that is terminal-defined and often invisible over SSH.
-    let _pinned = theme::pin(theme::load("codex").expect("codex theme").into());
+    let _pinned = theme::pin(theme::minimal());
     let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
-    buf.set_string(
-        0,
-        0,
-        "abcd",
-        Style::default().bg(theme::color(Token::BgRaised)),
-    );
+    buf.set_string(0, 0, "abcd", Style::default().bg(Color::Blue));
     paint_selection(&mut buf, &sel((0, 0), (2, 0)), Rect::new(0, 0, 4, 1), &[]);
     let cell = buf.cell(Position::new(1, 0)).unwrap();
-    assert_eq!(cell.fg, theme::color(Token::BgRaised));
+    assert_eq!(cell.fg, Color::Blue);
     assert_eq!(cell.bg, theme::color(Token::Muted));
     assert!(
         !cell.modifier.contains(Modifier::REVERSED),
@@ -344,7 +339,7 @@ fn wrap_hard_splits_word_longer_than_width() {
 fn wrap_continuations_keep_hanging_indent() {
     // Pinned: other tests swap the process-wide theme between the two
     // `accent()` calls below.
-    let _pins = pin_codex();
+    let _pins = pin_wizard();
     let line = Line::from(vec![
         Span::styled("· ", accent()),
         Span::raw("alpha beta gamma"),
@@ -871,7 +866,7 @@ fn the_code_block_cache_is_keyed_by_the_depth_it_was_highlighted_under() {
 /// one thing every other harness did better on a page of code.
 #[test]
 fn a_code_block_takes_the_themes_colors() {
-    let wizard = std::sync::Arc::new(theme::load("codex").expect("codex loads"));
+    let wizard = std::sync::Arc::new(theme::load("minimal").expect("minimal loads"));
     let _pin = theme::pin(wizard.clone());
     let lines = highlight_code_block("rust", "fn probe() { let s = \"hi\"; } // note\n");
     let color_of = |needle: &str| {
@@ -1020,7 +1015,7 @@ fn adversarial_app() -> App {
     app
 }
 
-/// Every skin, drawn at every shape a terminal can be, over content chosen
+/// The frame, drawn at every shape a terminal can be, over content chosen
 /// to break a width calculation.
 ///
 /// A panic inside a renderer is not a glitched frame. It unwinds the draw,
@@ -1032,10 +1027,10 @@ fn adversarial_app() -> App {
 /// the right edge, the widths where the chrome wants more columns than
 /// exist, and one wider than any content.
 #[test]
-fn no_skin_panics_at_any_terminal_size_on_hostile_content() {
+fn wizard_renders_at_any_terminal_size_on_hostile_content() {
     let app = adversarial_app();
     {
-        let skin = crate::tui::skin::Skin::Codex;
+        let skin = crate::tui::skin::Skin::Wizard;
         // Thread-local, so this does not race the other render tests.
         for width in [1u16, 2, 3, 4, 5, 6, 7, 8, 12, 20, 40, 79, 80, 81, 200] {
             for height in [1u16, 2, 3, 4, 5, 8, 24, 60] {
@@ -1052,9 +1047,9 @@ fn no_skin_panics_at_any_terminal_size_on_hostile_content() {
 /// The same sweep on an untouched session, where every collection the
 /// renderers index into is empty and the welcome card is what gets drawn.
 #[test]
-fn no_skin_panics_on_an_empty_session_at_any_terminal_size() {
+fn wizard_renders_on_an_empty_session_at_any_terminal_size() {
     {
-        let skin = crate::tui::skin::Skin::Codex;
+        let skin = crate::tui::skin::Skin::Wizard;
         for width in [1u16, 2, 3, 5, 8, 20, 80, 200] {
             for height in [1u16, 2, 3, 5, 24, 60] {
                 let app = App::new(crate::config::Config::default());
@@ -1154,7 +1149,7 @@ fn no_overlay_panics_at_any_terminal_size() {
 
     for (label, open) in overlays {
         {
-            let skin = crate::tui::skin::Skin::Codex;
+            let skin = crate::tui::skin::Skin::Wizard;
             for width in [1u16, 2, 4, 8, 12, 20, 40, 80, 200] {
                 for height in [1u16, 2, 3, 5, 10, 24, 60] {
                     let mut app = adversarial_app();
@@ -1240,7 +1235,7 @@ fn a_long_tool_output_is_folded_from_the_first_frame_it_is_in() {
 
     let long: String = (1..=40).map(|n| format!("out-{n:02}\n")).collect();
     {
-        let skin = crate::tui::skin::Skin::Codex;
+        let skin = crate::tui::skin::Skin::Wizard;
         let mut app = App::new(crate::config::Config::default());
         app.transcript.set_compact(false);
         app.welcome_dismissed = true;
@@ -1350,7 +1345,7 @@ fn a_refused_call_reads_as_denied_not_failed() {
     use crate::tools::ToolOutput;
 
     {
-        let skin = crate::tui::skin::Skin::Codex;
+        let skin = crate::tui::skin::Skin::Wizard;
         let mut app = App::new(crate::config::Config::default());
         app.welcome_dismissed = true;
         app.transcript
@@ -1408,7 +1403,7 @@ fn a_folded_refusal_is_counted_as_denied() {
     use crate::agent::AgentEvent;
     use crate::tools::ToolOutput;
 
-    let _pins = pin_codex();
+    let _pins = pin_wizard();
     let mut app = App::new(crate::config::Config::default());
     app.welcome_dismissed = true;
     app.transcript.user("fetch it".to_string(), Vec::new());
@@ -1433,7 +1428,7 @@ fn a_folded_refusal_is_counted_as_denied() {
 #[test]
 fn compact_view_keeps_the_conversation_and_what_was_done() {
     {
-        let skin = crate::tui::skin::Skin::Codex;
+        let skin = crate::tui::skin::Skin::Wizard;
         let mut app = a_busy_turn();
         app.transcript.set_compact(false);
 
@@ -1477,7 +1472,7 @@ fn compact_view_keeps_the_conversation_and_what_was_done() {
 fn compact_view_names_the_tool_that_is_running() {
     use crate::agent::AgentEvent;
     {
-        let skin = crate::tui::skin::Skin::Codex;
+        let skin = crate::tui::skin::Skin::Wizard;
         let mut app = a_busy_turn();
         app.transcript.set_compact(true);
         app.handle_agent_event(AgentEvent::ToolStarted {
@@ -1507,7 +1502,7 @@ fn compact_view_names_the_tool_that_is_running() {
 #[test]
 fn compact_view_keeps_the_latest_commands_of_a_long_run() {
     use crate::agent::AgentEvent;
-    let _pins = pin_codex();
+    let _pins = pin_wizard();
     let mut app = App::new(crate::config::Config::default());
     app.welcome_dismissed = true;
     app.transcript.user("run the loop".to_string(), Vec::new());
@@ -1537,7 +1532,7 @@ fn compact_view_keeps_the_latest_commands_of_a_long_run() {
 #[test]
 fn the_full_view_folds_a_long_run_of_finished_commands() {
     use crate::agent::AgentEvent;
-    let _pins = pin_codex();
+    let _pins = pin_wizard();
     let mut app = App::new(crate::config::Config::default());
     app.welcome_dismissed = true;
     app.transcript.set_compact(false);
@@ -1581,7 +1576,7 @@ fn the_full_view_folds_a_long_run_of_finished_commands() {
 #[test]
 fn a_failed_edit_is_not_reported_as_edited() {
     use crate::agent::AgentEvent;
-    let _pins = pin_codex();
+    let _pins = pin_wizard();
     let mut app = App::new(crate::config::Config::default());
     app.welcome_dismissed = true;
     app.transcript.user("change it".to_string(), Vec::new());
@@ -1614,10 +1609,10 @@ fn compact_in_the_config_starts_the_session_compact() {
     assert!(App::new(config).transcript.compact());
 }
 
-fn pin_codex() -> theme::Pinned {
+fn pin_wizard() -> theme::Pinned {
     theme::pin(std::sync::Arc::new(
-        theme::load("codex")
-            .expect("codex theme")
+        theme::load("minimal")
+            .expect("minimal theme")
             .with_depth(theme::ColorDepth::TrueColor),
     ))
 }
@@ -1695,7 +1690,7 @@ fn work_turn() -> App {
 
 #[test]
 fn markdown_renders_a_heading_a_list_and_inline_code() {
-    let _pins = pin_codex();
+    let _pins = pin_wizard();
     let rendered = render_markdown_at("# Title\n\n- one item\n\nuse `parse` here\n", 60);
     let text = rendered
         .lines
@@ -1726,7 +1721,7 @@ fn markdown_renders_a_heading_a_list_and_inline_code() {
 
 #[test]
 fn a_summary_fits_a_narrow_terminal_and_a_wider_one() {
-    let _pins = pin_codex();
+    let _pins = pin_wizard();
     let app = work_turn();
     for width in [40u16, 100] {
         let (rows, buffer) = screen_at(&app, width, 20);
@@ -1744,7 +1739,7 @@ fn a_summary_fits_a_narrow_terminal_and_a_wider_one() {
 /// and the buffer's size is the size it was given.
 #[test]
 fn a_resize_redraws_the_compact_frame_at_the_new_size() {
-    let _pins = pin_codex();
+    let _pins = pin_wizard();
     let app = work_turn();
     let (wide, wide_buf) = screen_at(&app, 100, 30);
     let (narrow, narrow_buf) = screen_at(&app, 44, 16);
@@ -1893,7 +1888,7 @@ fn laid_out(app: &App) -> u64 {
 fn a_frame_lays_out_only_what_changed() {
     use crate::tui::skin::Skin;
     {
-        let skin = Skin::Codex;
+        let skin = Skin::Wizard;
         let _theme = theme::pin(theme::minimal());
         let fresh = || {
             let mut app = long_session();
@@ -1941,11 +1936,9 @@ fn a_frame_lays_out_only_what_changed() {
 }
 
 #[test]
-fn both_frames_draw_the_keys_panel() {
-    // Only the house frame drew the overlays, so `?` in codex or grok opened
-    // a panel nobody could see.
+fn wizard_draws_the_keys_panel() {
     {
-        let skin = crate::tui::skin::Skin::Codex;
+        let skin = crate::tui::skin::Skin::Wizard;
         let _pinned = theme::pin(theme::minimal());
         let mut app = App::new(crate::config::Config::default());
         app.welcome_dismissed = true;

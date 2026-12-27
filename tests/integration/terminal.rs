@@ -26,7 +26,7 @@ impl Home {
                 "model = \"fake-model\"\nactive_provider = \"fake\"\n\n\
                  [[providers]]\nname = \"fake\"\nkind = \"openai\"\n\
                  base_url = \"http://127.0.0.1:{}/v1\"\nmodel = \"fake-model\"\n\n\
-                 [update]\nnotify = false\nauto = false\n\n[ui]\nskin = \"codex\"\n",
+                 [update]\nnotify = false\nauto = false\n\n[ui]\nskin = \"wizard\"\n",
                 mock.port
             ),
         )
@@ -34,7 +34,7 @@ impl Home {
         Self(dir)
     }
 
-    /// `wizard` with `args`, drawing codex in process: no `wizard-ui-*` on
+    /// `wizard` with `args`, drawing Wizard in process: no `wizard-ui-*` on
     /// `PATH`, so an installed look cannot answer for it.
     fn command(&self, args: &[&str]) -> Command {
         self.command_of(Path::new(env!("CARGO_BIN_EXE_wizard")), args)
@@ -43,7 +43,7 @@ impl Home {
     /// The same, for a copy of `wizard` somewhere else.
     fn command_of(&self, wizard: &Path, args: &[&str]) -> Command {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let dirs = std::env::split_paths(&path).filter(|dir| !dir.join("wizard-ui-codex").exists());
+        let dirs = std::env::split_paths(&path).filter(|dir| !dir.join("wizard-tui").exists());
         let mut command = Command::new(wizard);
         command
             .args(args)
@@ -217,13 +217,6 @@ fn a_signal_to_wizard_reaches_the_look_it_started() {
         .expect("write the look");
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&look, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        let config = home.0.join(".wizard/config.toml");
-        let text = std::fs::read_to_string(&config).expect("config");
-        std::fs::write(
-            &config,
-            text.replace("skin = \"codex\"", "skin = \"wizard\""),
-        )
-        .expect("config");
         // wizard looks beside itself first, and a build of `looks/` into this target dir
         // leaves a real `wizard-tui` next to it; a copy of wizard beside the fake look
         // is the one that finds the fake.
@@ -252,10 +245,6 @@ fn with_looks(home: &Home, looks: &[(&str, &str)]) -> Command {
         std::fs::write(&look, format!("#!/bin/sh\n{script}\n")).expect("write the look");
         std::fs::set_permissions(&look, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
-    let config = home.0.join(".wizard/config.toml");
-    let text = std::fs::read_to_string(&config).expect("config");
-    let text = text.replace("skin = \"codex\"", "skin = \"wizard\"");
-    std::fs::write(&config, text).expect("config");
     // beside a copy of wizard, where it looks before a real look built into this target dir
     let wizard = dir.join("wizard");
     std::fs::copy(env!("CARGO_BIN_EXE_wizard"), &wizard).expect("copy wizard");

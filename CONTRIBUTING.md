@@ -10,8 +10,12 @@ Rust stable (edition 2024). Clone and build:
 git clone https://github.com/teddytennant/wizard
 cd wizard
 cargo build --release
+cargo build --release --manifest-path looks/Cargo.toml -p wizard-tui
+cp looks/target/release/wizard-tui target/release/
 ./target/release/wizard
 ```
+
+The native `wizard-tui` lives in a separate Cargo workspace under `looks/`. Without it, `wizard` uses its built-in terminal UI. For Windows, see [Build from source](docs/getting-started.md#windows).
 
 Or `nix develop` for a shell with the Rust toolchain and `llama-cpp`.
 
@@ -28,9 +32,7 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-The full looks (`wizard-ui-*`) are their own Cargo workspace under `looks/`, checked by the `rust-looks` job in `ci.yml`. To try one, run `cargo build --release --manifest-path looks/Cargo.toml` and copy `looks/target/release/piw` to `wizard-ui-pi` beside `wizard` (`openw`, `codexw`, `grokw` and `claudew` likewise as `wizard-ui-opencode` and so on, `wizard-tui` as `wizard-tui`).
-
-Wizard GUI under `gui/` is its own Cargo workspace with its own CI (`.github/workflows/gui.yml`); see [gui/README.md](gui/README.md) to build it.
+For native TUI changes, also run `cargo test --locked --manifest-path looks/Cargo.toml`.
 
 Optional supply-chain check:
 
@@ -44,7 +46,9 @@ Keep `Cargo.lock` in sync (`--locked` fails on drift). Prefer small, focused dif
 
 - Bug fixes and tests
 - Docs that match the code
-- Focused features that fit the single-binary design
+- Focused changes to the harness, native terminal UI, benchmarks or research
+
+Send changes to the desktop app, Android app and five optional looks to [wizard-clients](https://github.com/teddytennant/wizard-clients).
 
 Open an issue first for large or architectural changes. Security-sensitive reports: see [SECURITY.md](SECURITY.md).
 
@@ -56,4 +60,4 @@ Open an issue first for large or architectural changes. Security-sensitive repor
 
 ## License
 
-By contributing, you agree your work is licensed under the MIT license ([LICENSE-MIT](LICENSE-MIT)). That is unchanged by the crate as a whole being `MIT AND Apache-2.0`: the Apache-2.0 half is the ported terminal-UI code listed in [NOTICE](NOTICE), and new contributions are not part of it. If you are porting code from an Apache-2.0 project, say so in the PR and add it to NOTICE rather than relicensing it.
+By contributing to Wizard core, you agree to license your work under the [MIT license](LICENSE-MIT).

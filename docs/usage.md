@@ -10,49 +10,16 @@ In a Rex terminal, run `wizard` as usual. With the optional [Rex plugin](../cont
 press Ctrl+Alt+D to open or refocus a read-only Git diff. Select a hunk with `[` or `]` and
 press Enter to insert its `path:line` into your draft without sending it.
 
-Wizard opens in its own TUI and can wear another coding agent's chrome. `/ui` lists the
-looks and `/ui <name>` switches:
+By default `wizard` opens [the Wizard TUI](#the-wizard-tui) (`wizard-tui`). If the client
+can't start, `wizard` uses its built-in terminal UI. `wizard agents` and the completion-review
+flags also use this in-process TUI.
 
-| Look | What it is |
-|------|------------|
-| `wizard` (default) | Wizard's own TUI (`wizard-tui`); see [the Wizard TUI](#the-wizard-tui) |
-| `codex` | OpenAI Codex's, as its own program (`wizard-ui-codex`): a `>_` banner, `›` for you and `•` for the agent, `Ran <cmd>` headers with a `└` output arm, no composer frame, and `Working (step 3 • 12s • esc to interrupt)` |
-| `grok` | Grok Build's, as its own program (`wizard-ui-grok`): a `┃` bar down the left of every block, colored by whose block it is, a boxed composer, and `Thinking… step 3 · 12s` |
-| `opencode` | OpenCode's layout, as its own program (`wizard-ui-opencode`) |
-| `pi` | Pi's layout (`wizard-ui-pi`) |
-| `claude` | Claude Code's layout (`wizard-ui-claude`): the three-line header, the prompt box held at the bottom with the mode line under it, folded tool rows and colored diffs |
+`wizard --prompt "task"` opens the Wizard TUI with that first message. `--resume`, `-c`,
+`--plan` and `--mode` reach the selected look.
 
-Every look is its own program next to `wizard` that talks to `wizard acp`; the installer puts all
-six there from the release tarball. `codex` is also drawn by `wizard` itself when its program is
-missing, and any look whose program cannot start falls back to `codex` with a line saying how to
-install it. A saved `jcode` (that look is gone) opens `wizard`. Inside a look, `/ui <name>` saves the choice and quitting the look starts
-the new one. Leaving ends what runs in the background, so with a command or subagent still running
-`/ui <name>` says so first and switches on the second go.
-
-`wizard --prompt "task"` opens the Wizard TUI with that first message, and `--resume`, `-c`, `--plan` and
-`--mode` reach whichever look starts. `wizard agents` and the completion-review flags open the
-in-process TUI.
-
-The `codex` full look runs full screen, as current Codex does: the chat takes the alternate screen
-and scrolls its own transcript (wheel, PgUp/PgDn, Esc back to the bottom; drag to select and copy).
-For the inline mode, which leaves the conversation in your terminal's scrollback, start it with
-`--no-alt-screen` or put `alternate_screen = "never"` in `~/.config/codexw/config.toml`.
-
-A look changes the screen and nothing else. The commands, onboarding, the provider and your keys
-stay Wizard's, and the status line still reports Wizard's state (mode, the `ULTRA ×N` multiplier,
-background subagents, the context meter). Each look names whose look it is on its home screen.
-The full looks add a few display commands of their own
-([ui-skins.md](ui-skins.md#slash-commands-in-the-full-looks)).
-
-`/ui` writes `[ui] skin` to `~/.wizard/config.toml`, so the choice survives a restart. The first
-run starts in the Wizard TUI without asking. At startup the look comes from `[ui] skin`, then `WIZARD_SKIN`, then `wizard`; a blank
-value counts as unset, and `rune`, the old name of `wizard`, still means `wizard`. Each
-look brings its own palette ([Color](#color)).
-
-Every look keeps two rules: no background colors (everything paints on the terminal's own
-background) and no meaning carried by hue alone (glyphs and brightness say it first, so the looks
-read under `NO_COLOR` and on a 16-color terminal). [ui-skins.md](ui-skins.md) covers what a look
-controls and where the borrowed ones come from.
+For a different layout, install one of the [five optional looks](https://github.com/teddytennant/wizard-clients/blob/main/docs/ui-skins.md)
+from [wizard-clients](https://github.com/teddytennant/wizard-clients). Use `/ui` to list looks,
+`/ui <name>` to switch and `/ui wizard` to return. Wizard [remembers the choice](ui-skins.md).
 
 ### Compact view
 
@@ -252,19 +219,8 @@ run.
 
 ## Color
 
-The TUI paints from named tokens (`accent`, `muted`, `error`, `tool.running`, `diff.add`, ...) and
-a palette file says what each looks like. Each look brings its palette, and there is no separate
-setting:
-
-| Palette | Looks | What it is |
-|---------|-------|------------|
-| `minimal` | `opencode`, `pi`, `claude`, `wizard` | Monochrome, all ANSI-16 names, so it renders the same over SSH and on a serial console |
-| `codex` | `codex` | Near-monochrome with one cyan |
-| `grok` | `grok` | Violet and steel on neutral gray |
-
-A palette that does not load leaves you on `minimal` with a one-line warning. In a palette file a
-value is a color name, an `#rrggbb` string, or an index 0 to 255, and an unknown key is an error.
-`assets/themes/minimal.toml` lists every key.
+The built-in TUI uses named tokens (`accent`, `muted`, `error`, `tool.running`, `diff.add`, ...).
+See `assets/themes/minimal.toml` for the palette.
 
 ### Color depth
 

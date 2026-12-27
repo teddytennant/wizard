@@ -234,7 +234,7 @@ pub fn find_companion(wizard: &Path, name: &str) -> Result<PathBuf> {
         .or_else(|| name.strip_prefix("wizard-"))
         .unwrap_or(name);
     bail!(
-        "the {look} look is not installed. Re-run the installer, or put {name} next to wizard ({}) or on PATH.",
+        "the {look} look is not installed. Run `wizard ui {look}`, or put {name} next to wizard ({}) or on PATH.",
         wizard
             .parent()
             .map(|dir| dir.join(name))
@@ -249,7 +249,10 @@ fn search_dirs(wizard: &Path) -> Vec<PathBuf> {
     let path = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
         .unwrap_or_default();
-    beside.into_iter().chain(path).collect()
+    let clients = crate::platform::paths::state_dir()
+        .ok()
+        .map(|dir| dir.join("clients"));
+    beside.into_iter().chain(path).chain(clients).collect()
 }
 
 /// Tests never look beside the test binary or on `PATH`: a machine with the

@@ -111,7 +111,7 @@ jobs:
           # 2. The macOS leg's suite may be non-blocking while it is unproven.
           # Its COMPILE may not: release.yml runs the same compile on macos-15
           # blocking, and every asset needs it, so a Darwin-only break that
-          # merged here surfaces as a tag publishing zero of ten assets.
+          # merged here surfaces as a tag publishing zero of six assets.
           suite = jobs.get("suite")
           if suite is None:
               problems.append("there is no suite job left to carry the macOS compile gate")
@@ -298,7 +298,7 @@ jobs:
       # paid in full on every run, cache hit or not.
       #
       # Overridden by environment rather than by editing the profile: the
-      # profile is what ships, and release.yml builds ten assets from it
+      # profile is what ships, and release.yml builds six assets from it
       # unchanged. What is given up is the small class of break that only fat
       # LTO finds, mostly duplicate symbols at link time, and release.yml still
       # finds those before a tag publishes anything.
@@ -308,11 +308,10 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: cargo build --release --locked
 
-  # The full looks (wizard-ui-*) are their own workspace under looks/, built
-  # into every release tarball. One job for all three checks: the looks share
-  # one dependency tree, and a second and third runner would each rebuild it.
+  # wizard-tui and its support crates live in a separate workspace. Keep its
+  # checks in the Rust gate: every release tarball includes the native TUI.
   rust-looks:
-    name: Looks
+    name: Native TUI
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -398,7 +397,7 @@ jobs:
   #     it before a tag: release.yml's `test` job runs the same compile on
   #     macos-15 blocking, and every build and the release itself `needs` it,
   #     so a break that merged here would surface as a tag publishing zero of
-  #     ten assets.
+  #     six assets.
   #   - `cargo test` does NOT block, and only until it has been observed green
   #     (see the matrix entry below).
   #
@@ -558,8 +557,7 @@ jobs:
           fi
 
 
-  # Both workspaces on Windows. Only the default look is ported, so only it and
-  # the crates it is made of are built. Not a required check.
+  # Both workspaces on Windows. Not a required check.
   windows:
     name: Windows suite
     runs-on: windows-2022
@@ -588,10 +586,10 @@ jobs:
       - name: Test
         run: cargo test --locked --no-fail-fast
 
-      - name: Test the default look
+      - name: Test wizard-tui and its support crates
         if: ${{ !cancelled() }}
         working-directory: looks
-        run: cargo test --locked --no-fail-fast -p wizard-tui -p tuikit -p agent-core -p backend-wizard
+        run: cargo test --workspace --locked --no-fail-fast
 
   # contrib/check-coverage.sh's own regression test, and the reason "it cannot
   # fail" is not a fair description of the script: a fixture summary below the

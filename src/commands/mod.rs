@@ -192,7 +192,7 @@ pub enum SlashCommand {
     Vim,
     /// `/ui [name]`: list the available interfaces (`wizard`, `codex`, `grok`,
     /// `opencode`, `pi`, `claude`), or wear one. `None` lists; `Some` switches. A full
-    /// look restarts into `wizard-ui-*` (`wizard-tui` for `wizard`); `codex` stays in this
+    /// look restarts into `wizard-ui-*` (`wizard-tui` for `wizard`); `wizard` stays in this
     /// process when its binary is not installed.
     ///
     /// Separate from `Self::Theme` because they are separate settings: a
@@ -3664,7 +3664,7 @@ mod look_hints {
 
     use super::{Surface, available};
 
-    const LOOKS: &[&str] = &["openw", "codexw", "grokw", "piw", "claudew", "wizard-tui"];
+    const LOOKS: &[&str] = &["wizard-tui"];
     /// Path segments that read like a command inside a string.
     const PATHS: &[&str] = &["proc", "tmp"];
 

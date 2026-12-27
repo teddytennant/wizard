@@ -7,17 +7,13 @@ on:
   # a branch this stops at the `version` job, because a branch is not a tag.
   workflow_dispatch:
 
-# Read at the top, write on exactly two jobs. Ten of the thirteen jobs here only
-# compile and upload build artifacts (artifact storage is a separate scope and
-# needs nothing from `contents`), so the only steps that write to the
-# repository are the one that creates the release and the one that commits the
-# AUR bump afterwards. A token that can write releases is handed to every
-# `cargo build` in the matrix otherwise, including the ones that run
-# third-party build scripts from the dependency tree.
+# Only `release` and `packaging` need write access. Compiling and uploading
+# build artifacts requires no write token, and third-party build scripts run
+# in the build matrix.
 #
 # The same argument one layer down: every checkout sets `persist-credentials:
 # false`, so the token is not sitting in `.git/config` while those build
-# scripts run in that directory. Nothing here runs git after the checkout.
+# scripts run in that directory.
 permissions:
   contents: read
 
@@ -60,18 +56,14 @@ jobs:
       - name: Verify tag matches Cargo.toml version
         shell: bash
         run: |
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "::error::Release requires a v-prefixed tag" >&2
+            exit 1
+          fi
           tag_version="${GITHUB_REF_NAME#v}"
           cargo_version="$(grep -m1 '^version' Cargo.toml | sed -E 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')"
           if [ "$tag_version" != "$cargo_version" ]; then
             echo "::error::tag ${GITHUB_REF_NAME} (version ${tag_version}) does not match Cargo.toml version ${cargo_version}" >&2
-            exit 1
-          fi
-          # The GUI's assets are published under the tag's version, and its
-          # updater compares that with its own. A GUI one version behind would
-          # offer the same release as an update forever.
-          gui_version="$(grep -m1 '^version' gui/Cargo.toml | sed -E 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')"
-          if [ "$gui_version" != "$cargo_version" ]; then
-            echo "::error::gui/Cargo.toml version ${gui_version} does not match Cargo.toml version ${cargo_version}" >&2
             exit 1
           fi
           echo "Releasing version ${cargo_version}"
@@ -146,15 +138,9 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-  # The targets Wizard GUI is built for carry it inside the wizard binary
-  # (`gui` in the matrix names the guibin-* artifact; build.rs, WIZARD_GUI),
-  # so `wizard gui` works with nothing else installed. That is why this waits
-  # on the GUI builds. It does not depend on them succeeding: a GUI build that
-  # breaks ships a wizard without the GUI and a warning, not no release.
   build:
     name: Build (${{ matrix.target }})
-    needs: [test, gui-linux, gui-macos]
-    if: ${{ !cancelled() && needs.test.result == 'success' }}
+    needs: [test]
     strategy:
       # Don't cancel sibling targets when one fails: their artifacts still
       # upload, so re-running only the broken job completes the release
@@ -165,14 +151,12 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-22.04
             native: true
-            gui: linux-x86_64
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-22.04
             native: true
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-22.04-arm
             native: true
-            gui: linux-aarch64
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-22.04-arm
             native: true
@@ -188,7 +172,6 @@ jobs:
           - target: aarch64-apple-darwin
             runner: macos-15
             native: true
-            gui: macos-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -227,24 +210,6 @@ jobs:
           musl-gcc --version >/dev/null
           command -v musl-ar musl-strip
 
-      - name: Fetch the GUI to carry
-        if: matrix.gui
-        continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: guibin-${{ matrix.gui }}
-          path: ${{ runner.temp }}/guibin
-
-      - name: Point the build at the GUI
-        if: matrix.gui
-        run: |
-          set -eu
-          if [ -f "$RUNNER_TEMP/guibin/zeron" ]; then
-            echo "WIZARD_GUI=$RUNNER_TEMP/guibin/zeron" >> "$GITHUB_ENV"
-          else
-            echo "::warning::No Wizard GUI build for ${{ matrix.target }}; this wizard ships without it."
-          fi
-
       - name: Build (release)
         env:
           # Statically link the C runtime for the musl targets so the binary
@@ -279,17 +244,10 @@ jobs:
           CC_aarch64_unknown_linux_musl: musl-gcc
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      # The six full looks (wizard-ui-opencode, wizard-ui-pi, wizard-ui-codex,
-      # wizard-ui-grok, wizard-ui-claude, wizard-tui) ship in the same tarball as wizard. install.sh and
-      # wizard update place them beside it, so a machine without cargo still
-      # gets /ui opencode and the rest. They are built from looks/, their own
-      # cargo workspace in this tree.
-      #
-      # The looks print their own crate version in the header, the footer and
-      # --version, and looks/Cargo.toml holds the last release's number. They
-      # ship as Wizard, so they are built as this release. `cargo update --workspace` rewrites only the
-      # members' own lockfile entries, which keeps --locked honest below.
-      - name: Give the looks this release's version
+      # wizard-tui ships alongside wizard but inherits its version from the
+      # separate looks/ workspace. Sync its manifest and workspace lockfile
+      # before the locked build so both binaries report this release's version.
+      - name: Give wizard-tui this release's version
         working-directory: looks
         run: |
           set -eu
@@ -299,13 +257,13 @@ jobs:
           grep -qx "version = \"${version}\"" Cargo.toml
           cargo update --workspace
 
-      - name: Build look UIs
+      - name: Build wizard-tui
         working-directory: looks
         env:
           RUSTFLAGS: ${{ contains(matrix.target, '-musl') && '-C target-feature=+crt-static' || '' }}
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
-        run: cargo build --release --locked --target ${{ matrix.target }} -p openw -p piw -p codexw -p grokw -p claudew -p wizard-tui
+        run: cargo build --release --locked --target ${{ matrix.target }} -p wizard-tui
 
       - name: Package
         run: |
@@ -316,72 +274,42 @@ jobs:
           release="target/${{ matrix.target }}/release"
           looks="looks/target/${{ matrix.target }}/release"
           cp "$release/wizard" "$stage/wizard"
-          cp "$looks/openw" "$stage/wizard-ui-opencode"
-          cp "$looks/piw" "$stage/wizard-ui-pi"
-          cp "$looks/codexw" "$stage/wizard-ui-codex"
-          cp "$looks/grokw" "$stage/wizard-ui-grok"
-          cp "$looks/claudew" "$stage/wizard-ui-claude"
           cp "$looks/wizard-tui" "$stage/wizard-tui"
           strip "$stage"/*
           tar -C "$stage" -czf "wizard-${{ matrix.target }}.tar.gz" \
-            wizard wizard-ui-opencode wizard-ui-pi wizard-ui-codex wizard-ui-grok wizard-ui-claude wizard-tui
+            wizard wizard-tui
 
-      # Start what we are about to ship. Deliberately the unpacked tarball and
-      # not target/release/wizard: strip and tar are the last two things that
-      # touch the artifact, and a release that uploads a binary nobody ever ran
-      # is how a broken asset reaches users through install.sh instead of here.
-      # `--version` is enough: it links, loads, and reaches main.
-      #
-      # Blocking, as of the linker fix above. It was non-blocking for six
-      # releases while the x86_64 musl asset shipped with a PT_INTERP nobody
-      # could explain, on the reasoning that a red `build` takes `release` with
-      # it and a tag would then publish nothing at all rather than eight good
-      # assets and two broken ones. That trade is over: both musl targets are
-      # measured static, so a failure here now means a regression, and a
-      # regression is exactly what should stop a release.
-      #
-      # A genuinely static binary has no PT_INTERP program header. Checking for
-      # that rather than leaving it to the smoke test below names the defect
-      # instead of letting it present as a segfault, and it catches the case
-      # where the runner happens to have a loader the user will not.
-      - name: Check the musl binary is actually static
+      # Check both binaries after strip and tar, not the build outputs. A
+      # smoke test alone can miss a dynamic loader present only on the runner.
+      - name: Check both musl binaries are static
         if: contains(matrix.target, '-musl')
         run: |
           set -eu
           rm -rf musl-check && mkdir musl-check
           tar -xzf "wizard-${{ matrix.target }}.tar.gz" -C musl-check
           found=0
-          for bin in musl-check/wizard musl-check/wizard-ui-opencode musl-check/wizard-ui-pi musl-check/wizard-ui-codex musl-check/wizard-ui-grok musl-check/wizard-ui-claude musl-check/wizard-tui; do
+          for bin in musl-check/wizard musl-check/wizard-tui; do
             test -f "$bin"
             found=$((found + 1))
-            if readelf -l "$bin" | grep -q INTERP; then
-              interp="$(readelf -l "$bin" | grep -i 'Requesting program interpreter' | sed 's/.*: //; s/\]//')"
-              echo "::warning::${bin} on ${{ matrix.target }} is NOT static — it requests ${interp}. It will segfault on Alpine and will not run on any host without that loader."
+            headers="$(readelf -l "$bin")"
+            if grep -q INTERP <<< "$headers"; then
+              interp="$(echo "$headers" | grep -i 'Requesting program interpreter' | sed 's/.*: //; s/\]//')"
+              echo "::error::${bin} on ${{ matrix.target }} is NOT static: it requests ${interp}. It will segfault on Alpine and will not run on any host without that loader."
               exit 1
             fi
             echo "$bin has no PT_INTERP: genuinely static."
           done
-          test "$found" -eq 7
+          test "$found" -eq 2
 
-      - name: Smoke test the packaged binary
+      - name: Smoke test the packaged binaries
         if: matrix.native
-        # The musl legs used to be exempt here too; see the static check above.
         run: |
           set -eu
           rm -rf smoke && mkdir smoke
           tar -xzf "wizard-${{ matrix.target }}.tar.gz" -C smoke
           ./smoke/wizard --version
           version="$(grep -m1 '^version' Cargo.toml | sed -E 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')"
-          for look in wizard-ui-opencode wizard-ui-pi wizard-ui-codex wizard-ui-grok wizard-ui-claude wizard-tui; do
-            ./smoke/$look --version | grep -F " ${version}"
-          done
-          # The carried GUI unpacks to exactly the bytes it was built from.
-          # Not started: the Linux GUI is built on a newer glibc than this
-          # runner has.
-          if [ -n "${WIZARD_GUI:-}" ]; then
-            gui="$(WIZARD_HOME="$RUNNER_TEMP/gui-smoke" ./smoke/wizard gui --path)"
-            cmp "$gui" "$WIZARD_GUI"
-          fi
+          ./smoke/wizard-tui --version | grep -Fx "wizard-tui ${version}"
           rm -rf smoke
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -394,8 +322,6 @@ jobs:
     name: Create GitHub release
     needs: [build]
     runs-on: ubuntu-latest
-    # The only job in this workflow that writes anything. See the workflow-level
-    # `permissions` above.
     permissions:
       contents: write
     steps:
@@ -408,10 +334,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # `pattern` keeps the desktop app's artifacts (the gui-* jobs below) out
-      # of checksums.txt. They build in parallel and may or may not have
-      # uploaded by now, and a checksum list whose contents depend on a race
-      # is not one worth signing.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           pattern: wizard-*
@@ -473,11 +395,8 @@ jobs:
       # then every asset that can run on its build runner actually starting,
       # and finally a checksums.txt signature that verifies against the public
       # key in the repository.
-      # The two musl assets are the exception, and the only one: their smoke
-      # test reports but does not block, for the reason spelled out on that
-      # step. Do not add an asset that skips or downgrades the smoke test
-      # without saying why there, and do not remove `needs` from the jobs
-      # above.
+      # The Intel macOS asset is the only one we cannot run on its builder.
+      # Both musl assets must also pass the static-link check.
       #
       # `fail_on_unmatched_files: true` because the action's own default is
       # false: an asset named below that does not exist is otherwise skipped
@@ -742,452 +661,3 @@ jobs:
               commit -m "wizard ${GITHUB_REF_NAME#v}"
           git push origin HEAD:main
           echo "Tap formula now at ${GITHUB_REF_NAME}" >>"$GITHUB_STEP_SUMMARY"
-
-  # ---------------------------------------------------------------------
-  # Wizard GUI (gui/), the desktop app
-  # ---------------------------------------------------------------------
-  #
-  # Built from the same tag. Two outputs each: the installer (gui-*, attached
-  # to the release by gui-release, never downloaded by `release`) and the bare
-  # binary (guibin-*, which matches neither pattern) that `build` puts inside
-  # the wizard binary. A GUI build that breaks costs the GUI, not the
-  # release. They start after `version` so a mismatched tag builds nothing.
-  #
-  # No rust-cache here either, for the reason at the top of this file.
-  gui-linux:
-    name: GUI build (linux ${{ matrix.arch }})
-    needs: [version]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: x86_64
-          - runner: ubuntu-24.04-arm
-            arch: aarch64
-    runs-on: ${{ matrix.runner }}
-    defaults:
-      run:
-        working-directory: gui
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
-        with:
-          toolchain: stable
-      - name: gpui system libraries
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libx11-dev libxcb1-dev libx11-xcb-dev \
-            libfontconfig1-dev libfreetype-dev libasound2-dev \
-            libvulkan-dev pkg-config cmake libwebkit2gtk-4.1-dev libjson-glib-dev
-      - name: Package
-        run: scripts/package-linux.sh
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: gui-linux-${{ matrix.arch }}
-          path: gui/target/package/*.tar.gz
-          if-no-files-found: error
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: guibin-linux-${{ matrix.arch }}
-          path: gui/target/release/zeron
-          if-no-files-found: error
-
-  # Signing and notarization are optional. With no MACOS_CERT_P12 the app is
-  # ad-hoc signed and Gatekeeper asks on first launch; gui/README.md says so.
-  #   MACOS_CERT_P12 / MACOS_CERT_PASSWORD: base64 Developer ID Application
-  #     .p12 and its export password.
-  #   AC_API_KEY_P8 / AC_API_KEY_ID / AC_API_ISSUER_ID: App Store Connect API
-  #     key for notarytool. All three present means notarize and staple.
-  gui-macos:
-    name: GUI build (macos arm64)
-    needs: [version]
-    runs-on: macos-15
-    defaults:
-      run:
-        working-directory: gui
-    env:
-      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
-      MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-      AC_API_KEY_P8: ${{ secrets.AC_API_KEY_P8 }}
-      AC_API_KEY_ID: ${{ secrets.AC_API_KEY_ID }}
-      AC_API_ISSUER_ID: ${{ secrets.AC_API_ISSUER_ID }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
-        with:
-          toolchain: stable
-      - name: Import the Developer ID certificate
-        if: env.MACOS_CERT_P12 != ''
-        run: |
-          keychain="$RUNNER_TEMP/release.keychain-db"
-          pass="$(openssl rand -hex 16)"
-          security create-keychain -p "$pass" "$keychain"
-          security set-keychain-settings -lut 3600 "$keychain"
-          security unlock-keychain -p "$pass" "$keychain"
-          printf '%s' "$MACOS_CERT_P12" | base64 -d >"$RUNNER_TEMP/cert.p12"
-          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" \
-            -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
-          rm -f "$RUNNER_TEMP/cert.p12"
-          security set-key-partition-list -S apple-tool:,apple: \
-            -s -k "$pass" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" login.keychain-db
-          identity="$(security find-identity -v -p codesigning "$keychain" \
-            | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)"
-          [ -n "$identity" ] || { echo "p12 contains no Developer ID Application identity"; exit 1; }
-          echo "CODESIGN_IDENTITY=$identity" >>"$GITHUB_ENV"
-      - name: Notary credentials
-        if: env.AC_API_KEY_P8 != ''
-        run: |
-          printf '%s' "$AC_API_KEY_P8" >"$RUNNER_TEMP/ac_api_key.p8"
-          {
-            echo "NOTARY_KEY_PATH=$RUNNER_TEMP/ac_api_key.p8"
-            echo "NOTARY_KEY_ID=$AC_API_KEY_ID"
-            echo "NOTARY_ISSUER_ID=$AC_API_ISSUER_ID"
-          } >>"$GITHUB_ENV"
-      - name: Package
-        run: scripts/package-macos.sh
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: gui-macos-arm64
-          path: gui/target/package/*.dmg
-          if-no-files-found: error
-      # The bare binary wizard carries. package-macos.sh signed its copy inside
-      # the bundle; this one gets the same signature on its own. wizard writes
-      # it to disk itself, so it never carries a quarantine flag, and run from
-      # a terminal it is under that terminal's permissions.
-      - name: Sign the bare binary
-        run: |
-          set -eu
-          if [ -n "${CODESIGN_IDENTITY:-}" ]; then
-            codesign --entitlements dist/macos/Zeron.entitlements --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" target/release/zeron
-          else
-            codesign --force --entitlements dist/macos/Zeron.entitlements --sign - target/release/zeron
-          fi
-          codesign --verify --verbose target/release/zeron
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: guibin-macos-arm64
-          path: gui/target/release/zeron
-          if-no-files-found: error
-
-  gui-windows:
-    name: GUI build (windows x86_64)
-    needs: [version]
-    runs-on: windows-2022
-    timeout-minutes: 90
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: gui
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      # ort-sys 2.0.0-rc.13 finds target/ by counting up from OUT_DIR, which
-      # Rust 1.100's build-dir layout broke. rc.14 fixes that, but the
-      # parakeet-rs Zeron pins needs rc.13. RUSTUP_TOOLCHAIN on Package is
-      # what makes the pin stick: gui/rust-toolchain.toml says stable and
-      # outranks the default this action sets.
-      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
-        with:
-          toolchain: 1.99.1
-      - name: Locate the Windows SDK shader compiler
-        run: |
-          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/fxc.exe" |
-            Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $fxc) { throw 'Windows SDK fxc.exe is required for GPUI release shaders' }
-          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
-      # zeron-update.json marks the unpacked zip as the portable install the
-      # in-app updater may replace; the updater itself reads GitHub releases.
-      - name: Package
-        env:
-          RUSTUP_TOOLCHAIN: 1.99.1
-        run: ./scripts/package-windows.ps1 -ReleasesUrl "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: gui-windows-x86_64
-          path: gui/target/package/*.zip
-          if-no-files-found: error
-
-  # Attaches the GUI to the release `release` created, under wizard's
-  # version rather than the app's internal one, with its own checksum list
-  # signed by the same key as checksums.txt.
-  gui-release:
-    name: Attach Wizard GUI to the release
-    needs: [release, gui-linux, gui-macos, gui-windows]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          pattern: gui-*
-          path: gui-dist
-          merge-multiple: true
-      - name: Name the assets after this release
-        run: |
-          set -eu
-          ver="${GITHUB_REF_NAME#v}"
-          mkdir out
-          for f in gui-dist/*; do
-            base="$(basename "$f")"
-            # {zeron,wizard-gui}-<app version>-<platform>.<ext> -> wizard-gui-<ver>-<platform>.<ext>
-            platform="$(printf '%s' "$base" | sed -E 's/^(zeron|wizard-gui)-[0-9][^-]*-//')"
-            cp "$f" "out/wizard-gui-${ver}-${platform}"
-          done
-          ls -l out
-          for want in linux-x86_64.tar.gz linux-aarch64.tar.gz macos-arm64.dmg windows-x86_64.zip; do
-            test -f "out/wizard-gui-${ver}-${want}" || { echo "::error::missing wizard-gui-${ver}-${want}" >&2; exit 1; }
-          done
-          (cd out && sha256sum -- * > gui-checksums.txt)
-      - name: Sign the GUI checksums
-        env:
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-        run: |
-          set -eu
-          sudo apt-get update -qq && sudo apt-get install -y -qq minisign
-          if [ -z "${MINISIGN_SECRET_KEY}" ]; then
-            echo "::error::MINISIGN_SECRET_KEY is not set" >&2
-            exit 1
-          fi
-          umask 077
-          printf '%s\n' "${MINISIGN_SECRET_KEY}" > minisign.key
-          minisign -S -s minisign.key -m out/gui-checksums.txt \
-            -c "wizard ${GITHUB_REF_NAME} gui checksums" \
-            -t "wizard ${GITHUB_REF_NAME} gui checksums, signed by the wizard release key" \
-            </dev/null
-          rm -f minisign.key
-          key="$(grep -v '^untrusted comment:' wizard-release.pub | tr -d '[:space:]')"
-          minisign -Vm out/gui-checksums.txt -x out/gui-checksums.txt.minisig -P "$key"
-      - name: Upload
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --clobber
-
-  # ---------------------------------------------------------------------
-  # Wizard for Android (android/)
-  # ---------------------------------------------------------------------
-  #
-  # Same arrangement as the GUI: built from the tag, attached to the release
-  # `release` created, kept off the wizard binary's path. The artifact is named
-  # android-apk, which neither `wizard-*` nor `gui-*` matches, so it lands in
-  # neither of those checksum lists. A broken Android build costs the APK, not
-  # the release.
-  #
-  # The asset names are an interface. android/README.md sends people to
-  # releases/latest/download/wizard-android.apk, so every release has to carry
-  # an asset by exactly that name or the link 404s the moment the release
-  # becomes latest. wizard-android-<version>.apk is the same file under a name
-  # that says which one it is.
-  #
-  # Signing secrets, all four required:
-  #   ANDROID_KEYSTORE_B64       the keystore file (PKCS12 or JKS), base64
-  #   ANDROID_KEYSTORE_PASSWORD  its store password
-  #   ANDROID_KEY_ALIAS          the key's alias in it
-  #   ANDROID_KEY_PASSWORD       the key's password (a PKCS12 keystore from
-  #                              keytool uses the store password for both)
-  # That key is the app's identity for good: Android installs an update only
-  # if it is signed by the key that signed the installed copy, so a lost or
-  # replaced keystore means every user uninstalls and starts over.
-  android-build:
-    name: Android APK
-    needs: [version]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: android
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      # gradlew starts by running the committed gradle-wrapper.jar, and it runs
-      # it with the keystore and its passwords in reach. Check that jar is one
-      # Gradle published before handing it anything.
-      - uses: gradle/actions/wrapper-validation@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
-
-      # No `cache: gradle`, for the reason there is no rust-cache in this file:
-      # a restored ~/.gradle is plugin and dependency jars that run inside the
-      # build that signs the APK, written by whatever ran on any branch.
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      # The versions android/flake.nix pins, so the release builds against the
-      # SDK the app is developed against, not whatever the runner image has.
-      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
-        with:
-          cmdline-tools-version: '15859902'
-          packages: 'platforms;android-37.0 build-tools;36.1.0'
-          log-accepted-android-sdk-licenses: false
-
-      # Fails rather than skipping. An APK signed with anything else cannot
-      # update the one people already have, and a release without the asset
-      # breaks the README's latest/download link, so a missing key is a thing
-      # to fix before tagging, not a thing to find out from a user.
-      - name: Restore the release keystore
-        env:
-          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set -eu
-          if [ -z "${ANDROID_KEYSTORE_B64}" ]; then
-            echo "::error::ANDROID_KEYSTORE_B64 is not set, so this release has no Android APK. Make the key once and keep the keystore outside the repo: keytool -genkeypair -keystore wizard-android.p12 -storetype PKCS12 -alias wizard -keyalg RSA -keysize 4096 -validity 36500 -dname 'CN=Wizard'. Then: base64 -w0 wizard-android.p12 | gh secret set ANDROID_KEYSTORE_B64 --repo ${GITHUB_REPOSITORY}, and gh secret set ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS (wizard) and ANDROID_KEY_PASSWORD (the store password, for PKCS12) the same way" >&2
-            exit 1
-          fi
-          for name in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            if [ -z "${!name}" ]; then
-              echo "::error::${name} is not set; the Android release needs it alongside ANDROID_KEYSTORE_B64: gh secret set ${name} --repo ${GITHUB_REPOSITORY}" >&2
-              exit 1
-            fi
-          done
-          umask 077
-          keystore="$RUNNER_TEMP/wizard-android.keystore"
-          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d >"$keystore"
-          # Open it now, so a wrong password or alias is reported as that and
-          # not as a stack trace from the middle of packageRelease. keytool
-          # writes its errors to stdout, hence the capture.
-          if ! out="$(keytool -list -keystore "$keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD \
-              -alias "$ANDROID_KEY_ALIAS" 2>&1)"; then
-            echo "::error::cannot open alias ${ANDROID_KEY_ALIAS} in ANDROID_KEYSTORE_B64 with ANDROID_KEYSTORE_PASSWORD: ${out}" >&2
-            exit 1
-          fi
-          echo "WIZARD_ANDROID_KEYSTORE=$keystore" >>"$GITHUB_ENV"
-
-      # Tests and lint gate the upload the way `test` gates the binaries.
-      # testDebugUnitTest because that is the variant the JVM tests are written
-      # against; lintRelease because release is what ships.
-      - name: Test, lint and build the release APK
-        env:
-          WIZARD_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          WIZARD_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          WIZARD_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          ./gradlew --no-daemon -Pwizard.version="${GITHUB_REF_NAME#v}" \
-            :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
-
-      # `apksigner verify` alone would pass an APK signed with the debug key:
-      # that is a valid signature too, and the build falls back to it when the
-      # signing variables do not arrive. So the certificate is also compared
-      # with the one in the keystore, and the version with the tag's.
-      - name: Verify the APK's signature, key and version
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-        run: |
-          set -euo pipefail
-          ver="${GITHUB_REF_NAME#v}"
-          apk=app/build/outputs/apk/release/app-release.apk
-          tools="$ANDROID_HOME/build-tools/36.1.0"
-          "$tools/apksigner" verify --verbose --print-certs "$apk" >apksigner.out
-          grep -v '^WARNING' apksigner.out | tee apksigner.txt
-          grep -qx 'Number of signers: 1' apksigner.txt || { echo "::error::expected exactly one signer" >&2; exit 1; }
-          if grep -q '^Signer #1 certificate DN: .*CN=Android Debug' apksigner.txt; then
-            echo "::error::the APK is signed with a debug key" >&2
-            exit 1
-          fi
-          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' apksigner.txt)"
-          expected="$(keytool -exportcert -keystore "$WIZARD_ANDROID_KEYSTORE" \
-            -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" | sha256sum | cut -d' ' -f1)"
-          if [ "$actual" != "$expected" ]; then
-            echo "::error::the APK's certificate (${actual}) is not the release keystore's (${expected})" >&2
-            exit 1
-          fi
-          # Pinned: installed copies only accept updates signed by this
-          # certificate, so a swapped secret must stop the release, not ship.
-          pinned=08a95a0f77e2a9ccc8c4131577c77e02eb52f43648cfeb39d1fcb12455b8bfb5
-          if [ "$actual" != "$pinned" ]; then
-            echo "::error::the APK's certificate (${actual}) is not the pinned release certificate (${pinned})" >&2
-            exit 1
-          fi
-          # To a file, not piped into head: head exits after one line, aapt2
-          # takes a SIGPIPE, and pipefail turns that into a failed step.
-          "$tools/aapt2" dump badging "$apk" >badging.txt
-          badging="$(head -1 badging.txt)"
-          echo "$badging"
-          case "$badging" in
-            *"versionName='${ver}'"*) ;;
-            *) echo "::error::the APK's versionName is not ${ver}" >&2; exit 1 ;;
-          esac
-          cp "$apk" "wizard-android-${ver}.apk"
-          echo "Android APK signed by certificate SHA-256 ${actual}" >>"$GITHUB_STEP_SUMMARY"
-
-      - name: Remove the keystore
-        if: always()
-        run: rm -f "$RUNNER_TEMP/wizard-android.keystore"
-
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: android-apk
-          path: android/wizard-android-*.apk
-          if-no-files-found: error
-
-  # The APK and its checksum list, signed by the same key as checksums.txt,
-  # attached to the release the way gui-release attaches the GUI. Its own
-  # android-checksums.txt rather than a line in gui-checksums.txt, so a GUI
-  # build that fails does not take the APK's checksum with it.
-  #
-  # The release is public before this runs, so for the minutes between
-  # `release` and this upload, latest/download/wizard-android.apk 404s. The
-  # APK builds in parallel with the wizard matrix and is normally waiting by
-  # then, which keeps that window to the length of this job.
-  android-release:
-    name: Attach the Android APK to the release
-    needs: [release, android-build]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: android-apk
-          path: android-dist
-      - name: Name the assets and list their checksums
-        run: |
-          set -eu
-          ver="${GITHUB_REF_NAME#v}"
-          mkdir out
-          cp "android-dist/wizard-android-${ver}.apk" "out/wizard-android-${ver}.apk"
-          cp "android-dist/wizard-android-${ver}.apk" out/wizard-android.apk
-          (cd out && sha256sum -- *.apk > android-checksums.txt)
-          cat out/android-checksums.txt
-      - name: Sign the Android checksums
-        env:
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-        run: |
-          set -eu
-          sudo apt-get update -qq && sudo apt-get install -y -qq minisign
-          if [ -z "${MINISIGN_SECRET_KEY}" ]; then
-            echo "::error::MINISIGN_SECRET_KEY is not set" >&2
-            exit 1
-          fi
-          umask 077
-          printf '%s\n' "${MINISIGN_SECRET_KEY}" > minisign.key
-          minisign -S -s minisign.key -m out/android-checksums.txt \
-            -c "wizard ${GITHUB_REF_NAME} android checksums" \
-            -t "wizard ${GITHUB_REF_NAME} android checksums, signed by the wizard release key" \
-            </dev/null
-          rm -f minisign.key
-          key="$(grep -v '^untrusted comment:' wizard-release.pub | tr -d '[:space:]')"
-          minisign -Vm out/android-checksums.txt -x out/android-checksums.txt.minisig -P "$key"
-      - name: Upload
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --clobber

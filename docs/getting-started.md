@@ -12,7 +12,7 @@ This works on Linux and macOS. The script:
 
 1. Detects your OS and CPU architecture.
 2. Downloads the release tarball from GitHub (or a [mirror](#the-download-mirror)), checks `checksums.txt` against its minisign signature and the tarball against `checksums.txt`, and aborts on any failure. The check needs `minisign`, an OpenSSL with ed25519 and blake2b, or `python3`; see [SECURITY.md](../SECURITY.md#release-signing).
-3. Installs `wizard` and the `wizard-ui-*` looks into `WIZARD_INSTALL_DIR`.
+3. Installs `wizard` and its native terminal client, `wizard-tui`, into `WIZARD_INSTALL_DIR`.
 4. Writes the default loadout: `~/.wizard/mcp.toml` (Playwright browser MCP) and `~/.wizard/subagents/*.toml` (reviewer, researcher, tester, documenter), each file only if it isn't there yet.
 
 It installs no model and writes no `config.toml`. When no prebuilt asset runs on the machine, it builds from source instead.
@@ -47,17 +47,20 @@ pkg install rust git clang make pkg-config openssl curl
 curl -fsSL https://raw.githubusercontent.com/teddytennant/wizard/main/install.sh | bash
 ```
 
-The installer sets `WIZARD_INSTALL_DIR=$PREFIX/bin` (no `sudo`), clones the newest release tag, runs `cargo build --release` and installs the result. It skips the llama.cpp and Ollama installers, and `WIZARD_BYOM` or `WIZARD_USE_OLLAMA` install the binary only. Pick a cloud provider on first run, or put a Termux-built `llama-server` on `PATH` or in `~/.wizard/bin`. `wizard update` on Termux builds the new tag from source.
+The installer builds the newest release tag into `$PREFIX/bin` (no `sudo`). It skips the llama.cpp and Ollama installers even with `WIZARD_BYOM` or `WIZARD_USE_OLLAMA`. Pick a cloud provider on first run, or put a Termux-built `llama-server` on `PATH` or in `~/.wizard/bin`. `wizard update` on Termux builds the new tag from source.
 
 ### Build from source
 
 ```bash
 git clone https://github.com/teddytennant/wizard
-cd wizard && cargo build --release
-install -m755 target/release/wizard ~/.local/bin/wizard
+cd wizard
+cargo build --release
+cargo build --release --manifest-path looks/Cargo.toml -p wizard-tui
+mkdir -p ~/.local/bin
+install -m755 target/release/wizard looks/target/release/wizard-tui ~/.local/bin/
 ```
 
-This needs Rust 1.88 or newer. `WIZARD_BUILD_FROM_SOURCE=1` makes the installer do the same with the latest release tag.
+Use stable Rust (1.88 or newer) and put `~/.local/bin` on your `PATH`. The native `wizard-tui` is built separately from the agent. Without it, `wizard` uses its built-in terminal UI. `WIZARD_BUILD_FROM_SOURCE=1` tells the installer to build from the latest release tag.
 
 ### Windows
 
@@ -107,7 +110,7 @@ The flavors are mutually exclusive; combining `WIZARD_LOCAL`, `WIZARD_MINIMAL` a
 | `WIZARD_LOCAL=1` | Default plus llama.cpp, a GGUF sized to your hardware, and `config.toml` ([details](byom.md#model-tiers)) |
 | `WIZARD_USE_OLLAMA=1` | Like `WIZARD_LOCAL=1`, but installs Ollama and pulls the tier's tag. Implies `WIZARD_LOCAL` |
 | `WIZARD_BYOM=1` | Default plus Ollama; you pick the model in onboarding ([details](byom.md#the-installers-byom-flavor)) |
-| `WIZARD_MINIMAL=1` | Binary only: no looks, no loadout |
+| `WIZARD_MINIMAL=1` | `wizard` and `wizard-tui`, no loadout |
 
 Set the variable on the `bash` side of the pipe: `curl -fsSL …/install.sh | WIZARD_LOCAL=1 bash`.
 
@@ -120,7 +123,7 @@ Set the variable on the `bash` side of the pipe: `curl -fsSL …/install.sh | WI
 | `WIZARD_LOCAL` | `0` | `1` preinstalls llama.cpp and a model |
 | `WIZARD_USE_OLLAMA` | `0` | `1` preinstalls Ollama and a model |
 | `WIZARD_BYOM` | `0` | `1` installs Ollama and leaves the model to onboarding |
-| `WIZARD_MINIMAL` | `0` | `1` installs the binary only. `WIZARD_BESPOKE=1` is a deprecated alias |
+| `WIZARD_MINIMAL` | `0` | `1` installs only `wizard` and `wizard-tui`. `WIZARD_BESPOKE=1` is a deprecated alias |
 | `WIZARD_MODEL` | detected | Local flavors: force a tier (`qwen3.6:35b`, `qwen3.6:27b`, `qwen3.5:9b`, `qwen3.5:4b`). With `WIZARD_BYOM=1`: pull this tag and write the config |
 | `WIZARD_SKIP_MODEL_PULL` | `0` | `1` skips the model download |
 | `WIZARD_SKIP_LLAMACPP_INSTALL` | `0` | `1` when `llama-server` is managed elsewhere |
@@ -147,9 +150,13 @@ WIZARD_MIRROR=https://dl.example.com wizard update
 
 Assets are read from `<mirror>/<tag>/<asset>`, for example `https://dl.example.com/v2026.11.30/wizard-x86_64-unknown-linux-gnu.tar.gz`. The tag always comes from GitHub, so a stale mirror can't hold you on an old release. Any mirror failure (DNS, a 404, a release it hasn't picked up) falls back to GitHub and says so. A mirror's files get the same signature and digest checks as GitHub's, and a file that fails them is refused outright rather than replaced from GitHub. There is no default mirror.
 
-## The GUI
+## Optional clients
 
-`wizard gui` opens Wizard GUI, the desktop app. Release binaries for Linux (glibc, x86_64 and aarch64) and Apple silicon carry it inside and unpack it to `~/.wizard/gui/` on first use; other builds start an installed copy from the `wizard-gui-<version>-<platform>` release assets. See [gui/README.md](../gui/README.md).
+Run `wizard gui` or `wizard ui pi` to fetch a missing client when a signed build is available for your platform. For source builds see [wizard-clients](https://github.com/teddytennant/wizard-clients):
+
+- **Desktop:** `wizard gui` opens the installed app. `wizard gui --path` prints its location.
+- **Android:** connect over SSH to run `wizard acp` on another machine. To run Wizard directly on Android, use [Termux](#termux-android).
+- **Terminal:** pick one of the [five optional looks](https://github.com/teddytennant/wizard-clients/blob/main/docs/ui-skins.md) and switch with `/ui <name>`. `/ui wizard` returns to the native TUI.
 
 ## First run
 
@@ -301,7 +308,7 @@ The keys most people change:
 | `mode` | `genie` (default), `sovereign` or `chat` ([Personality modes](modes.md)) |
 | `reasoning_effort` | `low`, `medium`, `high` or `xhigh`, sent to models that take one (Grok 4.x, OpenAI o-series and gpt-5, Anthropic thinking models). Unset uses the provider's default. `/effort` sets it |
 | `max_steps` | Model-to-tool round trips allowed per turn. `0` (default) means no limit |
-| `[ui] skin` | Terminal chrome: `wizard`, `codex` or `grok`. `/ui` sets it ([UI skins](ui-skins.md)) |
+| `[ui] skin` | Terminal client: `wizard` (default), `claude`, `codex`, `grok`, `opencode` or `pi`. `/ui` sets it ([UI skins](ui-skins.md)) |
 | `[ui] vim` | `true` starts the composer in vim mode |
 | `[ui] splash` | `false` turns off the hat that `wizard-tui` draws in an empty session. It plays once, only on a new session in a window with room, and holds still; the pointer can turn it and a click pokes it. `WIZARD_REDUCED_MOTION` shows the still and nothing else |
 | `[ui] spinner_verbs` | Words shown beside the busy spinner, one picked per turn, such as `["Pondering", "Musing"]` |
@@ -367,7 +374,7 @@ Re-running the installer also updates, and leaves `~/.wizard/config.toml` alone.
 ```bash
 kill "$(cat ~/.wizard/llama-server.pid)" 2>/dev/null   # a llama-server Wizard started
 cd /usr/local/bin   # or your WIZARD_INSTALL_DIR; rm needs sudo here
-rm -f wizard wizard.bak wizard.prev wizard.undone wizard-ui-* llama-server
+rm -f wizard wizard.bak wizard.prev wizard.undone wizard-tui llama-server
 rm -rf ~/.wizard    # config, credentials, sessions, models, llama.cpp
 ```
 

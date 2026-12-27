@@ -88,10 +88,15 @@ wizard lab fork r12 --at 7 -n 4
 
 - **Claude Code:** `wizard resume --claude` continues a conversation. Wizard reads your `CLAUDE.md`, skills, hooks, subagents and MCP servers [in place](docs/claude-code-parity.md).
 - **Pi:** `wizard plugin pi install` installs [Pi packages and extensions](docs/pi-plugins.md).
-- **Linux and macOS:** `/ui` lets you pick Wizard's own layout or one modeled on Codex, Grok, OpenCode, Pi and Claude Code.
 
-[Getting started](docs/getting-started.md) · [Terminal guide](docs/usage.md) · [Desktop app](gui/README.md) · [Android over SSH](android/README.md) · [All docs](docs/README.md)
+## Optional clients
+
+Wizard ships with its own terminal UI (`wizard-tui`). If it can't start, `wizard` has a native fallback.
+
+Install the desktop app, Android app or [five other terminal looks](https://github.com/teddytennant/wizard-clients/blob/main/docs/ui-skins.md) separately from [wizard-clients](https://github.com/teddytennant/wizard-clients). Run `wizard gui` to open the installed desktop app or use `/ui` to switch looks.
+
+[Getting started](docs/getting-started.md) · [Terminal guide](docs/usage.md) · [All docs](docs/README.md)
 
 ## License
 
-`MIT AND Apache-2.0`. Wizard's own code is MIT ([LICENSE-MIT](LICENSE-MIT)). Terminal-UI code ported from OpenAI Codex and xAI grok-build stays Apache-2.0 ([LICENSE-APACHE](LICENSE-APACHE), [NOTICE](NOTICE)). Wizard GUI is MIT, from Zeron.
+Wizard core is [MIT licensed](LICENSE-MIT).

@@ -58,7 +58,7 @@ is for that session only ([acp.md](acp.md)).
 
 | Command | What it does | Agent |
 |---------|--------------|-------|
-| `/ui [name]` | List the looks, or switch to one: `wizard`, `codex`, `grok`, `opencode`, `pi`, `claude` ([usage.md](usage.md#the-interface)) | no |
+| `/ui [name]` | List looks or switch to an installed one. `/ui wizard` returns to the native TUI ([optional looks](ui-skins.md)) | no |
 | `/view [compact\|full]` | Keep a turn's latest commands and edits and fold its other tool calls into one line, or show them all; no argument flips it ([usage.md](usage.md#compact-view)) | no |
 | `/diff` | Toggle the git diff sidebar | yes |
 | `/todos` | Toggle the todo list above the composer | yes |
@@ -174,8 +174,8 @@ surface.
 | `/artifacts [open\|delete\|pin <slug>\|serve]` | The local pages the Artifact tool wrote ([cloud-equivalents.md](cloud-equivalents.md)) | yes |
 | `/remote-control [on\|off]` | How to attach to this machine, and an HTTP trigger token. TUI | no |
 | `/remote-env` | Where triggers run on this machine | yes |
-| `/desktop [open]` | Open Wizard GUI | no |
-| `/mobile` | The Android app and how to connect it | yes |
+| `/desktop [open]` | Check for the [optional desktop app](https://github.com/teddytennant/wizard-clients); `open` launches it | no |
+| `/mobile` | How to connect the [Android app](https://github.com/teddytennant/wizard-clients) over SSH | yes |
 | `/ide` | How to use Wizard from an editor | yes |
 | `/terminal-setup` | Terminal and keyboard notes | no |
 | `/workflows [stop] [run id]` | List workflow runs, show one, stop one ([workflows.md](workflows.md)) | no |
