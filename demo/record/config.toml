@@ -1,0 +1,14 @@
+active_provider = "claude-code"
+mode = "genie"
+reasoning_effort = "high"
+
+[[providers]]
+name = "claude-code"
+kind = "claude-code"
+model = "claude-opus-5-6"
+model_pinned = true
+
+[update]
+notify = false
+auto = false
+claude_code = false

@@ -1,0 +1,6 @@
+PS1='\[\e[38;2;148;144;138m\]\w\[\e[0m\] $ '
+HISTFILE=; bind 'set enable-bracketed-paste off'
+export GIT_PAGER=cat GIT_AUTHOR_NAME=demo GIT_AUTHOR_EMAIL=demo@example.com GIT_COMMITTER_NAME=demo GIT_COMMITTER_EMAIL=demo@example.com
+export PATH=$DEMO_PATH
+export npm_config_update_notifier=false
+export npm_config_loglevel=silent
