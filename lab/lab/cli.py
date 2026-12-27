@@ -939,8 +939,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("id")
     from .context import command as context_command
     p = command("ctx", context_command, "Edit completed steps next turn. replace reads a summary on stdin, import reads {step: summary} (empty drops, null restores). Preview estimates tokens and equal-price break-even turns.")
-    p.add_argument("op", choices="ls export drop replace restore pin unpin import preview apply reset read edit".split())
-    p.add_argument("keys", nargs="*", help="step numbers or inclusive ranges A:B, reference name, or on/off for edit")
+    p.add_argument("op", choices="ls export drop replace restore pin unpin import preview apply reset read edit agent".split())
+    p.add_argument("keys", nargs="*", help="step numbers or inclusive ranges A:B, reference name, or on/off for edit or agent")
     p.add_argument("--horizon", type=number(int, 1), help="stage if the estimated cache refill takes more turns than this to repay")
     p.add_argument("--stage", action="store_true", help="accumulate edits until lab ctx apply")
     p = command("run", cmd_run, "Run the agent on a task in a directory, which it changes in place.", drive, which, where, change, alter, many, pick, behind)

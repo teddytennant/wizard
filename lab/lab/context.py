@@ -23,6 +23,8 @@ def system(h, head):
         prompt = h['system']
     if h['memory']:
         prompt += ' To edit working memory: lab ctx -h. The original log stays.'
+    if h.get('defer_agent') and core.can_delegate(h, head):
+        prompt += ' Enable independent workers with lab ctx agent on.'
     if h['adaptive'] and role != 'reviewer':
         prompt += ' Toggle the exact edit tool with lab ctx edit on|off.'
     if h['references']:
@@ -70,10 +72,13 @@ def command(args):
     if op == 'read' and len(keys) == 1 and keys[0] in h.get('references', {}):
         print(h['references'][keys[0]])
         return 0
+    if op == 'agent' and h.get('defer_agent') and core.can_delegate(h, run.head) and keys in (['on'], ['off']):
+        run.leave({'kind': 'delegation', 'on': keys == ['on']})
+        return 0
     if op == 'edit' and h.get('adaptive') and run.head.get('role') != 'reviewer' and keys in (['on'], ['off']):
         run.leave({'kind': 'visibility', 'edit': keys == ['on']})
         return 0
-    if not h.get('memory') or op in ('edit', 'read'):
+    if not h.get('memory') or op in ('edit', 'agent', 'read'):
         raise LabError('not available in this profile or invalid argument')
     # Include earlier edits queued by this same shell (pin 1; drop 1).
     state = core.State(h, run.head, run.log())

@@ -23,7 +23,7 @@ NUDGES = DATA["nudges"]  # times an empty or cut-off reply is asked for again
 
 
 # Optional Python experiments, not part of the released kernel or its default request.
-EXPERIMENT = {"profile": "solo", "memory": True, "adaptive": False, "rules": "", "references": {},
+EXPERIMENT = {"profile": "solo", "defer_agent": False, "memory": True, "adaptive": False, "rules": "", "references": {},
               "worker": "engineer", "depth": 3, "concurrency": 4, "agents": 12, "reserve_pct": 15, "max_tokens": 0,
               "review": "off", "goals": [], "repairs": 0}
 AGENT = {"description": "Delegate on a private snapshot. Give task and optional acceptance shell check. Background returns an id. Wait or resume by id. Explicitly apply the chosen patch by id; review copies never merge.",
@@ -127,6 +127,11 @@ def said(words: str) -> dict:
     return {"role": "user", "content": [{"type": "text", "text": words}]}
 
 
+def can_delegate(h, head):
+    return (h.get("profile") == "team" and head.get("private") and head.get("snapshots")
+            and head.get("role") not in ("reviewer", "gate") and head.get("depth", 0) < h["depth"] and h["agents"] > 0)
+
+
 class State:
     """What the log adds up to."""
 
@@ -135,10 +140,11 @@ class State:
         prompt = harness["system"]
         self.edits, self.pins, self.visible = {}, set(), harness["tools"]
         self.originals = {}
+        self.can_delegate = can_delegate(harness, head)
         if "profile" in harness:
             from .context import system
             prompt = system(harness, head)
-            if harness["profile"] == "team" and head.get("private") and head.get("snapshots") and head.get("role") != "reviewer" and head.get("depth", 0) < harness["depth"] and harness["agents"]:
+            if self.can_delegate and not harness.get("defer_agent"):
                 self.visible = [*self.visible, "agent"]
         system = prompt.replace("{meter}", DATA["metered"] if harness["meter"] else "").replace("{dir}", head["dir"])
         self.messages = [{"role": "system", "content": [{"type": "text", "text": system}]}]
@@ -181,6 +187,8 @@ class State:
             self.where[e["id"]] = (block, self.step)
         elif kind == "visibility" and self.harness.get("adaptive") and self.head.get("role") != "reviewer":
             self.visible = [t for t in self.visible if t != "edit"] + (["edit"] if e["edit"] else [])
+        elif kind == "delegation" and self.can_delegate and self.harness.get("defer_agent"):
+            self.visible = [t for t in self.visible if t != "agent"] + (["agent"] if e["on"] else [])
         elif kind == "pins":
             (self.pins.update if e["pin"] else self.pins.difference_update)(e["steps"])
         elif kind == "context":

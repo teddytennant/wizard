@@ -2555,6 +2555,15 @@ class Trying(Lab):
         self.assertIn('large',restored[4]['content'][0]['content'])
         self.lab('replay','r1')
 
+    def test_defer_agent(self):
+        self.team('$ lab ctx agent on', self.agent(task='$ lab ctx agent on\n= done'),
+                  '$ lab ctx agent off', settings=['defer_agent=true','depth=1'])
+        for step, expected in [(1, ['bash']), (2, ['bash','agent']), (4, ['bash'])]:
+            request = self.info('show','r1','--step',str(step),'--full')
+            self.assertEqual([t['name'] for t in request['tools']],expected)
+        self.assertIn('not available', self.results('r2')[0])
+        self.lab('replay','r1')
+
     def test_redirect_worker(self):
         self.team(self.agent(task='~ 0.6 $ echo before\n= old',background=True),
                   self.agent(action='send',id='r2',task='$ echo now > redirected\n= new'),

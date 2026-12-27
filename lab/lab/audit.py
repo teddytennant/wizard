@@ -60,8 +60,12 @@ def assess(driver, check):
                 elif driver.check(goal['check'], goal=key, box=gate.box, revision=revision):
                     passed.add(key)
                 else:
+                    if driver.stop.is_set():
+                        raise KeyboardInterrupt
                     failures.append(f"{key} failed: {driver.log[-1]['text'][-1000:]}")
             if check and not driver.check(check, box=gate.box, revision=revision):
+                if driver.stop.is_set():
+                    raise KeyboardInterrupt
                 failures.append('Required check failed: ' + driver.log[-1]['text'][-1000:])
             gate.ended('failed' if failures else 'done')
     if files.save()['tree'] != revision:

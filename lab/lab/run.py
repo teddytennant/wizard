@@ -360,7 +360,7 @@ class Driver:
             if event["kind"] == "user":
                 self.name(event["text"])
                 self.hear(event["text"])
-            elif event["kind"] in ("visibility", "pins", "context"):
+            elif event["kind"] in ("visibility", "delegation", "pins", "context"):
                 self.add(event)
             else:
                 results = self.state.droppable(set(event["steps"]))
@@ -414,7 +414,7 @@ class Driver:
             self.checking = box or self.box
             try:
                 if self.stop.is_set():
-                    raise KeyboardInterrupt
+                    return False
                 done = self.checking.run(command, limit, path, 8000)
             finally:
                 self.checking = None
