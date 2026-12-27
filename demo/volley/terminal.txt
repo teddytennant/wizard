@@ -1,0 +1,88 @@
+  › Fast shots go through the paddle. Fix it and run the tests.
+
+  ● edit  volley.py  +2 −2
+    5       """y is the ball's bottom edge. paddle is its contact plane, or None over …
+    6       next_y = y + speed
+    7 -     if paddle is not None and next_y == paddle:
+    8 -         return paddle, -speed
+    7 +     if paddle is not None and speed > 0 and y <= paddle <= next_y:
+    8 +         return 2 * paddle - next_y, -speed
+    9       return next_y, speed
+
+  ● run  timeout 60 python3 -m unittest 2>&1; timeout 3 python3 -c " …  0.2s
+   ╰ ......
+     ----------------------------------------------------------------------
+     Ran 6 tests in 0.000s
+     OK
+     … +19 lines
+
+  step in volley.py now bounces any downward ball that reaches or crosses the paddle
+  during a tick, carrying the overshoot into the rebound, and all 6 tests pass.
+
+  ✦ Levitated for 11s · 10:17 AM
+
+  ↶ rewind to before “Fast shots go through the paddle. Fix it and run the tests.”
+    code  1 file  volley.py
+    edits since then are undone, new files are deleted, and this can't be undone
+    ↵ code and conversation · c conversation only · f code only · s summarize from here …
+─────────────────────────────────────────────────────────────────────────────────────────
+›
+  insert · claude-opus-5-6 · high · ⎇ main                                       5.8k ctx
+
+↶ rewound the code to before “Fast shots go through the paddle. Fix it and run the tes…
+─────────────────────────────────────────────────────────────────────────────────────────
+›
+  insert · claude-opus-5-6 · high · ⎇ main                                       5.8k ctx
+
+during a tick, carrying the overshoot into the rebound, and all 6 tests pass.
+
+› Reapply that fix and add a regression test for a very fast shot. Run the tests before
+  and after.
+
+  ✕ run  git status --short; cat -n volley.py; cat -n test_volley.py; time…  exit 1  0.2s
+     … +49 lines
+     - (106, 16)
+     + (94, -16)
+     ----------------------------------------------------------------------
+     Ran 6 tests in 0.001s
+     FAILED (failures=1)
+     exit code: 1
+    used tool search
+
+  ◑ Scrying… · 7s · ~35 tokens
+─────────────────────────────────────────────────────────────────────────────────────────
+›
+  insert · claude-opus-5-6 · high · ⎇ main                           esc esc to interrupt
+
+5       """y is the ball's bottom edge. paddle is its contact plane, or None over …
+    6       next_y = y + speed
+    7 -     if paddle is not None and next_y == paddle:
+    8 -         return paddle, -speed
+    7 +     if paddle is not None and speed > 0 and y <= paddle <= next_y:
+    8 +         return 2 * paddle - next_y, -speed
+    9       return next_y, speed
+
+  ● edit  test_volley.py  +3
+    8           self.assertEqual(step(90, 16, 100), (94, -16))
+    9
+   10 +     def test_very_fast_ball(self):
+   11 +         self.assertEqual(step(0, 300, 100), (-100, -300))
+   12 +
+   13       def test_exact_hit(self):
+   14           self.assertEqual(step(96, 4, 100), (100, -4))
+
+  ● run  timeout 60 python3 -m unittest 2>&1; git diff  0.3s
+   ╰ .......
+     ----------------------------------------------------------------------
+     Ran 7 tests in 0.000s
+     OK
+     … +25 lines
+
+  I reapplied the swept paddle check in volley.py and added test_very_fast_ball (speed
+  300 from y=0, paddle at 100); before the fix test_fast_ball failed (5 of 6 passed), and
+  now all 7 tests pass, though I didn't run the new test against the old code.
+
+  ✦ Scried for 11s · 2 edits +5 −2 · 10:22 AM
+─────────────────────────────────────────────────────────────────────────────────────────
+›
+  insert · claude-opus-5-6 · high · ⎇ main                                       7.5k ctx
