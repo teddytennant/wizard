@@ -26,6 +26,10 @@ def system(h, head):
         prompt += ' Toggle the exact edit tool with lab ctx edit on|off.'
     if h['references']:
         prompt += ' Run lab ctx read NAME for: ' + ', '.join(h['references']) + '.'
+    if not role and h['goals']:
+        prompt += '\nAcceptance requirements (in dependency order):'
+        for goal in h['goals']:
+            prompt += f"\n{goal['id']}: {goal['task']}"
     if h['rules']:
         prompt += '\n' + h['rules']
     return prompt

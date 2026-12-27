@@ -930,6 +930,9 @@ def parser() -> argparse.ArgumentParser:
     behind = argparse.ArgumentParser(add_help=False)
     behind.add_argument("--bg", action="store_true", help="print the run's id and go on without waiting (`lab wait ID`)")
 
+    from .audit import tree
+    p = command("tree", tree, "Assignments, cumulative spend and goal checks by run.", say)
+    p.add_argument("id")
     from .context import command as context_command
     p = command("ctx", context_command, "Edit completed steps next turn. replace reads a summary on stdin, import reads {step: summary} (empty drops, null restores). Preview estimates tokens and equal-price break-even turns.")
     p.add_argument("op", choices="ls export drop replace restore pin unpin import preview apply reset read edit".split())

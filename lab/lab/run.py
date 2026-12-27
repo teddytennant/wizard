@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import core
+from . import audit, core
 from .apply import missing
 from .box import Box, private_mounts
 from .files import TMP, Files, checkout, copy_live, git_dirs
@@ -51,7 +51,7 @@ class Driver:
         self.run, self.source, self.listen = run, source, listen or (lambda event: None)
         self.max_usd, self.max_secs = run.head.get("max_usd", 0), run.head.get("max_secs", 0)
         self.queue = {}  # what others left for this run, by its file, waiting for the calls in progress to be answered
-        self.stop, self.box = threading.Event(), None
+        self.stop, self.box, self.checking = threading.Event(), None, None
         if "top" not in run.head:  # made by `wizard -p --harness`, which takes no snapshots and has no use for it
             top = str(checkout(Path(run.head["dir"])))
             run.update(top=top, files=top)
@@ -165,8 +165,9 @@ class Driver:
         self.stop.set()
         for job in list(self.children.values()):
             job.cancel()
-        if self.box and self.box.proc.poll() is None:
-            self.box.proc.send_signal(signal.SIGTERM)
+        for box in (self.box, self.checking):
+            if box and box.proc.poll() is None:
+                box.proc.send_signal(signal.SIGTERM)
 
     def add(self, event: dict):
         self.since = time.monotonic()
@@ -191,7 +192,7 @@ class Driver:
         for call in list(self.state.pending):
             self.add({"kind": "result", "id": call["id"], "text": why, "exit": None, "secs": 0.0})
 
-    def drive(self) -> str:
+    def drive(self, check="") -> str:
         """Run until the model is done or something stops it. Returns the status."""
         lost = 0
         if "final" in self.run.head:  # that of the turn before
@@ -199,8 +200,21 @@ class Driver:
         try:
             if self.log and self.log[-1]["kind"] not in ("user", "end", "check"):
                 self.settle("Interrupted. It may have run in part.")
-            while (status := self.step()) is None:
-                pass
+            repairs = 0
+            while True:
+                while (status := self.step()) is None:
+                    pass
+                if status != "done" or not audit.active(self):
+                    break
+                self.team.close(self)
+                reason = audit.assess(self, check)
+                self.add({"kind": "assessment", "passed": not reason, "why": reason})
+                if not reason:
+                    break
+                if repairs >= self.run.harness["repairs"]:
+                    return self.ended("rejected", why=reason)
+                self.add({"kind": "note", "why": "repair", "text": reason + "\nFix this and verify again."})
+                repairs += 1
         except KeyboardInterrupt:
             lost = self.lost()
             status = "stopped" if self.stop.is_set() or self.left() > 0 else "out of time"
@@ -223,8 +237,8 @@ class Driver:
         """Drive the run and check it, and go on if somebody spoke to it meanwhile."""
         self.name(check)
         while True:
-            status = self.drive()
-            if check and status not in ("stopped", "model error"):
+            status = self.drive(check)
+            if check and status not in ("stopped", "model error") and not (audit.active(self) and status in ("done", "rejected")):
                 self.check(check)
             if status in ("stopped", "model error"):
                 return status
@@ -378,12 +392,18 @@ class Driver:
             return f"{path} was not changed: {done['error']}.", 1, 0.0
         return f"{'Created' if done['created'] else 'Edited'} {path}.", 0, 0.0
 
-    def check(self, command: str) -> bool:
+    def check(self, command: str, box=None, **evidence) -> bool:
         """Run the test of the outcome where the run's commands ran."""
         path = str(self.run.path / "check.txt")
         try:
-            limit = min(CHECK_TIMEOUT, max(1, math.ceil(self.left()))) if self.team and self.team.root is not self and math.isfinite(self.left()) else CHECK_TIMEOUT
-            done = self.box.run(command, limit, path, 8000)
+            limit = min(CHECK_TIMEOUT, max(1, math.ceil(self.left()))) if self.team and (self.team.root is not self or evidence) and math.isfinite(self.left()) else CHECK_TIMEOUT
+            self.checking = box or self.box
+            try:
+                if self.stop.is_set():
+                    return False
+                done = self.checking.run(command, limit, path, 8000)
+            finally:
+                self.checking = None
         except LabError:
             if self.stop.is_set():
                 return False
@@ -393,7 +413,7 @@ class Driver:
         words = clip(done, 8000, path)
         if not done["end"]:
             write(Path(path), words)
-        self.add({"kind": "check", "command": command, "exit": done["exit"], "text": words, "secs": done["secs"]})
+        self.add({"kind": "check", **evidence, "command": command, "exit": done["exit"], "text": words, "secs": done["secs"]})
         if self.files:
             self.files.save()  # what the check left behind is not the run's work, and `unread` need not tell of it
         return done["exit"] == 0

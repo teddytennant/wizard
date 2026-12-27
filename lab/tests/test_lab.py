@@ -2479,6 +2479,40 @@ class Trying(Lab):
         self.assertEqual(json.loads(self.results('r1')[-1])['status'], 'stopped')
         self.assertLess(result['secs'], 10)
 
+    def test_goal_evidence(self):
+        goals = [{'id':'a', 'task':'write yes', 'check':'grep yes a.txt'},
+                 {'id':'b', 'task':'check length', 'after':['a'], 'check':'test $(wc -c < a.txt) = 4'}]
+        self.team('= unsupported claim', settings=['goals='+json.dumps(goals)], code=1)
+        self.assertEqual(self.info('tree', 'r1')['goals'], {'a':'failed','b':'blocked'})
+        fixed = self.info('say', 'r1', '$ echo yes > a.txt\n= ready')
+        self.assertTrue(fixed['passed'])
+        state = self.info('tree', 'r1')
+        self.assertEqual(state['goals'], {'a':'passed','b':'passed'})
+        self.assertEqual([e['revision'] for e in self.log('r1') if e['kind']=='check'][-2:], [state['revision']]*2)
+        self.lab('replay', 'r1')
+        with self.assertRaises(core.BadHarness):
+            core.lower({'profile':'team', 'goals':goals[::-1]}, 'fake')
+
+    def test_conditional_review(self):
+        self.info('run', '$ echo hi > a.txt\n= done', '--set', 'profile=team', '--set', 'review=conditional', '--check', 'grep hi a.txt && touch cache')
+        self.assertFalse((self.work / 'cache').exists())
+        self.assertNotIn('assignment', {e['kind'] for e in self.log('r1')})
+        # The fake reviewer answers 'done', not PASS. No self-certification by the root.
+        rejected = self.team('$ echo hi > b', settings=['review=conditional'], code=1)
+        self.assertEqual(rejected['status'], 'rejected')
+        self.assertFalse(rejected['passed'])
+        self.assertEqual([e['role'] for e in self.log('r3') if e['kind']=='assignment'], ['reviewer'])
+        self.assertNotIn('echo hi > a.txt', str(self.log('r4')))
+        self.lab('replay', 'r4')
+
+    def test_required_check_before_review(self):
+        result = self.info('run', '= done', '--check', 'false', '--set', 'profile=team', '--set', 'review=always', '--set', 'repairs=1', code=1)
+        self.assertEqual(result['steps'], 2)
+        self.assertFalse(result['passed'])
+        self.assertEqual(sum(e['kind']=='check' for e in self.log('r1')), 2)
+        self.assertNotIn('assignment', {e['kind'] for e in self.log('r1')})
+        self.lab('replay','r1')
+
     def test_memory(self):
         task = ('$ printf %5000s ORIGINAL\n$ echo brief | lab ctx replace 1 --stage; lab ctx preview; lab ctx edit on\n'
                 '$ lab ctx apply\n$ lab ctx restore 1; lab ctx edit off\n= done')

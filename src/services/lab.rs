@@ -25,6 +25,7 @@ const FILES: &[(&str, &str)] = files![
     "acp.py",
     "apply.py",
     "attempts.py",
+    "audit.py",
     "box.py",
     "cli.py",
     "context.py",

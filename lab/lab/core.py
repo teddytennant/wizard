@@ -24,7 +24,8 @@ NUDGES = DATA["nudges"]  # times an empty or cut-off reply is asked for again
 
 # Optional Python experiments, not part of the released kernel or its default request.
 EXPERIMENT = {"profile": "solo", "memory": True, "adaptive": False, "rules": "", "references": {},
-              "worker": "engineer", "depth": 3, "concurrency": 4, "agents": 12, "reserve_pct": 15, "max_tokens": 0}
+              "worker": "engineer", "depth": 3, "concurrency": 4, "agents": 12, "reserve_pct": 15, "max_tokens": 0,
+              "review": "off", "goals": [], "repairs": 0}
 AGENT = {"description": "Delegate on a private snapshot. Give task and optional acceptance shell check. Background returns an id. Wait or resume by id. Explicitly apply the chosen patch by id; review copies never merge.",
          "parameters": {"type": "object", "properties": {
              "action": {"type": "string", "enum": ["start", "list", "wait", "resume", "apply", "stop"]},
@@ -76,6 +77,8 @@ def lower(spec: dict, model: str) -> dict:
                 raise BadHarness(f"harness key '{key}' should be at least {least}, not {value}")
             flat[key] = value
     if experimental:
+        from .audit import validate
+        validate(flat)
         if flat["profile"] not in ("solo", "team"):
             raise BadHarness("unknown profile")
         if flat["worker"] not in ("minimal", "engineer", "adaptive"):

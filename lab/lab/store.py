@@ -235,8 +235,10 @@ class Run:
                 out["status"], out["error"] = e["status"], e.get("why", "")
                 out["copies"] = e.get("copies", 0)
                 out["secs"] += e.get("secs", 0)
-            elif kind == "check":
-                out["passed"] = e["exit"] == 0
+            elif kind == "assessment":
+                out["passed"] = e["passed"]
+            elif kind == "check" and "goal" not in e:
+                out["passed"] = e["exit"] == 0 and out["status"] != "rejected"
         if self.running():
             out["status"] = "open" if self.head.get("session") and (not log or log[-1]["kind"] == "end") else "running"  # an interface keeps it open between turns
         elif self.half_made():
