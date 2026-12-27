@@ -40,6 +40,54 @@ def route(args):
     return None
 
 
+# Declarations audited for this installation: session context, a duplicate
+# Undercover guard (also in hooks.toml), and a switchable prompt budget.
+REVIEWED_HOOKS = {
+    'undercover@undercover': 'a3bb8843136adcc03f95a13cc2461a2e8c2753f987d9a16b3e910e3ecfe978af',
+    'i-have-adhd@i-have-adhd': '56a32bd5074889df04d2d2ad28ad3c15167240fa4ec777ebb55841093e4b9717',
+    'hold-your-horses@hold-your-horses': '18ce996a52589b8c5b4da43f5b30724fab51c67965b15bc0d8dfaae8d350f997',
+}
+HORSES_SCRIPT = '913dc6f1e488a93a3317a2d87f1743443055155208b0d097aca5953d153a53d8'
+
+
+def supported_plugins(opts):
+    # Only the reviewed plugin declarations on this machine. Never infer that a
+    # plugin is harmless from its name. A changed manifest goes to native too.
+    store = CONFIG / 'claude-plugins/installed'
+    if store.exists() and any(store.iterdir()):
+        return False
+    plugins = opts.get('enabledPlugins', {})
+    if not isinstance(plugins, dict):
+        return False
+    enabled = {k for k, v in plugins.items() if v}
+    if not enabled:
+        return True
+    base = Path.home() / '.claude'
+    index = json.loads((base / 'plugins/installed_plugins.json').read_text())['plugins']
+    for key in enabled:
+        installs = index[key]
+        for entry in installs if isinstance(installs, list) else [installs]:
+            root = Path(entry['installPath'])
+            manifest = root / '.claude-plugin/plugin.json'
+            if manifest.exists() and 'hooks' in json.loads(manifest.read_text()):
+                return False
+            hooks = root / 'hooks/hooks.json'
+            if not hooks.exists():
+                continue
+            if hashlib.sha256(hooks.read_bytes()).hexdigest() != REVIEWED_HOOKS.get(key):
+                return False
+            if key == 'hold-your-horses@hold-your-horses':
+                # Missing state means ON. Route to native unless this exact script is off.
+                state = base / 'hold-your-horses'
+                if not state.is_file() or state.read_text().partition('\n')[0].split()[:1] != ['off']:
+                    return False
+                if hashlib.sha256((root / 'horses.sh').read_bytes()).hexdigest() != HORSES_SCRIPT:
+                    return False
+            if key == 'undercover@undercover' and '/undercover/wizard/commit-guard.mjs' not in (ROOT / 'hooks.toml').read_text():
+                return False
+    return True
+
+
 def compatible(cwd):
     """Only the reviewed global settings. Don't load or approve a project's executable configuration."""
     if any(Path('/etc', name, 'managed-settings.json').exists() for name in ('wizard', 'claude-code')):
@@ -52,6 +100,7 @@ def compatible(cwd):
             if (folder / name).exists():
                 return False
     settings = Path.home() / '.claude/settings.json'
+    opts = {}
     if settings.exists():
         opts = json.loads(settings.read_text())
         if not isinstance(opts, dict) or {'hooks', 'env', 'disableAllHooks'} & opts.keys():
@@ -59,6 +108,8 @@ def compatible(cwd):
         rules = opts.get('permissions', {})
         if not isinstance(rules, dict) or rules.keys() - {'allow'}:
             return False
+    if not supported_plugins(opts):
+        return False
     return (CONFIG / 'hooks.toml').read_bytes() == (ROOT / 'hooks.toml').read_bytes() and configuration() is not None
 
 
@@ -150,6 +201,11 @@ class DailyServer(acp.Server):
             raise LabError('policy changed; restart Wizard')
         return super().prompt(params)
 
+    def steer(self, params):
+        if not compatible(self.cwd):
+            raise LabError('policy changed; restart Wizard')
+        return super().steer(params)
+
     def configure(self, params):
         if params['configId'] != 'model' or params['value'] != self.model:
             raise LabError('unsupported in Lab; restart with WIZARD_NATIVE=1 for native settings')
@@ -157,7 +213,7 @@ class DailyServer(acp.Server):
 
     # The transport dispatches through a table of unbound methods.
     CALLS = {**acp.Server.CALLS, 'session/new': new, 'session/load': load,
-             'session/prompt': prompt, 'session/set_config_option': configure}
+             'session/prompt': prompt, '_wizard/steer': steer, 'session/set_config_option': configure}
 
 
 def headless(prompt):

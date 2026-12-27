@@ -393,8 +393,8 @@ class Driver:
             return dict(start=f"Blocked: {error}", end="", exit=2, secs=0, writes=False, killed=False)
         if self.stop.is_set():
             raise KeyboardInterrupt
-        done = box.run(command, min(limit, self.run.harness["max_timeout"]), path, output)
-        note = hooks("post_tool_use", command, tool_output=clip(done, output, path)[:32768], is_error=done["exit"] != 0)
+        done = box.run(command, min(limit, self.run.harness["max_timeout"]), path, output, hook_output=True)
+        note = hooks("post_tool_use", command, tool_output=done.pop("hook_output", done["start"]), is_error=done["exit"] != 0)
         if note:
             done["start"] = note + "\n" + done["start"]
         return done

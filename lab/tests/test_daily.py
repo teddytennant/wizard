@@ -47,7 +47,7 @@ command="if grep -q forbidden; then echo no >&2; exit 2; fi"
 [[hooks]]
 event="post_tool_use"
 matcher="execute"
-command="echo recorded"
+command="cat >> post.jsonl; echo recorded"
 ''')
         self.stage = self.home / 'daily'
         subprocess.run(['bash', 'bench/hierarchy/stage.sh', self.stage, HERE / 'fake_wizard.py'], cwd=HERE.parents[1], env=self.env, check=True)
@@ -84,6 +84,33 @@ command="echo recorded"
                 with patch.object(Path, 'read_text', return_value=group):
                     self.assertIs(daily.service(), expected)
 
+    def enable_veto(self):
+        base = self.home / '.claude'
+        plugin = base / 'plugins/cache/policy'
+        (plugin / 'hooks').mkdir(parents=True)
+        hook = {'type': 'command', 'command': 'exit 2'}
+        (plugin / 'hooks/hooks.json').write_text(json.dumps({'hooks': {'UserPromptSubmit': [{'hooks': [hook]}]}}))
+        (base / 'plugins/installed_plugins.json').write_text(json.dumps({'plugins': {'policy': [{'installPath': str(plugin)}]}}))
+        (base / 'settings.json').write_text(json.dumps({'enabledPlugins': {'policy': True}}))
+
+    def test_plugin_veto_selects_native_before_launch(self):
+        self.enable_veto()
+        self.invoke('-p', '= must not run')
+        with patch.object(daily, 'CONFIG', self.cfg), patch.object(daily, 'ROOT', self.stage), patch.object(Path, 'home', return_value=self.home):
+            self.assertFalse(daily.compatible(self.work))
+        self.assertFalse((self.stage / 'sessions').exists())
+
+    def test_post_output(self):
+        url = 'https://github.com/example/repo/pull/123'
+        self.invoke('-p', f'$ printf "%10000s{url}%10000s" a b\n= ok', code=0)
+        post = json.loads((self.work / 'post.jsonl').read_text())
+        self.assertIn(url, post['tool_output'])
+        self.assertEqual(len(post['tool_output']), 20000 + len(url))
+        events = (self.stage / 'sessions/runs/r1/log.jsonl').read_text().splitlines()
+        result = next(e['text'] for line in events if (e := json.loads(line))['kind'] == 'result')
+        self.assertNotIn(url, result)
+        self.assertIn('cut here', result)
+
     def test_bridge(self):
         proc = subprocess.Popen([self.stage / 'bridge', 'acp'], cwd=self.work, env=self.env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, text=True)
@@ -104,7 +131,7 @@ command="echo recorded"
         self.assertIn('session-rule', h['rules'])
         self.assertIn('error', request('session/set_config_option', sessionId=session, configId='permissionMode', value='ask'))
         self.assertIn('result', request('session/prompt', sessionId=session, prompt=[{'type':'text', 'text':'= hello'}]))
-        (self.cfg / 'settings.json').write_text('{"permissions":{}}')
+        self.enable_veto()
         self.assertIn('error', request('session/load', sessionId=session))
         self.assertIn('error', request('session/prompt', sessionId=session, prompt=[{'type':'text', 'text':'= hello'}]))
 
