@@ -1,16 +1,23 @@
-# Fixing Click's help text
+# Make it rain
 
-[The recording](wizard.mp4) shows one turn in Wizard with Claude Opus 5.6. The README preview cuts out waiting time. The 52-second MP4 runs at normal speed from the prompt through the reply.
+Run the [finished script](fire/fire.py) from the repo root in a Linux or macOS terminal with true color and Python 3:
 
-I used [Click at d9ff133](https://github.com/pallets/click/tree/d9ff13369ac78d9acff693faa79f26badd566ab3) with two regression tests for optional `Choice` and `DateTime` arguments. I asked Wizard to `fix --help: it prints [[foo|bar]] instead of [foo|bar]`. The checkout's `AGENTS.md` pointed to `tests/test_basic.py` and asked it to use `edit_file`, run pytest before and after, and give a one-sentence summary.
-
-Wizard added four lines in `Argument.make_metavar` in `src/click/core.py`:
-
-```python
-# Types like Choice and DateTime add their own brackets. Drop them here
-# so the optional marker below doesn't double them.
-if not self.required and var.startswith("[") and var.endswith("]"):
-    var = var[1:-1]
+```sh
+python3 demo/fire/fire.py
 ```
 
-`pytest -q --tb=no` went from 2 failed and 1,656 passed to 1,658 passed. Both runs also reported 24 skipped, 1 expected failure and 31,000 deselected. The `1 red → green` in Wizard counts the failed command that passed on rerun, not individual tests.
+Press `r` to put out the fire. Press it again to let the flames come back. Space changes the color and `q` quits.
+
+## Try the same edit
+
+Copy [the original](fire/before.py) into an empty directory as `fire.py`. Start `wizard` there and ask:
+
+> make it rain in fire.py. press r to put out the fire
+
+The project had this `AGENTS.md`:
+
+> Use read_file and edit_file for changes, not shell scripts to rewrite files. Keep the simulation in Python's standard library. Check the behavior before you finish. Keep your final reply to one short sentence with the controls.
+
+In the [recording](wizard.mp4), Wizard made seven edits and checked six grid sizes. It also ran the script in a pseudo-terminal, toggled the rain and resized the window. The [uncut turn](turn.mp4) took 52 seconds.
+
+The left pane shows Wizard. In the right pane I restarted `fire.py` and pressed `r` twice. The clip runs at 2× with waits cut. The two `r` labels mark the keypresses.
