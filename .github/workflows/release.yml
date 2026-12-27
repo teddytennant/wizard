@@ -322,6 +322,8 @@ jobs:
     name: Create GitHub release
     needs: [build]
     runs-on: ubuntu-latest
+    outputs:
+      published_url: ${{ steps.before.outputs.unpublished == 'true' && steps.publish.outputs.url || '' }}
     permissions:
       contents: write
     steps:
@@ -389,6 +391,29 @@ jobs:
           esac
           minisign -Vm checksums.txt -x checksums.txt.minisig -P "$key"
 
+      # The action publishes drafts but also edits public releases. Announce
+      # only a missing release or an explicit draft, never an uncertain lookup.
+      - name: Check whether the tag is unpublished
+        id: before
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(jq -rn --arg tag "$GITHUB_REF_NAME" '$tag | @uri')
+          body=$(mktemp)
+          trap 'rm -f "$body"' EXIT
+          status=$(curl --disable --silent --show-error --max-time 15 --output "$body" \
+            --write-out '%{http_code}' --header "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$tag")
+          if [[ "$status" == 200 ]]; then
+            jq -es 'length == 1 and .[0].draft == true' "$body" >/dev/null || exit 0
+          elif [[ "$status" != 404 ]]; then
+            echo "::warning::Release lookup returned HTTP $status, skipping announcement"
+            exit 0
+          fi
+          echo 'unpublished=true' >> "$GITHUB_OUTPUT"
+
       # `draft: false` publishes the moment this job runs, which is only
       # defensible because of what has to be green first: the tag matching
       # Cargo.toml, the suite on both shipping platforms, then six builds,
@@ -426,6 +451,7 @@ jobs:
       # reader who has to run the check themselves, and this is the page they
       # are standing on when they need it.
       - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
+        id: publish
         with:
           draft: false
           prerelease: false
@@ -568,6 +594,18 @@ jobs:
           done
           echo "Mirrored ${GITHUB_REF_NAME} to R2 (${R2_BUCKET}): /${GITHUB_REF_NAME}/ and /latest/" \
             >>"$GITHUB_STEP_SUMMARY"
+
+  # GITHUB_TOKEN does not trigger a release event. Keep the webhook out of
+  # the publishing job and pass only the release URL to the notifier.
+  announce-release:
+    needs: release
+    if: needs.release.outputs.published_url != ''
+    permissions: {}
+    uses: ./.github/workflows/discord.yml
+    with:
+      published_url: ${{ needs.release.outputs.published_url }}
+    secrets:
+      DISCORD_RELEASES_WEBHOOK: ${{ secrets.DISCORD_RELEASES_WEBHOOK }}
 
   # Runs after the release is public, so a failure here never takes a release
   # down with it. It only edits packaging metadata: the tap formula and the
