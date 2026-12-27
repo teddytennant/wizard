@@ -12,7 +12,7 @@
 //! when `[computer] enabled = true`, which `wizard computer setup` writes
 //! after it has checked a backend works ([`command`]). Input and capture are
 //! delegated to a [`Backend`] chosen by `[computer]`:
-//! - **host, native, Linux** ([`linux`]): `ydotool` for input (works on
+//! - **host, native, Linux** (`linux`): `ydotool` for input (works on
 //!   Wayland and X11 via the kernel uinput interface) and `grim`/`maim`/
 //!   ImageMagick for capture. `wizard desktop-setup` installs these.
 //! - **host, native, macOS** (`macos`): the CoreGraphics event API

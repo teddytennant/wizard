@@ -586,11 +586,12 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
       - name: Test the default look
+        if: ${{ !cancelled() }}
         working-directory: looks
-        run: cargo test --locked -p wizard-tui -p tuikit -p agent-core -p backend-wizard
+        run: cargo test --locked --no-fail-fast -p wizard-tui -p tuikit -p agent-core -p backend-wizard
 
   # contrib/check-coverage.sh's own regression test, and the reason "it cannot
   # fail" is not a fair description of the script: a fixture summary below the

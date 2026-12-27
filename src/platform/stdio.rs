@@ -3,7 +3,7 @@
 use std::io::Write;
 
 /// Wait until `file`, a pipe that may stay silent for good, can be read. Only
-/// Windows needs it: see [`super::win::wait_readable`].
+/// Windows needs it: see `win::wait_readable`.
 pub fn wait_readable(file: &std::fs::File) {
     #[cfg(windows)]
     super::win::wait_readable(file);

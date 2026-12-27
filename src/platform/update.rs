@@ -3310,6 +3310,7 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
     /// The stub serves any URL containing `serves` by writing `body` to the
     /// request's `-o` path, fails every other URL the way curl fails a 404
     /// (exit 22), and appends every URL it saw to `<dir>/curl.log`.
+    #[cfg(unix)]
     fn run_installer_script(
         dir: &Path,
         serves: &str,
@@ -3365,6 +3366,7 @@ exit 22
             .expect("run bash")
     }
 
+    #[cfg(unix)]
     #[test]
     fn install_sh_falls_back_to_github_when_the_mirror_fails() {
         let tmp = TempDir::new();
@@ -3413,6 +3415,7 @@ printf 'SOURCE=%s\n' "$DOWNLOAD_SOURCE"
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn install_sh_refuses_a_mirror_release_exactly_as_it_refuses_a_github_one() {
         // The property: a mirror is not a way to be verified less strictly.
