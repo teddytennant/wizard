@@ -2,16 +2,16 @@
 
 Wizard is a terminal coding agent that runs natively on **Windows, macOS and Linux**. Use your existing subscription, an API key or a local model.
 
-<a href="https://cdn.jsdelivr.net/gh/teddytennant/wizard@de845ad6a77721710c5a155b07030bd029f208f9/demo/wizard.mp4">
+<a href="https://cdn.jsdelivr.net/gh/teddytennant/wizard@76d0ba5a040ebbedb49225fd390eae9679964066/demo/wizard.mp4">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="demo/poster.png">
-    <img src="demo/wizard.webp" width="100%" alt="Wizard fixes withBase in unjs/ufo, points out the same bug in withoutBase and fixes that too. Then git diff piped through wizard -p writes the commit message.">
+    <img src="demo/wizard.webp" width="100%" alt="Wizard on GPT-6.3 Astra fixes withBase and withoutBase in unjs/ufo, adds a test for each and runs the suite. Then git diff piped through wizard -p writes the commit message.">
   </picture>
 </a>
 
-Wizard fixes [a real bug in ufo](https://github.com/unjs/ufo/pull/313), then the same bug in the function next to it. One session, with the waits cut or sped up.
+Wizard fixes [a real bug in ufo](https://github.com/unjs/ufo/pull/313) with GPT-6.3 Astra. One session, with the waits cut or sped up.
 
-[Install](#install) · [Watch in 1080p60](https://cdn.jsdelivr.net/gh/teddytennant/wizard@de845ad6a77721710c5a155b07030bd029f208f9/demo/wizard.mp4) · [How it was recorded](demo/) · [Docs](docs/README.md) · [Codegen](#how-wizard-generates-its-own-rust) · [Discord](https://discord.gg/PCfBSW3Wv2)
+[Install](#install) · [Watch in 1080p60](https://cdn.jsdelivr.net/gh/teddytennant/wizard@76d0ba5a040ebbedb49225fd390eae9679964066/demo/wizard.mp4) · [How it was recorded](demo/) · [Docs](docs/README.md) · [Codegen](#how-wizard-generates-its-own-rust) · [Discord](https://discord.gg/PCfBSW3Wv2)
 
 We gave Wizard, Microsoft FreeHand and Codex the same GPT model and **one shot at each of eight real bugs.**
 
