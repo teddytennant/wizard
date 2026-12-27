@@ -2459,7 +2459,7 @@ class Trying(Lab):
 
     def test_resume_worker(self):
         self.team(self.agent(task='$ echo no > b\n= false claim', check='grep yes b'), self.agent(action='apply', id='r2'),
-                  self.agent(task='$ echo bad > c\n= PASS', role='reviewer'), self.agent(action='apply', id='r3'))
+                  self.agent(task='$ echo bad > c\n= PASS', role='reviewer'), self.agent(action='apply', id='r4'))
         self.assertEqual([e['exit'] for e in self.log('r1') if e['kind']=='result'], [0,1,0,1])
         self.assertFalse((self.work / 'b').exists() or (self.work / 'c').exists())
         message = '\n'.join([self.agent(action='resume', id='r2', task='$ echo yes > b\n= fixed'), self.agent(action='apply', id='r2'), '= ok'])
@@ -2473,6 +2473,37 @@ class Trying(Lab):
         self.assertEqual(result['status'], 'out of tokens')
         self.assertEqual(result['usd'], .01)
         self.assertEqual(json.loads(self.results('r1')[0])['status'], 'out of tokens')
+
+    def test_recover_subtree(self):
+        sub = self.agent(task='$ echo nested > a.txt\n= made it')
+        result = self.team(self.agent(task=sub+'\n= child'), settings=['agents=2'])
+        # Model a kill at each join: replies flushed, no nested bill in either parent.
+        for rid in ('r1','r2'):
+            path = self.root / 'home/runs' / rid / 'log.jsonl'
+            path.write_text(''.join(json.dumps(e)+'\n' for e in self.log(rid) if e['kind']!='spent'))
+        extra = self.agent(task='excess')
+        resumed = self.info('say', 'r1', extra+'\n= ok')
+        self.assertIn('limit', self.results('r1')[-1])
+        self.assertAlmostEqual(resumed['usd'], result['usd']+.02)
+        self.assertAlmostEqual(self.info('say','r1','= ok')['usd'],result['usd']+.03)
+        for rid in ('r1','r2'):
+            self.assertEqual([e['recovered'] for e in self.log(rid) if e['kind']=='spent'],[True])
+            self.lab('replay',rid)
+
+    def test_worker_evidence(self):
+        child = self.agent(task='$ echo pass > b\n= done', check='touch scratch; grep pass b')
+        self.team(child, self.agent(action='apply',id='r2'))
+        self.assertEqual((self.work/'b').read_text(),'pass\n')
+        self.assertFalse((self.work/'scratch').exists())
+        revision = json.loads(self.results('r1')[0])['revision']
+        self.assertEqual(revision,next(e['revision'] for e in self.log('r2') if e['kind']=='check'))
+        (self.root/'home/runs/r2/files/b').write_text('changed')
+        self.lab('say','r1',self.agent(action='apply',id='r2')+'\n= ok')
+        self.assertIn('changed after',self.results('r1')[-1])
+
+    def test_resume_token_cap(self):
+        self.team(settings=['max_tokens=1'])
+        self.assertEqual(self.info('say','r1','= again',code=1)['status'],'out of tokens')
 
     def test_cancel_child(self):
         result = self.team(self.agent(task='~ 90 = late', background=True), self.agent(action='stop', id='r2'))
@@ -2673,6 +2704,18 @@ class Measuring(Lab):
             (task / "task.md").write_text(script)
             (task / "check.sh").write_text("grep -q good x\n")
         return tasks
+
+    @unittest.skipIf(NO_FORKS, NO_FORKS)
+    def test_profile_trial_metrics(self):
+        tasks = self.make(1, '$ echo good >> x\n= yes')
+        profile = self.root / 'review.json'
+        profile.write_text('{"profile":"team", "review":"always"}')
+        row = self.info('bench','--tasks',tasks,'--harness',profile,'-n','1')
+        self.assertFalse(row['passed'])  # rejected by review
+        self.assertTrue(row['grader'])   # independent, not fed back
+        self.assertEqual(row['delegated'],1)
+        self.assertGreater(row['prompt'],row['peak'])
+        self.assertGreater(row['wall'],0)
 
     def test_bench_compares_arms(self):
         tasks = self.make(4, "$ echo good >> x\n= x")

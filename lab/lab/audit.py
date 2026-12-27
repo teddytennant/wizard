@@ -24,6 +24,18 @@ def active(driver):
     return not driver.run.head.get('role') and (h.get('goals') or h.get('review', 'off') != 'off')
 
 
+def check_worker(driver):
+    """A child check should not add its test artifacts to the patch."""
+    from .run import Driver, fork
+    snapshot = fork(driver.run, assignment='Worker check', role='gate', depth=driver.run.head['depth'], check='')
+    with Driver(snapshot, driver.source, team=driver.team) as gate:
+        revision = driver.run.head['final']['tree']
+        if snapshot.head['start']['tree'] != revision:
+            raise LabError('worker workspace changed before the check')
+        passed = driver.check(driver.run.head['check'], box=gate.box, revision=revision)
+        gate.ended('done' if passed else 'failed')
+
+
 def assess(driver, check):
     """Check dependencies in order. Failure blocks dependents but not independent checks."""
     h, files = driver.run.harness, driver.files
@@ -70,9 +82,12 @@ def assess(driver, check):
         result = driver.team.command(driver, {'task': task, 'role': 'reviewer'})
     except LabError as error:
         return f'Review unavailable: {error}'
-    ok = (result['status'] == 'done' and result['answer'].strip().split('\n')[0] == 'PASS'
+    inspected = any(e['kind'] == 'result' and e['exit'] == 0 for e in Run(result['id']).log())
+    ok = (inspected and result['status'] == 'done' and result['answer'].strip().split('\n')[0] == 'PASS'
           and files.save()['tree'] == revision)
     driver.add({'kind': 'review', 'agent': result['id'], 'revision': revision, 'passed': ok})
+    if not inspected and result['status'] == 'done':
+        return 'Independent reviewer did not inspect the workspace'
     return '' if ok else 'Independent review failed: ' + (result['answer'] or result['status'])
 
 

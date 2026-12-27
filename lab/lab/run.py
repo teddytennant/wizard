@@ -61,6 +61,9 @@ class Driver:
     def __enter__(self):
         self.run.acquire()
         try:
+            if not self.team and 'profile' in self.run.harness:
+                from .team import recover
+                recover(self.run)
             self.log, self.since = self.run.log(), time.monotonic()
             self.state = core.State(self.run.harness, self.run.head, self.log)
             info = self.run.info(self.log)
@@ -227,6 +230,8 @@ class Driver:
         """Close a turn: what the files are now is the run's result until it goes on."""
         if self.children:
             self.team.close(self)
+        if self.team:
+            more["wall"] = round(time.monotonic() - self.started, 3)
         self.add({"kind": "end", "status": status, **more})
         self.hand_over()
         if self.files:

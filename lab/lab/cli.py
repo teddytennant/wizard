@@ -2,6 +2,8 @@
 
   lab run TASK            run the agent on a directory (TASK is text, a file, or - for stdin)
   lab try -n 3            copies of a run from where it is now; keep the result of one that passes
+  lab tree ID             assignment tree, goal evidence and cumulative cost
+  lab ctx -h              working memory commands inside a profile run
   lab show ID             what a run did, step by step
   lab fork ID --at 17     go again from before step 17, with a different harness, model or message
   lab say ID TEXT         tell a run something, or continue one that ended

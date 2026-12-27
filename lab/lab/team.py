@@ -1,9 +1,8 @@
 """One scheduler per experiment. Never hold a model slot while waiting for descendants."""
 from contextlib import contextmanager
 import threading
-import time
 
-from . import apply
+from . import apply, audit
 from .files import Files
 from .run import Driver, fork
 from .store import LabError, Run
@@ -23,7 +22,7 @@ class Job:
                 if self.message:
                     driver.say(self.message)
                 if driver.drive() == 'done' and self.child.head['check']:
-                    driver.check(self.child.head['check'])
+                    audit.check_worker(driver)
         except Exception as error:
             self.error = str(error)
 
@@ -45,18 +44,68 @@ def report(child):
     return details
 
 
+def family(root):
+    """Walk assignments, not inherited events on ordinary forks."""
+    yield root
+    for event in root.log():
+        if event['kind'] == 'assignment':
+            try:
+                child = Run(event['agent'])
+            except LabError:  # a copy may have been removed
+                continue
+            if child.head.get('parent') == root.id:
+                yield from family(child)
+
+
+def recover(run):
+    """A crash can leave the worker's last reply on disk but not its charge in its parent's log."""
+    log = run.log()
+    recorded = {}
+    for event in log:
+        if event['kind'] == 'spent' and 'agent' in event:
+            key = event['agent']
+            recorded[key] = recorded.get(key, 0) + event['usd']
+    for event in log:
+        if event['kind'] != 'assignment':
+            continue
+        key = event['agent']
+        try:
+            child = Run(key)
+        except LabError:
+            continue
+        if child.head.get('parent') != run.id:
+            continue
+        child.acquire()
+        try:
+            recover(child)
+            missing = round(child.info()['own_usd'] - recorded.get(key, 0), 6)
+            if missing > 0:
+                run.append({'kind': 'spent', 'agent': key, 'usd': missing, 'recovered': True})
+        finally:
+            child.release()
+
+
 class Team:
     def __init__(self, root):
         self.root, self.h = root, root.run.harness
         self.lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(self.h['concurrency'])
         self.count = self.tokens = self.spent = 0
+        for run in family(root.run):
+            self.count += run is not root.run
+            for event in run.log():
+                if event['kind'] == 'reply':
+                    self.tokens += event['usage']['prompt'] + event['usage']['output']
         self.reserve = 1 - self.h['reserve_pct'] / 100
 
     def until(self, driver):
         if not self.root.max_secs:
             return float('inf')
-        return self.root.started + self.root.max_secs * (1 if driver is self.root else self.reserve)
+        return self.root.started + self.root.max_secs * self.share(driver)
+
+    def share(self, driver):
+        # Review is part of integration. It may use the reserve, workers may not.
+        return 1 if driver is self.root or driver.run.head.get('role') == 'reviewer' else self.reserve
 
     @contextmanager
     def slot(self, driver):
@@ -71,7 +120,7 @@ class Team:
             self.slots.release()
 
     def exhausted(self, driver):
-        share = 1 if driver is self.root else self.reserve
+        share = self.share(driver)
         with self.lock:
             if self.root.max_usd and self.spent >= self.root.max_usd * share:
                 return 'out of money'
@@ -166,6 +215,8 @@ class Team:
         child = Run(key)
         result = report(child)
         if action == 'apply':
+            if not child.head.get('final') or Files(child).save()['tree'] != result['revision']:
+                raise LabError('child changed after its last snapshot; resume and verify it')
             if child.head['role'] == 'reviewer' or result['status'] != 'done' or result['passed'] is False or child.head['check'] and not result['passed']:
                 raise LabError('only finished engineers without a failed or missing gate can be applied')
             result['applied'] = apply.apply(child)

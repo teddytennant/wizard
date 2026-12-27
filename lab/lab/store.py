@@ -233,6 +233,8 @@ class Run:
                 out["usd"] += e["usd"]
             elif kind == "end":
                 out["status"], out["error"] = e["status"], e.get("why", "")
+                if "wall" in e:
+                    out["wall"] = round(out.get("wall", 0) + e["wall"], 3)
                 out["copies"] = e.get("copies", 0)
                 out["secs"] += e.get("secs", 0)
             elif kind == "assessment":
