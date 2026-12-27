@@ -64,7 +64,7 @@ On [48 Python repairs](docs/better.md) run three times each, Wizard was faster a
 
 On [15 harder tasks](bench/README.md#what-was-measured) with Sonnet 5.6, the harness Wizard Lab picked passed **30/30** attempts at an estimated **33% less per run** than Claude Code (29/30). The one Claude Code miss was a timeout on a busy machine.
 
-**My bet:** I'm confident Wizard will solve more tasks than Claude Code and Codex, use fewer tokens per fix and finish faster for less money.
+Once I have some more tokens to burn, I'll benchmark Wizard against Claude Code and Codex again. Based on the previous comparisons, I think it's very unlikely either has an edge in accuracy, token efficiency, speed or cost.
 
 **Terminal-Bench.** On the ten tasks we used to tune the prompts, Wizard's [first-try pass rate rose from 80% to 100%](docs/harness-engineering.md) with Grok 4.5. On [Terminal-Bench 2.1](tbench/RESULTS.md) with Grok 4.6, Wizard 3.1.1 passed 66/89 (74.2%), including the tuning set in the count.
 
