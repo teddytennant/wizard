@@ -15,7 +15,7 @@ Wizard made seven edits and tested six grid sizes in 52 seconds. I restarted `fi
 
 We gave Wizard, Microsoft FreeHand and Codex the same GPT model and **one shot at each of eight real bugs.**
 
-All three fixed all eight. Wizard finished faster than Codex on every bug and [cost **22% less than FreeHand and 35% less than Codex**](#wizard-vs-freehand-and-codex) at list prices.
+All three fixed all eight. FreeHand took **9% less time** and cost **17% less** than Codex on average. Wizard finished before Codex on every bug and [cost **22% less than FreeHand and 35% less than Codex**](#wizard-vs-freehand-and-codex) at list prices.
 
 ## Install
 
@@ -42,15 +42,17 @@ wizard -p "what changed in HEAD?"  # print the answer and exit
 
 ## Wizard vs FreeHand and Codex
 
-**Why FreeHand?** Microsoft built this research harness to see how far a model could get with about 200 words of instructions, a single Bash tool and control over its own context. In [Microsoft's benchmarks](https://github.com/microsoft/FreeHand#results), FreeHand outscored Pi at a lower cost per task. On our eight bugs, Wizard matched FreeHand's perfect score and finished faster for less money on average.
+**Why FreeHand?** Microsoft built this research harness to see how far a model could get with about 200 words of instructions, a single Bash tool and control over its own context. In [Microsoft's benchmarks](https://github.com/microsoft/FreeHand#results), FreeHand outscored Pi at a lower cost per task.
 
 A listener registered with `once()` kept firing until the stack overflowed. That was one of eight bugs we took from real projects. Each agent got the bug report and the broken repo, minus the git history. We checked that each hidden test failed before the upstream fix and passed after it.
 
-| Harness | Bugs fixed | Mean time | Mean token cost (est.) |
-| --- | ---: | ---: | ---: |
-| **Wizard fast** | **8/8** | **38.76 s** | **$0.0973** |
-| Microsoft FreeHand | 8/8 | 41.12 s | $0.1245 |
-| Codex CLI | 8/8 | 45.02 s | $0.1504 |
+| Harness | Bugs fixed | Mean time | Tokens per fix | Mean cost (est.) |
+| --- | ---: | ---: | ---: | ---: |
+| **Wizard fast** | **8/8** | **38.76 s** | **22,086** | **$0.0973** |
+| Microsoft FreeHand | 8/8 | 41.12 s | 30,040 | $0.1245 |
+| Codex CLI | 8/8 | 45.02 s | 130,495 | $0.1504 |
+
+Wizard used **83% fewer tokens per fix than Codex**, counting cached input. Most of Codex's tokens were cache hits, so the gap in dollars was smaller.
 
 Wizard finished before FreeHand on five of eight bugs. We used the default fast mode, which loads tool descriptions on demand, and turned off the extra headless review with `--no-completion-review`.
 
@@ -58,7 +60,11 @@ Wizard finished before FreeHand on five of eight bugs. We used the default fast 
 
 **Wizard also beat Pi on speed [head to head](https://github.com/teddytennant/wizard/blob/0e4fad080e5c921dda4a2a70951bafa4347c5630/README.md#benchmarks-against-pi).** In a separate test with Grok 4.6, both passed 16/16. Wizard averaged 262 seconds per task to Pi's 460, **43% less time**.
 
-On [48 Python repairs](docs/better.md) run three times each, Wizard was faster and cheaper on average **while posting the highest pass rate**: 144/144 against FreeHand's 143/144 and Codex's 142/144. Three misses are too few to establish an accuracy lead.
+On [48 Python repairs](docs/better.md) run three times each, Wizard was faster and cheaper on average **while posting the highest pass rate**: 144/144 against FreeHand's 143/144 and Codex's 142/144. FreeHand cost less than Codex here too, though Codex was faster. Three misses across 432 attempts are too few to establish an accuracy lead.
+
+On [15 harder tasks](bench/README.md#what-was-measured) with Sonnet 5.6, the harness Wizard Lab picked passed **30/30** attempts at an estimated **33% less per run** than Claude Code (29/30). The one Claude Code miss was a timeout on a busy machine.
+
+**My bet:** I'm confident Wizard will solve more tasks than Claude Code and Codex, use fewer tokens per fix and finish faster for less money.
 
 **Terminal-Bench.** On the ten tasks we used to tune the prompts, Wizard's [first-try pass rate rose from 80% to 100%](docs/harness-engineering.md) with Grok 4.5. On [Terminal-Bench 2.1](tbench/RESULTS.md) with Grok 4.6, Wizard 3.1.1 passed 66/89 (74.2%), including the tuning set in the count.
 
@@ -84,7 +90,7 @@ Say a Lab run had the fix at step 7 and spent the next ten steps rewriting the p
 wizard lab fork r12 --at 7 -n 4
 ```
 
-[Lab forks](docs/lab.md#forks) need Linux with user namespaces. `wizard lab search` tests different prompts and tools on tasks you supply. On [15 harder tasks](bench/README.md#what-was-measured) with Sonnet 5.6, the harness it picked passed **30/30** attempts at an estimated **33% less per run** than Claude Code (29/30).
+[Lab forks](docs/lab.md#forks) need Linux with user namespaces. `wizard lab search` tests different prompts and tools on tasks you supply.
 
 ## Already using another agent?
 
