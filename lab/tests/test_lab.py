@@ -3107,8 +3107,8 @@ class Protocol(Lab):
         self.proc = self.start_server()
         self.count = 0
 
-    def start_server(self):
-        proc = subprocess.Popen([sys.executable, "-m", "lab", "acp"], cwd=self.work, env=self.env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    def start_server(self, *args):
+        proc = subprocess.Popen([sys.executable, "-m", "lab", "acp", *args], cwd=self.work, env=self.env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (proc.stdin.close(), proc.wait(20), proc.stdout.close()))
         return proc
@@ -3251,6 +3251,14 @@ class Protocol(Lab):
         self.send("_wizard/steer", wait=False, sessionId=self.session, text="= as you wish")
         updates = self.reply(id)[1]
         self.assertIn("= as you wish", [u["content"]["text"] for u in updates if u["sessionUpdate"] == "user_message_chunk"])
+
+    def test_failed_acceptance_is_not_end_turn(self):
+        goals = [{"id": "build", "task": "make artifact", "check": "test -e artifact"}]
+        self.proc = self.start_server("--set", "profile=team", "--set", "goals=" + json.dumps(goals))
+        self.open()
+        answer = self.prompt("= done")[0]
+        self.assertIn("build failed", answer["error"]["message"])
+        self.assertEqual(self.prompt("$ touch artifact\n= fixed")[0]["result"]["stopReason"], "end_turn")
 
     def test_errors_are_answers(self):
         self.open()

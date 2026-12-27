@@ -115,8 +115,8 @@ class Session:
         finally:
             self.prompting = False
             over.set()
-        if status == "model error":
-            raise RpcError(self.run.info()["error"])
+        if status != "done" and status not in STOPS:
+            raise RpcError(self.run.info()["error"] or status)
         return {"stopReason": STOPS.get(status, "end_turn")}
 
     def watch_copies(self, over: threading.Event, since: float):
