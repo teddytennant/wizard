@@ -24,6 +24,7 @@ mod gates;
 #[cfg(target_os = "linux")]
 mod harness;
 mod headless_shapes;
+#[cfg(unix)]
 mod lab;
 mod layers;
 #[cfg(target_os = "linux")]

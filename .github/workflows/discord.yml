@@ -1,0 +1,71 @@
+name: Discord notifications
+
+on: # zizmor: ignore[dangerous-triggers] workflow_run only posts the run URL for same-repo main push/dispatch failures.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  release:
+    types: [published]
+  # Publications made with GITHUB_TOKEN do not trigger release workflows.
+  # release.yml calls this directly after publishing a new release.
+  workflow_call:
+    inputs:
+      published_url:
+        required: true
+        type: string
+    secrets:
+      DISCORD_RELEASES_WEBHOOK:
+        required: true
+
+# workflow_run can access secrets even when the original run could not.
+# Use only event metadata. Never check out code or restore artifacts or caches.
+permissions: {}
+
+jobs:
+  ci:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: "Notify Discord #ci"
+        shell: bash
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_CI_WEBHOOK }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          if [[ -z "$WEBHOOK" ]]; then
+            echo '::warning::DISCORD_CI_WEBHOOK is unset, skipping notification'
+            exit 0
+          fi
+          jq -cn --arg url "$RUN_URL" \
+            '{content: ("Wizard CI failed on main: <" + $url + ">"), allowed_mentions: {parse: []}}' |
+            curl --disable --fail --silent --show-error --max-time 15 --output /dev/null \
+              --proto '=https' --header 'Content-Type: application/json' --data-binary @- -- "$WEBHOOK"
+
+  release:
+    if: github.event_name == 'release' || (github.ref_type == 'tag' && inputs.published_url != '')
+    # A Discord outage should not fail the caller's release pipeline.
+    continue-on-error: ${{ github.event_name != 'release' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: "Notify Discord #releases"
+        shell: bash
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_RELEASES_WEBHOOK }}
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
+          RELEASE_URL: ${{ github.event.release.html_url || inputs.published_url }}
+        run: |
+          if [[ -z "$WEBHOOK" ]]; then
+            echo '::warning::DISCORD_RELEASES_WEBHOOK is unset, skipping notification'
+            exit 0
+          fi
+          jq -cn --arg tag "$TAG" --arg url "$RELEASE_URL" \
+            '{content: ("Wizard released " + $tag + ": <" + $url + ">"), allowed_mentions: {parse: []}}' |
+            curl --disable --fail --silent --show-error --max-time 15 --output /dev/null \
+              --proto '=https' --header 'Content-Type: application/json' --data-binary @- -- "$WEBHOOK"

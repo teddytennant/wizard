@@ -119,9 +119,8 @@ pub enum Token {
     /// and the reason it is a token rather than a computed blend: a blend
     /// needs to know the terminal's own background, and asking the terminal
     /// means writing an escape query and blocking on the reply, which can hang
-    /// the TUI at startup (see `app::term::setup_terminal`). Declaring it here means the slab renders
-    /// on every terminal, and [`crate::tui::skin::blend`] still adapts it when the
-    /// background happens to be knowable from the environment.
+    /// the TUI at startup (see `app::term::setup_terminal`). Declaring it here
+    /// lets the slab render without querying the terminal.
     ///
     /// `reset`, the value both house themes give it, means "no slab", which
     /// is how the default look keeps its rule of never painting a background.
