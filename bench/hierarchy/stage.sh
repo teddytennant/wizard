@@ -26,4 +26,4 @@ PY
 chmod 700 "$root/bin/wizard"
 ln -s bin/wizard "$root/bridge"
 ln -s wizard "$root/bin/wizard-daily"
-printf 'if test -x %q/bin/wizard\n    set -gx PATH %q/bin $PATH\nend\n' "$root" "$root" > "$root/path.fish"
+printf 'if test -x %q/bin/wizard\n    fish_add_path --global --move %q/bin\nend\n' "$root" "$root" > "$root/path.fish"
