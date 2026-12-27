@@ -32,7 +32,7 @@ cat <<RUBY
 class Wizard < Formula
   desc "One line. Your sovereign agent. Self-extending. Bring any model"
   homepage "https://github.com/teddytennant/wizard"
-  license all_of: ["MIT", "Apache-2.0"]
+  license "MIT"
 
   on_macos do
     on_arm do
@@ -57,12 +57,12 @@ class Wizard < Formula
   end
 
   def install
-    bin.install "wizard", "wizard-ui-opencode", "wizard-ui-pi", "wizard-ui-codex",
-                "wizard-ui-grok", "wizard-ui-claude", "wizard-tui"
+    bin.install "wizard", "wizard-tui"
   end
 
   test do
     assert_match(/^wizard $short_re$/, shell_output("#{bin}/wizard --version"))
+    assert_match(/^wizard-tui /, shell_output("#{bin}/wizard-tui --version"))
   end
 end
 RUBY

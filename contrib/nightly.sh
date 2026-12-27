@@ -46,9 +46,9 @@ if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
   exit 1
 fi
 
-sed -i -E "0,/^version = /s/^version = .*/version = \"$version\"/" Cargo.toml gui/Cargo.toml
+sed -i -E "0,/^version = /s/^version = .*/version = \"$version\"/" Cargo.toml looks/Cargo.toml
 cargo update --workspace
-(cd gui && cargo update --workspace)
+(cd looks && cargo update --workspace)
 
 # Promote the changelog when there is something to promote. An empty section
 # gets no heading, and GitHub's generated notes still list the commits.
@@ -61,7 +61,7 @@ fi
 
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-git add Cargo.toml Cargo.lock gui/Cargo.toml gui/Cargo.lock CHANGELOG.md
+git add Cargo.toml Cargo.lock looks/Cargo.toml looks/Cargo.lock CHANGELOG.md
 git diff --cached --quiet || git commit -q -m "release $version"
 git tag "v$version"
 

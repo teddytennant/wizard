@@ -2311,10 +2311,12 @@ mod tests {
             r"cp a -Destination:C:\Windows",
             r"rm a,..\b",
             r"rm HKLM:\Software\x",
-            r"rm C:\Windows\x",
         ] {
             assert!(!inside(cmd), "{cmd}");
         }
+        // only there is it absolute
+        #[cfg(windows)]
+        assert!(!inside(r"rm C:\Windows\x"));
     }
 
     fn cmds(line: &str) -> Vec<String> {

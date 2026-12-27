@@ -1,23 +1,28 @@
 # Architecture
 
-Wizard is a single-binary Rust application: a Ratatui TUI, a headless/sovereign loop, and several other surfaces (ACP, MCP server, gateway, fleet, scheduler) on top of one provider-agnostic agent loop. The tool set is native tools plus MCP servers plus scripted tools, with tiered self-extension. Providers are interchangeable: any OpenAI-compatible endpoint, Anthropic, xAI (key or OAuth), ChatGPT OAuth, OpenRouter, Cloudflare Workers AI, Ollama, or a local llama.cpp server whose `llama-server` lifecycle Wizard manages itself.
+The `wizard` binary runs one provider-agnostic agent loop. The native terminal client, `wizard-tui`, talks to it over ACP. The built-in terminal fallback, headless runs, MCP server, gateway, fleet and scheduler use the same loop. The tool set is native tools plus MCP servers plus scripted tools, with tiered self-extension. Providers are interchangeable: any OpenAI-compatible endpoint, Anthropic, xAI (key or OAuth), ChatGPT OAuth, OpenRouter, Cloudflare Workers AI, Ollama, or a local llama.cpp server whose `llama-server` lifecycle Wizard manages itself.
 
 ## High-level overview
 
 ```mermaid
 flowchart TB
     subgraph install [install.sh]
-        A[detect OS + arch] --> D["obtain wizard binary (download, or cargo build)"]
+        A[detect OS + arch] --> D["obtain wizard and wizard-tui (download or cargo build)"]
         D --> E["lay down ~/.wizard/ loadout"]
     end
 
-    subgraph runtime [wizard binary]
+    subgraph runtime [Wizard]
         CLI[clap CLI] --> Mode{surface}
-        Mode -->|genie| TUI[ratatui TUI]
+        Mode -->|genie| TUI[wizard-tui]
+        Mode -->|fallback| Builtin[built-in TUI]
         Mode -->|sovereign / continuous| Headless[autonomous loop]
-        Mode -->|gui| GUI["launch Wizard GUI (gui/)"]
-        Mode -->|acp / mcp-serve / gateway| Other[other surfaces]
-        TUI --> Agent[agent loop]
+        Mode -->|gui| GUI[installed desktop app]
+        Mode -->|acp| ACP[wizard acp]
+        Mode -->|mcp-serve / gateway| Other[other surfaces]
+        TUI --> ACP
+        GUI --> ACP
+        ACP --> Agent[agent loop]
+        Builtin --> Agent
         Headless --> Agent
         Other --> Agent
         Agent --> LLM["active LlmProvider"]
@@ -61,7 +66,7 @@ wizard/
 ├── bench/                   # the tasks `wizard lab bench` runs, and other measurements
 ├── skills/                  # bundled skill definitions
 ├── loadout/                 # default mcp.toml + subagents
-├── looks/                   # the companion look binaries, a separate cargo workspace
+├── looks/                   # native wizard-tui and its supporting crates, a separate Cargo workspace
 ├── docs/
 ├── install.sh
 └── install-byom.sh          # back-compat shim: install.sh with WIZARD_BYOM=1
@@ -213,9 +218,9 @@ Evolution events go to `~/.wizard/evolution.jsonl`. `/publish` pushes `~/.wizard
 
 ### Surfaces
 
-- **TUI** (`tui/`): chat, tool cards, git sidebar, subagent rail, status bar, slash commands
+- **Terminal**: `wizard-tui` (`looks/`) is the default. `wizard` has a native fallback (`src/tui/`). See [Using the TUI](usage.md).
 - **Headless** (`headless/`): text / JSON / stream-json ([headless.md](headless.md))
-- **Wizard GUI** (`gui/`): the desktop app, its own Cargo workspace and release asset, forked from Zeron. It drives Wizard over ACP. `wizard gui` only starts it ([gui/README.md](../gui/README.md)).
+- **[Optional clients](https://github.com/teddytennant/wizard-clients)**: the desktop app (`gui/`), Android app (`android/`) and five other terminal looks (`looks/`) live in `wizard-clients`. `wizard gui` and `/ui` launch installed desktop and terminal clients, respectively.
 - **ACP** (`services/acp/`): editor embedding ([acp.md](acp.md)); also the surface Buzz and other ACP harnesses drive
 - **Gateway** (`services/gateway/`): Telegram bot turns ([gateway.md](gateway.md))
 - **Fleet / schedule / sync / doctor / update**: see the matching docs pages
@@ -260,7 +265,7 @@ By default: binary + [default loadout](loadout.md) (browser MCP + subagents). No
 
 **The download path verifies before it installs.** `install.sh` and `wizard update` both check `checksums.txt` against its minisign signature under `wizard-release.pub`, then each asset's sha256 against that file, and every failure aborts. The check comes first, before any flavor does its work, so a refusal costs about a second rather than a multi-gigabyte GGUF. `WIZARD_BUILD_FROM_SOURCE=1` (implied on Termux) builds from the tag instead, along with Nix and a plain checkout. Details in [Getting started](getting-started.md#install).
 
-Flavors: `WIZARD_LOCAL=1` preinstalls the local stack; `WIZARD_USE_OLLAMA=1` is the Ollama variant of that flavor; `WIZARD_BYOM=1` sets up Ollama and defers the model choice; `WIZARD_MINIMAL=1` is binary only (`WIZARD_BESPOKE=1` is a deprecated alias). Deep-evolve toolchain installs on first `/evolve --deep`, or eagerly with `WIZARD_WITH_TOOLCHAIN=1`.
+Flavors: `WIZARD_LOCAL=1` preinstalls the local stack; `WIZARD_USE_OLLAMA=1` is the Ollama variant of that flavor; `WIZARD_BYOM=1` sets up Ollama and defers the model choice; `WIZARD_MINIMAL=1` installs only `wizard` and `wizard-tui` (`WIZARD_BESPOKE=1` is a deprecated alias). Deep-evolve toolchain installs on first `/evolve --deep`, or eagerly with `WIZARD_WITH_TOOLCHAIN=1`.
 
 ### `install-byom.sh`
 

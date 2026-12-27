@@ -72,7 +72,7 @@ Setup: Wizard 3.12 or later on both machines, `wizard` on the PATH of a non-inte
 
 There is no Anthropic relay to register with. `/remote-control` prints the ways to reach this machine directly, with your user and host filled in:
 
-- ssh to the machine and `wizard --resume` (the Android app does this)
+- SSH to the machine and run `wizard --resume`
 - `ssh user@host wizard acp` for editors and the app
 - `wizard gateway setup` for a Telegram bot in front of the same agent
 - an HTTP trigger: `/remote-control on` creates a webhook trigger named `remote-control` for the current directory and prints its token and the `curl` line; `/remote-control off` deletes it and revokes the token. Anyone holding the token can make this machine run the agent in that directory, so it is off until you ask.
@@ -81,7 +81,11 @@ It is terminal-only, because it prints a token. `/remote-env` lists where trigge
 
 ## /desktop and /mobile
 
-`/desktop` reports whether Wizard GUI is installed and `/desktop open` starts it in the current directory (same as `wizard gui`). It is a separate app with its own session, not a handoff of this one; `/resume` there continues it. `/mobile` describes the Android app (`android/`), which connects to your machines over ssh and drives `wizard acp`, and gives the APK link. There is no QR code or pairing server.
+Install the desktop or Android app separately from [wizard-clients](https://github.com/teddytennant/wizard-clients).
+
+`/desktop` checks for the desktop app. `/desktop open` (or `wizard gui`) starts it in the current directory with its own session. Use `/resume` there to continue this one.
+
+`/mobile` describes how the Android app connects over SSH to run `wizard acp` on your machine. There is no pairing server.
 
 ## /advisor
 

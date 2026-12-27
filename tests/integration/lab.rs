@@ -12,6 +12,7 @@ fn lab(home: &Path, args: &[&str]) -> Command {
         .env("WIZARD_HOME", home.join(".wizard"))
         .env_remove("WIZARD_LAB_SRC")
         .env_remove("WIZARD_BIN")
+        .env_remove("LAB_WIZARD")
         .env_remove("LAB_MODEL")
         .env_remove("LAB_HOME")
         .env_remove("LAB_RUN")
@@ -159,7 +160,6 @@ fn another_source_directory_and_a_project_with_its_own_lab() {
     assert!(text(&out.stderr).contains("lab/__main__.py"));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_missing_or_old_python_is_one_line_and_exit_2() {
     use std::os::unix::fs::PermissionsExt;
@@ -219,7 +219,6 @@ fn the_default_model_and_binary_are_set_only_when_nothing_else_set_them() {
 
 /// The compiled-in package doing a run, its replies from the script-following
 /// stand-in the package's own tests use.
-#[cfg(unix)]
 #[test]
 fn a_run_goes_end_to_end_and_its_exit_code_comes_back() {
     if !has_python() {

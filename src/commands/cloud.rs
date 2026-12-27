@@ -394,8 +394,8 @@ fn desktop(args: &str, root: &Path) -> Result<String, String> {
             root.display()
         )),
         (_, false) => Ok(format!(
-            "This wizard was built without Wizard GUI, the desktop app, and no installed copy was found. \
-             A release binary carries it; or get the app from {}. It is not a handoff of this session: \
+            "Wizard GUI is not installed. \
+             Get the app from {}. It is not a handoff of this session: \
              it starts its own, and /resume there continues this one.",
             crate::platform::desktop_app::RELEASES
         )),
@@ -406,7 +406,7 @@ fn desktop(args: &str, root: &Path) -> Result<String, String> {
 fn mobile() -> String {
     format!(
         "There is no Anthropic mobile app link. The Android app is Wizard's own: it connects to your machines over ssh and \
-         drives `wizard acp` there, with no server in between. Install https://github.com/teddytennant/wizard/releases/latest/download/wizard-android.apk, \
+         drives `wizard acp` there, with no server in between. Install https://github.com/teddytennant/wizard-clients/releases/latest/download/wizard-android.apk, \
          add this machine as ssh {}@{}, and start a chat. `/remote-control` prints the same details plus the options that \
          need no app.",
         std::env::var("USER").unwrap_or_else(|_| "user".into()),

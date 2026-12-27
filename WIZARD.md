@@ -100,6 +100,11 @@ Process, not slogans. Skipping these is how plausible code becomes a regression.
 
 ## 5. Self-ownership: fork, then distribute
 
+A Wizard fork includes the harness, benchmarks, research, native `wizard-tui`
+(`looks/`) and built-in terminal fallback. For the desktop app, Android app or
+five other looks, use [wizard-clients](https://github.com/teddytennant/wizard-clients).
+`wizard gui` and `/ui` launch installed clients, not installers.
+
 After a `deep` evolve (or when the user asks to own/fork Wizard), **publish**
 via the `publish` tool (or `/publish`). It ensures `gh` auth, forks
 `teddytennant/wizard` (or reuses the user's fork), pushes `~/.wizard/src`, and

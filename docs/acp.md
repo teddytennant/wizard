@@ -2,9 +2,8 @@
 
 Wizard speaks the [Agent Client Protocol](https://agentclientprotocol.com/),
 so ACP editors (**Zed**, **Neovim** (CodeCompanion / avante), **Emacs**) can
-drive it as their coding agent. Same agent core as the TUI, and the protocol
-Wizard GUI drives it over;
-the surface is your editor on the other end of a pipe.
+drive it as their coding agent. The native `wizard-tui` and the
+[optional clients](https://github.com/teddytennant/wizard-clients) use the same protocol.
 
 ```bash
 wizard acp
@@ -99,7 +98,7 @@ well: with `"_meta": {"wizard": {"saveDefault": true}}` in
 `session/set_config_option`, a model (with its provider) or an effort is saved
 to `config.toml`, and later sessions start on it. In `session/prompt` the same
 `_meta` saves what `/provider use`, `/provider add`, `/model` or `/effort`
-picks. The full looks send it for picks, and not for `--model` or for setting a
+picks. The native `wizard-tui` sends it for picks, not for `--model` or for setting a
 session's model again. When the save fails the choice still applies, and
 `_meta.wizard.saveError` in the answer (for a command, its text) says why.
 Effort, mode and search backend apply in place; a model switch

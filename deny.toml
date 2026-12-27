@@ -88,12 +88,6 @@ ignore = [
 # own. Every other license that appears in the graph does so as one branch of
 # an OR that MIT or Apache-2.0 already satisfies, so allowing those too would
 # widen the policy without covering a single package.
-#
-# `wizard` itself is one of the packages this list is checked against, and its
-# expression is `MIT AND Apache-2.0` (see Cargo.toml, and NOTICE for the ported
-# files that make the Apache half true). An `AND` needs *both* halves allowed to
-# pass, not either one, so removing `Apache-2.0` below would fail the crate's own
-# license check before it failed a dependency's.
 allow = [
     "MIT",
     "Apache-2.0",

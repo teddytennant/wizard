@@ -1,14 +1,8 @@
 //! Which look Wizard starts in.
 //!
-//! `wizard` is the default and starts its own TUI; `codex`, `grok`, `opencode`, `pi` and
-//! `claude` are the other looks. Each is a `wizard-ui-*` binary next to this one, which
-//! `wizard` starts and `/ui` switches to. This process draws only codex's frame itself,
-//! when its binary is missing or cannot start, so that frame is a set of constants below
-//! rather than a table to look up.
-//!
-//! A look changes how Wizard looks, never what it is: the agent, the session store and
-//! `wizard acp` are the same under every one. Colors come from [`crate::tui::theme`];
-//! [`PALETTE`] is the theme the codex frame falls back to when the user chose none.
+//! Wizard can draw its own interface when `wizard-tui` isn't installed. Other
+//! interfaces are optional executables from wizard-clients. All use the same
+//! agent and session store.
 //!
 //! Resolution order, highest first: `[ui] skin` in `config.toml`
 //! ([`crate::config::UiConfig::skin`]), then `WIZARD_SKIN`, then [`DEFAULT_SKIN`].
@@ -16,21 +10,9 @@
 
 use anyhow::{Result, bail};
 
-use crate::tui::theme::Token;
-
-pub mod blend;
 pub mod glyphs;
 pub mod handoff;
 pub mod launch;
-pub mod layout;
-pub mod motion;
-
-pub use blend::Tint;
-pub use layout::{BlockKind, BlockStyle, Marker};
-
-/// Columns a skin that hangs its prompt in the margin reserves for it, and the
-/// indent everything aligned to that prompt uses, Codex's `LIVE_PREFIX_COLS`.
-pub const LIVE_PREFIX_COLS: usize = 2;
 
 /// Skin used when nothing else is chosen.
 pub const DEFAULT_SKIN: &str = "wizard";
@@ -96,7 +78,7 @@ impl Skin {
         }
     }
 
-    /// Binary that replaces this process for the look. Codex is also drawn here, so `/ui`
+    /// Binary that replaces this process for the look. Wizard is also drawn here, so `/ui`
     /// and startup only exec it when it is installed.
     pub fn companion_bin(self) -> &'static str {
         match self {
@@ -111,7 +93,7 @@ impl Skin {
 
     /// True when this process can draw the look without starting its binary.
     pub fn in_process(self) -> bool {
-        self == Skin::Codex
+        self == Skin::Wizard
     }
 
     /// Parse a skin name. Generous about spelling because the names people
@@ -206,43 +188,11 @@ pub fn listing(active: Skin) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Codex's frame
+// Wizard frame
 // ---------------------------------------------------------------------------
 
 /// The theme the frame falls back to when the user chose none.
-pub const PALETTE: &str = "codex";
-
-/// Spinner frames for a running tool and a busy status line.
-pub const SPINNER: &[char] = &['·', '✢', '✳', '∗', '✳', '✢'];
-
-/// What a tool card shows once it has finished, cleanly or not.
-pub const TOOL_MARK: &str = "•";
-
-/// The arm a tool's output hangs off: the first row's prefix, then every row below
-/// it. Both must be the same display width, or the body goes ragged.
-pub const TOOL_OUTPUT: (&str, &str) = ("  └ ", "    ");
-
-/// `›` for the user, `•` for everything the agent says, no marker on tool cards. The
-/// user's message is the one block with a slab and a margin; `pad_y: 1` is the blank
-/// styled row above and below that turns the tint into a panel. `"› ".bold().dim()`
-/// upstream puts both modifiers on one span, hence the faint token and bold.
-const USER: BlockStyle = BlockStyle {
-    pad_y: 1,
-    pad_right: 1,
-    tint: Some(Tint::Raised),
-    ..BlockStyle::plain(Marker::hanging("› ", Token::Faint, true))
-};
-const BULLET: BlockStyle = BlockStyle::plain(Marker::hanging("• ", Token::Faint, false));
-const BARE: BlockStyle = BlockStyle::plain(Marker::none());
-
-/// How one kind of transcript block occupies the screen.
-pub fn block(kind: BlockKind) -> &'static BlockStyle {
-    match kind {
-        BlockKind::User => &USER,
-        BlockKind::Assistant | BlockKind::Thinking | BlockKind::Notice => &BULLET,
-        BlockKind::Tool => &BARE,
-    }
-}
+pub const PALETTE: &str = "wizard";
 
 // ---------------------------------------------------------------------------
 // Resolution
@@ -371,28 +321,9 @@ mod tests {
     }
 
     #[test]
-    fn every_markers_two_rows_are_the_same_width() {
-        // A marker whose head and continuation disagree makes the block go
-        // ragged at every wrap, which is the failure the whole wrap-then-
-        // decorate order exists to avoid.
-        use unicode_width::UnicodeWidthStr;
-        for kind in [
-            BlockKind::User,
-            BlockKind::Assistant,
-            BlockKind::Thinking,
-            BlockKind::Tool,
-            BlockKind::Notice,
-        ] {
-            let marker = block(kind).marker;
-            assert_eq!(marker.head.width(), marker.rest.width(), "{kind:?}");
-        }
-        assert_eq!(TOOL_OUTPUT.0.width(), TOOL_OUTPUT.1.width());
-    }
-
-    #[test]
-    fn only_codex_is_drawn_in_process() {
+    fn only_wizard_is_drawn_in_process() {
         for skin in Skin::ALL {
-            assert_eq!(skin.in_process(), skin == Skin::Codex, "{}", skin.key());
+            assert_eq!(skin.in_process(), skin == Skin::Wizard, "{}", skin.key());
         }
     }
 

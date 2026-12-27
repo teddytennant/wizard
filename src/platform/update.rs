@@ -1,7 +1,7 @@
 //! Self-update: the `wizard update` command and the passive startup check.
 //!
 //! Releases are published on GitHub as `wizard-<target>.tar.gz` (each tarball
-//! holding a single `wizard` binary) with a companion `checksums.txt`. This
+//! holding `wizard` and `wizard-tui`) with a companion `checksums.txt`. This
 //! module picks the right asset for the machine (mirroring `install.sh`),
 //! downloads it, verifies its sha256, and swaps it in atomically via a rename
 //! in the same directory as the running executable, renaming over a running
@@ -1132,9 +1132,7 @@ async fn download_to(client: &reqwest::Client, url: &str, dest: &Path) -> Result
     // file back to hash it. An answer that never ends fills the disk and the
     // memory of a machine that has not yet agreed to trust a single byte of it.
     //
-    // The cap is far above any real asset (the largest today is about 10 MB
-    // and the native GUI build is not much more) and far below anything that
-    // hurts. Exceeding it is a refusal naming the host, not a truncation: a
+    // Exceeding the cap is a refusal naming the host, not a truncation: a
     // partial tarball would fail its digest anyway, and saying "too large" is
     // the more useful failure.
     let mut written: u64 = 0;
@@ -1155,15 +1153,53 @@ async fn download_to(client: &reqwest::Client, url: &str, dest: &Path) -> Result
     Ok(())
 }
 
-/// Extract the single `wizard` file from a gzip+tar `tarball` to `dest`.
-const LOOK_BINS: &[&str] = &[
-    "wizard-ui-opencode",
-    "wizard-ui-pi",
-    "wizard-ui-codex",
-    "wizard-ui-grok",
-    "wizard-ui-claude",
-    "wizard-tui",
-];
+/// Only explicit `wizard gui` and `wizard ui NAME` requests fetch clients.
+/// Saved preferences and sessions never cause a background install.
+pub(crate) async fn install_client(name: &str) -> Result<()> {
+    const REPO: &str = "teddytennant/wizard-clients";
+    let (asset, file) = client_asset(name)?;
+    let timeout = Duration::from_secs(20);
+    let tag = fetch_latest_tag(REPO, timeout).await
+        .context("no client release found, see https://github.com/teddytennant/wizard-clients for source builds")?;
+    let base = format!("https://github.com/{REPO}/releases/download/{tag}");
+    let client = reqwest::Client::builder()
+        .user_agent(user_agent())
+        .connect_timeout(timeout)
+        .build()?;
+    let raw = fetch_checksums(&client, &base).await?;
+    let signature = fetch_signature(&client, &base).await?;
+    verify_release_signature(&raw, &signature, &tag)?;
+    let digest = required_digest(std::str::from_utf8(&raw)?, &asset)?;
+    let dir = super::paths::staging_dir("clients")?;
+    let stage = tempfile::tempdir_in(&dir)?;
+    let binary = stage.path().join(&file);
+    download_to(&client, &format!("{base}/{asset}"), &binary).await?;
+    if sha256_hex(&std::fs::read(&binary)?) != digest {
+        bail!("checksum mismatch for {asset}");
+    }
+    exe_swap::set_executable(&binary)?;
+    std::fs::rename(binary, dir.join(file)).context("installing verified client")
+}
+
+fn client_asset(name: &str) -> Result<(String, String)> {
+    if !matches!(
+        name,
+        "wizard-gui"
+            | "wizard-ui-codex"
+            | "wizard-ui-grok"
+            | "wizard-ui-pi"
+            | "wizard-ui-opencode"
+            | "wizard-ui-claude"
+    ) {
+        bail!("unknown client: {name}");
+    }
+    let target = env!("WIZARD_BUILD_TARGET");
+    let ext = std::env::consts::EXE_SUFFIX;
+    Ok((format!("{name}-{target}{ext}"), format!("{name}{ext}")))
+}
+
+/// Older archives may also carry optional clients. Never update those here.
+const LOOK_BINS: &[&str] = &["wizard-tui"];
 
 fn is_look_name(name: &str) -> bool {
     let name = name.strip_suffix(".exe").unwrap_or(name);
@@ -1191,8 +1227,7 @@ fn extract_wizard(tarball: &Path, dest: &Path) -> Result<()> {
     bail!("the release tarball contained no `wizard` file");
 }
 
-/// Pull the look binaries out of a release tarball. An older tarball has none;
-/// that is an empty list, not an error. Only the four known names are taken.
+/// Extract only the native TUI. Legacy wizard-only archives are still valid.
 fn extract_companions(tarball: &Path, dest_dir: &Path) -> Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dest_dir)
         .with_context(|| format!("creating {}", dest_dir.display()))?;
@@ -1226,9 +1261,8 @@ fn extract_companions(tarball: &Path, dest_dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Place look binaries next to `dest_exe`. A look that does not run, or that
-/// cannot be written, is skipped: the wizard swap already succeeded, and a
-/// missing look is the same state `/ui` already reports.
+/// Place the native TUI next to `dest_exe`. If the companion is unusable,
+/// keep the previous one and report the problem; wizard has already updated.
 fn install_companions(files: &[PathBuf], dest_exe: &Path, writable: bool) {
     let Some(dir) = dest_exe.parent() else {
         return;
@@ -1443,32 +1477,21 @@ fn build_from_source(repo: &str, tag: &str, dest_exe: &Path, report: Report<'_>)
         bail!("the binary built from {tag} does not run on this system");
     }
 
-    // Before the swap, so a look that does not build leaves the pair as it was.
-    let look = if cfg!(windows) {
-        match build_default_look(&cargo, &src_dir, report) {
-            Ok(look) => Some(look),
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(&src_dir);
-                return Err(err);
-            }
+    // Build both native executables before replacing either one. Source-only
+    // hosts need the same matching TUI as hosts with a prebuilt release.
+    let result = build_tui(&cargo, &src_dir, report).and_then(|tui| {
+        if !tui.is_file() {
+            bail!("build succeeded but {} is missing", tui.display());
         }
-    } else {
-        None
-    };
-
-    let result = install_over(&built, dest_exe, writable);
-    if result.is_ok()
-        && let Some(look) = look
-    {
-        install_companions(&[look], dest_exe, writable);
-    }
+        install_over(&built, dest_exe, writable)?;
+        install_companions(&[tui], dest_exe, writable);
+        Ok(())
+    });
     let _ = std::fs::remove_dir_all(&src_dir);
     result
 }
 
-/// `wizard-tui` from the same checkout. Where a release is downloaded it comes
-/// with the looks; on Windows a source build is all there is.
-fn build_default_look(cargo: &Path, src_dir: &Path, report: Report<'_>) -> Result<PathBuf> {
+fn build_tui(cargo: &Path, src_dir: &Path, report: Report<'_>) -> Result<PathBuf> {
     report("building wizard-tui");
     let looks = src_dir.join("looks");
     let status = std::process::Command::new(cargo)
@@ -1683,11 +1706,11 @@ async fn install_from_source(
         let _ = std::fs::remove_file(&staged);
         let extracted =
             extract_wizard(&tarball, &staged).and_then(|()| exe_swap::set_executable(&staged));
-        let looks_dir = scratch.join(format!(".wizard.looks.{pid}"));
-        let companions = match extract_companions(&tarball, &looks_dir) {
+        let tui_dir = scratch.join(format!(".wizard.tui.{pid}"));
+        let companions = match extract_companions(&tarball, &tui_dir) {
             Ok(files) => files,
             Err(err) => {
-                eprintln!("wizard update: left the looks uninstalled: {err:#}");
+                eprintln!("wizard update: could not extract wizard-tui: {err:#}");
                 Vec::new()
             }
         };
@@ -1722,8 +1745,7 @@ async fn install_from_source(
             "no prebuilt wizard binary runs on this system (tried {}); the current binary \
              is unchanged. On NixOS, install via the Nix flake (see the README) rather than \
              `wizard update`. On Termux, rebuild from source \
-             (`WIZARD_BUILD_FROM_SOURCE=1` with install.sh, or `cargo build --release` \
-             in ~/.wizard/src).",
+             (`WIZARD_BUILD_FROM_SOURCE=1` with install.sh).",
             unrunnable.join(", ")
         ))))
     }
@@ -2004,7 +2026,7 @@ mod tests {
     }
 
     #[test]
-    fn extract_keeps_wizard_and_only_the_bundled_looks() {
+    fn extract_keeps_wizard_and_only_the_native_tui() {
         let dir = std::env::temp_dir().join(format!("wizard-looks-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2015,10 +2037,10 @@ mod tests {
             let mut builder = tar::Builder::new(enc);
             for name in [
                 "wizard",
-                "wizard-ui-opencode",
+                "wizard-tui",
                 "wizard-ui-codex",
                 "not-a-look",
-                "wizard-ui-pi.exe",
+                "wizard-tui.exe",
             ] {
                 let mut header = tar::Header::new_gnu();
                 header.set_mode(0o755);
@@ -2038,10 +2060,8 @@ mod tests {
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        assert_eq!(
-            names,
-            ["wizard-ui-codex", "wizard-ui-opencode", "wizard-ui-pi.exe"]
-        );
+        assert_eq!(names, ["wizard-tui", "wizard-tui.exe"]);
+        assert!(!looks.join("wizard-ui-codex").exists());
         assert!(!looks.join("not-a-look").exists());
         assert!(!looks.join("wizard").exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -2079,43 +2099,6 @@ mod tests {
         // Unparseable versions degrade to "no update".
         assert!(!is_newer("latest", "0.5.0"));
         assert!(!is_newer("v0.5.1", "not-a-version"));
-    }
-
-    /// The GUI ships under Wizard's tag and its updater compares that tag
-    /// with its own version, so its workspace carries this crate's version
-    /// and every member inherits it.
-    #[test]
-    fn the_gui_workspace_carries_this_version() {
-        let gui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gui");
-        let workspace = std::fs::read_to_string(gui.join("Cargo.toml")).unwrap();
-        let versions: Vec<&str> = workspace
-            .lines()
-            .filter(|line| line.starts_with("version = "))
-            .collect();
-        assert_eq!(
-            versions,
-            [format!("version = \"{}\"", current_version())],
-            "gui/Cargo.toml"
-        );
-
-        let mut members = 0;
-        for group in ["apps", "crates"] {
-            for entry in std::fs::read_dir(gui.join(group)).unwrap() {
-                let manifest = entry.unwrap().path().join("Cargo.toml");
-                // apps/ also holds upstream's iOS app and web sites.
-                if !manifest.is_file() {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&manifest).unwrap();
-                assert!(
-                    text.lines().any(|line| line == "version.workspace = true"),
-                    "{} sets its own version",
-                    manifest.display()
-                );
-                members += 1;
-            }
-        }
-        assert!(members > 10, "found {members} GUI crates");
     }
 
     #[test]
@@ -2429,6 +2412,24 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
             let line = manager.hands_off_line();
             assert!(line.contains(&manager.upgrade_command()), "{line}");
             assert!(!line.contains("wizard update"), "{line}");
+        }
+    }
+
+    #[test]
+    fn client_downloads_cannot_replace_the_core() {
+        for name in [
+            "wizard",
+            "wizard-tui",
+            "../wizard",
+            "wizard-ui-../wizard",
+            "",
+        ] {
+            assert!(super::client_asset(name).is_err());
+        }
+        for name in ["wizard-ui-pi", "wizard-gui"] {
+            let (asset, dest) = super::client_asset(name).unwrap();
+            assert_eq!(dest, format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            assert!(asset.starts_with(&format!("{name}-")));
         }
     }
 
@@ -3310,6 +3311,7 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
     /// The stub serves any URL containing `serves` by writing `body` to the
     /// request's `-o` path, fails every other URL the way curl fails a 404
     /// (exit 22), and appends every URL it saw to `<dir>/curl.log`.
+    #[cfg(unix)]
     fn run_installer_script(
         dir: &Path,
         serves: &str,
@@ -3365,6 +3367,42 @@ exit 22
             .expect("run bash")
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn installer_leaves_separate_clients_alone_even_with_an_old_bundle() {
+        let tmp = TempDir::new();
+        let out = run_installer_script(
+            &tmp.0,
+            "unused",
+            "",
+            &format!(
+                r#"
+export WIZARD_INSTALL_DIR="$HOME/bin"
+source "{}"
+mkdir release
+printf '#!/usr/bin/env bash\nexit 0\n' >release/wizard-tui
+cp release/wizard-tui release/wizard-ui-codex
+cp release/wizard-tui release/wizard-ui-pi
+echo custom >bin/wizard-ui-codex
+install_bundled_tui release
+# A complete core bundle must not trigger any source fallback.
+cargo_works() {{ exit 1; }}
+build_tui_if_missing
+test -x bin/wizard-tui
+test "$(cat bin/wizard-ui-codex)" = custom
+test ! -e bin/wizard-ui-pi
+"#,
+                install_sh().display()
+            ),
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn install_sh_falls_back_to_github_when_the_mirror_fails() {
         let tmp = TempDir::new();
@@ -3413,6 +3451,7 @@ printf 'SOURCE=%s\n' "$DOWNLOAD_SOURCE"
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn install_sh_refuses_a_mirror_release_exactly_as_it_refuses_a_github_one() {
         // The property: a mirror is not a way to be verified less strictly.

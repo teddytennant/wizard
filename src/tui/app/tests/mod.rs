@@ -4204,7 +4204,7 @@ fn the_low_color_fallback_paints_only_sixteen_color_values() {
     // What Windows ConHost gets. Every cell of a full frame, including the
     // syntax highlighter's own greys, has to land inside the 16-color palette:
     // one stray 24-bit escape and the whole screen fills with garbage.
-    for name in ["minimal", "codex"] {
+    for name in ["minimal", "wizard"] {
         let theme = theme::load(name)
             .expect("loads")
             .with_depth(ColorDepth::Ansi16);
@@ -4230,7 +4230,7 @@ fn a_theme_swap_repaints_the_next_frame() {
     let _pinned = theme::pin(theme::minimal());
     let app = themed_fixture();
     let before = palette(&screen(&app, 100, 40));
-    theme::set_active_by_name("codex").expect("swaps");
+    theme::set_active_by_name("wizard").expect("swaps");
     let after = palette(&screen(&app, 100, 40));
     assert_ne!(before, after, "the frame kept its old palette");
     assert!(

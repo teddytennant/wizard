@@ -1,7 +1,6 @@
 #!/bin/sh
 # File-size ratchet: fails, listing offenders, if any tracked .rs or .js
-# file outside gui/ (vendored from Zeron) exceeds MAX_LINES lines. Runs from
-# any directory inside the repo.
+# file exceeds MAX_LINES lines. Runs from any directory inside the repo.
 set -eu
 
 # Ratchet: only ever lower this number (after splitting the biggest
@@ -11,7 +10,7 @@ MAX_LINES=5500
 cd "$(git rev-parse --show-toplevel)"
 
 offenders=$(
-    git ls-files -- '*.rs' '*.js' ':(exclude)gui/**' |
+    git ls-files -- '*.rs' '*.js' |
         while IFS= read -r f; do
             lines=$(wc -l <"$f")
             if [ "$lines" -gt "$MAX_LINES" ]; then

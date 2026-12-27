@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Legacy startup race and tally demo. Keep its outputs separate from the README video.
 # Builds both demo cuts from the two raw recordings. Needs ffmpeg (libx264, libwebp_anim) and the
 # JetBrains Mono fonts. Terminal frames are only trimmed, scaled and placed; nothing in them is redrawn.
 #
@@ -10,7 +11,7 @@
 #                       a foot terminal and a real virtual pointer; no frame is redrawn)
 #   4. edit             demo/edit.sh
 #
-# Outputs: $OUT_X (1920x1080, X), demo/wizard.mp4 and demo/wizard.webp (1280x720, README).
+# Outputs: $OUT_X (1920x1080, X), $RAW/tally.mp4 and $RAW/tally.webp (1280x720).
 # Both cuts: the race, then the splash (the hat drawing in, the pointer sweeping across it, a click), then
 # the take. The numbers on screen are the race controller's (race_ctl.py), not read off the video.
 #
@@ -20,15 +21,14 @@
 # `all` builds the same thing from the raw race and take, when they exist.
 set -euo pipefail
 
-HERE=$(dirname "$(readlink -f "$0")")
 RAW=${RAW:-${TMPDIR:-/tmp}/wizard-demo}
 RACE=${RACE:-$RAW/race/race_stub.mp4}
 TAKE=${TAKE:-$RAW/take/take4.mp4}
 EVENTS=${EVENTS:-$RAW/take/events4.txt}
 SPLASH=${SPLASH:-$RAW/splash/splash.mp4}   # 1280x720, 30 fps, first frame = first drawn frame of the TUI
 OUT_X=${OUT_X:-$HOME/wizard-demo-x/wizard-x.mp4}
-OUT_MP4=${OUT_MP4:-$HERE/wizard.mp4}
-OUT_WEBP=${OUT_WEBP:-$HERE/wizard.webp}
+OUT_MP4=${OUT_MP4:-$RAW/tally.mp4}
+OUT_WEBP=${OUT_WEBP:-$RAW/tally.webp}
 WORK=${WORK:-$RAW/edit/build}
 FONT_DIR=${FONT_DIR:-$HOME/.local/share/fonts}
 REG=$FONT_DIR/JetBrainsMono-Regular.ttf

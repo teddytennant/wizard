@@ -1,2 +1,0 @@
-name = "claude"
-description = "Catch-all for any task that doesn't fit a more specific agent type, and the default when no agent is named."

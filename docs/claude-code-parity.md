@@ -4,6 +4,10 @@ Which Claude Code tool, subcommand, flag, slash command, setting, environment va
 Wizard answers to, under what name, and what is missing. A prompt, skill or script written for Claude Code
 should find the thing it names.
 
+The `claude` look mentioned below is an optional terminal client. Install it from
+[wizard-clients](https://github.com/teddytennant/wizard-clients) and select it with `/ui claude`.
+Wizard's Claude Code compatibility works without that look.
+
 Everything here was compared against Claude Code 2.1.314, run from an isolated `HOME` and
 `CLAUDE_CONFIG_DIR` with no login: its `--help` output, the slash menu of an interactive session,
 `claude mcp serve` for tool schemas and results, and `claude -p` turns against a scripted fake Messages server.
@@ -490,9 +494,8 @@ the model never called its tool; Wizard sets it whenever the text validated.
 
 ## Keys and the prompt
 
-The in-process TUI and the claude look (`wizard-ui-claude`) compile the same vim engine (`src/tui/vim.rs`, also
-used by `wizard-tui`), keybindings reader (`src/claude/keybindings.rs`) and status line runner
-(`src/claude/statusline.rs`), so they cannot read a key or a status line differently.
+The built-in TUI uses `src/tui/vim.rs` for Vim mode, `src/claude/keybindings.rs` for keybindings
+and `src/claude/statusline.rs` for the status line. The native `wizard-tui` also uses the Vim engine.
 
 ### Vim mode
 
@@ -529,7 +532,7 @@ default stays.
 
 What runs: `app:exit`, `app:toggleTodos`, `app:toggleTranscript`, `history:search`, `history:previous`,
 `history:next`, `chat:cancel`, `chat:cycleMode`, `chat:modelPicker`, `chat:submit`, `chat:newline`,
-`chat:externalEditor`, `chat:clearInput`, `command:<name>` in the codex and grok frames `wizard` draws itself; the claude look also has `chat:undo`,
+`chat:externalEditor`, `chat:clearInput`, `command:<name>` in the built-in TUI. The optional claude look also has `chat:undo`,
 `chat:stash`, `chat:sendNow`, the autocomplete and confirm actions and `transcript:exit`. An action Wizard has no
 use for is accepted and does nothing. The `?` panel shows a key as rebound. Not read: `Footer`, `Agents`, `Pane`
 and the other contexts of screens Wizard does not have.

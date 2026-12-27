@@ -16,7 +16,7 @@ New here: [Getting started](getting-started.md), then [Using the TUI](usage.md).
 | --- | --- |
 | [Using the TUI](usage.md) | The interface, resuming, cost and limits, compaction, the todo list, project instructions |
 | [Commands](commands.md) | Every slash command, your own commands, `@file` references |
-| [Looks](ui-skins.md) | `/ui`: the `wizard`, `codex`, `grok`, `opencode`, `pi` and `claude` looks |
+| [Looks](ui-skins.md) | The native TUI, its fallback and switching to an installed look with `/ui` |
 | [Modes](modes.md) | Genie, sovereign, `--continuous`, chat, plan mode, quality gates, completion review |
 | [Headless](headless.md) | `wizard -p` and `--print`, JSON and stream-JSON output, exit codes |
 | [Sample](sample.md) | `wizard sample`: model calls for another program, JSON lines in and out |
@@ -53,7 +53,7 @@ New here: [Getting started](getting-started.md), then [Using the TUI](usage.md).
 
 | Page | What it covers |
 | --- | --- |
-| [Wizard GUI](../gui/README.md) | The desktop app `wizard gui` opens |
+| [Optional clients](https://github.com/teddytennant/wizard-clients) | Install the desktop app (`wizard gui`), Android app (SSH) or [five other terminal looks](https://github.com/teddytennant/wizard-clients/blob/main/docs/ui-skins.md) |
 | [ACP](acp.md) | `wizard acp` for Zed, Neovim, Emacs and Buzz |
 | [Gateway](gateway.md) | The Telegram bot and its allow-list |
 | [Services](services.md) | Keeping the gateway and scheduler running as systemd or launchd units |

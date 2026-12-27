@@ -420,10 +420,33 @@ async fn run_standalone(cli: &cli::Cli) -> Result<Option<i32>> {
         }
         // A fresh xAI bearer for Wizard GUI's voice mode.
         C::XaiToken => llm::xai_oauth::print_access_token().await?,
+        C::Ui { name } => {
+            chdir()?;
+            let mut skin = tui::skin::Skin::from_key(name)
+                .filter(|_| tui::skin::retired(name).is_none())
+                .ok_or_else(|| anyhow::anyhow!("unknown look: {name}"))?;
+            let mut handoff = None;
+            loop {
+                let bin = skin.companion_bin();
+                if !tui::skin::launch::companion_installed(bin) && !skin.in_process() {
+                    platform::update::install_client(bin).await?;
+                }
+                let (code, next) =
+                    tui::skin::launch::run(skin, &[], handoff.as_ref(), None).await?;
+                let Some((next_skin, session)) = next else {
+                    break code;
+                };
+                skin = next_skin;
+                handoff = Some(session);
+            }
+        }
         C::Gui { path, native: _ } => {
             if *path {
                 platform::desktop_app::print_path()?;
             } else {
+                if !platform::desktop_app::available() {
+                    platform::update::install_client("wizard-gui").await?;
+                }
                 platform::desktop_app::open(cli.cwd.as_deref())?;
             }
             0
@@ -641,7 +664,7 @@ async fn run_interactive(
                 }
                 Err(err) => {
                     platform::stdio::eprint_line(&format!(
-                        "warning: {err:#}; drawing the codex look instead"
+                        "warning: {err:#}; using the built-in Wizard interface"
                     ));
                 }
             }
@@ -721,7 +744,7 @@ fn chosen_skin(config: &Config, env: Option<&str>) -> Option<tui::skin::Skin> {
     tui::skin::Skin::from_key(&tui::skin::resolve_name(config.ui.skin.as_deref(), env))
 }
 
-/// `skin` when it starts another process. Codex does only when its binary is
+/// `skin` when it starts another process. Wizard does only when its binary is
 /// installed; otherwise this process draws it. The others always do, and a
 /// missing binary is the warning in [`run_interactive`].
 fn full_look(skin: Option<tui::skin::Skin>) -> Option<tui::skin::Skin> {
@@ -932,6 +955,15 @@ mod tests {
 
     #[test]
     fn the_wizard_tui_opens_by_default_and_takes_the_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let _search = tui::skin::launch::pin_search(dir.path());
+        assert_eq!(startup_look(&Config::default(), &parse(&["wizard"])), None);
+        std::fs::write(
+            dir.path()
+                .join(format!("wizard-tui{}", std::env::consts::EXE_SUFFIX)),
+            "",
+        )
+        .unwrap();
         let config = Config::default();
         let wizard = |args: &[&str]| {
             Some((

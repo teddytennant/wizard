@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="One line. Your sovereign agent. Self-extending. Bring any model"
 arch=('x86_64' 'aarch64')
 url="https://github.com/teddytennant/wizard"
-license=('MIT AND Apache-2.0')
+license=('MIT')
 depends=('gcc-libs' 'glibc')
 provides=('wizard')
 conflicts=('wizard')
@@ -19,12 +19,6 @@ sha256sums_aarch64=('de98ad68692db1c59fb91b45f1478aadbc52b16d80f4daafcc190f96c33
 
 package() {
   install -Dm755 wizard "$pkgdir/usr/bin/wizard"
-  # 3.8.2+ tarballs carry the looks. A tarball from before that has none, and
-  # bump.sh has not pointed this file at the new release yet.
-  for look in wizard-ui-opencode wizard-ui-pi wizard-ui-codex wizard-ui-grok wizard-ui-claude wizard-tui; do
-    if [ -f "$look" ]; then
-      install -Dm755 "$look" "$pkgdir/usr/bin/$look"
-    fi
-  done
+  install -Dm755 wizard-tui "$pkgdir/usr/bin/wizard-tui"
   install -Dm644 "LICENSE-MIT-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
 }

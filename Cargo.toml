@@ -2,8 +2,7 @@
 name = "wizard"
 version = "2026.12.26"
 edition = "2024"
-# AND, not OR: Wizard is MIT, the terminal-UI ports listed in NOTICE stay Apache-2.0.
-license = "MIT AND Apache-2.0"
+license = "MIT"
 description = "The fastest agent in your terminal."
 repository = "https://github.com/teddytennant/wizard"
 homepage = "https://github.com/teddytennant/wizard"
@@ -173,11 +172,6 @@ core-graphics = { version = "0.24", features = ["highsierra"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
-
-# build.rs embeds the GUI binary named by `WIZARD_GUI`.
-[build-dependencies]
-flate2 = "1"
-sha2 = "0.10"
 
 [profile.release]
 strip = true

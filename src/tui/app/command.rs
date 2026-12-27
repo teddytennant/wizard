@@ -164,14 +164,14 @@ async fn git_diff_untracked(root: &Path, file: &str) -> String {
 ///
 /// Every look is a different process (`wizard-ui-*`). The binary is found
 /// before the config is written, then the TUI quits the way `/quit` does and
-/// the look starts once the terminal is restored. Codex without its binary is
+/// the look starts once the terminal is restored. Wizard without its binary is
 /// drawn here instead; any other missing binary is an error.
 ///
 /// Switching brings the new skin's palette with it, unconditionally: a skin
 /// owns its colors outright, so there is no setting to defer to.
 pub(super) fn ui_command(app: &mut App, name: Option<&str>) -> String {
     let Some(name) = name else {
-        return skin::listing(skin::Skin::Codex);
+        return skin::listing(skin::Skin::Wizard);
     };
 
     let Some(switched) = skin::Skin::from_key(name) else {
@@ -181,7 +181,7 @@ pub(super) fn ui_command(app: &mut App, name: Option<&str>) -> String {
     if let Some(gone) = skin::retired(name) {
         return format!("error: the {gone} look is gone. /ui lists the rest.");
     }
-    // A full look with no in-process frame has to leave. Codex leaves only
+    // A full look with no in-process frame has to leave. Wizard leaves only
     // when its binary is installed; otherwise it stays drawn here.
     let bin = switched.companion_bin();
     if !switched.in_process() || skin::launch::companion_installed(bin) {

@@ -458,10 +458,12 @@ pub enum Command {
         args: Vec<std::ffi::OsString>,
     },
 
-    /// Open Wizard GUI, the desktop app (built into release binaries)
+    /// Launch a terminal look. Install a missing client from signed releases.
+    Ui { name: String },
+
+    /// Open the Wizard desktop client
     Gui {
-        /// Print where the app is, unpacking the copy built into this binary
-        /// first, instead of starting it.
+        /// Print the path of the installed app instead of starting it.
         #[arg(long)]
         path: bool,
         /// Accepted and ignored: `wizard gui` always opens the native window.

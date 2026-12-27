@@ -497,13 +497,33 @@ pub fn worker_args(prompt: &str, worktree: &Path, max_minutes: u64) -> Vec<Strin
 /// once can both succeed. Making a second name fails when it is there already.
 fn take_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if cfg!(windows) {
-        std::fs::hard_link(from, to)?;
-        return match std::fs::remove_file(from) {
+        when_let_go(|| std::fs::hard_link(from, to))?;
+        return match when_let_go(|| std::fs::remove_file(from)) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
             _ => Ok(()),
         };
     }
     std::fs::rename(from, to)
+}
+
+/// `act` on a file others may be taking too. While one of them has it open or
+/// is deleting it, Windows denies access, and only then says that it is gone.
+fn when_let_go(act: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    const SHARING_VIOLATION: i32 = 32;
+    let mut tries = 0;
+    loop {
+        match act() {
+            Err(err)
+                if tries < 100
+                    && (err.kind() == std::io::ErrorKind::PermissionDenied
+                        || err.raw_os_error() == Some(SHARING_VIOLATION)) =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            done => return done,
+        }
+    }
 }
 
 /// Atomically claim the next queued task: rename `queue/<id>.json` into
@@ -1772,8 +1792,14 @@ mod tests {
     #[test]
     fn claim_race_exactly_one_wins() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let queue = dir.path().join("queue");
-        let claimed = dir.path().join("claimed");
+        for round in 0..50 {
+            race_for_one(&dir.path().join(round.to_string()));
+        }
+    }
+
+    fn race_for_one(dir: &Path) {
+        let queue = dir.join("queue");
+        let claimed = dir.join("claimed");
         std::fs::create_dir_all(&queue).unwrap();
         std::fs::create_dir_all(&claimed).unwrap();
         std::fs::write(
@@ -1782,8 +1808,8 @@ mod tests {
         )
         .unwrap();
 
-        let barrier = Arc::new(Barrier::new(2));
-        let handles: Vec<_> = (0..2)
+        let barrier = Arc::new(Barrier::new(4));
+        let handles: Vec<_> = (0..4)
             .map(|_| {
                 let queue = queue.clone();
                 let claimed = claimed.clone();
