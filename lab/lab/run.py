@@ -381,13 +381,31 @@ class Driver:
         except LabError as error:
             return str(error), 1, round(time.monotonic() - start, 2)
 
+    def command(self, box, command, limit, path, output):
+        # Workers share the root's provider and policy. A model-supplied worker
+        # check is a shell command too, even when run in a disposable copy.
+        hooks = getattr(self.source, "hooks", None)
+        if not hooks:
+            return box.run(command, limit, path, output)
+        try:
+            hooks("pre_tool_use", command)
+        except LabError as error:
+            return dict(start=f"Blocked: {error}", end="", exit=2, secs=0, writes=False, killed=False)
+        if self.stop.is_set():
+            raise KeyboardInterrupt
+        done = box.run(command, min(limit, self.run.harness["max_timeout"]), path, output)
+        note = hooks("post_tool_use", command, tool_output=clip(done, output, path)[:32768], is_error=done["exit"] != 0)
+        if note:
+            done["start"] = note + "\n" + done["start"]
+        return done
+
     def tool_bash(self, args: dict, name: str):
         command = args["command"]
         if not isinstance(command, str) or "\0" in command:
             raise TypeError("`command` must be text")
         limit = max(1, min(int(args.get("timeout") or self.run.harness["timeout"]), self.run.harness["max_timeout"]))
         limit = max(1, math.ceil(min(self.left(), limit)))
-        done = self.box.run(command, limit, f"{self.scratch}/{name}.txt", self.run.harness["output"])
+        done = self.command(self.box, command, limit, f"{self.scratch}/{name}.txt", self.run.harness["output"])
         words = clip(done, self.run.harness["output"], f"{self.scratch}/{name}.txt").rstrip("\n")
         if done["writes"]:
             words += "\n[still running in the background; " + ("the file with what it prints was deleted]" if done["lost"] else f"what it prints goes to {self.scratch}/{name}.txt]")
@@ -415,7 +433,7 @@ class Driver:
             try:
                 if self.stop.is_set():
                     return False
-                done = self.checking.run(command, limit, path, 8000)
+                done = self.command(self.checking, command, limit, path, 8000)
             finally:
                 self.checking = None
         except LabError:
