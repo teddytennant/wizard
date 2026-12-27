@@ -85,7 +85,9 @@ class Lab(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def git(self, *args, cwd=None):
-        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd or self.work, check=True, capture_output=True, text=True).stdout
+        # Wait for any repack a commit starts before cleanup removes the repository.
+        cmd = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "maintenance.autoDetach=false", *args]
+        return subprocess.run(cmd, cwd=cwd or self.work, check=True, capture_output=True, text=True).stdout
 
     def until(self, test, what, secs=120):
         end = time.monotonic() + secs
