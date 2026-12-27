@@ -323,7 +323,9 @@ jobs:
     needs: [build]
     runs-on: ubuntu-latest
     outputs:
-      published_url: ${{ steps.before.outputs.unpublished == 'true' && steps.publish.outputs.url || '' }}
+      published_url: >-
+        ${{ steps.before.outputs.unpublished == 'true' &&
+        steps.publish.outcome == 'success' && steps.publish.outputs.url || '' }}
     permissions:
       contents: write
     steps:
@@ -599,7 +601,8 @@ jobs:
   # the publishing job and pass only the release URL to the notifier.
   announce-release:
     needs: release
-    if: needs.release.outputs.published_url != ''
+    # A later mirror failure does not undo a successful publication.
+    if: ${{ !cancelled() && needs.release.outputs.published_url != '' }}
     permissions: {}
     uses: ./.github/workflows/discord.yml
     with:
