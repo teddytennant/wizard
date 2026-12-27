@@ -1,4 +1,7 @@
-<h1 align="center">Wizard</h1>
+<h1 align="center">
+  <img src="assets/wizard.svg" width="68" alt=""><br>
+  Wizard
+</h1>
 
 <p align="center">
   A coding agent for your terminal, written in Rust.<br>
@@ -8,8 +11,8 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="docs/README.md">Docs</a> ·
-  <a href="#wizard-lab">Fork a run</a> ·
-  <a href="#benchmarks">Benchmarks</a>
+  <a href="#benchmarks">Benchmarks</a> &nbsp;
+  <a href="https://github.com/teddytennant/wizard/actions/workflows/ci.yml"><img align="middle" src="https://github.com/teddytennant/wizard/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status on main"></a>
 </p>
 
 <a href="https://cdn.jsdelivr.net/gh/teddytennant/wizard@76d0ba5a040ebbedb49225fd390eae9679964066/demo/wizard.mp4">
@@ -23,7 +26,7 @@
 
 [Watch in 1080p](https://cdn.jsdelivr.net/gh/teddytennant/wizard@76d0ba5a040ebbedb49225fd390eae9679964066/demo/wizard.mp4) · [Recording notes](demo/)
 
-## Install
+## Install <a href="https://github.com/teddytennant/wizard/releases/latest"><img align="right" src="https://img.shields.io/github/v/release/teddytennant/wizard?color=567899" alt="Latest release"></a>
 
 **macOS and Linux**
 
