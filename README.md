@@ -35,6 +35,8 @@ wizard -p "what changed in HEAD?"  # print the answer and exit
 
 ## Wizard vs FreeHand and Codex
 
+**Why FreeHand?** Microsoft built this research harness to see how far a model could get with about 200 words of instructions, a single Bash tool and control over its own context. In [Microsoft's benchmarks](https://github.com/microsoft/FreeHand#results), FreeHand outscored Pi at a lower cost per task. On our eight bugs, Wizard matched FreeHand's perfect score and finished faster for less money on average.
+
 A listener registered with `once()` kept firing until the stack overflowed. That was one of eight bugs we took from real projects. Each agent got the bug report and the broken repo, minus the git history. We checked that each hidden test failed before the upstream fix and passed after it.
 
 | Harness | Bugs fixed | Mean time | Mean token cost (est.) |
@@ -46,6 +48,8 @@ A listener registered with `once()` kept firing until the stack overflowed. That
 Wizard finished before FreeHand on five of eight bugs. We used the default fast mode, which loads tool descriptions on demand, and turned off the extra headless review with `--no-completion-review`.
 
 [Read the bug reports](bench/holdout-cases.json) · [Check every attempt](bench/holdout.jsonl) · [See the test protocol](docs/holdout.md)
+
+**Wizard also beat Pi on speed [head to head](https://github.com/teddytennant/wizard/blob/0e4fad080e5c921dda4a2a70951bafa4347c5630/README.md#benchmarks-against-pi).** In a separate test with Grok 4.6, both passed 16/16. Wizard averaged 262 seconds per task to Pi's 460, **43% less time**.
 
 On [48 Python repairs](docs/better.md) run three times each, Wizard was faster and cheaper on average **while posting the highest pass rate**: 144/144 against FreeHand's 143/144 and Codex's 142/144. Three misses are too few to establish an accuracy lead.
 
