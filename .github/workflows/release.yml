@@ -40,7 +40,7 @@ env:
 
 jobs:
   # A tag that disagrees with Cargo.toml is cheap to catch and expensive to
-  # discover after six uploads. Its own job, on one runner, needing nothing but
+  # discover after seven uploads. Its own job, on one runner, needing nothing but
   # a checkout: as a step inside the `test` matrix it ran once per runner, so a
   # mismatched tag failed twice with the same annotation and the second failure
   # waited on whatever queue that runner was in. Everything below checks out
@@ -70,7 +70,7 @@ jobs:
 
       # The same refusal the `release` job makes before publishing, made here
       # first because of what it costs there. Down at the signing step this
-      # fires only after the full matrix — six builds, two of them on
+      # fires only after the full matrix — seven builds, two of them on
       # macOS — has already been paid for. The answer cannot change
       # in between: both read the committed wizard-release.pub at the same
       # tag. So a tag pushed with the placeholder still in the repo fails in
@@ -92,36 +92,14 @@ jobs:
           esac
           echo "A real release signing key is committed."
 
-  # The gate. A tag push used to go straight to `cargo build` and then to a
-  # published, non-draft release: nothing between `git tag` and six binaries on
-  # the download page ever ran a test or started the binary. Everything below
-  # needs this job, so a red suite means no artifacts and no release.
-  #
-  # Two runners, exactly the platforms that get an asset: this is the shipping
-  # gate, not a portability survey. Windows ships nothing, and its port is
-  # deferred to a release of its own, which is also why CI no longer carries a
-  # Windows leg (see the `suite` job in ci.yml).
-  #
-  # This runs `cargo test --locked` on macos-15 and blocks, while the identical
-  # command in CI's `suite` job is non-blocking until it has been observed
-  # green. That is not an inconsistency, it is the two failure modes being
-  # different: a red macOS leg here means a tag publishes nothing, which is a
-  # deliberate act by one person who can look at it and retag, and shipping
-  # Darwin binaries whose suite has never passed is the thing a release gate
-  # exists to stop. A red macOS leg on a pull request means nobody can merge
-  # anything. Both flip to the same state once the suite is known green there.
-  #
-  # Only the *suite* is split that way. CI's macOS leg still blocks on
-  # `cargo check --locked`, so a Darwin-only compile break is refused at the
-  # pull request rather than discovered here, where it would cost a tag that
-  # publishes zero of six assets.
+  # Run the suite on each OS we ship before building any release assets.
   test:
     name: Test suite (${{ matrix.runner }})
     needs: [version]
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-22.04, macos-15]
+        runner: [ubuntu-22.04, macos-15, windows-2022]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -172,6 +150,16 @@ jobs:
           - target: aarch64-apple-darwin
             runner: macos-15
             native: true
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2022
+            native: true
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Link the C runtime into both binaries on musl and Windows.
+      RUSTFLAGS: ${{ (contains(matrix.target, '-musl') || contains(matrix.target, '-windows-')) && '-C target-feature=+crt-static' || '' }}
+      EXE_SUFFIX: ${{ contains(matrix.target, '-windows-') && '.exe' || '' }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -212,9 +200,6 @@ jobs:
 
       - name: Build (release)
         env:
-          # Statically link the C runtime for the musl targets so the binary
-          # carries no dynamic loader dependency (runs on NixOS/Alpine/old glibc).
-          RUSTFLAGS: ${{ contains(matrix.target, '-musl') && '-C target-feature=+crt-static' || '' }}
           # Each musl runner is native (x86_64 runner / arm runner), so musl-tools'
           # `musl-gcc` targets the runner's own arch. Point cc-rs (ring's, LuaJIT's
           # and, since 3.0, QuickJS's C builds) at it; without this they look for a
@@ -260,7 +245,6 @@ jobs:
       - name: Build wizard-tui
         working-directory: looks
         env:
-          RUSTFLAGS: ${{ contains(matrix.target, '-musl') && '-C target-feature=+crt-static' || '' }}
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
         run: cargo build --release --locked --target ${{ matrix.target }} -p wizard-tui
@@ -268,16 +252,14 @@ jobs:
       - name: Package
         run: |
           set -eu
-          stage="${{ runner.temp }}/wizard-stage"
-          rm -rf "$stage"
-          mkdir -p "$stage"
+          stage=wizard-stage
+          mkdir "$stage"
           release="target/${{ matrix.target }}/release"
           looks="looks/target/${{ matrix.target }}/release"
-          cp "$release/wizard" "$stage/wizard"
-          cp "$looks/wizard-tui" "$stage/wizard-tui"
-          strip "$stage"/*
-          tar -C "$stage" -czf "wizard-${{ matrix.target }}.tar.gz" \
-            wizard wizard-tui
+          cp "$release/wizard$EXE_SUFFIX" "$looks/wizard-tui$EXE_SUFFIX" "$stage/"
+          if [[ $RUNNER_OS != Windows ]]; then strip "$stage"/*; fi
+          tar -czf "wizard-${{ matrix.target }}.tar.gz" -C "$stage" \
+            "wizard$EXE_SUFFIX" "wizard-tui$EXE_SUFFIX"
 
       # Check both binaries after strip and tar, not the build outputs. A
       # smoke test alone can miss a dynamic loader present only on the runner.
@@ -307,9 +289,9 @@ jobs:
           set -eu
           rm -rf smoke && mkdir smoke
           tar -xzf "wizard-${{ matrix.target }}.tar.gz" -C smoke
-          ./smoke/wizard --version
           version="$(grep -m1 '^version' Cargo.toml | sed -E 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')"
-          ./smoke/wizard-tui --version | grep -Fx "wizard-tui ${version}"
+          "./smoke/wizard$EXE_SUFFIX" --version | grep -Fx "wizard ${version%.0}"
+          "./smoke/wizard-tui$EXE_SUFFIX" --version | grep -Fx "wizard-tui ${version}"
           rm -rf smoke
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -332,7 +314,7 @@ jobs:
       # The checkout is here for one file: wizard-release.pub, the public half
       # of the signing key. The signature below is verified against it before
       # anything is published, so a secret that has drifted from the key users
-      # actually carry fails the release instead of shipping six assets nobody
+      # actually carry fails the release instead of shipping seven assets nobody
       # can install.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -418,7 +400,7 @@ jobs:
 
       # `draft: false` publishes the moment this job runs, which is only
       # defensible because of what has to be green first: the tag matching
-      # Cargo.toml, the suite on both shipping platforms, then six builds,
+      # Cargo.toml, the suite on all three shipping platforms, then seven builds,
       # then every asset that can run on its build runner actually starting,
       # and finally a checksums.txt signature that verifies against the public
       # key in the repository.
@@ -440,7 +422,7 @@ jobs:
       # but it means the file that advertises the others arrives after them.
       #
       # `generate_release_notes: true` because without it the body is empty:
-      # the six assets appear on the release page with nothing above them, no
+      # the seven assets appear on the release page with nothing above them, no
       # changelog and no statement about what they are. GitHub builds the
       # changelog from the commits since the previous tag; `body` below is
       # prepended to it.
@@ -462,6 +444,9 @@ jobs:
           generate_release_notes: true
           body: |
             ## Verifying this download
+
+            **Windows x64:** Download `wizard-x86_64-pc-windows-msvc.tar.gz` and
+            keep `wizard.exe` and `wizard-tui.exe` together. [Verify and install in PowerShell](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/getting-started.md#windows).
 
             Every asset below is covered by `checksums.txt`, which is signed
             with the Wizard release key. `install.sh` and `wizard update` check
@@ -492,6 +477,7 @@ jobs:
             wizard-aarch64-unknown-linux-musl.tar.gz
             wizard-x86_64-apple-darwin.tar.gz
             wizard-aarch64-apple-darwin.tar.gz
+            wizard-x86_64-pc-windows-msvc.tar.gz
             checksums.txt
             checksums.txt.minisig
 

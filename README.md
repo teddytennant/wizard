@@ -31,7 +31,11 @@
 curl -fsSL https://raw.githubusercontent.com/teddytennant/wizard/main/install.sh | bash
 ```
 
-[Homebrew](docs/getting-started.md#homebrew-and-arch) · [Nix](docs/getting-started.md#nix--nixos) · [Termux](docs/getting-started.md#termux-android) · [Windows (build from source)](docs/getting-started.md#windows)
+[Homebrew](docs/getting-started.md#homebrew-and-arch) · [Nix](docs/getting-started.md#nix--nixos) · [Termux](docs/getting-started.md#termux-android)
+
+**Windows x64**
+
+Download `wizard-x86_64-pc-windows-msvc.tar.gz` from [GitHub Releases](https://github.com/teddytennant/wizard/releases/latest). [Verify and unpack it in PowerShell](docs/getting-started.md#windows), then run `wizard.exe`. Keep `wizard-tui.exe` beside it.
 
 ## First run
 

@@ -64,17 +64,27 @@ Use stable Rust (1.88 or newer) and put `~/.local/bin` on your `PATH`. The nativ
 
 ### Windows
 
-There is no installer or release asset for Windows yet, so build both programs from source. This needs [Rust](https://rustup.rs) with the MSVC toolchain, the Visual Studio C++ build tools and Git:
+On Windows 10 or 11 x64, download `wizard-x86_64-pc-windows-msvc.tar.gz`, `checksums.txt` and `checksums.txt.minisig` from the [same release](https://github.com/teddytennant/wizard/releases/latest). Save [wizard-release.pub](https://raw.githubusercontent.com/teddytennant/wizard/main/wizard-release.pub) in the same folder.
+
+With [minisign](https://jedisct1.github.io/minisign/) on your `PATH`, open PowerShell in that folder. This checks the signature and the download before unpacking both programs:
 
 ```powershell
-git clone https://github.com/teddytennant/wizard
-cd wizard
-cargo build --release
-cd looks
-cargo build --release -p wizard-tui
+& {
+    $ErrorActionPreference = 'Stop'
+    $asset = 'wizard-x86_64-pc-windows-msvc.tar.gz'
+    minisign -Vm checksums.txt -p wizard-release.pub
+    if ($LASTEXITCODE) { throw 'Invalid release signature' }
+    $hash = (Get-FileHash $asset -Algorithm SHA256).Hash
+    if ((Get-Content checksums.txt) -notcontains "$hash  $asset") { throw 'Checksum mismatch' }
+    $dir = Join-Path $env:LOCALAPPDATA 'Programs\Wizard'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    tar.exe -xzf $asset -C $dir
+    if ($LASTEXITCODE) { throw 'Extraction failed' }
+    & "$dir\wizard.exe" --version
+}
 ```
 
-Copy `target\release\wizard.exe` and `looks\target\release\wizard-tui.exe` into one folder on your `PATH`. `wizard` starts `wizard-tui` when the two sit side by side, and its built-in TUI otherwise.
+Add `%LOCALAPPDATA%\Programs\Wizard` to your user `Path`, open a new terminal and run `wizard`. Keep `wizard.exe` and `wizard-tui.exe` together. Use `wizard update` for later releases. Neither install nor update needs Rust or Visual Studio.
 
 Start it from any shell. The agent's own commands run in PowerShell: `pwsh` when PowerShell 7 is installed, else the Windows PowerShell 5.1 that comes with Windows. The model is told which. To use another shell, name it in `~/.wizard/config.toml`:
 
@@ -85,7 +95,6 @@ program = "nu"
 
 What differs from Linux and macOS:
 
-- `wizard update` builds the new version from source, so it needs the same tools and takes several minutes.
 - `wizard gateway install` and `wizard scheduler install` need systemd or launchd ([Services](services.md)).
 - `wizard lab`, `wizard core` and `--harness` do not run.
 - `/ui` has `wizard` only. The looks modeled on other agents are not ported.
@@ -98,7 +107,7 @@ What differs from Linux and macOS:
 | Linux x86_64, aarch64 | Prebuilt glibc and static musl binaries; NixOS gets musl |
 | macOS Apple silicon, Intel | Prebuilt binaries; the local stack uses a Metal `llama-server` |
 | Termux (Android) | Source build into `$PREFIX/bin`; no local model runtime from the installer |
-| Windows 10, 11 x86_64 | [Source build](#windows); the default look only |
+| Windows 10, 11 x86_64 | [Prebuilt binaries](#windows); the default look only |
 
 ### Install flavors
 

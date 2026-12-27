@@ -12,7 +12,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Added
 
-- Wizard runs on Windows without WSL, built from source: the TUI, `wizard -p` and the other commands. The agent's commands run in PowerShell, or in the shell `[shell] program` names ([docs/getting-started.md](docs/getting-started.md#windows)).
+- Windows x64 releases include `wizard.exe` and `wizard-tui.exe`. Install and update without WSL or a Rust toolchain. The agent's commands run in PowerShell, or in the shell `[shell] program` names ([docs/getting-started.md](docs/getting-started.md#windows)).
 
 ### Fixed
 

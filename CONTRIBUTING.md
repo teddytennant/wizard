@@ -15,7 +15,7 @@ cp looks/target/release/wizard-tui target/release/
 ./target/release/wizard
 ```
 
-The native `wizard-tui` lives in a separate Cargo workspace under `looks/`. Without it, `wizard` uses its built-in terminal UI. For Windows, see [Build from source](docs/getting-started.md#windows).
+The native `wizard-tui` lives in a separate Cargo workspace under `looks/`. Without it, `wizard` uses its built-in terminal UI. On Windows use the MSVC toolchain and Visual Studio C++ build tools. Copy `looks\target\release\wizard-tui.exe` next to `target\release\wizard.exe`.
 
 Or `nix develop` for a shell with the Rust toolchain and `llama-cpp`.
 

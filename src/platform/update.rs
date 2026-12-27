@@ -279,9 +279,11 @@ fn asset_candidates_for(os: &str, arch: &str, nixos: bool, termux: bool) -> Vec<
     if os == "macos" {
         return vec![format!("wizard-{arch}-apple-darwin.tar.gz")];
     }
-    // No Windows build is published yet, so `wizard update` builds one.
     if os == "windows" {
-        return Vec::new();
+        return match arch {
+            "x86_64" => vec!["wizard-x86_64-pc-windows-msvc.tar.gz".to_string()],
+            _ => Vec::new(),
+        };
     }
     // Termux is Android/Bionic: stock gnu/musl release binaries do not run.
     // Returning no candidates makes `wizard update` fail cleanly with a
@@ -1207,6 +1209,7 @@ fn is_look_name(name: &str) -> bool {
 }
 
 fn extract_wizard(tarball: &Path, dest: &Path) -> Result<()> {
+    let executable = toolchain::program("wizard");
     let file =
         std::fs::File::open(tarball).with_context(|| format!("opening {}", tarball.display()))?;
     let gz = flate2::read::GzDecoder::new(file);
@@ -1216,7 +1219,7 @@ fn extract_wizard(tarball: &Path, dest: &Path) -> Result<()> {
         let path = entry
             .path()
             .context("a release tarball entry had a bad path")?;
-        if path.file_name().and_then(|n| n.to_str()) == Some("wizard") {
+        if path.file_name().and_then(|n| n.to_str()) == Some(&executable) {
             let mut out = std::fs::File::create(dest)
                 .with_context(|| format!("writing {}", dest.display()))?;
             std::io::copy(&mut entry, &mut out)
@@ -1224,7 +1227,7 @@ fn extract_wizard(tarball: &Path, dest: &Path) -> Result<()> {
             return Ok(());
         }
     }
-    bail!("the release tarball contained no `wizard` file");
+    bail!("the release tarball contained no `{executable}` file");
 }
 
 /// Extract only the native TUI. Legacy wizard-only archives are still valid.
@@ -1702,7 +1705,7 @@ async fn install_from_source(
         }
 
         // 3. Unpack + chmod.
-        let staged = scratch.join(format!(".wizard.update.{pid}"));
+        let staged = scratch.join(toolchain::program(&format!(".wizard.update.{pid}")));
         let _ = std::fs::remove_file(&staged);
         let extracted =
             extract_wizard(&tarball, &staged).and_then(|()| exe_swap::set_executable(&staged));
@@ -2036,7 +2039,7 @@ mod tests {
             let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
             let mut builder = tar::Builder::new(enc);
             for name in [
-                "wizard",
+                &super::toolchain::program("wizard"),
                 "wizard-tui",
                 "wizard-ui-codex",
                 "not-a-look",
@@ -2261,9 +2264,12 @@ mod tests {
     }
 
     #[test]
-    fn asset_candidates_windows_is_empty() {
-        // There is no Windows asset, and the Linux ones do not run there.
-        assert!(asset_candidates_for("windows", "x86_64", false, false).is_empty());
+    fn asset_candidates_windows_only_offers_the_x64_msvc_build() {
+        assert_eq!(
+            asset_candidates_for("windows", "x86_64", false, false),
+            ["wizard-x86_64-pc-windows-msvc.tar.gz"]
+        );
+        assert!(asset_candidates_for("windows", "aarch64", false, false).is_empty());
     }
 
     #[test]
