@@ -1,110 +1,102 @@
-# Wizard
+<h1 align="center">Wizard</h1>
 
-Wizard is a terminal coding agent that runs natively on **Windows, macOS and Linux**. Use your existing subscription, an API key or a local model.
+<p align="center">
+  A coding agent for your terminal, written in Rust.<br>
+  Switch models mid-conversation or pick up where Claude Code left off.
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="#wizard-lab">Fork a run</a> ·
+  <a href="#benchmarks">Benchmarks</a>
+</p>
 
 <a href="https://cdn.jsdelivr.net/gh/teddytennant/wizard@76d0ba5a040ebbedb49225fd390eae9679964066/demo/wizard.mp4">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="demo/poster.png">
-    <img src="demo/wizard.webp" width="100%" alt="Wizard on GPT-6.3 Astra fixes withBase and withoutBase in unjs/ufo, adds a test for each and runs the suite. Then git diff piped through wizard -p writes the commit message.">
+    <img src="assets/session.webp" width="100%" alt="Wizard fixes two URL helpers in unjs/ufo, adds regression tests and runs the suite. Then git diff piped into wizard -p supplies the commit message.">
   </picture>
 </a>
 
-Wizard fixes [a real bug in ufo](https://github.com/unjs/ufo/pull/313) with GPT-6.3 Astra. One session, with the waits cut or sped up.
+`/admin/dashboard` is under `/admin`. `/admin-dashboard` isn't. Wizard fixes [the bug in ufo](https://github.com/unjs/ufo/pull/313), runs the tests and writes a commit message from the diff.
 
-[Install](#install) · [Watch in 1080p60](https://cdn.jsdelivr.net/gh/teddytennant/wizard@76d0ba5a040ebbedb49225fd390eae9679964066/demo/wizard.mp4) · [How it was recorded](demo/) · [Docs](docs/README.md) · [Codegen](#how-wizard-generates-its-own-rust) · [Discord](https://discord.gg/PCfBSW3Wv2)
-
-We gave Wizard, Microsoft FreeHand and Codex the same GPT model and **one shot at each of eight real bugs.**
-
-All three fixed all eight. FreeHand took **9% less time** and cost **17% less** than Codex on average. Wizard finished before Codex on every bug and [cost **22% less than FreeHand and 35% less than Codex**](#wizard-vs-freehand-and-codex) at list prices.
+[Watch in 1080p](https://cdn.jsdelivr.net/gh/teddytennant/wizard@76d0ba5a040ebbedb49225fd390eae9679964066/demo/wizard.mp4) · [Recording notes](demo/)
 
 ## Install
 
-**Linux and macOS**
+**macOS and Linux**
 
-```bash
+```sh
 curl -fsSL https://raw.githubusercontent.com/teddytennant/wizard/main/install.sh | bash
-wizard
 ```
 
-**Windows 10 and 11** (x64): [build from source](docs/getting-started.md#windows) with Rust and the Visual Studio C++ build tools. Wizard runs commands in PowerShell. No WSL required.
+[Homebrew](docs/getting-started.md#homebrew-and-arch) · [Nix](docs/getting-started.md#nix--nixos) · [Termux](docs/getting-started.md#termux-android) · [Windows (build from source)](docs/getting-started.md#windows)
 
-[Homebrew](docs/getting-started.md#homebrew-and-arch) · [Nix](docs/getting-started.md#nix--nixos) · [Termux](docs/getting-started.md#termux-android) · [Build from source](docs/getting-started.md#build-from-source)
+## First run
 
-Sign in with ChatGPT, Claude, Grok or Cursor on first run, or [connect another provider](docs/getting-started.md#providers). Use `/provider` to switch mid-session.
+**Tools run as you, without a sandbox or approval prompts.** To ask before edits and shell commands, add `--permission-mode default`. Despite the name, [that mode is opt-in](docs/permissions.md).
 
-```bash
-wizard "fix the failing test and run it again"
-wizard resume                      # pick up where you left off
-wizard -p "what changed in HEAD?"  # print the answer and exit
+```sh
+wizard                    # start in the current directory
+wizard resume             # reopen the last session here
+wizard resume --claude    # pick a Claude Code conversation
 ```
 
-**Tools run as you, without a sandbox or approval prompts by default.** Use `wizard --permission-mode default` to turn on [prompts](docs/permissions.md). Read [SECURITY.md](SECURITY.md) before an unattended run.
+On first launch, choose a [subscription or API key](docs/getting-started.md#providers), or [use a local model](docs/byom.md). Type `/provider` to switch mid-session.
 
-## Wizard vs FreeHand and Codex
+`wizard resume --claude` [imports a copy](docs/usage.md#from-claude-code) and leaves the original conversation alone. Wizard reads your [skills, hooks and MCP servers](docs/claude-code-parity.md) in place.
 
-**Why FreeHand?** Microsoft built this research harness to see how far a model could get with about 200 words of instructions, a single Bash tool and control over its own context. In [Microsoft's benchmarks](https://github.com/microsoft/FreeHand#results), FreeHand outscored Pi at a lower cost per task.
+For scripts, [`-p`](docs/headless.md) writes just the answer to stdout:
 
-A listener registered with `once()` kept firing until the stack overflowed. That was one of eight bugs we took from real projects. Each agent got the bug report and the broken repo, minus the git history. We checked that each hidden test failed before the upstream fix and passed after it.
-
-| Harness | Bugs fixed | Mean time | Tokens per fix | Mean cost (est.) |
-| --- | ---: | ---: | ---: | ---: |
-| **Wizard fast** | **8/8** | **38.76 s** | **22,086** | **$0.0973** |
-| Microsoft FreeHand | 8/8 | 41.12 s | 30,040 | $0.1245 |
-| Codex CLI | 8/8 | 45.02 s | 130,495 | $0.1504 |
-
-Wizard used **83% fewer tokens per fix than Codex**, counting cached input. Most of Codex's tokens were cache hits, so the gap in dollars was smaller.
-
-Wizard finished before FreeHand on five of eight bugs. We used the default fast mode, which loads tool descriptions on demand, and turned off the extra headless review with `--no-completion-review`.
-
-[Read the bug reports](bench/holdout-cases.json) · [Check every attempt](bench/holdout.jsonl) · [See the test protocol](docs/holdout.md)
-
-**Wizard also beat Pi on speed [head to head](https://github.com/teddytennant/wizard/blob/0e4fad080e5c921dda4a2a70951bafa4347c5630/README.md#benchmarks-against-pi).** In a separate test with Grok 4.6, both passed 16/16. Wizard averaged 262 seconds per task to Pi's 460, **43% less time**.
-
-On [48 Python repairs](docs/better.md) run three times each, Wizard was faster and cheaper on average **while posting the highest pass rate**: 144/144 against FreeHand's 143/144 and Codex's 142/144. FreeHand cost less than Codex here too, though Codex was faster. Three misses across 432 attempts are too few to establish an accuracy lead.
-
-On [15 harder tasks](bench/README.md#what-was-measured) with Sonnet 5.6, the harness Wizard Lab picked passed **30/30** attempts at an estimated **33% less per run** than Claude Code (29/30). The one Claude Code miss was a timeout on a busy machine.
-
-Once I have some more tokens to burn, I'll benchmark Wizard against Claude Code and Codex again. Based on the previous comparisons, I think it's very unlikely either has an edge in accuracy, token efficiency, speed or cost.
-
-**Terminal-Bench.** With Grok 4.6, Wizard 3.1.1 passed 66 of 89 tasks (74.2%) on [Terminal-Bench 2.1](tbench/RESULTS.md). We used 10 of those tasks to tune the prompts, so this isn't a held-out score. We've since removed the task-specific hints but haven't rerun the benchmark.
-
-## How Wizard generates its own Rust
-
-The agent in [Wizard Lab](docs/lab.md) makes one decision over and over: given everything that's happened so far, what should I do next? We write that function in [Python](lab/lab/core.py). Wizard generates the [Rust version](src/agent/kernel.rs) so you can run the same agent without Python on Linux and macOS with `wizard -p --harness`.
-
-1. Three agents each write a version of `kernel.rs` in parallel.
-2. A [separate checker](lab/codegen/check.py) takes only that file. It replays recorded runs and 20,000 new logs the agents never saw. **If Rust picks a different action than Python even once, that version is out.**
-3. The [codegen script](lab/codegen/codegen.py) times the survivors one at a time. To replace a passing kernel, a challenger has to cut runtime by more than 3%.
-
-You can [run the same check](lab/codegen/README.md) from a clone without paying for a model call:
-
-```bash
-python3 lab/codegen/check.py --fuzz 20000
+```sh
+git diff --staged | wizard -p 'Write a one-line commit message'
 ```
 
-## The lab
+## Wizard Lab
 
-Say a Lab run had the fix at step 7 and spent the next ten steps rewriting the parser. You can go back to step 7, files and conversation intact, and try four ways forward.
+Say the agent found the bug in six steps. On step seven it decided to rewrite the parser.
 
-```bash
+With [Wizard Lab](docs/lab.md), you can keep the first six steps and try four different fixes from there. [Forks](docs/lab.md#forks) need Linux with user namespaces, Python 3.10+ and Git. They isolate the checkout, not your machine. Lab commands can write outside the project and don't use Wizard's [permission rules](docs/permissions.md).
+
+```sh
+wizard lab run 'Fix the parser' --check 'python3 test_parser.py'
+```
+
+If that run has ID `r12`, fork it just before step seven:
+
+```sh
 wizard lab fork r12 --at 7 -n 4
 ```
 
-[Lab forks](docs/lab.md#forks) need Linux with user namespaces. `wizard lab search` tests different prompts and tools on tasks you supply.
+What if the conversation already contains `cd /work/parser`? Each fork sees its own snapshot at **the same absolute path**, so the command still lands in the right copy. To bring a fix back, pass the fork's ID to `wizard lab apply`.
 
-## Already using another agent?
+### Checking the Rust kernel against Python
 
-- **Claude Code:** `wizard resume --claude` continues a conversation. Wizard reads your `CLAUDE.md`, skills, hooks, subagents and MCP servers [in place](docs/claude-code-parity.md).
-- **Pi:** `wizard plugin pi install` installs [Pi packages and extensions](docs/pi-plugins.md).
+Lab's [decision function](lab/lab/core.py) takes an event log and returns the next action. It never reads the clock. If time matters, it has to be in the log.
 
-## Optional clients
+That lets us replay the same run through Python and the [Rust kernel](src/agent/kernel.rs) behind `wizard -p --harness`, without calling a model. The [checker](lab/codegen/check.py) compares every action on recorded runs and 20,000 generated logs. A single byte of disagreement disqualifies a new kernel.
 
-Wizard ships with its own terminal UI (`wizard-tui`). If it can't start, `wizard` has a native fallback.
+```sh
+python3 lab/codegen/check.py --fuzz 20000
+```
 
-Install the desktop app, Android app or [five other terminal looks](https://github.com/teddytennant/wizard-clients/blob/main/docs/ui-skins.md) separately from [wizard-clients](https://github.com/teddytennant/wizard-clients). Run `wizard gui` to open the installed desktop app or use `/ui` to switch looks.
+[How Wizard generates and times the Rust code](lab/codegen/README.md)
 
-[Getting started](docs/getting-started.md) · [Terminal guide](docs/usage.md) · [All docs](docs/README.md)
+## Benchmarks
 
-## License
+We gave each agent the same eight bug reports, including the URL bug above, and a checkout with the Git history removed. Each got one attempt per bug with GPT-6.3 Astra at low reasoning effort. Wizard used its [fast configuration](docs/holdout.md), which loads tool descriptions on demand.
 
-Wizard core is [MIT licensed](LICENSE-MIT).
+| Agent | Passed | Mean time | Est. cost per fix |
+| :--- | ---: | ---: | ---: |
+| Wizard | 8/8 | 38.8 s | $0.097 |
+| Microsoft FreeHand | 8/8 | 41.1 s | $0.125 |
+| Codex CLI | 8/8 | 45.0 s | $0.150 |
+
+Wizard finished before Codex on all eight bugs and before FreeHand on five. All three passed every hidden test, so this run tells us little about differences in accuracy.
+
+[Full results and setup](docs/holdout.md) · [Bug reports](bench/holdout-cases.json) · [Raw data](bench/holdout.jsonl)
+
+---
+
+[Terminal guide](docs/usage.md) · [Pi extensions](docs/pi-plugins.md) · [Other clients](https://github.com/teddytennant/wizard-clients) · [Discord](https://discord.gg/PCfBSW3Wv2) · [MIT license](LICENSE-MIT)
