@@ -30,6 +30,7 @@ const FILES: &[(&str, &str)] = files![
     "cli.py",
     "context.py",
     "core.py",
+    "daily.py",
     "default.json",
     "files.py",
     "model.py",
