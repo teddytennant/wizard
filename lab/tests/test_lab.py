@@ -2401,7 +2401,8 @@ class Trying(Lab):
         self.assertEqual(alive("sleep\x0067.5"), [])
 
     def test_a_model_forks_itself(self):
-        call = json.dumps({"command": "lab try -n 2 --check 'grep good a.txt'", "timeout": 900})
+        # Both copies must finish for the exact cost assertion below.
+        call = json.dumps({"command": "lab try -n 2 --all --check 'grep good a.txt'", "timeout": 900})
         # The copies see the call return, with their number, and go on from there. The run itself sees the result.
         self.lab("run", f"$ echo before > b.txt\n$ {call}\n$ case $LAB_RUN in r1) cat a.txt b.txt;; r3) echo good > a.txt;; esac\n= x", "--check", "grep good a.txt")
         said = self.results("r1")
