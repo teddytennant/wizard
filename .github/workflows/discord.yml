@@ -1,6 +1,6 @@
 name: Discord notifications
 
-on:
+on: # zizmor: ignore[dangerous-triggers] workflow_run only posts the run URL for same-repo main push/dispatch failures.
   workflow_run:
     workflows: [CI]
     types: [completed]
