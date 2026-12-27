@@ -66,7 +66,7 @@ On [15 harder tasks](bench/README.md#what-was-measured) with Sonnet 5.6, the har
 
 Once I have some more tokens to burn, I'll benchmark Wizard against Claude Code and Codex again. Based on the previous comparisons, I think it's very unlikely either has an edge in accuracy, token efficiency, speed or cost.
 
-**Terminal-Bench.** On the ten tasks we used to tune the prompts, Wizard's [first-try pass rate rose from 80% to 100%](docs/harness-engineering.md) with Grok 4.5. On [Terminal-Bench 2.1](tbench/RESULTS.md) with Grok 4.6, Wizard 3.1.1 passed 66/89 (74.2%), including the tuning set in the count.
+**Terminal-Bench.** With Grok 4.6, Wizard 3.1.1 passed 66 of 89 tasks (74.2%) on [Terminal-Bench 2.1](tbench/RESULTS.md). We used 10 of those tasks to tune the prompts, so this isn't a held-out score. We've since removed the task-specific hints but haven't rerun the benchmark.
 
 ## How Wizard generates its own Rust
 
