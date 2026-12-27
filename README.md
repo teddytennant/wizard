@@ -12,6 +12,7 @@ Wizard is a terminal coding agent that runs natively on **Windows, macOS and Lin
 14 seconds from a real Wizard session. Two tests failed on Click’s `--help` output. Wizard changed four lines and both passed.
 
 [Install](#install) · [Full recording (52s, 1080p60)](https://cdn.jsdelivr.net/gh/teddytennant/wizard@9b904d654842287d16a7a5d17dc2406275dc891d/demo/wizard.mp4) · [Patch and test results](demo/) · [Docs](docs/README.md) · [Codegen](#how-wizard-generates-its-own-rust)
+  | [Discord](https://discord.gg/PCfBSW3Wv2)
 
 We gave Wizard, Microsoft FreeHand and Codex the same GPT model and **one shot at each of eight real bugs.**
 
