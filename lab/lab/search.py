@@ -10,7 +10,6 @@ import hashlib
 import itertools
 import json
 import math
-import os
 import random
 import shlex
 import shutil
@@ -69,6 +68,7 @@ def out_of_sight(task: Path) -> list:
 
 def trial(task: Path, model: str, spec: dict, source, live: set, **limits) -> dict:
     """One run of one task in a fresh copy of its files, checked. Its driver is in `live` meanwhile."""
+    started = time.monotonic()
     work = copy(task)
     run = create((task / "task.md").read_text().strip(), str(work), model, spec, **limits)
     run.update(trial=task.name, hide=out_of_sight(task))
@@ -76,7 +76,9 @@ def trial(task: Path, model: str, spec: dict, source, live: set, **limits) -> di
     try:
         with Driver(run, source) as driver:
             live.add(driver)
-            if driver.drive() not in ("model error", "stopped"):
+            result = driver.drive()
+            elapsed = time.monotonic() - started
+            if result not in ("model error", "stopped"):
                 if run.head["private"]:
                     driver.box.reveal(str(task.resolve()), str(answers))
                 else:
@@ -87,7 +89,18 @@ def trial(task: Path, model: str, spec: dict, source, live: set, **limits) -> di
     finally:
         live.discard(driver)
         shutil.rmtree(answers, ignore_errors=True)
-    return {**run.info(), "trial": task.name}
+    info = {**run.info(), "wall": round(elapsed, 3)}
+    if "profile" in run.harness:
+        from .team import family
+
+        events = [e for member in family(run) for e in member.log()]
+        usage = [e['usage'] for e in events if e['kind'] == 'reply']
+        info.update(delegated=sum(e['kind']=='assignment' for e in events),
+                    integrated=sum(e['kind']=='integration' for e in events), edits=sum(e['kind']=='context' for e in events),
+                    prompt=sum(u['prompt'] for u in usage), cached=sum(u['cache_read'] for u in usage),
+                    output=sum(u['output'] for u in usage), peak=max((u['prompt'] for u in usage), default=0),
+                    grader=next((e['exit']==0 for e in reversed(run.log()) if e['kind']=='check' and e['command'].startswith('TASK=')), None))
+    return {**info, "trial": task.name}
 
 
 def outside(task: Path, model: str, command: str, max_secs=0.0, **_) -> dict:
@@ -106,7 +119,7 @@ def outside(task: Path, model: str, command: str, max_secs=0.0, **_) -> dict:
         usd, steps = float(reply.get("total_cost_usd", reply.get("cost_usd"))), int(reply.get("num_turns") or 0)
     except (ValueError, IndexError, AttributeError, TypeError):
         reply, usd, steps = reply if isinstance(reply, dict) else {}, None, 0
-    info = {"id": work.name, "dir": str(work), "usd": usd, "secs": round(secs, 1), "steps": steps, "trial": task.name}
+    info = {"id": work.name, "dir": str(work), "usd": usd, "wall": round(secs, 3), "secs": round(secs, 1), "steps": steps, "trial": task.name}
     # No answer from the provider. Wizard ends its own time limit with the same subtype.
     if code and (reply.get("api_error_status") or reply.get("subtype") == "error_during_execution" and reply.get("terminal_reason") != "time_limit"):
         return {**info, "status": "model error", "passed": None, "error": str(reply.get("result") or reply.get("errors") or "")[:300]}
@@ -182,6 +195,12 @@ def bench(paths: list, arms: dict, model: str, source, n: int, jobs: int, report
     kept, digests = Kept(log, model, getattr(source, "provider", ""), limits, seed), {path: digest(path) for path in paths}
     words = {key: value for key, value in core.DATA.items() if key not in ("harness", "models")}  # what the model is told that no harness can change
     compiled = {arm: spec if isinstance(spec, str) else [core.lower(spec, model), words] for arm, spec in arms.items()}
+    # Profiles change without touching default.json. Don't reuse old trials after an engine change.
+    if any(not isinstance(c, str) and "profile" in c[0] for c in compiled.values()):
+        engine = hashlib.sha256(b"".join(p.read_bytes() for p in sorted(Path(__file__).parent.glob("*.py")))).hexdigest()
+        for c in compiled.values():
+            if not isinstance(c, str) and "profile" in c[0]:
+                c.append(engine)
     twin = {arm: sum(compiled[other] == compiled[arm] for other in list(arms)[:n]) for n, arm in enumerate(arms)}  # how many before it are the same
     order, rng = [], random.Random(seed)
     for k in range(n):
@@ -315,7 +334,7 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
     base, space = core.lower(spec, model), spec["space"]
     if not isinstance(space, dict) or not all(isinstance(v, list) and v for v in space.values()):
         raise LabError('"space" should give a list of values for each key, for example {"meter": [true, false]}')
-    unknown = set(space) - set(core.DEFAULT)
+    unknown = set(space) - set(core.KEYS)
     if unknown:
         raise LabError(f"\"space\" has unknown keys: {', '.join(sorted(unknown))}")
     field = [c for c in candidates(spec["space"]) if any(base.get(k) != v for k, v in c.items())]

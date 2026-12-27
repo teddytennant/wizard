@@ -115,6 +115,10 @@ def made_up_log(rng, harness: dict, head: dict) -> list:
 
 def cases(ids: list, fuzz: int, seed: int):
     for run in [Run(id) for id in ids] or runs():
+        if "profile" in run.harness:
+            if ids:
+                raise LabError(f"{run.id} uses a Python-only profile; use lab replay instead")
+            continue
         yield run.id, {"spec": run.harness, "model": run.head["model"], "dir": run.head["dir"], "log": run.log()}
     for spec in BAD if fuzz else ():
         yield f"the bad spec {json.dumps(spec)}", {"spec": spec, "model": "m", "dir": "/work", "log": []}

@@ -115,8 +115,8 @@ class Session:
         finally:
             self.prompting = False
             over.set()
-        if status == "model error":
-            raise RpcError(self.run.info()["error"])
+        if status != "done" and status not in STOPS:
+            raise RpcError(self.run.info()["error"] or status)
         return {"stopReason": STOPS.get(status, "end_turn")}
 
     def watch_copies(self, over: threading.Event, since: float):
@@ -271,12 +271,12 @@ class Server:
         self.source.close()
 
 
-def main(args) -> int:
+def main(args, server_class=Server) -> int:
     from .cli import model_of, settings, spec_file
     os.environ.pop("WIZARD_PARENT_PID", None)  # names our parent, and `wizard sample` would leave on finding it isn't its own
     out = sys.stdout
     sys.stdout = sys.stderr  # nothing but the protocol may reach the client
-    server = Server(model_of(args), args.provider or "", {**(spec_file(args.harness) if args.harness else {}), **settings(args.set)}, out)
+    server = server_class(model_of(args), args.provider or "", {**(spec_file(args.harness) if args.harness else {}), **settings(args.set)}, out)
     try:
         for line in sys.stdin:
             try:

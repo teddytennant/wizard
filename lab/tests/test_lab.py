@@ -2401,7 +2401,8 @@ class Trying(Lab):
         self.assertEqual(alive("sleep\x0067.5"), [])
 
     def test_a_model_forks_itself(self):
-        call = json.dumps({"command": "lab try -n 2 --check 'grep good a.txt'", "timeout": 900})
+        # Both copies must finish for the exact cost assertion below.
+        call = json.dumps({"command": "lab try -n 2 --all --check 'grep good a.txt'", "timeout": 900})
         # The copies see the call return, with their number, and go on from there. The run itself sees the result.
         self.lab("run", f"$ echo before > b.txt\n$ {call}\n$ case $LAB_RUN in r1) cat a.txt b.txt;; r3) echo good > a.txt;; esac\n= x", "--check", "grep good a.txt")
         said = self.results("r1")
@@ -2427,6 +2428,175 @@ class Trying(Lab):
         call = json.dumps({"command": "lab try -n 1; echo code $?", "timeout": 900})
         self.lab("run", f"$ {call}\n$ {call}\n$ {call}\n= x")
         self.assertIn("a copy of a copy", "".join(self.results("r3") + self.results("r4")))
+
+    def agent(self, **args):
+        return '$ @' + json.dumps(args)
+
+    def team(self, *lines, settings=(), code=0):
+        return self.info('run', '\n'.join([*lines, '= done']), '--set', 'profile=team', '--set', 'meter=false',
+                         *(w for setting in settings for w in ('--set', setting)), code=code)
+
+    def test_tree(self):
+        sub = self.agent(task='$ echo nested > a.txt\n= made it', check='grep nested a.txt')
+        child = '\n'.join([sub, self.agent(action='apply', id='r3'), '= answered'])
+        result = self.team(self.agent(task=child), '$ cat a.txt', self.agent(action='apply', id='r2'), settings=['concurrency=1', 'depth=2'])
+        self.assertEqual(self.results('r1')[1], 'hello')
+        self.assertEqual((self.work / 'a.txt').read_text(), 'nested\n')
+        self.assertEqual(result['usd'], .09)
+        for rid, tools in [('r1', ['bash', 'agent']), ('r2', ['bash', 'edit', 'agent']), ('r3', ['bash', 'edit'])]:
+            self.lab('replay', rid)
+            req = self.info('show', rid, '--step', '1', '--full')
+            self.assertEqual([t['name'] for t in req['tools']], tools)
+            self.assertEqual(len(req['messages']), 2)
+
+    def test_race(self):
+        one = self.agent(task='~ 0.4 $ echo 1 > a.txt\n= one', background=True, check='grep 1 a.txt')
+        two = self.agent(task='$ echo 2 > a.txt\n= two', background=True, check='grep 2 a.txt')
+        self.team(one, two, self.agent(action='apply', id='r3'), self.agent(action='apply', id='r2'),
+                  self.agent(task='excess'), settings=['agents=2'])
+        self.assertEqual((self.work / 'a.txt').read_text(), '2\n')
+        self.assertIn('has changed', self.results('r1')[-2])
+        self.assertIn('limit', self.results('r1')[-1])
+
+    def test_resume_worker(self):
+        self.team(self.agent(task='$ echo no > b\n= false claim', check='grep yes b'), self.agent(action='apply', id='r2'),
+                  self.agent(task='$ echo bad > c\n= PASS', role='reviewer'), self.agent(action='apply', id='r4'))
+        self.assertEqual([e['exit'] for e in self.log('r1') if e['kind']=='result'], [0,1,0,1])
+        self.assertFalse((self.work / 'b').exists() or (self.work / 'c').exists())
+        message = '\n'.join([self.agent(action='resume', id='r2', task='$ echo yes > b\n= fixed'), self.agent(action='apply', id='r2'), '= ok'])
+        self.lab('say', 'r1', message)
+        self.assertEqual((self.work / 'b').read_text(), 'yes\n')
+        self.assertEqual([e['usd'] for e in self.log('r1') if e['kind']=='spent'], [.02,.02,.02])
+        self.lab('replay', 'r2')
+
+    def test_shared_limits(self):
+        result = self.team(self.agent(task='$ echo one\n= two'), settings=['max_tokens=1'], code=1)
+        self.assertEqual(result['status'], 'out of tokens')
+        self.assertEqual(result['usd'], .01)
+        self.assertEqual(json.loads(self.results('r1')[0])['status'], 'out of tokens')
+
+    def test_recover_subtree(self):
+        sub = self.agent(task='$ echo nested > a.txt\n= made it')
+        result = self.team(self.agent(task=sub+'\n= child'), settings=['agents=2'])
+        # Model a kill at each join: replies flushed, no nested bill in either parent.
+        for rid in ('r1','r2'):
+            path = self.root / 'home/runs' / rid / 'log.jsonl'
+            path.write_text(''.join(json.dumps(e)+'\n' for e in self.log(rid) if e['kind']!='spent'))
+        extra = self.agent(task='excess')
+        resumed = self.info('say', 'r1', extra+'\n= ok')
+        self.assertIn('limit', self.results('r1')[-1])
+        self.assertAlmostEqual(resumed['usd'], result['usd']+.02)
+        self.assertAlmostEqual(self.info('say','r1','= ok')['usd'],result['usd']+.03)
+        for rid in ('r1','r2'):
+            self.assertEqual([e['recovered'] for e in self.log(rid) if e['kind']=='spent'],[True])
+            self.lab('replay',rid)
+
+    def test_worker_evidence(self):
+        child = self.agent(task='$ echo pass > b\n= done', check='touch scratch; grep pass b')
+        self.team(child, self.agent(action='apply',id='r2'))
+        self.assertEqual((self.work/'b').read_text(),'pass\n')
+        self.assertFalse((self.work/'scratch').exists())
+        revision = json.loads(self.results('r1')[0])['revision']
+        self.assertEqual(revision,next(e['revision'] for e in self.log('r2') if e['kind']=='check'))
+        (self.root/'home/runs/r2/files/b').write_text('changed')
+        self.lab('say','r1',self.agent(action='apply',id='r2')+'\n= ok')
+        self.assertIn('changed after',self.results('r1')[-1])
+
+    def test_resume_token_cap(self):
+        self.team(settings=['max_tokens=1'])
+        self.assertEqual(self.info('say','r1','= again',code=1)['status'],'out of tokens')
+
+    def test_cancel_child(self):
+        result = self.team(self.agent(task='~ 90 = late', background=True), self.agent(action='stop', id='r2'))
+        self.assertEqual(json.loads(self.results('r1')[-1])['status'], 'stopped')
+        self.assertLess(result['secs'], 10)
+
+    def test_goal_evidence(self):
+        goals = [{'id':'a', 'task':'write yes', 'check':'grep yes a.txt'},
+                 {'id':'b', 'task':'check length', 'after':['a'], 'check':'test $(wc -c < a.txt) = 4'}]
+        self.team('= unsupported claim', settings=['goals='+json.dumps(goals)], code=1)
+        self.assertEqual(self.info('tree', 'r1')['goals'], {'a':'failed','b':'blocked'})
+        fixed = self.info('say', 'r1', '$ echo yes > a.txt\n= ready')
+        self.assertTrue(fixed['passed'])
+        state = self.info('tree', 'r1')
+        self.assertEqual(state['goals'], {'a':'passed','b':'passed'})
+        self.assertEqual([e['revision'] for e in self.log('r1') if e['kind']=='check'][-2:], [state['revision']]*2)
+        self.lab('replay', 'r1')
+        with self.assertRaises(core.BadHarness):
+            core.lower({'profile':'team', 'goals':goals[::-1]}, 'fake')
+
+    def test_conditional_review(self):
+        self.info('run', '$ echo hi > a.txt\n= done', '--set', 'profile=team', '--set', 'review=conditional', '--check', 'grep hi a.txt && touch cache')
+        self.assertFalse((self.work / 'cache').exists())
+        self.assertNotIn('assignment', {e['kind'] for e in self.log('r1')})
+        # The fake reviewer answers 'done', not PASS. No self-certification by the root.
+        rejected = self.team('$ echo hi > b', settings=['review=conditional'], code=1)
+        self.assertEqual(rejected['status'], 'rejected')
+        self.assertFalse(rejected['passed'])
+        self.assertEqual([e['role'] for e in self.log('r3') if e['kind']=='assignment'], ['reviewer'])
+        self.assertNotIn('echo hi > a.txt', str(self.log('r4')))
+        self.lab('replay', 'r4')
+
+    def test_required_check_before_review(self):
+        result = self.info('run', '= done', '--check', 'false', '--set', 'profile=team', '--set', 'review=always', '--set', 'repairs=1', code=1)
+        self.assertEqual(result['steps'], 2)
+        self.assertFalse(result['passed'])
+        self.assertEqual(sum(e['kind']=='check' for e in self.log('r1')), 2)
+        self.assertNotIn('assignment', {e['kind'] for e in self.log('r1')})
+        self.lab('replay','r1')
+
+    def test_cache_horizon(self):
+        result = self.team('$ echo saved','$ printf %8000s large', '$ echo tiny | lab ctx replace 1 --horizon 1',
+                           '$ lab ctx apply', '$ lab ctx pin 2; lab ctx drop 2', '$ lab ctx unpin 2', '$ lab forget 2', '$ lab ctx restore 2')
+        log = self.log(result['id'])
+        self.assertIn('staged',self.results('r1')[2])
+        self.assertIn('unpin first',self.results('r1')[4])
+        self.assertEqual([e['changes'] for e in log if e['kind']=='context'], [{'1':'tiny'},{'2':None}])
+        restored = self.info('show','r1','--step','9','--full')['messages']
+        self.assertIn('large',restored[4]['content'][0]['content'])
+        self.lab('replay','r1')
+
+    def test_defer_agent(self):
+        self.team('$ lab ctx agent on', self.agent(task='$ lab ctx agent on\n= done'),
+                  '$ lab ctx agent off', settings=['defer_agent=true','depth=1'])
+        for step, expected in [(1, ['bash']), (2, ['bash','agent']), (4, ['bash'])]:
+            request = self.info('show','r1','--step',str(step),'--full')
+            self.assertEqual([t['name'] for t in request['tools']],expected)
+        self.assertIn('not available', self.results('r2')[0])
+        self.lab('replay','r1')
+
+    def test_redirect_worker(self):
+        self.team(self.agent(task='~ 0.6 $ echo before\n= old',background=True),
+                  self.agent(action='send',id='r2',task='$ echo now > redirected\n= new'),
+                  self.agent(action='apply',id='r2'))
+        self.assertEqual((self.work/'redirected').read_text(), 'now\n')
+        self.lab('replay','r2')
+
+    def test_memory(self):
+        task = ('$ printf %5000s ORIGINAL\n$ echo brief | lab ctx replace 1 --stage; lab ctx preview; lab ctx edit on\n'
+                '$ lab ctx apply\n$ lab ctx restore 1; lab ctx edit off\n= done')
+        result = self.info('run', task, '--set', 'profile=solo', '--set', 'adaptive=true', '--set', 'rules=always here')
+        self.assertEqual(result['status'], 'done')
+        rid = result['id']
+        def request(n):
+            return self.info('show', rid, '--step', str(n), '--full')
+        self.assertIn('ORIGINAL', str(request(3)['messages'][3]))
+        fourth = request(4)
+        self.assertEqual(fourth['messages'][2]['content'][0]['text'], 'brief')
+        self.assertEqual(fourth['messages'][1], core.said(task))
+        self.assertIn('always here', str(fourth['messages'][0]))
+        self.assertEqual([t['name'] for t in fourth['tools']], ['bash', 'edit'])
+        self.assertEqual(len(request(5)['tools']), 1)
+        self.assertIn('ORIGINAL', str(request(5)['messages'][3]))
+        self.assertGreater(next(e for e in self.log(rid) if e['kind'] == 'context')['saved'], 500)
+        self.lab('replay', rid)
+
+    def test_memory_rejects_bad_edits(self):
+        task = '$ lab ctx read api\n$ lab ctx pin 1\n$ lab ctx drop 1\n$ echo bad | lab ctx import\n$ lab ctx drop 5\n= done'
+        rid = self.info('run', task, '--set', 'profile=solo', '--set', 'references={"api":"the reference"}')['id']
+        self.assertIn('the reference', self.results(rid)[0])
+        self.assertEqual([e['exit'] for e in self.log(rid) if e['kind'] == 'result'], [0, 0, 2, 2, 2])
+        self.lab('replay', rid)
 
     def test_forget(self):
         self.lab("run", "$ seq 1 2000\n$ echo keep\n$ lab forget 1\n$ true\n= x")
@@ -2562,6 +2732,18 @@ class Measuring(Lab):
             (task / "task.md").write_text(script)
             (task / "check.sh").write_text("grep -q good x\n")
         return tasks
+
+    @unittest.skipIf(NO_FORKS, NO_FORKS)
+    def test_profile_trial_metrics(self):
+        tasks = self.make(1, '$ echo good >> x\n= yes')
+        profile = self.root / 'review.json'
+        profile.write_text('{"profile":"team", "review":"always"}')
+        row = self.info('bench','--tasks',tasks,'--harness',profile,'-n','1')
+        self.assertFalse(row['passed'])  # rejected by review
+        self.assertTrue(row['grader'])   # independent, not fed back
+        self.assertEqual(row['delegated'],1)
+        self.assertGreater(row['prompt'],row['peak'])
+        self.assertGreater(row['wall'],0)
 
     def test_bench_compares_arms(self):
         tasks = self.make(4, "$ echo good >> x\n= x")
@@ -2925,8 +3107,8 @@ class Protocol(Lab):
         self.proc = self.start_server()
         self.count = 0
 
-    def start_server(self):
-        proc = subprocess.Popen([sys.executable, "-m", "lab", "acp"], cwd=self.work, env=self.env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    def start_server(self, *args):
+        proc = subprocess.Popen([sys.executable, "-m", "lab", "acp", *args], cwd=self.work, env=self.env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (proc.stdin.close(), proc.wait(20), proc.stdout.close()))
         return proc
@@ -3069,6 +3251,14 @@ class Protocol(Lab):
         self.send("_wizard/steer", wait=False, sessionId=self.session, text="= as you wish")
         updates = self.reply(id)[1]
         self.assertIn("= as you wish", [u["content"]["text"] for u in updates if u["sessionUpdate"] == "user_message_chunk"])
+
+    def test_failed_acceptance_is_not_end_turn(self):
+        goals = [{"id": "build", "task": "make artifact", "check": "test -e artifact"}]
+        self.proc = self.start_server("--set", "profile=team", "--set", "goals=" + json.dumps(goals))
+        self.open()
+        answer = self.prompt("= done")[0]
+        self.assertIn("build failed", answer["error"]["message"])
+        self.assertEqual(self.prompt("$ touch artifact\n= fixed")[0]["result"]["stopReason"], "end_turn")
 
     def test_errors_are_answers(self):
         self.open()

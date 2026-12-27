@@ -54,14 +54,14 @@ class Box:
             raise LabError(f"the process running this run's commands died (exit {self.proc.wait()})")
         return json.loads(line)
 
-    def run(self, command: str, timeout: float, out: str, limit: int) -> dict:
+    def run(self, command: str, timeout: float, out: str, limit: int, *, hook_output=False) -> dict:
         """Run a command with its output going to the file `out`, a path in the box.
 
         Gives exit, secs, killed (why, or ""), whether something it left in the background still `writes`, the size of the output in
         bytes, and its text: all of it as `start` if it has at most `limit` characters, else as much from the `start` and the `end`.
         A file with no more than that, and nobody writing to it, is removed. One that is still needed and was deleted is `lost`. With `trouble` it did not run.
         """
-        return self.ask({"command": command, "timeout": timeout, "out": out, "limit": limit})
+        return self.ask({"command": command, "timeout": timeout, "out": out, "limit": limit, "hook_output": hook_output})
 
     def edit(self, path: str, old: str, new: str) -> dict:
         """Replace `old` by `new` in a file. Gives an error, or whether the file was created."""
@@ -294,7 +294,15 @@ def execute(ask: dict, dir: str) -> dict:
     except OSError as error:
         return not_run(error)
     try:
-        return follow(ask, dir, out)
+        result = follow(ask, dir, out)
+        if ask.get("hook_output"):
+            # Native hooks get the first 32 KiB, not the model's head/tail view.
+            # The output path may already have been removed, but we still own the fd.
+            data = os.pread(out.fileno(), 32769, 0)
+            result["hook_output"] = data[:32768].decode(errors="ignore")
+            if len(data) > 32768:
+                result["hook_output"] += "\n... [tool output truncated]"
+        return result
     except OSError as error:
         return not_run(error)
     finally:

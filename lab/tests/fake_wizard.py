@@ -54,7 +54,10 @@ def answer(ask):
         content.append({"type": "text", "text": line[2:]})
     else:
         for i, command in enumerate(line[2:].split(" && $ ")):
-            content.append({"type": "tool_use", "id": f"c{len(messages)}.{i}", "function": {"name": "bash", "arguments": given(command)}})
+            tool = "agent" if command.startswith("@") else "bash"
+            if tool == "agent":
+                command = command[1:]
+            content.append({"type": "tool_use", "id": f"c{len(messages)}.{i}", "function": {"name": tool, "arguments": given(command)}})
     if ask.get("stream"):
         send({"id": id, "text": "..."})
     size = len(json.dumps(messages)) // 4

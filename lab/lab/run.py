@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import core
+from . import audit, core
 from .apply import missing
 from .box import Box, private_mounts
 from .files import TMP, Files, checkout, copy_live, git_dirs
@@ -45,12 +45,13 @@ def count(n: int) -> str:
 class Driver:
     """One run and everything alive because of it: its command box, its model, its lock."""
 
-    def __init__(self, run: Run, source, listen=None, session=False):
+    def __init__(self, run: Run, source, listen=None, session=False, team=None):
+        self.team, self.children = team, {}
         self.session = session  # held by an interface, between turns too
         self.run, self.source, self.listen = run, source, listen or (lambda event: None)
         self.max_usd, self.max_secs = run.head.get("max_usd", 0), run.head.get("max_secs", 0)
         self.queue = {}  # what others left for this run, by its file, waiting for the calls in progress to be answered
-        self.stop, self.box = threading.Event(), None
+        self.stop, self.box, self.checking = threading.Event(), None, None
         if "top" not in run.head:  # made by `wizard -p --harness`, which takes no snapshots and has no use for it
             top = str(checkout(Path(run.head["dir"])))
             run.update(top=top, files=top)
@@ -60,6 +61,9 @@ class Driver:
     def __enter__(self):
         self.run.acquire()
         try:
+            if not self.team and "profile" in self.run.harness:
+                from .team import recover
+                recover(self.run)
             self.log, self.since = self.run.log(), time.monotonic()
             self.state = core.State(self.run.harness, self.run.head, self.log)
             info = self.run.info(self.log)
@@ -75,12 +79,15 @@ class Driver:
             self.real = self.shared()
             self.box = Box(head["dir"], head["top"], head["files"], self.run.path / "tmp", head.get("layers", ()), head["private"], {**head.get("lent", {}), **self.real}, head.get("hide", ()), {
                 **({} if git_dirs(self.work) else {"GIT_CEILING_DIRECTORIES": os.path.dirname(head["top"])}),  # see `checkout`
-                "LAB_RUN": self.run.id, "LAB_HOME": str(home()), "LAB_DEPTH": str(int(os.environ.get("LAB_DEPTH", 0)) + 1),
+                "LAB_RUN": self.run.id, "LAB_HOME": str(home()), "LAB_DEPTH": "3" if "profile" in self.run.harness else str(int(os.environ.get("LAB_DEPTH", 0)) + 1),
                 "PATH": f"{home() / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                 "PAGER": "cat", "GIT_PAGER": "cat", "TERM": "dumb"})
         except BaseException:
             self.run.release()
             raise
+        if "profile" in self.run.harness and not self.team:
+            from .team import Team
+            self.team = Team(self)
         self.watch = watch(self.run, self.cancel)
         return self
 
@@ -150,6 +157,8 @@ class Driver:
 
     def __exit__(self, *_):
         self.watch.set()
+        if self.children:
+            self.team.close(self)
         if self.box:
             self.box.close()
         self.run.release()
@@ -157,14 +166,19 @@ class Driver:
     def cancel(self):
         """Stop from another thread: the reply in flight is dropped and the command running is killed."""
         self.stop.set()
-        if self.box and self.box.proc.poll() is None:
-            self.box.proc.send_signal(signal.SIGTERM)
+        for job in list(self.children.values()):
+            job.cancel()
+        for box in (self.box, self.checking):
+            if box and box.proc.poll() is None:
+                box.proc.send_signal(signal.SIGTERM)
 
     def add(self, event: dict):
         self.since = time.monotonic()
         self.run.append(event)
         self.log.append(event)
         self.state.add(event)
+        if self.team:
+            self.team.record(self, event)
         self.listen(event)
 
     def say(self, words: str):
@@ -181,7 +195,7 @@ class Driver:
         for call in list(self.state.pending):
             self.add({"kind": "result", "id": call["id"], "text": why, "exit": None, "secs": 0.0})
 
-    def drive(self) -> str:
+    def drive(self, check="") -> str:
         """Run until the model is done or something stops it. Returns the status."""
         lost = 0
         if "final" in self.run.head:  # that of the turn before
@@ -189,8 +203,30 @@ class Driver:
         try:
             if self.log and self.log[-1]["kind"] not in ("user", "end", "check"):
                 self.settle("Interrupted. It may have run in part.")
-            while (status := self.step()) is None:
-                pass
+            repairs = 0
+            while True:
+                while (status := self.step()) is None:
+                    pass
+                if status != "done" or not audit.active(self):
+                    break
+                self.team.close(self)
+                reason = audit.assess(self, check)
+                if self.stop.is_set():
+                    raise KeyboardInterrupt
+                # Never certify a stale revision if the user changed the brief during review.
+                self.inbox()
+                if self.queue:
+                    self.deliver()
+                    if self.state.messages[-1]["role"] == "user":
+                        repairs = 0
+                        continue
+                self.add({"kind": "assessment", "passed": not reason, "why": reason})
+                if not reason:
+                    break
+                if repairs >= self.run.harness["repairs"]:
+                    return self.ended("rejected", why=reason)
+                self.add({"kind": "note", "why": "repair", "text": reason + "\nFix this and verify again."})
+                repairs += 1
         except KeyboardInterrupt:
             lost = self.lost()
             status = "stopped" if self.stop.is_set() or self.left() > 0 else "out of time"
@@ -201,6 +237,10 @@ class Driver:
 
     def ended(self, status: str, **more) -> str:
         """Close a turn: what the files are now is the run's result until it goes on."""
+        if self.children:
+            self.team.close(self)
+        if self.team:
+            more["wall"] = round(time.monotonic() - self.started, 3)
         self.add({"kind": "end", "status": status, **more})
         self.hand_over()
         if self.files:
@@ -211,8 +251,8 @@ class Driver:
         """Drive the run and check it, and go on if somebody spoke to it meanwhile."""
         self.name(check)
         while True:
-            status = self.drive()
-            if check and status not in ("stopped", "model error"):
+            status = self.drive(check)
+            if check and status not in ("stopped", "model error") and not (audit.active(self) and status in ("done", "rejected")):
                 self.check(check)
             if status in ("stopped", "model error"):
                 return status
@@ -222,7 +262,8 @@ class Driver:
             self.deliver()
 
     def left(self) -> float:
-        return self.started + self.max_secs - time.monotonic() if self.max_secs else float("inf")
+        own = self.started + self.max_secs - time.monotonic() if self.max_secs else float("inf")
+        return min(own, self.team.until(self) - time.monotonic()) if self.team else own
 
     def lost(self) -> float:
         """What the reply or the command that was cut off has taken, which nothing else in the log says."""
@@ -252,7 +293,13 @@ class Driver:
                 return "out of money"
             if self.left() <= 0:
                 return "out of time"
-            self.sample(todo["request"])
+            if self.team:
+                with self.team.slot(self):
+                    if reason := self.team.exhausted(self):
+                        return reason
+                    self.sample(todo["request"])
+            else:
+                self.sample(todo["request"])
 
     def sample(self, request: dict):
         snap = self.files.save() if self.files else None
@@ -279,7 +326,7 @@ class Driver:
             name, args = call["function"]["name"], call["function"]["arguments"]
             self.listen({"kind": "start", "id": call["id"], "name": name, "arguments": args})
             try:
-                words, code, secs = getattr(self, f"tool_{name}")(args, f"{self.state.step}.{n + 1}") if name in self.run.harness["tools"] \
+                words, code, secs = getattr(self, f"tool_{name}")(args, f"{self.state.step}.{n + 1}") if name in self.state.visible \
                     else (f"There is no tool '{name}'.", None, 0.0)
             except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as error:
                 words, code, secs = f"Not run: bad arguments for {name} ({error}).", None, 0.0
@@ -288,6 +335,8 @@ class Driver:
                     raise KeyboardInterrupt from None
                 raise
             self.inbox()
+            if self.children and (finished := self.team.collect(self)):
+                words += f"\n[finished: {', '.join(finished)}; agent wait for reports]"
             if n == len(calls) - 1 and self.run.harness["meter"]:
                 words += f"\n\n{self.meter()}"
             self.add({"kind": "result", "id": call["id"], "text": words, "exit": code, "secs": secs})
@@ -311,6 +360,8 @@ class Driver:
             if event["kind"] == "user":
                 self.name(event["text"])
                 self.hear(event["text"])
+            elif event["kind"] in ("visibility", "delegation", "pins", "context"):
+                self.add(event)
             else:
                 results = self.state.droppable(set(event["steps"]))
                 if results:
@@ -322,13 +373,39 @@ class Driver:
         used = f"{count(self.state.tokens)} of {count(self.window)} tokens" if self.window else f"{count(self.state.tokens)} tokens"
         return f"[step {self.state.step}, context {used}, ${self.usd:.2f}, {span(time.monotonic() - self.started)}]"
 
+    def tool_agent(self, args, name):
+        start = time.monotonic()
+        try:
+            result = self.team.command(self, args)
+            return core.canonical(result), 0, round(time.monotonic() - start, 2)
+        except LabError as error:
+            return str(error), 1, round(time.monotonic() - start, 2)
+
+    def command(self, box, command, limit, path, output):
+        # Workers share the root's provider and policy. A model-supplied worker
+        # check is a shell command too, even when run in a disposable copy.
+        hooks = getattr(self.source, "hooks", None)
+        if not hooks:
+            return box.run(command, limit, path, output)
+        try:
+            hooks("pre_tool_use", command)
+        except LabError as error:
+            return dict(start=f"Blocked: {error}", end="", exit=2, secs=0, writes=False, killed=False)
+        if self.stop.is_set():
+            raise KeyboardInterrupt
+        done = box.run(command, min(limit, self.run.harness["max_timeout"]), path, output, hook_output=True)
+        note = hooks("post_tool_use", command, tool_output=done.pop("hook_output", done["start"]), is_error=done["exit"] != 0)
+        if note:
+            done["start"] = note + "\n" + done["start"]
+        return done
+
     def tool_bash(self, args: dict, name: str):
         command = args["command"]
         if not isinstance(command, str) or "\0" in command:
             raise TypeError("`command` must be text")
         limit = max(1, min(int(args.get("timeout") or self.run.harness["timeout"]), self.run.harness["max_timeout"]))
         limit = max(1, math.ceil(min(self.left(), limit)))
-        done = self.box.run(command, limit, f"{self.scratch}/{name}.txt", self.run.harness["output"])
+        done = self.command(self.box, command, limit, f"{self.scratch}/{name}.txt", self.run.harness["output"])
         words = clip(done, self.run.harness["output"], f"{self.scratch}/{name}.txt").rstrip("\n")
         if done["writes"]:
             words += "\n[still running in the background; " + ("the file with what it prints was deleted]" if done["lost"] else f"what it prints goes to {self.scratch}/{name}.txt]")
@@ -347,11 +424,18 @@ class Driver:
             return f"{path} was not changed: {done['error']}.", 1, 0.0
         return f"{'Created' if done['created'] else 'Edited'} {path}.", 0, 0.0
 
-    def check(self, command: str) -> bool:
+    def check(self, command: str, box=None, **evidence) -> bool:
         """Run the test of the outcome where the run's commands ran."""
         path = str(self.run.path / "check.txt")
         try:
-            done = self.box.run(command, CHECK_TIMEOUT, path, 8000)
+            limit = min(CHECK_TIMEOUT, max(1, math.ceil(self.left()))) if self.team and (self.team.root is not self or evidence) and math.isfinite(self.left()) else CHECK_TIMEOUT
+            self.checking = box or self.box
+            try:
+                if self.stop.is_set():
+                    return False
+                done = self.command(self.checking, command, limit, path, 8000)
+            finally:
+                self.checking = None
         except LabError:
             if self.stop.is_set():
                 return False
@@ -361,7 +445,7 @@ class Driver:
         words = clip(done, 8000, path)
         if not done["end"]:
             write(Path(path), words)
-        self.add({"kind": "check", "command": command, "exit": done["exit"], "text": words, "secs": done["secs"]})
+        self.add({"kind": "check", **evidence, "command": command, "exit": done["exit"], "text": words, "secs": done["secs"]})
         if self.files:
             self.files.save()  # what the check left behind is not the run's work, and `unread` need not tell of it
         return done["exit"] == 0
@@ -437,6 +521,8 @@ def create(task: str, dir: str, model: str, spec: dict, provider="", plain=False
                       "max_usd": max_usd, "max_secs": max_secs, "check": check,
                       "named": [p for p in named(f"{task}\n{check}") if not Path(p).is_relative_to(top)]},
                      core.plain(harness) if why else harness, [{"kind": "user", "text": task}] if task else [])
+    if harness.get("profile"):
+        run.update(agent_protocol=2)
     big = Files(run).too_big()
     if big and top != work and not Files(run).tracks(work.relative_to(top)):  # a new project in a home directory that happens to be a repository
         run.update(top=str(work), files=str(work))
@@ -471,7 +557,7 @@ def own_copies(run: Run):
         run.update(start=start, copied=sorted({*had, *names}))
 
 
-def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model: str = "", answer: str = "", **limits) -> Run:
+def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model: str = "", answer: str = "", assignment=None, **limits) -> Run:
     """A new run that starts where `parent` was before model call `at` (default: where it is now)."""
     parent.whole()
     log = parent.log()
@@ -497,6 +583,13 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
     head["named"] = sorted({*head["named"], *(path for path in named(f"{say}\n{answer}") if not Path(path).is_relative_to(head["top"]))})
     model = model or parent.head["model"]
     log = log[:cut]
+    if "agent_protocol" in parent.head:
+        head["agent_protocol"] = parent.head["agent_protocol"]
+    if assignment:
+        # Same filesystem machinery as a fork, but no inherited transcript or outstanding calls.
+        log = [{"kind": "user", "text": clean(assignment)}]
+    elif "role" in parent.head:
+        head.update(role=parent.head["role"], depth=parent.head["depth"])
     harness = core.lower({**parent.harness, **(changes or {})}, model)
     # Counted in requests and not in steps: one that got no reply was sent again as the same step.
     sent = sum(e["kind"] == "sample" for e in log)

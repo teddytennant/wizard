@@ -2,6 +2,8 @@
 
   lab run TASK            run the agent on a directory (TASK is text, a file, or - for stdin)
   lab try -n 3            copies of a run from where it is now; keep the result of one that passes
+  lab tree ID             assignment tree, goal evidence and cumulative cost
+  lab ctx -h              working memory commands inside a profile run
   lab show ID             what a run did, step by step
   lab fork ID --at 17     go again from before step 17, with a different harness, model or message
   lab say ID TEXT         tell a run something, or continue one that ended
@@ -83,18 +85,18 @@ def settings(words: list) -> dict:
     out = {}
     for word in words or ():
         key, eq, value = word.partition("=")
-        if not eq or key not in core.DEFAULT:
-            raise LabError(f"--set takes KEY=VALUE with one of {', '.join(core.DEFAULT)}, not '{word}'")
+        if not eq or key not in core.KEYS:
+            raise LabError(f"--set takes KEY=VALUE with one of {', '.join(core.KEYS)}, not '{word}'")
         if value.startswith("@"):
             try:
                 value = Path(value[1:]).read_text()
             except (OSError, UnicodeDecodeError) as error:
                 raise LabError(f"--set {key}: {error}") from None
-        if not isinstance(core.DEFAULT[key], str):
+        if not isinstance(core.KEYS[key], str):
             try:
                 value = json.loads(value)
             except ValueError:
-                raise LabError(f"--set {key}: '{value}' is not JSON ({key} is {type(core.DEFAULT[key]).__name__}, for example {json.dumps(core.DEFAULT[key])})") from None
+                raise LabError(f"--set {key}: '{value}' is not JSON ({key} is {type(core.KEYS[key]).__name__}, for example {json.dumps(core.KEYS[key])})") from None
         out[key] = value
     return out
 
@@ -687,6 +689,8 @@ def cmd_stop(args) -> int:
 
 def cmd_apply(args) -> int:
     run = Run(args.id)
+    if not args.undo and run.head.get("role") in ("reviewer", "gate"):
+        raise LabError("cannot apply a verification snapshot")
     changed = undo(run) if args.undo else instead(run) if args.instead else apply(run, args.force)
     print("\n".join(f"{status} {path}" for status, path in changed) or "nothing to change")
     for line in () if args.undo else left(run):
@@ -930,6 +934,15 @@ def parser() -> argparse.ArgumentParser:
     behind = argparse.ArgumentParser(add_help=False)
     behind.add_argument("--bg", action="store_true", help="print the run's id and go on without waiting (`lab wait ID`)")
 
+    from .audit import tree
+    p = command("tree", tree, "Assignments, cumulative spend and goal checks by run.", say)
+    p.add_argument("id")
+    from .context import command as context_command
+    p = command("ctx", context_command, "Edit completed steps next turn. replace reads a summary on stdin, import reads {step: summary} (empty drops, null restores). Preview estimates tokens and equal-price break-even turns.")
+    p.add_argument("op", choices="ls export drop replace restore pin unpin import preview apply reset read edit agent".split())
+    p.add_argument("keys", nargs="*", help="step numbers or inclusive ranges A:B, reference name, or on/off for edit or agent")
+    p.add_argument("--horizon", type=number(int, 1), help="stage if the estimated cache refill takes more turns than this to repay")
+    p.add_argument("--stage", action="store_true", help="accumulate edits until lab ctx apply")
     p = command("run", cmd_run, "Run the agent on a task in a directory, which it changes in place.", drive, which, where, change, alter, many, pick, behind)
     p.add_argument("task", help="what to do: text, a file with it, or - for stdin")
     p.add_argument("--dir", default=".", help="where to work (here)")
