@@ -2,17 +2,16 @@
 
 Wizard is a terminal coding agent that runs natively on **Windows, macOS and Linux**. Use your existing subscription, an API key or a local model.
 
-<a href="https://cdn.jsdelivr.net/gh/teddytennant/wizard@9b904d654842287d16a7a5d17dc2406275dc891d/demo/wizard.mp4">
+<a href="https://cdn.jsdelivr.net/gh/teddytennant/wizard@ac063e67ac18cddbe2dbdc78ce406b5c6f8cb3ee/demo/wizard.mp4">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="demo/poster.png">
-    <img src="demo/wizard.webp" width="100%" alt="Wizard fixes double brackets in Click’s --help output and reruns pytest.">
+    <img src="demo/wizard.webp" width="100%" alt="Wizard adds rain to fire.py. Pressing r puts out the flames. Pressing it again brings them back.">
   </picture>
 </a>
 
-14 seconds from a real Wizard session. Two tests failed on Click’s `--help` output. Wizard changed four lines and both passed.
+Wizard made seven edits and tested six grid sizes in 52 seconds. I restarted `fire.py` and pressed `r` twice. Playback is 2× with waits cut.
 
-[Install](#install) · [Full recording (52s, 1080p60)](https://cdn.jsdelivr.net/gh/teddytennant/wizard@9b904d654842287d16a7a5d17dc2406275dc891d/demo/wizard.mp4) · [Patch and test results](demo/) · [Docs](docs/README.md) · [Codegen](#how-wizard-generates-its-own-rust)
-  | [Discord](https://discord.gg/PCfBSW3Wv2)
+[Install](#install) · [Watch in 1080p60](https://cdn.jsdelivr.net/gh/teddytennant/wizard@ac063e67ac18cddbe2dbdc78ce406b5c6f8cb3ee/demo/wizard.mp4) · [Uncut session](https://cdn.jsdelivr.net/gh/teddytennant/wizard@ac063e67ac18cddbe2dbdc78ce406b5c6f8cb3ee/demo/turn.mp4) · [Run it yourself](demo/) · [Docs](docs/README.md) · [Codegen](#how-wizard-generates-its-own-rust) · [Discord](https://discord.gg/PCfBSW3Wv2)
 
 We gave Wizard, Microsoft FreeHand and Codex the same GPT model and **one shot at each of eight real bugs.**
 
