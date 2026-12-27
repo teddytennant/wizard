@@ -279,7 +279,7 @@ class Driver:
             name, args = call["function"]["name"], call["function"]["arguments"]
             self.listen({"kind": "start", "id": call["id"], "name": name, "arguments": args})
             try:
-                words, code, secs = getattr(self, f"tool_{name}")(args, f"{self.state.step}.{n + 1}") if name in self.run.harness["tools"] \
+                words, code, secs = getattr(self, f"tool_{name}")(args, f"{self.state.step}.{n + 1}") if name in self.state.visible \
                     else (f"There is no tool '{name}'.", None, 0.0)
             except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as error:
                 words, code, secs = f"Not run: bad arguments for {name} ({error}).", None, 0.0
@@ -311,6 +311,8 @@ class Driver:
             if event["kind"] == "user":
                 self.name(event["text"])
                 self.hear(event["text"])
+            elif event["kind"] in ("visibility", "pins", "context"):
+                self.add(event)
             else:
                 results = self.state.droppable(set(event["steps"]))
                 if results:

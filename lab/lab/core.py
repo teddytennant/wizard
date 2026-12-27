@@ -22,6 +22,11 @@ SMALL = DATA["small"]    # characters: a result shorter than this is not worth d
 NUDGES = DATA["nudges"]  # times an empty or cut-off reply is asked for again
 
 
+# Optional Python experiments, not part of the released kernel or its default request.
+EXPERIMENT = {"profile": "solo", "memory": True, "adaptive": False, "rules": "", "references": {}}
+KEYS = {**DEFAULT, **EXPERIMENT}
+
+
 class BadHarness(ValueError):
     pass
 
@@ -48,13 +53,15 @@ def lower(spec: dict, model: str) -> dict:
     if not isinstance(models, dict) or not all(isinstance(v, dict) for v in models.values()):
         raise BadHarness("`models` should be an object of objects, {PATTERN: {KEY: VALUE}}")
     layers = [*matching(DATA["models"], model), {k: v for k, v in spec.items() if k not in ("models", "space")}, *matching(models, model)]
-    flat = dict(DEFAULT)
+    experimental = any("profile" in layer for layer in layers)
+    defaults = KEYS if experimental else DEFAULT
+    flat = dict(defaults)
     for layer in layers:
         for key, value in layer.items():
-            if key not in DEFAULT:
+            if key not in defaults:
                 raise BadHarness(f"unknown harness key '{key}' (have: {', '.join(DEFAULT)})")
-            if type(value) is not type(DEFAULT[key]):
-                raise BadHarness(f"harness key '{key}' should be {type(DEFAULT[key]).__name__}, not {type(value).__name__}")
+            if type(value) is not type(defaults[key]):
+                raise BadHarness(f"harness key '{key}' should be {type(defaults[key]).__name__}, not {type(value).__name__}")
             options = DATA["harness"].get(key, {}).get("options")
             if options and value not in options:
                 raise BadHarness(f"harness key '{key}' should be one of {', '.join(o or 'nothing' for o in options)}, not '{value}'")
@@ -62,6 +69,11 @@ def lower(spec: dict, model: str) -> dict:
             if least is not None and value < least:
                 raise BadHarness(f"harness key '{key}' should be at least {least}, not {value}")
             flat[key] = value
+    if experimental:
+        if flat["profile"] != "solo":
+            raise BadHarness("unknown profile")
+        if not all(isinstance(v, str) for v in flat["references"].values()):
+            raise BadHarness("references should map names to text")
     for tool in flat["tools"]:
         if not isinstance(tool, str) or tool not in TOOLS:
             raise BadHarness(f"unknown tool '{tool}' (have: {', '.join(TOOLS)})")
@@ -105,7 +117,12 @@ class State:
 
     def __init__(self, harness: dict, head: dict, log: list):
         self.harness, self.head = harness, head
-        system = harness["system"].replace("{meter}", DATA["metered"] if harness["meter"] else "").replace("{dir}", head["dir"])
+        prompt = harness["system"]
+        self.edits, self.pins, self.visible = {}, set(), harness["tools"]
+        if "profile" in harness:
+            from .context import system
+            prompt = system(harness, head)
+        system = prompt.replace("{meter}", DATA["metered"] if harness["meter"] else "").replace("{dir}", head["dir"])
         self.messages = [{"role": "system", "content": [{"type": "text", "text": system}]}]
         self.step = 0          # model calls so far; the reply to call n is step n
         self.turn = 0          # model calls since the user last spoke
@@ -144,19 +161,29 @@ class State:
                 self.messages.append({"role": "tool", "content": []})
             self.messages[-1]["content"].append(block)
             self.where[e["id"]] = (block, self.step)
+        elif kind == "visibility" and self.harness.get("adaptive") and self.head.get("role") != "reviewer":
+            self.visible = [t for t in self.visible if t != "edit"] + (["edit"] if e["edit"] else [])
+        elif kind == "pins":
+            (self.pins.update if e["pin"] else self.pins.difference_update)(e["steps"])
+        elif kind == "context":
+            self.edits = {k: v for k, v in {**self.edits, **e["changes"]}.items() if v is not None}
         elif kind == "rewrite":
             for id, words in e["results"].items():
                 self.where[id][0]["content"] = words
 
     def request(self) -> dict:
-        return {"model": self.head["model"], "effort": self.harness["effort"], "tools": tools(self.harness), "messages": self.messages}
+        messages = self.messages
+        if self.edits:
+            from .context import projection
+            messages = projection(messages, self.edits)
+        return {"model": self.head["model"], "effort": self.harness["effort"], "tools": tools({**self.harness, "tools": self.visible}), "messages": messages}
 
     def droppable(self, steps=None) -> dict:
         """Results that can be dropped, call id -> what to say instead. `steps` picks them, else all but the newest."""
         out = {}
         for id, (block, step) in self.where.items():
             old = step in steps if steps is not None else step <= self.step - self.harness["shrink_keep"]
-            if old and len(block["content"]) > SMALL and not block["content"].startswith("[dropped"):
+            if old and str(step) not in self.pins and str(step) not in self.edits and len(block["content"]) > SMALL and not block["content"].startswith("[dropped"):
                 out[id] = DATA["dropped"].replace("{size}", str(len(block["content"]))).replace("{step}", str(step))
         return out
 

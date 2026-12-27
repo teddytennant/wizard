@@ -315,7 +315,7 @@ def search(spec: dict, model: str, paths: list, source, n: int, jobs: int, say, 
     base, space = core.lower(spec, model), spec["space"]
     if not isinstance(space, dict) or not all(isinstance(v, list) and v for v in space.values()):
         raise LabError('"space" should give a list of values for each key, for example {"meter": [true, false]}')
-    unknown = set(space) - set(core.DEFAULT)
+    unknown = set(space) - set(core.KEYS)
     if unknown:
         raise LabError(f"\"space\" has unknown keys: {', '.join(sorted(unknown))}")
     field = [c for c in candidates(spec["space"]) if any(base.get(k) != v for k, v in c.items())]

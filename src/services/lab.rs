@@ -27,6 +27,7 @@ const FILES: &[(&str, &str)] = files![
     "attempts.py",
     "box.py",
     "cli.py",
+    "context.py",
     "core.py",
     "default.json",
     "files.py",

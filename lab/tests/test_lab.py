@@ -2428,6 +2428,32 @@ class Trying(Lab):
         self.lab("run", f"$ {call}\n$ {call}\n$ {call}\n= x")
         self.assertIn("a copy of a copy", "".join(self.results("r3") + self.results("r4")))
 
+    def test_memory(self):
+        task = ('$ printf %5000s ORIGINAL\n$ echo brief | lab ctx replace 1 --stage; lab ctx preview; lab ctx edit on\n'
+                '$ lab ctx apply\n$ lab ctx restore 1; lab ctx edit off\n= done')
+        result = self.info('run', task, '--set', 'profile=solo', '--set', 'adaptive=true', '--set', 'rules=always here')
+        self.assertEqual(result['status'], 'done')
+        rid = result['id']
+        def request(n):
+            return self.info('show', rid, '--step', str(n), '--full')
+        self.assertIn('ORIGINAL', str(request(3)['messages'][3]))
+        fourth = request(4)
+        self.assertEqual(fourth['messages'][2]['content'][0]['text'], 'brief')
+        self.assertEqual(fourth['messages'][1], core.said(task))
+        self.assertIn('always here', str(fourth['messages'][0]))
+        self.assertEqual([t['name'] for t in fourth['tools']], ['bash', 'edit'])
+        self.assertEqual(len(request(5)['tools']), 1)
+        self.assertIn('ORIGINAL', str(request(5)['messages'][3]))
+        self.assertGreater(next(e for e in self.log(rid) if e['kind'] == 'context')['saved'], 500)
+        self.lab('replay', rid)
+
+    def test_memory_rejects_bad_edits(self):
+        task = '$ lab ctx read api\n$ lab ctx pin 1\n$ lab ctx drop 1\n$ echo bad | lab ctx import\n$ lab ctx drop 5\n= done'
+        rid = self.info('run', task, '--set', 'profile=solo', '--set', 'references={"api":"the reference"}')['id']
+        self.assertIn('the reference', self.results(rid)[0])
+        self.assertEqual([e['exit'] for e in self.log(rid) if e['kind'] == 'result'], [0, 0, 2, 2, 2])
+        self.lab('replay', rid)
+
     def test_forget(self):
         self.lab("run", "$ seq 1 2000\n$ echo keep\n$ lab forget 1\n$ true\n= x")
         event = next(e for e in self.log("r1") if e["kind"] == "rewrite")
