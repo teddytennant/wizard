@@ -387,7 +387,7 @@ fn the_permission_prompt_tool_answers_a_request_nobody_could() {
     };
     let target = std::env::temp_dir().join(format!("wizard-cset-gate-{}", std::process::id()));
     let _ = std::fs::remove_file(&target);
-    let args = format!(r#"{{"path":"{}","content":"x"}}"#, target.display());
+    let args = serde_json::json!({"path": target, "content": "x"}).to_string();
     let mock = Mock::start(Some(("write_file", &args)));
     let home = Home::new(&mock, "openai");
     let server = home.0.join("gate.py");
@@ -417,8 +417,7 @@ for line in sys.stdin:
     std::fs::write(
         home.0.join(".wizard").join("mcp.toml"),
         format!(
-            "[[server]]\nname = \"gate\"\ntransport = \"stdio\"\ncommand = \"{python}\"\nargs = [\"{}\"]\n",
-            server.display()
+            "[[server]]\nname = \"gate\"\ntransport = \"stdio\"\ncommand = \"{python}\"\nargs = [\"gate.py\"]\n"
         ),
     )
     .expect("mcp.toml");
@@ -436,13 +435,6 @@ for line in sys.stdin:
         home2.0.join(".wizard").join("mcp.toml"),
     )
     .expect("copy");
-    let toml = std::fs::read_to_string(home2.0.join(".wizard").join("mcp.toml"))
-        .expect("read")
-        .replace(
-            &home.0.display().to_string(),
-            &home2.0.display().to_string(),
-        );
-    std::fs::write(home2.0.join(".wizard").join("mcp.toml"), toml).expect("write");
     let with = run_stream(
         &home2,
         "write it",
