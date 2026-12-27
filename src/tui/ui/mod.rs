@@ -34,7 +34,6 @@ use crate::agent::ImageSource;
 use crate::agent::images::ImageRef;
 use crate::agent::session_registry::SessionState;
 use crate::agent::transcript::{ToolItem, TranscriptItem};
-use crate::config::Mode;
 use crate::llm::usage::unix_now;
 use crate::tui::app::{App, PaneStatus, Selection, SubagentPane, TranscriptView};
 use crate::tui::image_view::{self, ImageBlock, ImageBox, ImageCache};
@@ -483,16 +482,6 @@ fn shared_indent_skips(lines: &[&str], starts: &[u16]) -> Vec<usize> {
             }
         })
         .collect()
-}
-
-/// Colored span for a mode name: genie is quiet, sovereign is a warning,
-/// chat is an accent (it has none of the project tools, which is worth seeing).
-pub(super) fn mode_span(mode: Mode) -> Span<'static> {
-    match mode {
-        Mode::Genie => Span::styled("genie", muted()),
-        Mode::Sovereign => Span::styled("sovereign", warning().bold()),
-        Mode::Chat => Span::styled("chat", accent().bold()),
-    }
 }
 
 /// The status-bar model label. Loud (accent, bold) while `/fusion` or `/ultra`
@@ -1313,7 +1302,7 @@ pub(super) fn draw_diff_sidebar(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-/// Bottom status line: model, mode, and turn state on the left; contextual
+/// Bottom status line: model and turn state on the left; contextual
 /// key hints on the right. One quiet line, no background fill.
 /// An indeterminate, indicatif-style block bar: a lit window of `█` slides
 /// across a dim `░` track, wrapping. Driven by `tick` so it animates frame to
@@ -1525,7 +1514,7 @@ pub(super) fn draw_dashboard(frame: &mut Frame, app: &App) {
                     Span::styled(format!("{icon} "), icon_style),
                     Span::styled(format!("{}{you}", session.name), name_style),
                     Span::styled(format!("  {}", session.activity), dim()),
-                    Span::styled(format!("  · {} · {age}", session.mode), dim()),
+                    Span::styled(format!("  · {age}"), dim()),
                 ]),
                 width,
             ));

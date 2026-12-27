@@ -12,7 +12,7 @@
 //! replays its transcript as updates, and continues it, so an editor's thread
 //! history reaches every Wizard conversation, from any surface, and a client
 //! that restarted this process picks the conversation up where it left off.
-//! Every session advertises `model`, `thought_level`, and `wizard_mode` config
+//! Every session advertises `model`, `thought_level`, and `search_backend` config
 //! options, plus `permission_mode` while permissions are on (setting it turns them on), and
 //! `session/set_config_option` changes them for that session alone; see
 //! [`models`]. It also advertises the slash commands this surface
@@ -821,7 +821,7 @@ struct SessionEntry {
     cwd: PathBuf,
     /// The session file, for the same rebuild.
     session: Session,
-    /// The model, effort, and mode this session runs with.
+    /// The model, effort, and permissions this session runs with.
     selection: Selection,
     /// Set while a session this connection created has never been prompted:
     /// its file is removed when the connection ends.
@@ -1172,7 +1172,7 @@ fn apply_permission(agent: &Agent, mode: PermissionMode) {
 }
 
 /// `session/set_config_option`: switch this session's model, reasoning
-/// effort, or mode. Effort and mode apply in place; a model switch rebuilds
+/// effort, or permissions. Effort and permissions apply in place; a model switch rebuilds
 /// the session's agent over its file, so the conversation carries over. The
 /// choice lasts as long as the session is open here, and a client re-applies
 /// it after `session/load`, unless the request asks for a model or effort to
@@ -1232,11 +1232,6 @@ async fn set_config_option(
             pick = Some(DefaultPick::Effort(effort));
             selection.effort = effort;
             agent.set_reasoning_effort(effort);
-        }
-        models::MODE_OPTION => {
-            let mode = models::parse_mode(&value).ok_or_else(acp::Error::invalid_params)?;
-            selection.mode = mode;
-            agent.set_mode(mode);
         }
         models::PERMISSION_OPTION => {
             let mode = models::parse_permission(&value).ok_or_else(acp::Error::invalid_params)?;
@@ -1964,7 +1959,7 @@ async fn run_prompt(
 /// only, and answer with what it said. No turn and no model call, except for
 /// the commands whose whole point is one (`/btw`, `/compact`, `/evolve`).
 ///
-/// A change to the model, effort, or mode is also sent as a
+/// A change to the model, effort, or permissions is also sent as a
 /// `config_option_update`, so the client's pickers show what the session now
 /// runs. With `save`, a provider, model or effort it picked is the default too.
 async fn run_slash_command(

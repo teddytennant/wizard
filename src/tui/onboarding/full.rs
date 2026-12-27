@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use crate::claude::import::{self, ImportSelection};
-use crate::config::{Config, Credentials, GatewayConfig, GatewayKind, Mode, ProviderKind};
+use crate::config::{Config, Credentials, GatewayConfig, GatewayKind, ProviderKind};
 use crate::platform::hardware;
 use crate::tui::skin::Skin;
 use crate::tui::theme;
@@ -249,27 +249,7 @@ fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
         None => return Ok(None),
     };
 
-    // Step 4, mode.
-    let mode_options = [
-        Opt::new(
-            "Genie, interactive",
-            "bypass permissions; acts without asking (recommended)",
-        ),
-        Opt::new("Sovereign, autonomous", "autonomous; works continuously"),
-    ];
-    let mode = match select(
-        terminal,
-        "Mode",
-        "How should Wizard behave by default?",
-        &mode_options,
-        0,
-    )? {
-        Some(0) => Mode::Genie,
-        Some(_) => Mode::Sovereign,
-        None => return Ok(None),
-    };
-
-    // Step 5, the interface. Purely how the terminal looks: the same Wizard
+    // Step 4, the interface. Purely how the terminal looks: the same Wizard
     // commands, onboarding, providers and keys under every one of them, which
     // is what the detail line has to say, because "Claude Code" in a list of
     // options otherwise reads as a choice of *agent*.
@@ -289,7 +269,7 @@ fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
         None => return Ok(None),
     };
 
-    // Step 6, web search backend (used by the `web_search` tool). DuckDuckGo
+    // Step 5, web search backend (used by the `web_search` tool). DuckDuckGo
     // needs no key; the keyed backends prompt for one; xAI reuses an existing
     // sign-in when present so the user is not asked to authenticate twice.
     let (web_search_backend, web_search_api_key) = match collect_web_search(terminal)? {
@@ -297,7 +277,7 @@ fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
         None => return Ok(None),
     };
 
-    // Step 7, optional: import artifacts from an existing Claude Code install.
+    // Step 6, optional: import artifacts from an existing Claude Code install.
     // Only shown when `~/.claude` exists. Esc here skips the import (the rest of
     // the config is already complete) rather than aborting onboarding.
     let claude_import = if import::claude_home().is_some() {
@@ -317,7 +297,6 @@ fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
         gateway_kind: gateway.kind,
         gateway_token_env: gateway.token_env,
         gateway_allowed_chat_ids: gateway.allowed_chat_ids,
-        mode,
         skin,
         web_search_backend,
         web_search_api_key,
@@ -984,7 +963,6 @@ fn print_summary(config: &Config) {
     println!("  model    : {}", provider.model);
     println!("  endpoint : {}", provider.base_url);
     println!("  gateway  : {}", config.gateway.kind);
-    println!("  mode     : {}", config.mode);
     println!("  config   : {path}");
     println!();
     println!("Next steps:");

@@ -35,7 +35,7 @@ impl App {
             busy: self.turn.is_some(),
             model: self.cfg.model.clone(),
             effort: self.cfg.effort.clone(),
-            mode: self.cfg.mode.clone(),
+            mode: "genie".into(),
             plan: self.plan,
             vim: self.vim.label(),
         }

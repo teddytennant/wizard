@@ -36,7 +36,6 @@ tool ([below](#what-the-agent-may-run)).
 |---------|--------------|-------|
 | `/model [tag]` | Show the model, or switch to `tag`; no argument opens the picker | with a tag |
 | `/effort [low\|medium\|high\|xhigh\|default]` | Reasoning effort for models that take one (xAI Grok 4.x, OpenAI o-series and gpt-5). No argument opens the picker; `default` (or `off`) goes back to the provider's default | with a level |
-| `/mode [genie\|sovereign\|chat]` | Show or switch the mode. `/genie`, `/sovereign` and `/chat` are shortcuts ([modes.md](modes.md)) | with a mode |
 | `/plan` | Toggle plan mode: read-only until a plan is approved. Shift+Tab cycles genie, ask, plan, omakase | yes |
 | `/omakase` | Toggle omakase: plan mode where the agent decides and approves its own plan ([modes.md](modes.md)) | yes |
 | `/fusion [config]` | Toggle model fusion, or configure the panel ([fusion.md](fusion.md)) | bare toggle |
@@ -70,7 +69,7 @@ is for that session only ([acp.md](acp.md)).
 
 | Command | What it does | Agent |
 |---------|--------------|-------|
-| `/status` | Model, provider, mode, effort, session id, usage, todo progress, background tasks | yes |
+| `/status` | Model, provider, effort, session id, usage, todo progress, background tasks | yes |
 | `/cost` | Session tokens, priced when the provider has rates set ([usage.md](usage.md#token-usage-and-cost)) | yes |
 | `/usage` | Plan limits of every signed-in subscription, plus the session's tokens on an API-key provider ([usage.md](usage.md#subscription-limits)) | yes |
 | `/bashes` | Background tasks started by `execute` with `run_in_background` ([tasks.md](tasks.md)) | yes |
@@ -110,7 +109,7 @@ since nothing is finished to judge. The status line reads `◎ /goal active (3d 
 
 The agent may set a goal but cannot clear, resume or replace one while its loop runs. The critic
 loop runs in the TUI; over ACP and the gateway the goal is only saved or cleared. The same file
-drives sovereign and continuous runs ([modes.md](modes.md)).
+drives continuous runs ([modes.md](modes.md)).
 
 ## Claude Code names
 
@@ -212,14 +211,14 @@ The full looks (`/ui opencode` and the rest) have Wizard's commands plus a few o
 
 The agent runs commands with its `run_command` tool, passing the line as you would type it
 (`/effort high`, `/model claude-sonnet-5-6`, `/reload`). A command it queues runs when the current
-turn ends, so a model, mode or effort change applies from the next turn on. For context pressure
+turn ends, so a model or effort change applies from the next turn on. For context pressure
 the agent has the `compact` tool, which works mid-turn on every surface; a queued `/compact` waits
 for the turn to end ([usage.md](usage.md#agent-managed-context)).
 
 The Agent columns above are the whole list; everything else is refused, and the refusal is the
 tool's result, so the model reads why. In short, the agent cannot:
 
-- stop at a picker: `/model`, `/mode` and `/effort` need their argument, and `/fusion config`,
+- stop at a picker: `/model` and `/effort` need their argument, and `/fusion config`,
   `/ultra config` and `/agents` are refused;
 - end, clear, rewind or switch the session: `/quit`, `/clear`, `/rewind`, `/resume`, `/resume-claude`;
 - set up or change the tool: `/provider`, `/login`, `/publish`, `/evolve`, `/server`, `/plugins`;

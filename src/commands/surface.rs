@@ -40,7 +40,7 @@ use super::{
 };
 use crate::agent::{RewindCandidate, RewindWhat};
 use crate::claude::import::ImportSelection;
-use crate::config::{Config, Mode, ProviderKind, ReasoningEffort, StepBudget, UltraConfig};
+use crate::config::{Config, ProviderKind, ReasoningEffort, StepBudget, UltraConfig};
 use crate::tools::tasks::Task;
 
 /* ---------------------------------------------------------------------- */
@@ -103,8 +103,6 @@ impl Surface {
 pub enum Chooser {
     /// `/model`: the installed models.
     Model,
-    /// `/mode`: genie or sovereign.
-    Mode,
     /// `/effort`: the reasoning levels.
     Effort,
     /// `/rewind`: the turns there is something to go back to.
@@ -144,7 +142,6 @@ impl Chooser {
         };
         match self {
             Chooser::Model => Some("usage: /model <tag> — or pick one from the model menu".into()),
-            Chooser::Mode => Some("usage: /mode <genie|sovereign|chat>".into()),
             Chooser::Effort => Some("usage: /effort <low|medium|high|xhigh|default>".into()),
             Chooser::FusionPanel => Some(edit("panel", "fusion", "fusion")),
             Chooser::UltraRoster => Some(edit("roster", "ultra", "ultra")),
@@ -254,7 +251,6 @@ pub struct SessionSnapshot {
     pub provider_name: String,
     pub provider_kind: ProviderKind,
     pub provider_base_url: String,
-    pub mode: Mode,
     pub effort: Option<ReasoningEffort>,
     /// The step budget a turn runs under, when the surface tracks one.
     pub max_steps: Option<StepBudget>,
@@ -350,10 +346,6 @@ pub trait CommandSurface {
     /// `/model <tag>`. Reporting is the surface's: one rebuilds in the
     /// background and answers when it lands, the other swaps in place.
     async fn set_model(&mut self, tag: String);
-
-    /// `/mode <genie|sovereign>`. `false` when the surface refused and has
-    /// already said why (a turn is running, the agent is rebuilding).
-    async fn set_mode(&mut self, mode: Mode) -> bool;
 
     /// `/effort <level>`; `None` clears back to the provider default.
     async fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool;
@@ -575,13 +567,6 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
             match settings.refuse_model(&tag) {
                 Some(why) => surface.error(why),
                 None => surface.set_model(tag).await,
-            }
-        }
-
-        SlashCommand::Mode(None) => choose(surface, Chooser::Mode, spec).await,
-        SlashCommand::Mode(Some(mode)) => {
-            if surface.set_mode(mode).await {
-                surface.notice(format!("switched to {mode} mode"));
             }
         }
 
@@ -893,7 +878,7 @@ fn unavailable(name: &str, surface: Surface) -> String {
         }
         // The whole menu is in the interface this process draws itself.
         (Surface::Acp, "settings") => format!(
-            "/provider, /model, /effort, /mode and /ui change their setting and save it. `wizard \
+            "/provider, /model, /effort and /ui change their setting and save it. `wizard \
              setup` in a shell asks about all of them, and they are kept in {}",
             crate::platform::paths::shown("config.toml")
         ),
@@ -989,12 +974,11 @@ fn status_report(session: &SessionSnapshot) -> String {
         .map(|effort| effort.to_string())
         .unwrap_or_else(|| "default".to_string());
     let mut text = format!(
-        "model: {}\nprovider: {} ({}{})\nmode: {}\neffort: {effort}",
+        "model: {}\nprovider: {} ({}{})\neffort: {effort}",
         session.model,
         session.provider_name,
         session.provider_kind,
         crate::config::ProviderConfig::at_url(&session.provider_base_url),
-        session.mode,
     );
     if let Some(steps) = session.max_steps {
         text.push_str(&format!("\nsteps: {steps}"));
@@ -1215,12 +1199,12 @@ fn rewind_detail(candidate: &RewindCandidate) -> String {
 }
 
 /// `/goal`: the standing mission for this workspace
-/// (`<project_root>/.wizard/mission.toml`), which drives sovereign runs.
+/// (`<project_root>/.wizard/mission.toml`), which drives continuous runs.
 fn goal_report(project_root: &Path) -> String {
     match crate::agent::mission::Mission::load(project_root) {
         Err(err) => format!("could not read mission: {err:#}"),
         Ok(None) => "no standing goal set — use `/goal <text>` to set one \
-                     (drives sovereign/continuous mode); `/goal clear` drops one"
+                     (drives continuous mode); `/goal clear` drops one"
             .to_string(),
         Ok(Some(mission)) => {
             let age = crate::agent::mission::age_label(mission.since(), chrono::Utc::now());
@@ -1329,7 +1313,6 @@ mod tests {
                 provider_name: "p".to_string(),
                 provider_kind: ProviderKind::OLLAMA,
                 provider_base_url: "u".to_string(),
-                mode: Mode::Genie,
                 effort: None,
                 max_steps: None,
                 session: None,
@@ -1363,10 +1346,6 @@ mod tests {
         }
         async fn set_model(&mut self, _tag: String) {
             self.verb("set_model");
-        }
-        async fn set_mode(&mut self, _mode: Mode) -> bool {
-            self.verb("set_mode");
-            true
         }
         async fn set_effort(&mut self, _effort: Option<ReasoningEffort>) -> bool {
             self.verb("set_effort");
@@ -1735,9 +1714,6 @@ mod tests {
             }
             async fn set_model(&mut self, tag: String) {
                 self.0.set_model(tag).await;
-            }
-            async fn set_mode(&mut self, mode: Mode) -> bool {
-                self.0.set_mode(mode).await
             }
             async fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool {
                 self.0.set_effort(effort).await

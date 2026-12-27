@@ -1,6 +1,6 @@
 //! Binary entry point: parse arguments, install a terminal-restoring panic
-//! hook, and hand off to the library runner. Every routing decision (the genie
-//! TUI, the sovereign headless loop, `--evolve`, and each subcommand) lives in
+//! hook, and hand off to the library runner. Every routing decision (the
+//! TUI, the headless loop, `--evolve`, and each subcommand) lives in
 //! [`wizard::run`], so there is exactly one place that answers "what does this
 //! invocation do".
 //!

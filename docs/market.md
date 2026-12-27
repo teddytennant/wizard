@@ -62,7 +62,7 @@ Tier-1 evolutions (skills, MCP server registrations, scripted tools, subagents) 
 
 ## Gated and logged
 
-Publish is logged like deep evolve, and both run `/publish` directly with no approval gate. Genie narrates the fork target, branch, and source commit as it proceeds; sovereign publishes as part of its unattended flow.
+Publish is logged like deep evolve, and both run `/publish` directly with no approval gate.
 
 Every publication is appended to `~/.wizard/evolution.jsonl` alongside deep-evolve records, with the fork repo, branch, and the short commit SHA that was pushed.
 

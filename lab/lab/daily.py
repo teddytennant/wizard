@@ -118,7 +118,7 @@ def configuration():
     if hashlib.sha256(raw).hexdigest() != (ROOT / 'config.sha256').read_text().strip():
         return None
     cfg = tomllib.loads(raw.decode())
-    if (cfg.get('active_provider'), cfg.get('model'), cfg.get('mode')) != ('chatgpt', 'gpt-6.3-astra', 'genie'):
+    if (cfg.get('active_provider'), cfg.get('model'), cfg.get('mode', 'genie')) != ('chatgpt', 'gpt-6.3-astra', 'genie'):
         return None
     if any(cfg.get(key) for key in ('permissions', 'gates', 'self_check', 'plan_first', 'continuous', 'code_mode', 'omakase')):
         return None

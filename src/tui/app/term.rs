@@ -209,7 +209,6 @@ pub(super) fn edit_config_file(app: &mut App, terminal: &mut Tui) {
         Ok(status) if status.success() => match Config::load() {
             Ok(config) => {
                 app.config = config;
-                app.status.mode = app.config.mode;
                 app.status.model = app.config.active().model;
                 app.notice("config reloaded — restart for provider/model changes to take effect");
             }
@@ -262,7 +261,6 @@ pub(super) fn run_setup_suspended(
     let saved = match outcome {
         Ok(Some(config)) => {
             app.config = config;
-            app.status.mode = app.config.mode;
             true
         }
         Ok(None) => {

@@ -200,7 +200,7 @@ impl Home {
         std::fs::write(
             dir.join(".wizard").join("config.toml"),
             format!(
-                "model = \"fake-model\"\nactive_provider = \"fake\"\nmode = \"sovereign\"\n\
+                "model = \"fake-model\"\nactive_provider = \"fake\"\n\
                  retry_base_secs = 0\nretry_max_secs = 0\n\n\
                  [[providers]]\nname = \"fake\"\nkind = \"openai\"\n\
                  base_url = \"http://127.0.0.1:{}/v1\"\nmodel = \"fake-model\"\n\n\
@@ -240,7 +240,7 @@ impl Drop for Home {
 
 fn banner(mock: &Mock, task: &str) -> String {
     format!(
-        "wizard sovereign — model fake-model @ http://127.0.0.1:{}/v1 — task: {task}\n",
+        "wizard — model fake-model @ http://127.0.0.1:{}/v1 — task: {task}\n",
         mock.port
     )
 }
@@ -253,7 +253,7 @@ fn text(bytes: &[u8]) -> String {
 fn a_plain_answer_is_all_stdout_holds() {
     let mock = Mock::start(vec![Reply::Text("hello there")]);
     let home = Home::new(&mock);
-    let out = home.run(&["-p", "say hi"]);
+    let out = home.run(&["-p", "say hi", "--verbose"]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(text(&out.stdout), "hello there\n");
     assert_eq!(
@@ -265,8 +265,7 @@ fn a_plain_answer_is_all_stdout_holds() {
     );
 }
 
-/// The other tests run sovereign, which nobody watches and so shows its
-/// progress. A plain run is one answer for whoever is waiting, and
+/// A plain run is one answer for whoever is waiting, and
 /// `claude -p` and `pi -p` leave stderr empty for it.
 #[test]
 fn a_plain_run_is_quiet_on_stderr_unless_verbose() {
@@ -279,14 +278,14 @@ fn a_plain_run_is_quiet_on_stderr_unless_verbose() {
         Reply::Text("the final answer"),
     ]);
     let home = Home::new(&mock);
-    let out = home.run(&["-p", "say bash", "--mode", "genie"]);
+    let out = home.run(&["-p", "say bash"]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(text(&out.stdout), "the final answer\n");
     assert_eq!(text(&out.stderr), "");
 
     let mock = Mock::start(vec![Reply::Status(401)]);
     let home = Home::new(&mock);
-    let out = home.run(&["-p", "say hi", "--mode", "genie"]);
+    let out = home.run(&["-p", "say hi"]);
     assert_eq!(out.status.code(), Some(1));
     let err = text(&out.stderr);
     assert!(err.contains("scripted failure"), "errors still show: {err}");
@@ -294,7 +293,7 @@ fn a_plain_run_is_quiet_on_stderr_unless_verbose() {
 
     let mock = Mock::start(vec![Reply::Text("hello there")]);
     let home = Home::new(&mock);
-    let out = home.run(&["-p", "say hi", "--mode", "genie", "--verbose"]);
+    let out = home.run(&["-p", "say hi", "--verbose"]);
     let err = text(&out.stderr);
     assert!(err.contains("— model fake-model"), "{err}");
     assert!(err.contains("[finished"), "{err}");
@@ -311,7 +310,7 @@ fn text_said_before_a_tool_call_is_progress_not_the_answer() {
         Reply::Text("the final answer"),
     ]);
     let home = Home::new(&mock);
-    let out = home.run(&["-p", "say bash"]);
+    let out = home.run(&["-p", "say bash", "--verbose"]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(text(&out.stdout), "the final answer\n");
     assert_eq!(
@@ -329,7 +328,7 @@ fn text_said_before_a_tool_call_is_progress_not_the_answer() {
 fn a_failed_call_leaves_stdout_empty_and_says_why_on_stderr() {
     let mock = Mock::start(vec![Reply::Status(401)]);
     let home = Home::new(&mock);
-    let out = home.run(&["-p", "say hi"]);
+    let out = home.run(&["-p", "say hi", "--verbose"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(text(&out.stdout), "");
     let err = text(&out.stderr);
@@ -638,7 +637,13 @@ fn a_refused_permission_is_listed_and_shown_as_denied() {
     };
     let mock = Mock::start(script());
     let home = Home::new(&mock);
-    let out = home.run(&["-p", "say bash", "--permission-mode", "default"]);
+    let out = home.run(&[
+        "-p",
+        "say bash",
+        "--permission-mode",
+        "default",
+        "--verbose",
+    ]);
     assert_eq!(text(&out.stdout), "could not run it\n");
     assert!(
         text(&out.stderr).contains("← execute [denied]\n"),
@@ -699,7 +704,7 @@ fn a_closed_stdout_does_not_panic_or_change_the_exit_code() {
     let mock = Mock::start(vec![Reply::Text("hello there")]);
     let home = Home::new(&mock);
     let mut child = home
-        .command(&["-p", "say hi"])
+        .command(&["-p", "say hi", "--verbose"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1029,7 +1034,7 @@ fn a_mistyped_active_provider_is_said_on_stderr() {
         .unwrap()
         .replace("active_provider = \"fake\"", "active_provider = \"fkae\"");
     std::fs::write(&path, config).unwrap();
-    let out = home.run(&["-p", "say hi", "--mode", "genie"]);
+    let out = home.run(&["-p", "say hi"]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(text(&out.stdout), "hello\n");
     let err = text(&out.stderr);

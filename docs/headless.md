@@ -1,15 +1,15 @@
 # Headless output formats and exit codes
 
-A sovereign run (`wizard --mode sovereign -p "task"`, or any `-p` run without a terminal) reports on stdout and stderr. `--output-format` selects how:
+`wizard -p "task"` reports on stdout and stderr. `--output-format` selects how:
 
 ## `text` (default)
 
 stdout is the model's answer, written once when the run ends, and nothing else: `answer=$(wizard -p "...")` and `wizard -p "..." > out.txt` hold what `claude -p` would hold. The answer is the text of the last model reply. Text the model said before a tool call is progress, not the answer, and so is a reply the run asked past: one that ended over a background command still running, one a `Stop` hook sent back, one that was cut off. Under `json`, `result` is that last reply and `text` is every reply, a blank line between them.
 
-A plain `wizard -p` writes nothing else to stderr unless something went wrong: errors, warnings and notices still show, as with `claude -p` and `pi -p`. Progress goes to stderr as it happens when you pass `--verbose`, and in a run nobody is watching (`--mode sovereign`, `--continuous`, `--loop`, `--max-hours`), so a log that captures both streams (`2>&1`, a service's journal) still shows a long run live:
+A plain `wizard -p` writes nothing else to stderr unless something went wrong: errors, warnings and notices still show, as with `claude -p` and `pi -p`. Progress goes to stderr as it happens when you pass `--verbose`, and in a run nobody is watching (`--continuous`, `--loop`, `--max-hours`), so a log that captures both streams (`2>&1`, a service's journal) still shows a long run live:
 
 ```
-wizard sovereign — model grok-4.7 @ https://api.x.ai/v1 — task: fix the build
+wizard — model grok-4.7 @ https://api.x.ai/v1 — task: fix the build
 Let me look at the failing test.
 → execute {"command":"cargo test"}
 ← execute [ok]
@@ -126,7 +126,7 @@ The process exit code encodes why the run ended:
 | 6 | the completion review said `FAIL` and no later review passed (one-shot runs) |
 | 130 / 143 | a one-shot run stopped by SIGINT / SIGTERM (`128 + signal`; SIGHUP is 129) |
 
-Exit 3 covers three breakers: a sovereign run's same call *faulting* identically 6 times in a row, any one tool failing 8 times in a row by repeating a command or an error, and the provider breaker opening after 8 consecutive transient model-call failures. Only a fault, a tool that could not be run at all, reaches the first one; a tool that ran and reported a non-zero exit or a missing file is diagnostic signal and never trips it, and 3 identical repeats are the nudge to change approach rather than the trip. A failure with a new command and a new error is an attempt, not a repeat, so a compile-and-fix or proof loop is not cut off. The first trip in a turn only warns the model and asks it to save its notes; the next one ends the run. Exit 0 also covers a signal that stops a `--continuous` run, not only `.wizard/loop-control`.
+Exit 3 covers three breakers: an unattended run's same call *faulting* identically 6 times in a row, any one tool failing 8 times in a row by repeating a command or an error, and the provider breaker opening after 8 consecutive transient model-call failures. Only a fault, a tool that could not be run at all, reaches the first one; a tool that ran and reported a non-zero exit or a missing file is diagnostic signal and never trips it, and 3 identical repeats are the nudge to change approach rather than the trip. A failure with a new command and a new error is an attempt, not a repeat, so a compile-and-fix or proof loop is not cut off. The first trip in a turn only warns the model and asks it to save its notes; the next one ends the run. Exit 0 also covers a signal that stops a `--continuous` run, not only `.wizard/loop-control`.
 
 A model that returns nothing at all, four times in a row, is a hard error (exit 1), not a finished run.
 
@@ -141,7 +141,7 @@ A one-shot run exits `128 + signal`. A `--continuous` run stops the same way and
 So a CI invocation can distinguish "the agent finished" from "the agent gave up":
 
 ```sh
-wizard --mode sovereign -p "make the tests pass" --output-format json > result.json
+wizard -p "make the tests pass" --output-format json > result.json
 case $? in
   0) echo ok ;;
   2) echo "ran out of steps" ;;
@@ -149,4 +149,4 @@ case $? in
 esac
 ```
 
-A real TUI session and the gateway are unaffected by `--output-format`; they exit 0 on a clean quit. Note that `wizard -p "task"` with no terminal on stdin/stdout falls through to the headless runner, which does honor `--output-format` and these exit codes; that is what makes the format usable from a pipe or a CI job without `--mode sovereign`.
+A real TUI session and the gateway are unaffected by `--output-format`; they exit 0 on a clean quit.

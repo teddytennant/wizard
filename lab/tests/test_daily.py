@@ -30,7 +30,6 @@ class Daily(unittest.TestCase):
         self.cfg.mkdir()
         (self.cfg / 'config.toml').write_text('''active_provider="chatgpt"
 model="gpt-6.3-astra"
-mode="genie"
 reasoning_effort="high"
 max_steps=12
 subagent_max_depth=2

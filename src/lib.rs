@@ -49,10 +49,10 @@ use std::io::IsTerminal;
 
 use anyhow::{Context, Result};
 
-use crate::config::{Config, Mode};
+use crate::config::Config;
 
 /// Top-level entry point: load config, apply CLI overrides, and dispatch to
-/// the selected run mode (genie TUI, sovereign headless loop, or `--evolve`).
+/// the selected run mode (TUI, headless loop, or `--evolve`).
 ///
 /// Returns the process exit code: headless runs map their outcome through
 /// [`headless::output::exit_code`] (0 completed, 2 max-steps, 3 circuit breaker, 4 time
@@ -232,7 +232,10 @@ async fn dispatch(mut cli: cli::Cli) -> Result<i32> {
         // No config and no wizard: a headless job still runs on the defaults
         // (`WIZARD_LLAMACPP_HOST` and friends are how a cron or fleet child
         // is configured); anything else is told to run `wizard` once.
-        if !config::Config::exists()? && !headless_job(&cli) && cli.provider.is_none() {
+        if !config::Config::exists()?
+            && (cli.prompt.is_none() || !wants_headless(&cli))
+            && cli.provider.is_none()
+        {
             anyhow::bail!("no config yet: run `wizard` once to pick a provider");
         }
         config::Config::load()?
@@ -296,56 +299,14 @@ async fn dispatch(mut cli: cli::Cli) -> Result<i32> {
         return gateway(config).await;
     }
 
-    // `wizard agents` always opens the TUI dashboard, regardless of the
-    // configured default mode.
-    if matches!(cli.command, Some(cli::Command::Agents { .. })) {
-        // Passive self-update: print any cached "update available" notice now,
-        // before the TUI takes the alternate screen, then refresh the cache in
-        // the background (fire-and-forget, so it never delays the TUI).
-        // Sovereign is headless and skips both (handled in the match below).
-        platform::update::print_startup_notice(&config.update);
-        platform::update::maybe_check_on_startup(&config.update).await;
-        return run_interactive(config, cli, first_run).await;
-    }
-
-    // `--print` is the one flag that decides the surface: answer and exit,
-    // whatever mode the config saved.
-    if cli.claude.wants_print() {
+    if !matches!(cli.command, Some(cli::Command::Agents { .. }))
+        && (config.continuous || wants_headless(&cli))
+    {
         return headless::run(config, cli).await;
     }
-
-    match config.mode {
-        Mode::Genie => {
-            platform::update::print_startup_notice(&config.update);
-            platform::update::maybe_check_on_startup(&config.update).await;
-            run_interactive(config, cli, first_run).await
-        }
-        // `/sovereign` in the TUI saves the mode, so a saved sovereign is not a
-        // request to run headless: plain `wizard` at a terminal still opens the
-        // TUI, in sovereign mode. `--mode sovereign`, `-p`, continuous and
-        // anything without a terminal run headless as they always did.
-        Mode::Sovereign
-            if saved_sovereign_opens_the_tui(
-                &config,
-                &cli,
-                std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
-            ) =>
-        {
-            platform::update::print_startup_notice(&config.update);
-            platform::update::maybe_check_on_startup(&config.update).await;
-            run_interactive(config, cli, first_run).await
-        }
-        Mode::Sovereign => headless::run(config, cli).await,
-        // `wizard --mode chat -p "question"` answers once and exits, which is
-        // what a script or a quick question from a shell wants. Without `-p`
-        // it is the TUI, in chat mode.
-        Mode::Chat if cli.prompt.is_some() => headless::run(config, cli).await,
-        Mode::Chat => {
-            platform::update::print_startup_notice(&config.update);
-            platform::update::maybe_check_on_startup(&config.update).await;
-            run_interactive(config, cli, first_run).await
-        }
-    }
+    platform::update::print_startup_notice(&config.update);
+    platform::update::maybe_check_on_startup(&config.update).await;
+    run_interactive(config, cli, first_run).await
 }
 
 /// [`agent::permissions::check_unattended`], for the runs that do not go
@@ -608,12 +569,6 @@ async fn apply_provider_flag(mut config: Config, cli: &cli::Cli) -> Result<Confi
     Ok(config)
 }
 
-/// Whether a sovereign mode that came from `config.toml` rather than this
-/// command line opens the TUI.
-fn saved_sovereign_opens_the_tui(config: &Config, cli: &cli::Cli, terminal: bool) -> bool {
-    terminal && cli.mode.is_none() && cli.prompt.is_none() && !cli.continuous && !config.continuous
-}
-
 /// The look `[ui] skin` names, or the in-process TUI, until one of them quits
 /// for good. `/ui` in the TUI quits into a look. A look whose own `wizard acp`
 /// was asked for another (`/ui`) hands over to that one when it exits;
@@ -711,11 +666,11 @@ fn startup_look(config: &Config, cli: &cli::Cli) -> Option<(tui::skin::Skin, Vec
 
 /// What the look started from this command line resumes and runs in: the
 /// session `--resume` or `-c` names (the newest one here when it names none),
-/// plan mode and the mode. `None` when the command line asks for none of it.
+/// and plan mode. `None` when the command line asks for none of it.
 fn start_handoff(config: &Config, cli: &cli::Cli) -> Option<tui::skin::handoff::Handoff> {
     // `--plan`, `--permission-mode plan` and the settings that ask for them.
     let plan = config.plan_first || config.omakase;
-    if !(cli.resume || plan || cli.mode.is_some()) {
+    if !(cli.resume || plan) {
         return None;
     }
     let session = match &cli.claude.resume_id {
@@ -731,7 +686,6 @@ fn start_handoff(config: &Config, cli: &cli::Cli) -> Option<tui::skin::handoff::
         session,
         provider: active.name,
         model: active.model,
-        mode: config.mode,
         effort: config.reasoning_effort,
         plan,
         omakase: config.omakase,
@@ -753,12 +707,8 @@ fn full_look(skin: Option<tui::skin::Skin>) -> Option<tui::skin::Skin> {
         .then_some(skin)
 }
 
-/// A prompt run with no human at it: sovereign, chat or continuous with `-p`.
-/// The one case a missing config is not an error, because such a run is
-/// configured by its environment.
-fn headless_job(cli: &cli::Cli) -> bool {
-    cli.prompt.is_some()
-        && (matches!(cli.mode, Some(Mode::Sovereign | Mode::Chat)) || cli.continuous)
+fn wants_headless(cli: &cli::Cli) -> bool {
+    cli.claude.wants_print() || cli.continuous || cli.legacy_headless()
 }
 
 /// `wizard setup` is `wizard --onboard` spelled as a subcommand: the full
@@ -979,7 +929,7 @@ mod tests {
     }
 
     #[test]
-    fn resume_plan_and_mode_reach_the_look_in_its_handoff() {
+    fn resume_and_plan_reach_the_look_in_its_handoff() {
         let config = Config::default();
         assert_eq!(start_handoff(&config, &parse(&["wizard"])), None);
         let mut cli = parse(&["wizard", "--plan"]);
@@ -1003,40 +953,6 @@ mod tests {
         );
         config.ui.skin = Some("  ".to_string());
         assert_eq!(chosen_skin(&config, Some("pi")), Some(tui::skin::Skin::Pi));
-    }
-
-    #[test]
-    fn a_saved_sovereign_mode_still_opens_the_tui() {
-        let mut config = Config {
-            mode: Mode::Sovereign,
-            ..Config::default()
-        };
-        assert!(saved_sovereign_opens_the_tui(
-            &config,
-            &parse(&["wizard"]),
-            true
-        ));
-        assert!(!saved_sovereign_opens_the_tui(
-            &config,
-            &parse(&["wizard"]),
-            false
-        ));
-        for args in [
-            &["wizard", "--mode", "sovereign"][..],
-            &["wizard", "-p", "fix the build"],
-            &["wizard", "--continuous"],
-        ] {
-            assert!(
-                !saved_sovereign_opens_the_tui(&config, &parse(args), true),
-                "{args:?}"
-            );
-        }
-        config.continuous = true;
-        assert!(!saved_sovereign_opens_the_tui(
-            &config,
-            &parse(&["wizard"]),
-            true
-        ));
     }
 
     #[test]
@@ -1076,29 +992,16 @@ mod tests {
     }
 
     #[test]
-    fn headless_sovereign_prompts_skip_onboarding_even_when_interactive() {
-        let sovereign = parse(&["wizard", "--mode", "sovereign", "-p", "task"]);
-        assert!(!should_onboard_given(&sovereign, true).unwrap());
-        let continuous = parse(&["wizard", "--continuous", "-p", "task"]);
-        assert!(!should_onboard_given(&continuous, true).unwrap());
-    }
-
-    #[test]
-    fn only_a_sovereign_chat_or_continuous_prompt_is_a_headless_job() {
-        assert!(headless_job(&parse(&[
-            "wizard",
-            "--mode",
-            "sovereign",
-            "-p",
-            "t"
-        ])));
-        assert!(headless_job(&parse(&[
-            "wizard", "--mode", "chat", "-p", "t"
-        ])));
-        assert!(headless_job(&parse(&["wizard", "--continuous", "-p", "t"])));
-        assert!(!headless_job(&parse(&["wizard", "-p", "t"])));
-        assert!(!headless_job(&parse(&["wizard", "--mode", "sovereign"])));
-        assert!(!headless_job(&parse(&["wizard", "--mode", "chat"])));
+    fn only_print_and_unattended_runs_skip_the_tui() {
+        for args in [
+            &["wizard", "--print"][..],
+            &["wizard", "--continuous"],
+            &["wizard", "--mode", "sovereign", "-p", "task"],
+        ] {
+            assert!(wants_headless(&parse(args)));
+        }
+        assert!(!wants_headless(&parse(&["wizard"])));
+        assert!(!wants_headless(&parse(&["wizard", "--prompt", "task"])));
     }
 
     #[test]

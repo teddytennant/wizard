@@ -368,7 +368,7 @@ impl Session {
     /// carries on from the reply this session gave: that reply, then a result
     /// for each call. The reply is found as the last assistant turn, not by
     /// counting messages, since the loop adds notes of its own that come and go
-    /// between requests (a sovereign run ends each one with a fresh one).
+    /// between requests (an unattended run ends each one with a fresh one).
     /// They ride along with the last result. What the user said meanwhile must
     /// not, since the model ignores orders in the output of a command, and
     /// Cursor takes nothing else during a turn: a new child reads it instead.

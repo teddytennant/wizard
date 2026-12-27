@@ -448,7 +448,7 @@ pub struct UsageRecord {
     /// price is a guess instead of quietly presenting them as fact.
     #[serde(default)]
     pub price_source: PriceSource,
-    /// Personality mode (`genie` / `sovereign`).
+    /// Legacy field for readers of older usage logs.
     pub mode: String,
     /// What decision routing loaded for the turn and how long it took, when
     /// `[decisions]` is on. See docs/decisions.md.
@@ -1161,11 +1161,9 @@ impl Apart {
 
 /// Append the line for `billing`'s tokens to the log at `path`, priced now:
 /// whoever reads it later has the counts and neither the rates nor the config.
-#[allow(clippy::too_many_arguments)]
 pub fn log(
     path: &Path,
     project: &Path,
-    mode: crate::config::Mode,
     billing: &Billing,
     tokens: TurnTokens,
     billed_usd: Option<f64>,
@@ -1194,7 +1192,7 @@ pub fn log(
         reasoning_tokens: tokens.reasoning,
         cost_usd: Some(priced.usd),
         price_source: priced.source,
-        mode: mode.to_string(),
+        mode: "genie".to_string(),
         routing,
     };
     if let Err(err) = append(path, &record) {

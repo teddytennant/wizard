@@ -375,9 +375,6 @@ pub struct Config {
     /// Reasoning effort / thought level, e.g. `high`. Empty if unsupported.
     pub effort: String,
     pub efforts: Vec<String>,
-    /// Agent mode, e.g. `genie`/`sovereign` or `default`/`plan`. Empty if unsupported.
-    pub mode: String,
-    pub modes: Vec<String>,
     /// Wizard's permission mode (`default`, `acceptEdits`, `auto`, ...) and the ones it offers.
     /// Both are empty while permissions are off, which is the default.
     #[serde(default)]
@@ -546,7 +543,6 @@ pub enum Request {
     UseModel(String),
     /// This effort for this session only.
     UseEffort(String),
-    SetMode(String),
     /// Change wizard's permission mode; only offered while permissions are on.
     SetPermissionMode(String),
     /// Ask for the current commands/config again.

@@ -36,7 +36,7 @@ const DOCUMENTATION: &str = "https://github.com/teddytennant/wizard/blob/main/do
 ///
 /// The working directory is the whole reason `install` has to be run from
 /// somewhere in particular: a gateway turn edits files, and a service whose
-/// `WorkingDirectory` defaulted to `$HOME` would point a sovereign agent at
+/// `WorkingDirectory` defaulted to `$HOME` would point an agent at
 /// the home directory.
 pub fn spec(working_dir: Option<std::path::PathBuf>) -> Result<ServiceSpec> {
     ServiceSpec::for_surface(

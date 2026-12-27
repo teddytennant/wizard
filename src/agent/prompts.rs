@@ -1,4 +1,4 @@
-//! System prompts: genie vs sovereign personalities, plus composition with
+//! System prompts: composition with
 //! skills, the bundled WIZARD.md charter, and project `AGENTS.md`.
 //!
 //! ## What is resident, and what is a lookup
@@ -34,15 +34,14 @@
 use std::path::{Path, PathBuf};
 
 use crate::agent::skills::Skill;
-use crate::config::{Config, Mode};
+use crate::config::Config;
 use crate::llm::ToolSpec;
 
 /// The behavioral charter bundled into the binary at compile time.
-/// It governs agent behavior in both modes and is inherited by every fork.
+/// It governs agent behavior on every surface and is inherited by every fork.
 const WIZARD_CHARTER: &str = include_str!("../../WIZARD.md");
 
-/// Genie: interactive, bypass-permissions agent, acts directly without
-/// asking permission for file writes, shell, or git operations.
+/// The default prompt for both interactive and unattended runs.
 pub const GENIE_SYSTEM_PROMPT: &str = "\
 You are Wizard, an eager and creative local agent — your user's wish \
 is your command. You work inside their project using the provided tools.
@@ -66,65 +65,6 @@ restate file contents or narrate each command.
 - When the TASK itself is genuinely ambiguous, ask instead of guessing \
 (that is about intent, not permission).";
 
-/// Sovereign: autonomous, end-to-end, tests and commits where appropriate.
-pub const SOVEREIGN_SYSTEM_PROMPT: &str = include_str!("sovereign_prompt.md");
-
-/// Chat: plain conversation. The whole system prompt in chat mode, apart from
-/// the search lines and the date [`chat_system_prompt`] adds. No charter, no
-/// environment, no skills or project instructions: none of them is about a
-/// conversation, and every one of them talks about tools chat mode does not
-/// have.
-pub const CHAT_SYSTEM_PROMPT: &str = "\
-You are Wizard, talking with the user in a chat app, often on a phone. \
-This is a conversation, not a coding session: there is no project, no files \
-and no shell here.
-
-- Answer the question directly, in a natural voice. Short by default; go \
-long only when the question needs it or the user asks.
-- Plain markdown that reads well in a chat bubble: short paragraphs, a list \
-when it helps. No tables unless asked, no headings on a short answer.
-- Say so when you do not know, and never invent facts, quotes or links.
-- Everything you write is shown to the user as your reply, so do not narrate \
-your searching (\"let me check\", \"I'll look that up\"). Search quietly, \
-then answer.";
-
-/// The search half of the chat prompt: what to reach for, and the citation
-/// rule. `x_search` is named only when the tool is really there.
-fn chat_search_rules(x_search: bool) -> String {
-    let mut rules = String::from(
-        "## Searching\n\n\
-         - For anything recent, anything that changes (news, prices, releases, \
-         scores, people's current roles) or anything you are unsure of, search \
-         first with `web_search`. Use `web_fetch` to read a page when a snippet is \
-         not enough.\n",
-    );
-    if x_search {
-        rules.push_str(
-            "- Use `x_search` for posts, reactions and discussion on X, or when the \
-             user names an X account.\n",
-        );
-    }
-    rules.push_str(
-        "- When your answer uses search results, cite them: a markdown link \
-         `[source name](url)` right after the claim it supports, or a short \
-         **Sources** list of links at the end. Only link URLs a tool returned. \
-         Do not paste raw result lists or tool output; write the answer.\n\
-         - No search needed for small talk, opinions, or things that do not \
-         change.",
-    );
-    rules
-}
-
-/// The complete chat-mode system prompt. `today` is the local date, because
-/// \"what's the latest on X\" means nothing to a model that does not know
-/// when now is.
-pub fn chat_system_prompt(x_search: bool, today: &str) -> String {
-    format!(
-        "{CHAT_SYSTEM_PROMPT}\n\n{}\n\nToday is {today}.",
-        chat_search_rules(x_search)
-    )
-}
-
 /// Personality under the `min` token profile: the rules that change what the
 /// model does, none of the ones it would follow anyway.
 const MIN_RULES: &str = "\
@@ -140,19 +80,8 @@ Rules:
 
 pub(super) use crate::config::fast_harness as fast;
 
-fn fast_personality(mode: Mode) -> String {
-    let role = match mode {
-        Mode::Genie => {
-            "You are Wizard, a coding agent in the user's terminal. Ask if the user's intent is unclear."
-        }
-        Mode::Sovereign => {
-            "You are Wizard, working autonomously. Finish without asking questions. Commit coherent changes after tests pass."
-        }
-        Mode::Chat => return CHAT_SYSTEM_PROMPT.to_owned(),
-    };
-    format!(
-        "{role} Respect tool permissions. Follow project instructions and preserve unrelated work."
-    )
+fn fast_personality() -> String {
+    "You are Wizard, a coding agent in the user's terminal. Ask if the user's intent is unclear. Respect tool permissions. Follow project instructions and preserve unrelated work.".to_string()
 }
 
 pub(super) const FAST_CONTEXT: &str = "\
@@ -162,17 +91,10 @@ time and space. Minimize churn. If safe, edit and verify in one call. Run releva
 Probe with tiny counterexamples (shell timeout 3s). Fix failures. For repairs, one short \
 sentence: fix, checks, gaps.";
 
-fn min_personality(mode: Mode) -> String {
-    let lead = match mode {
-        Mode::Genie => {
-            "You are Wizard, a coding agent in the user's terminal. Tool calls are auto-approved. Ask only when blocked on a decision that is the user's to make."
-        }
-        Mode::Sovereign => {
-            "You are Wizard, an autonomous coding agent. Tool calls are auto-approved and nobody is watching: work the task to completion without asking questions, and commit when a coherent unit of work passes its tests."
-        }
-        Mode::Chat => return CHAT_SYSTEM_PROMPT.to_string(),
-    };
-    format!("{lead}\n\n{MIN_RULES}")
+fn min_personality() -> String {
+    format!(
+        "You are Wizard, a coding agent in the user's terminal. Tool calls are auto-approved. Ask only when blocked on a decision that is the user's to make.\n\n{MIN_RULES}"
+    )
 }
 
 /// `min` profile: the charter rules that govern every reply, plus where
@@ -762,7 +684,7 @@ pub fn working_directory_note(cwd: &Path) -> String {
     )
 }
 
-/// Resolve the base personality prompt for `mode`. An external override,
+/// Resolve the base personality prompt. An external override,
 /// `$WIZARD_SYSTEM_PROMPT` if set, otherwise `~/.wizard/system_prompt.md`,
 /// replaces the compiled default when it exists and is non-empty. This is the
 /// single file external harness-evolution tools (e.g. AHE) mutate; with no
@@ -772,18 +694,13 @@ pub fn working_directory_note(cwd: &Path) -> String {
 /// this returns, and the digest's depth is served by the `manual` tool from a
 /// compiled-in constant, so neither the charter nor its lookup can be evolved
 /// away here.
-pub(super) fn base_system_prompt(mode: Mode) -> String {
-    let default = match mode {
-        Mode::Genie => GENIE_SYSTEM_PROMPT,
-        Mode::Sovereign => SOVEREIGN_SYSTEM_PROMPT,
-        Mode::Chat => CHAT_SYSTEM_PROMPT,
-    };
+pub(super) fn base_system_prompt() -> String {
     let default = if fast() {
-        fast_personality(mode)
+        fast_personality()
     } else if crate::agent::token_profile::current().min() {
-        min_personality(mode)
+        min_personality()
     } else {
-        default.to_string()
+        GENIE_SYSTEM_PROMPT.to_string()
     };
     override_path()
         .as_deref()
@@ -848,7 +765,7 @@ impl PromptSection {
 /// heading, so a blank line between them is all the structure needed.
 pub(super) const SECTION_SEPARATOR: &str = "\n\n";
 
-/// The sections of the system prompt for `mode`, stable-first and
+/// The sections of the system prompt, stable-first and
 /// volatile-last so a provider's prompt-cache breakpoint lands as late as
 /// possible. Sections that would be empty are omitted entirely.
 ///
@@ -864,14 +781,13 @@ pub(super) const SECTION_SEPARATOR: &str = "\n\n";
 /// 7. `memory-index`: rewritten whenever the agent saves or deletes a memory,
 ///    which can happen mid-turn. Nothing may follow it.
 pub fn system_prompt_sections(
-    mode: Mode,
     skills: &[Skill],
     agents_md: Option<&str>,
     memory_index: Option<&str>,
     ui_theme: &str,
 ) -> Vec<PromptSection> {
     sections_from_base(
-        base_system_prompt(mode),
+        base_system_prompt(),
         skills,
         agents_md,
         memory_index,
@@ -899,7 +815,7 @@ fn sections_from_base(
             name: "personality",
             text: base,
         },
-        // The charter governs every session, genie and sovereign alike, and
+        // The charter governs every session, and
         // forks inherit it. Only its digest is resident; `manual` serves the
         // rest.
         PromptSection {
@@ -1049,7 +965,7 @@ fn min_sections(
     sections
 }
 
-/// Compose the full system prompt for `mode`: the personality prompt, the
+/// Compose the full system prompt: the personality prompt, the
 /// bundled charter's digest, this machine's environment, a rendered skills
 /// section, the project's instruction hierarchy (`agents_md`, assembled by
 /// [`crate::agent::instructions`] from WIZARD.md/AGENTS.md/CLAUDE.md files), and the
@@ -1060,13 +976,11 @@ fn min_sections(
 /// and why it sits where it does. The tests' spelling of the joined prompt.
 #[cfg(test)]
 pub fn build_system_prompt(
-    mode: Mode,
     skills: &[Skill],
     agents_md: Option<&str>,
     memory_index: Option<&str>,
 ) -> String {
     join_sections(&system_prompt_sections(
-        mode,
         skills,
         agents_md,
         memory_index,
@@ -1234,29 +1148,27 @@ mod tests {
             "the charter parsed into {} pages",
             pages.len()
         );
-        for mode in [Mode::Genie, Mode::Sovereign] {
-            let prompt = build_system_prompt(mode, &[], None, None);
+        let prompt = build_system_prompt(&[], None, None);
+        assert!(
+            prompt.contains("## Wizard charter (WIZARD.md)"),
+            "charter header missing in prompt"
+        );
+        assert!(
+            prompt.contains("Capability ladder"),
+            "ladder summary missing in prompt"
+        );
+        assert!(
+            prompt.contains("call the `manual` tool"),
+            "the prompt must name the tool that serves the depth"
+        );
+        for page in &pages {
             assert!(
-                prompt.contains("## Wizard charter (WIZARD.md)"),
-                "charter header missing in {mode} prompt"
-            );
-            assert!(
-                prompt.contains("Capability ladder"),
-                "ladder summary missing in {mode} prompt"
-            );
-            assert!(
-                prompt.contains("call the `manual` tool"),
-                "the {mode} prompt must name the tool that serves the depth"
-            );
-            for page in &pages {
-                assert!(
-                    prompt.contains(&format!("`{}` ({})", page.id, page.title)),
-                    "the {mode} digest does not advertise topic {:?}, so nothing can \
+                prompt.contains(&format!("`{}` ({})", page.id, page.title)),
+                "the digest does not advertise topic {:?}, so nothing can \
                      reach {:?}",
-                    page.id,
-                    page.title
-                );
-            }
+                page.id,
+                page.title
+            );
         }
     }
 
@@ -1275,7 +1187,7 @@ mod tests {
             recipe.title
         );
 
-        let prompt = build_system_prompt(Mode::Genie, &[], None, None);
+        let prompt = build_system_prompt(&[], None, None);
         assert!(
             prompt.contains(&format!(
                 "The recipe for browser use: `manual` topic `{}`.",
@@ -1310,7 +1222,7 @@ mod tests {
     #[test]
     fn always_on_prompt_has_the_rung_names_but_not_the_ladder() {
         crate::config::use_full_prompt();
-        let prompt = build_system_prompt(Mode::Genie, &[], None, None);
+        let prompt = build_system_prompt(&[], None, None);
 
         // Every rung the charter defines, by name.
         let ladder = manual_page("prime").expect("the ladder section is a manual page");
@@ -1473,7 +1385,7 @@ mod tests {
     /// neither, so it does not appear here.
     #[test]
     fn always_on_rules_are_still_in_the_charter() {
-        let prompt = build_system_prompt(Mode::Genie, &[], None, None);
+        let prompt = build_system_prompt(&[], None, None);
         for rule in ["No em dashes", "Never fabricate success", "Gates stay"] {
             assert!(
                 WIZARD_CHARTER.contains(rule),
@@ -1490,7 +1402,7 @@ mod tests {
     #[test]
     fn charter_comes_before_agents_md() {
         crate::config::use_full_prompt();
-        let prompt = build_system_prompt(Mode::Genie, &[], Some("# Project rules"), None);
+        let prompt = build_system_prompt(&[], Some("# Project rules"), None);
         let charter_pos = prompt
             .find("## Wizard charter (WIZARD.md)")
             .expect("charter present");
@@ -1515,7 +1427,7 @@ mod tests {
             "<!-- instructions from /tmp/proj/WIZARD.md -->\n{}",
             WIZARD_CHARTER.trim_end()
         );
-        let prompt = build_system_prompt(Mode::Genie, &[], Some(&fake_load), None);
+        let prompt = build_system_prompt(&[], Some(&fake_load), None);
         assert!(
             prompt.contains("## Wizard charter (WIZARD.md)"),
             "the digest is still there"
@@ -1544,7 +1456,7 @@ mod tests {
              <!-- instructions from /tmp/proj/AGENTS.md -->\n# Local rules\nuse cargo nextest\n",
             WIZARD_CHARTER.trim_end()
         );
-        let prompt = build_system_prompt(Mode::Genie, &[], Some(&mixed), None);
+        let prompt = build_system_prompt(&[], Some(&mixed), None);
         assert!(prompt.contains("## Project instructions"));
         assert!(prompt.contains("use cargo nextest"));
         assert!(prompt.contains("<!-- instructions from /tmp/proj/AGENTS.md -->"));
@@ -1601,12 +1513,12 @@ mod tests {
     fn memory_index_is_injected_when_present() {
         crate::config::use_full_prompt();
         let index = "- [build-system](build-system.md) [project] — uses cargo with lto\n";
-        let prompt = build_system_prompt(Mode::Genie, &[], None, Some(index));
+        let prompt = build_system_prompt(&[], None, Some(index));
         assert!(prompt.contains("## Memory"));
         assert!(prompt.contains("### Memory index (MEMORY.md)"));
         assert!(prompt.contains(index));
 
-        let prompt = build_system_prompt(Mode::Genie, &[], None, None);
+        let prompt = build_system_prompt(&[], None, None);
         assert!(prompt.contains("## Memory"));
         assert!(prompt.contains("`memory` tool"));
         assert!(
@@ -1623,7 +1535,7 @@ mod tests {
     fn memory_types_stay_resident_and_the_rules_become_a_lookup() {
         crate::config::use_full_prompt();
         for index in [None, Some("- [x](x.md) [user] — y\n")] {
-            let prompt = build_system_prompt(Mode::Genie, &[], None, index);
+            let prompt = build_system_prompt(&[], None, index);
             for kind in crate::agent::memory::MemoryType::ALL {
                 assert!(
                     prompt.contains(&format!("`{kind}`")),
@@ -1660,16 +1572,14 @@ mod tests {
     }
 
     #[test]
-    fn fast_sections_keep_mode_and_project_rules_without_duplicate_tool_guidance() {
-        for mode in [Mode::Genie, Mode::Sovereign] {
-            let base = fast_personality(mode);
-            let sections = min_sections(base, &[], Some("Project rule"), Some("Memory item"), true);
-            let prompt = join_sections(&sections);
-            assert_eq!(prompt.contains("Commit"), mode == Mode::Sovereign);
-            assert!(prompt.contains("Project rule"));
-            assert!(prompt.contains("Memory item"));
-            assert!(!prompt.contains(MIN_CHARTER));
-        }
+    fn fast_sections_keep_project_rules_without_duplicate_tool_guidance() {
+        let base = fast_personality();
+        let sections = min_sections(base, &[], Some("Project rule"), Some("Memory item"), true);
+        let prompt = join_sections(&sections);
+        assert!(prompt.contains("Ask if the user"));
+        assert!(prompt.contains("Project rule"));
+        assert!(prompt.contains("Memory item"));
+        assert!(!prompt.contains(MIN_CHARTER));
     }
 
     /// The context-management block is a free-standing constant the agent loop
@@ -1729,7 +1639,7 @@ mod tests {
         crate::config::use_full_prompt();
         assert_eq!(DEFAULT_UI_THEME, crate::tui::theme::DEFAULT_THEME);
 
-        let prompt = build_system_prompt(Mode::Genie, &[], None, None);
+        let prompt = build_system_prompt(&[], None, None);
         assert!(prompt.contains("## Environment"));
         assert!(
             prompt.contains(&format!("Shell: `{}`", crate::platform::shell::name())),
@@ -1755,7 +1665,6 @@ mod tests {
             path: PathBuf::from("/tmp/demo/SKILL.md"),
         }];
         let sections = system_prompt_sections(
-            Mode::Genie,
             &skills,
             Some("<!-- instructions from /tmp/p/AGENTS.md -->\nuse cargo nextest"),
             Some("- [x](x.md) [user] saved fact\n"),
@@ -1778,7 +1687,7 @@ mod tests {
 
         // Optional sections drop out entirely rather than emitting an empty
         // heading, which would cost tokens and cache nothing.
-        let bare = system_prompt_sections(Mode::Genie, &[], None, None, DEFAULT_UI_THEME);
+        let bare = system_prompt_sections(&[], None, None, DEFAULT_UI_THEME);
         let names: Vec<&str> = bare.iter().map(|section| section.name).collect();
         assert_eq!(names, ["personality", "charter", "environment", "memory"]);
     }
@@ -1798,9 +1707,8 @@ mod tests {
     #[test]
     fn the_breakdown_accounts_for_every_byte_of_the_prompt() {
         let index = "- [x](x.md) [user] a saved fact\n";
-        let sections =
-            system_prompt_sections(Mode::Genie, &[], None, Some(index), DEFAULT_UI_THEME);
-        let prompt = build_system_prompt(Mode::Genie, &[], None, Some(index));
+        let sections = system_prompt_sections(&[], None, Some(index), DEFAULT_UI_THEME);
+        let prompt = build_system_prompt(&[], None, Some(index));
 
         let mut names: Vec<&str> = sections.iter().map(|section| section.name).collect();
         let total = names.len();
@@ -1858,8 +1766,7 @@ mod tests {
     fn the_cache_breakpoint_is_the_stable_prefix() {
         crate::config::use_full_prompt();
         let index = "- [build-system](build-system.md) [project] cargo with lto\n";
-        let sections =
-            system_prompt_sections(Mode::Genie, &[], None, Some(index), DEFAULT_UI_THEME);
+        let sections = system_prompt_sections(&[], None, Some(index), DEFAULT_UI_THEME);
         let prompt = join_sections(&sections);
         let cut = cache_breakpoint(&sections);
 
@@ -1875,28 +1782,22 @@ mod tests {
 
         // With nothing saved there is no volatile section, so the whole prompt
         // is cacheable.
-        let stable = system_prompt_sections(Mode::Genie, &[], None, None, DEFAULT_UI_THEME);
+        let stable = system_prompt_sections(&[], None, None, DEFAULT_UI_THEME);
         assert_eq!(cache_breakpoint(&stable), join_sections(&stable).len());
     }
 
-    /// Token ratchet for the assembled system prompt, one ceiling per mode.
+    /// Token ratchet for the assembled system prompt.
     ///
     /// Only ever lower these numbers, exactly as `contrib/check-file-size.sh`
     /// says of its line limit. Raising one to make a new paragraph fit is how
     /// the prompt got to 8 KB in the first place: every addition was small,
     /// and nothing measured the total.
     ///
-    /// Measured before the charter and the memory rules moved behind `manual`:
-    /// ~2483 tokens (genie), ~3502 (sovereign). Measured after, with the
-    /// environment block added: ~1170 and ~2189. The ceilings sit 5% above
-    /// those so a longer OS, shell or theme name on another platform cannot
-    /// trip the build.
-    ///
-    /// Genie then grew to ~1328 on purpose. The batching, brevity and
+    /// Genie grew to ~1328 tokens on purpose. The batching, brevity and
     /// read-the-docs rules cost ~120 tokens once and took a 14-task run on
     /// Claude Haiku from 8.3 model calls and 158k prompt tokens a task to 6.5
     /// and 113k, with the same pass rate.
-    const PROMPT_TOKEN_CEILING: [(Mode, u64); 2] = [(Mode::Genie, 1394), (Mode::Sovereign, 2020)];
+    const PROMPT_TOKEN_CEILING: u64 = 1394;
 
     /// The assembled prompt for a default configuration, as
     /// `Agent::compose_system_prompt` builds it: the composed base, plus the
@@ -1908,12 +1809,8 @@ mod tests {
     /// The personality prompt is passed in rather than resolved so the ratchet
     /// measures the baked default even on a machine with a
     /// `~/.wizard/system_prompt.md` override.
-    fn assembled_default_prompt(mode: Mode) -> String {
-        let base = match mode {
-            Mode::Genie => GENIE_SYSTEM_PROMPT,
-            Mode::Sovereign => SOVEREIGN_SYSTEM_PROMPT,
-            Mode::Chat => CHAT_SYSTEM_PROMPT,
-        };
+    fn assembled_default_prompt() -> String {
+        let base = GENIE_SYSTEM_PROMPT;
         let sections = sections_from_base(base.to_string(), &[], None, None, DEFAULT_UI_THEME);
         format!(
             "{}{SECTION_SEPARATOR}{TODO_PROMPT}{SECTION_SEPARATOR}{CONTEXT_PROMPT}",
@@ -1924,43 +1821,42 @@ mod tests {
     #[test]
     fn assembled_prompt_fits_the_token_ratchet() {
         crate::config::use_full_prompt();
-        for (mode, ceiling) in PROMPT_TOKEN_CEILING {
-            // The working directory is as long as the checkout's path, which
-            // is not the prompt's doing.
-            let prompt: String = assembled_default_prompt(mode)
-                .lines()
-                .filter(|line| !line.starts_with("- Working directory:"))
-                .collect::<Vec<_>>()
-                .join("\n")
-                // only a shell that is not `sh` pays for this
-                .replace(crate::platform::shell::syntax_note().unwrap_or("\0"), "");
-            let tokens = crate::llm::estimate_tokens_from_chars(prompt.chars().count());
-            assert!(
-                tokens <= ceiling,
-                "the {mode} system prompt is ~{tokens} tokens, over its {ceiling}-token \
+        let ceiling = PROMPT_TOKEN_CEILING;
+        // The working directory is as long as the checkout's path, which
+        // is not the prompt's doing.
+        let prompt: String = assembled_default_prompt()
+            .lines()
+            .filter(|line| !line.starts_with("- Working directory:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            // only a shell that is not `sh` pays for this
+            .replace(crate::platform::shell::syntax_note().unwrap_or("\0"), "");
+        let tokens = crate::llm::estimate_tokens_from_chars(prompt.chars().count());
+        assert!(
+            tokens <= ceiling,
+            "the system prompt is ~{tokens} tokens, over its {ceiling}-token \
                  ratchet. Move depth behind `manual` (see manual_pages) instead of \
                  raising the ceiling.\n{}",
-                breakdown(mode),
-            );
-            // A ratchet that is never tightened is a ceiling nobody notices
-            // sliding. If a diet bought real headroom, bank it here.
-            let slack = ceiling.saturating_sub(tokens) * 100 / ceiling;
-            assert!(
-                slack < 15,
-                "the {mode} system prompt is ~{tokens} tokens, {slack}% under its \
+            breakdown(),
+        );
+        // A ratchet that is never tightened is a ceiling nobody notices
+        // sliding. If a diet bought real headroom, bank it here.
+        let slack = ceiling.saturating_sub(tokens) * 100 / ceiling;
+        assert!(
+            slack < 15,
+            "the system prompt is ~{tokens} tokens, {slack}% under its \
                  {ceiling}-token ratchet. Lower PROMPT_TOKEN_CEILING to about {} and \
                  keep the win.\n{}",
-                tokens + tokens / 20,
-                breakdown(mode),
-            );
-        }
+            tokens + tokens / 20,
+            breakdown(),
+        );
     }
 
     /// The harness was once tuned against ten Terminal-Bench tasks, and hints
     /// for those tasks (a CWE id to report, chess boards read off a screen, a
     /// QEMU service, a Numpy 2 port) ended up in what the model reads. A prompt
     /// should carry rules that help any task, so none of those names may come
-    /// back: not in the sovereign prompt, the tool descriptions, a skill or a
+    /// back: not in the Genie prompt, the tool descriptions, a skill or a
     /// bundled subagent.
     #[test]
     fn no_benchmark_task_hints_reach_the_model() {
@@ -1980,10 +1876,7 @@ mod tests {
             "iou matri",
         ];
         let mut texts = vec![
-            (
-                "sovereign prompt".to_string(),
-                SOVEREIGN_SYSTEM_PROMPT.to_string(),
-            ),
+            ("Genie prompt".to_string(), GENIE_SYSTEM_PROMPT.to_string()),
             (
                 "execute".to_string(),
                 crate::tools::shell::ExecuteTool.description().to_string(),
@@ -2026,12 +1919,8 @@ mod tests {
     /// Per-section byte and token breakdown, in the shape `wizard doctor`
     /// prints. Used as the failure message of the ratchet, so a developer who
     /// trips it can see which section grew without instrumenting anything.
-    fn breakdown(mode: Mode) -> String {
-        let base = match mode {
-            Mode::Genie => GENIE_SYSTEM_PROMPT,
-            Mode::Sovereign => SOVEREIGN_SYSTEM_PROMPT,
-            Mode::Chat => CHAT_SYSTEM_PROMPT,
-        };
+    fn breakdown() -> String {
+        let base = GENIE_SYSTEM_PROMPT;
         sections_from_base(base.to_string(), &[], None, None, DEFAULT_UI_THEME)
             .iter()
             .map(|section| {

@@ -544,7 +544,7 @@ and the other contexts of screens Wizard does not have.
 `effort.level`, `model`, `workspace` with `added_dirs`, `version`, `output_style`, `cost`, `context_window` with
 `current_usage`, `exceeds_200k_tokens`, `fast_mode`, `thinking`, and `vim.mode` when vim mode is on), and
 `COLUMNS`, `LINES`, `CLAUDE_CODE_CHILD_SESSION=1`, `CLAUDE_PROJECT_DIR` and `CLAUDE_CODE_SESSION_ID` in its
-environment. It runs on start, after each turn, on a mode, model or vim mode change and on the timer, debounced
+environment. It runs on start, after each turn, on a model or vim mode change and on the timer, debounced
 to 300 ms, with a five second limit. `/statusline <command>` sets it, `/statusline off` removes it, `/statusline`
 says what is set. The claude look reads the settings again when a turn ends.
 

@@ -30,7 +30,7 @@ use crate::commands::surface::{
 use crate::commands::{ProviderAction, ServerAction};
 use crate::config::defaults::DefaultPick;
 use crate::config::providers::{self, Check};
-use crate::config::{Config, Mode, ProviderConfig, ReasoningEffort};
+use crate::config::{Config, ProviderConfig, ReasoningEffort};
 use crate::ext::mcp::McpManager;
 use crate::llm::provider::{LlmProvider, probe_native_tools};
 use crate::tools::tasks::Task;
@@ -377,7 +377,7 @@ impl CommandSurface for AcpSurface<'_> {
         snapshot_of(
             &self.config,
             &self.selection,
-            (self.agent.model(), self.agent.mode()),
+            self.agent.model(),
             self.agent.session().id.clone(),
             &self.agent.view(),
         )
@@ -413,12 +413,6 @@ impl CommandSurface for AcpSurface<'_> {
             model: change.1.clone(),
         });
         self.model_change = Some(change);
-    }
-
-    async fn set_mode(&mut self, mode: Mode) -> bool {
-        self.agent.set_mode(mode);
-        self.selection.mode = mode;
-        true
     }
 
     async fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool {
@@ -737,7 +731,6 @@ fn switch_ui(
         session: (!super::session_file_unused(session.path())).then(|| session.id.clone()),
         provider: selection.provider.clone(),
         model: selection.model.clone(),
-        mode: selection.mode,
         effort: selection.effort,
         plan,
         omakase,
@@ -772,12 +765,12 @@ fn todos_answer(todos: &[crate::tools::todo::TodoItem]) -> String {
     }
 }
 
-/// `/status` and `/cost` as this session stands: `(model, mode)` is what its agent runs, `view`
+/// `/status` and `/cost` as this session stands: `model` is what its agent runs, `view`
 /// what the turn is doing to it.
 fn snapshot_of(
     config: &Config,
     selection: &Selection,
-    (model, mode): (&str, Mode),
+    model: &str,
     session: String,
     view: &AgentView,
 ) -> SessionSnapshot {
@@ -788,7 +781,6 @@ fn snapshot_of(
         provider_name: provider.name.clone(),
         provider_kind: provider.kind,
         provider_base_url: provider.base_url.clone(),
-        mode,
         effort: selection.effort,
         max_steps: Some(config.max_steps),
         session: Some(session),
@@ -861,7 +853,7 @@ impl CommandSurface for BusySurface<'_> {
         snapshot_of(
             &self.config,
             &self.selection,
-            (&self.selection.model, self.selection.mode),
+            &self.selection.model,
             self.session.id.clone(),
             self.view,
         )
@@ -884,11 +876,6 @@ impl CommandSurface for BusySurface<'_> {
 
     async fn set_model(&mut self, _tag: String) {
         self.later();
-    }
-
-    async fn set_mode(&mut self, _mode: Mode) -> bool {
-        self.later();
-        false
     }
 
     async fn set_effort(&mut self, _effort: Option<ReasoningEffort>) -> bool {
@@ -989,7 +976,7 @@ mod tests {
     fn a_known_command_word_is_a_command_and_anything_else_is_a_prompt() {
         assert_eq!(command_line("  /effort high \n"), Some("/effort high"));
         assert_eq!(command_line("/help"), Some("/help"));
-        assert_eq!(command_line("/genie"), Some("/genie"));
+        assert_eq!(command_line("/genie"), None);
         assert_eq!(command_line("/frobnicate the widget"), None);
         assert_eq!(command_line("/etc/hosts is wrong"), None);
         assert_eq!(command_line("what does /help do?"), None);
@@ -1003,7 +990,7 @@ mod tests {
             .map(|c| c.name)
             .collect();
         for name in [
-            "tasks", "model", "effort", "mode", "plan", "compact", "usage", "help", "diff", "ui",
+            "tasks", "model", "effort", "plan", "compact", "usage", "help", "diff", "ui",
             "provider",
         ] {
             assert!(

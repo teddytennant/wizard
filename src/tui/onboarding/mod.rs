@@ -3,7 +3,7 @@
 //! A first run is one screen ([`run`]): how do you want to run Wizard, four
 //! answers, then straight into the TUI with every other setting at its
 //! default. The full wizard ([`run_full`], in [`full`]) still asks everything
-//! (provider, model, gateway, mode, interface, web search, Claude import) and
+//! (provider, model, gateway, interface, web search, Claude import) and
 //! writes `~/.wizard/config.toml`; `wizard --onboard`, `wizard setup` and the
 //! `/setup` menu run it. [`widgets`] holds the screens both draw with.
 //!
@@ -25,7 +25,7 @@ use crate::config::providers::{
     rejection, server_models, status_of, url_host,
 };
 use crate::config::{
-    Config, Credentials, GatewayConfig, GatewayKind, Mode, ProviderConfig, ProviderKind,
+    Config, Credentials, GatewayConfig, GatewayKind, ProviderConfig, ProviderKind,
 };
 use crate::llm::oauth_callback::Left;
 use crate::llm::providers::claude_code::setup::NotSignedIn;
@@ -69,8 +69,6 @@ pub struct Answers {
     /// the gateway's `is_authorized`). Leaving this empty ships a gateway
     /// that refuses every message, not one that answers everyone.
     pub gateway_allowed_chat_ids: Vec<i64>,
-    /// Personality mode.
-    pub mode: Mode,
     /// Which coding agent's terminal chrome the TUI wears. Cosmetic: it
     /// changes glyphs, framing and wording, never the commands or the model.
     /// `None` when the question was never asked (a first run), so the config
@@ -108,7 +106,6 @@ impl Answers {
             gateway_kind: GatewayKind::None,
             gateway_token_env: None,
             gateway_allowed_chat_ids: Vec::new(),
-            mode: Mode::Genie,
             skin: None,
             web_search_backend: crate::config::AUTO_SEARCH_BACKEND.to_string(),
             web_search_api_key: None,
@@ -118,7 +115,7 @@ impl Answers {
     }
 
     /// Build a [`Config`] from the answers: one configured provider (set
-    /// active), the chosen mode, the `[gateway]` section, and, for an Ollama
+    /// active), the `[gateway]` section, and, for an Ollama
     /// choice, the legacy `model` / `ollama_host` fields mirrored for
     /// back-compat with pre-`providers` config readers.
     pub fn into_config(self) -> Config {
@@ -154,7 +151,6 @@ impl Answers {
 
         config.providers = vec![provider];
         config.active_provider = Some(self.provider_name);
-        config.mode = self.mode;
         // Written even when it is the default, because it was answered: a key
         // that is present means "this was chosen", and `/ui` rewrites the same
         // key when it is chosen again.
@@ -1681,7 +1677,6 @@ mod tests {
             gateway_kind: GatewayKind::None,
             gateway_token_env: None,
             gateway_allowed_chat_ids: Vec::new(),
-            mode: Mode::Genie,
             skin: Some(Skin::Wizard),
             web_search_backend: "duckduckgo".to_string(),
             web_search_api_key: None,
@@ -1706,7 +1701,6 @@ mod tests {
         assert_eq!(config.model, "qwen3.5:9b");
         assert_eq!(config.ollama_host, "http://10.0.0.5:11434");
         assert_eq!(config.gateway.kind, GatewayKind::None);
-        assert_eq!(config.mode, Mode::Genie);
     }
 
     #[test]
@@ -1769,7 +1763,6 @@ mod tests {
             base_url: ANTHROPIC_BASE_URL.to_string(),
             model: "claude-fable-5".to_string(),
             api_key_env: Some(ANTHROPIC_KEY_ENV.to_string()),
-            mode: Mode::Sovereign,
             ..base_answers()
         };
         let defaults = Config::default();
@@ -1783,7 +1776,6 @@ mod tests {
         // Legacy fields untouched (still defaults) since this isn't an Ollama choice.
         assert_eq!(config.model, defaults.model);
         assert_eq!(config.ollama_host, defaults.ollama_host);
-        assert_eq!(config.mode, Mode::Sovereign);
     }
 
     #[test]
@@ -2029,7 +2021,6 @@ mod tests {
             gateway_kind: GatewayKind::Telegram,
             gateway_token_env: Some("TELEGRAM_BOT_TOKEN".to_string()),
             gateway_allowed_chat_ids: vec![-100123, 42],
-            mode: Mode::Sovereign,
             web_search_backend: "tavily".to_string(),
             ..base_answers()
         };
@@ -2049,7 +2040,6 @@ mod tests {
             Some("TELEGRAM_BOT_TOKEN")
         );
         assert_eq!(reloaded.gateway.allowed_chat_ids, vec![-100123, 42]);
-        assert_eq!(reloaded.mode, Mode::Sovereign);
         assert_eq!(reloaded.web.search_backend, "tavily");
     }
 
@@ -2280,7 +2270,6 @@ mod tests {
         .into_config();
         assert_eq!(config.active_provider.as_deref(), Some("xai"));
         assert_eq!(config.active().kind, ProviderKind::XAI_OAUTH);
-        assert_eq!(config.mode, Mode::Genie);
         assert_eq!(config.gateway.kind, GatewayKind::None);
         assert_eq!(config.web.search_backend, "auto");
         // Never asked, so never written: `WIZARD_SKIN` keeps working.

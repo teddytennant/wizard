@@ -1,7 +1,7 @@
 //! Start a look. The looks are separate binaries installed next to `wizard`.
 //! The look runs as a child and this process waits for it, so the update check
 //! it already started can finish and `/ui` inside the look can start another
-//! when it quits. The conversation, model and mode go along as a [`Handoff`];
+//! when it quits. The conversation and model go along as a [`Handoff`];
 //! the session store is the same one `wizard acp` already uses.
 
 use std::path::{Path, PathBuf};
@@ -360,7 +360,6 @@ mod tests {
             session: Some("s1".into()),
             provider: "beta".into(),
             model: "m".into(),
-            mode: crate::config::Mode::Chat,
             effort: None,
             plan: false,
             omakase: false,

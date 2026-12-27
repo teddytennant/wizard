@@ -1,5 +1,5 @@
 //! What `/ui` carries from one look to the next: the conversation, and the
-//! model and mode it runs on. A full look is another process, so the house
+//! model it runs on. A full look is another process, so the house
 //! TUI hands it over in [`ENV`], and a look's `wizard acp` leaves it in the
 //! [`Window`]'s file for the `wizard` that started the look to pick up when it
 //! quits.
@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::Skin;
-use crate::config::{Config, Mode, ReasoningEffort};
+use crate::config::{Config, ReasoningEffort};
 
 /// Set on a look's process. Its ACP client resumes `session`, and its
 /// `wizard acp` starts sessions on the rest.
@@ -107,7 +107,6 @@ pub struct Handoff {
     pub session: Option<String>,
     pub provider: String,
     pub model: String,
-    pub mode: Mode,
     #[serde(default)]
     pub effort: Option<ReasoningEffort>,
     /// Plan mode was on: the next look starts in it too.
@@ -127,7 +126,7 @@ impl Handoff {
         serde_json::to_string(self).unwrap_or_default()
     }
 
-    /// `config` running on this provider, model, mode and effort. A provider
+    /// `config` running on this provider, model and effort. A provider
     /// that is no longer configured leaves `config` as it was.
     pub fn apply(&self, config: &mut Config) {
         let Some(provider) = config
@@ -139,7 +138,6 @@ impl Handoff {
         };
         provider.model = self.model.clone();
         config.active_provider = Some(self.provider.clone());
-        config.mode = self.mode;
         config.reasoning_effort = self.effort;
     }
 }
@@ -149,12 +147,11 @@ impl Handoff {
 pub enum Setting {
     /// The active provider and its model.
     Provider,
-    Mode,
     Effort,
 }
 
 /// What a handoff changed in a session's config. The handed-over provider,
-/// model, mode and effort belong to the session, not to `config.toml`: a save
+/// model and effort belong to the session, not to `config.toml`: a save
 /// writes the user's own values back, except for a setting the user has set
 /// here since.
 #[derive(Debug, Clone)]
@@ -166,7 +163,7 @@ pub struct Overlay {
 
 impl Overlay {
     /// The session runs on `after` and `config.toml` holds `before`: a save
-    /// writes `before`'s provider, model, mode and effort, which a look handed
+    /// writes `before`'s provider, model and effort, which a look handed
     /// over or a flag set for this run.
     pub fn between(before: Config, after: Config) -> Self {
         Self {
@@ -190,9 +187,6 @@ impl Overlay {
     /// `config` as it should be saved.
     pub fn strip(&self, config: &Config) -> Config {
         let mut saved = config.clone();
-        if self.handed(Setting::Mode) && saved.mode == self.after.mode {
-            saved.mode = self.before.mode;
-        }
         if self.handed(Setting::Effort) && saved.reasoning_effort == self.after.reasoning_effort {
             saved.reasoning_effort = self.before.reasoning_effort;
         }
@@ -229,7 +223,6 @@ mod tests {
             session: Some("2026-10-14T20-45-38".into()),
             provider: "beta".into(),
             model: "beta-other".into(),
-            mode: Mode::Sovereign,
             effort: Some(ReasoningEffort::High),
             plan: true,
             omakase: false,
@@ -280,14 +273,12 @@ mod tests {
             (active.name.as_str(), active.model.as_str()),
             ("beta", "beta-other")
         );
-        assert_eq!(config.mode, Mode::Sovereign);
         assert_eq!(config.reasoning_effort, Some(ReasoningEffort::High));
 
-        let mut gone = Handoff {
+        let gone = Handoff {
             provider: "gamma".into(),
             ..handoff()
         };
-        gone.mode = Mode::Chat;
         let mut config = Config {
             providers: vec![provider("alpha")],
             active_provider: Some("alpha".into()),
@@ -295,6 +286,5 @@ mod tests {
         };
         gone.apply(&mut config);
         assert_eq!(config.active().name, "alpha");
-        assert_eq!(config.mode, Mode::default());
     }
 }

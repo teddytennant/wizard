@@ -1,4 +1,4 @@
-//! TUI state machine: application state, slash commands, and the genie-mode
+//! TUI state machine: application state, slash commands, and the interactive
 //! main loop. Rendering lives in [`crate::tui::ui`]; raw events in
 //! [`crate::tui::event`].
 
@@ -45,7 +45,7 @@ use crate::claude::import::{self, ImportSelection};
 use crate::claude::keybindings::{Keymap, Resolved, Stroke};
 use crate::commands::CustomCommand;
 use crate::commands::{PluginsAction, ProviderAction, SlashCommand, Surface, UltraAction};
-use crate::config::{Config, Mode, ReasoningEffort, UltraConfig};
+use crate::config::{Config, ReasoningEffort, UltraConfig};
 use crate::tools::todo::TodoItem;
 use crate::tui::event::Event;
 use crate::tui::image_view::ImageCache;
@@ -382,7 +382,7 @@ pub struct App {
     pub custom_commands: Vec<CustomCommand>,
     /// Project root `@file` references resolve against.
     pub project_root: PathBuf,
-    /// Open selection popup (model / mode / rewind / subagent picker), if any.
+    /// Open selection popup (model / rewind / subagent picker), if any.
     pub picker: Option<Picker>,
     /// The reading that fills `picker` after it opened, if any.
     pub feed: Option<feed::Feed>,
@@ -646,7 +646,6 @@ impl App {
         //
         let skin_warning = crate::tui::skin::warning(config.ui.skin.as_deref());
         let theme_warning = theme::init(crate::tui::skin::PALETTE);
-        let mode = config.mode;
         // Omakase implies plan mode (the read-only exploration phase).
         let omakase = config.omakase;
         let plan_mode = config.plan_first || omakase;
@@ -658,7 +657,6 @@ impl App {
         let status = StatusLine {
             model: config.active().model,
             served_by: None,
-            mode,
             step: 0,
             max_steps: config.max_steps,
             busy: false,
@@ -813,13 +811,6 @@ impl App {
             .any(|item| !matches!(item, TranscriptItem::Notice(_)))
     }
 
-    /// The agent's autonomy setting. Derived, not stored: `/mode` writes it
-    /// through to the config, so a second copy on `App` could only ever be a
-    /// chance to disagree with the file the next reload reads.
-    pub fn mode(&self) -> Mode {
-        self.config.mode
-    }
-
     /// True while the welcome screen should render: the conversation hasn't
     /// begun, nothing was ever submitted (a slash command counts even though
     /// it adds no transcript entries), and no turn is in flight.
@@ -892,7 +883,6 @@ impl App {
         let config_path = crate::platform::paths::shown("config.toml");
         vec![
             ("model", "Model".to_string(), self.config.active().model),
-            ("mode", "Mode".to_string(), self.mode().to_string()),
             (
                 "plan_first",
                 "Plan mode at startup".to_string(),
@@ -900,7 +890,7 @@ impl App {
             ),
             (
                 "continuous",
-                "Continuous (sovereign)".to_string(),
+                "Continuous".to_string(),
                 on(self.config.continuous),
             ),
             (
@@ -986,7 +976,6 @@ impl App {
         let (id, _, _) = rows.get(selected)?;
         match *id {
             "model" => return Some(AppAction::Command(SlashCommand::Model(None))),
-            "mode" => return Some(AppAction::Command(SlashCommand::Mode(None))),
             "provider" => {
                 return Some(AppAction::Command(SlashCommand::Provider(
                     ProviderAction::List,
@@ -1924,7 +1913,7 @@ impl App {
             name: self.session_name.clone(),
             cwd: self.project_root.display().to_string(),
             model: self.status.model.clone(),
-            mode: self.mode().to_string(),
+            mode: "genie".to_string(),
             state: self.session_state(),
             activity: self.session_activity(),
             pid: std::process::id(),
@@ -1965,7 +1954,7 @@ impl App {
         };
     }
 
-    /// Spawn a detached background session for `prompt`: a headless sovereign
+    /// Spawn a detached background session for `prompt`: a headless
     /// `wizard --bg` run that registers in the session registry, so it shows up
     /// in every dashboard on the machine and survives this session exiting.
     fn dispatch_session(&mut self, prompt: String) {
@@ -1979,8 +1968,6 @@ impl App {
         };
         let spawned = std::process::Command::new(exe)
             .arg("--bg")
-            .arg("--mode")
-            .arg("sovereign")
             .arg("-p")
             .arg(&prompt)
             .arg("--cwd")
@@ -2402,7 +2389,7 @@ impl App {
             "scroll:bottom" => self.scroll_to_bottom(),
             "chat:cancel" if self.interruptible() => return Some(AppAction::Interrupt),
             "chat:clearInput" => self.clear_input(),
-            "chat:cycleMode" if self.mode() == crate::config::Mode::Genie => {
+            "chat:cycleMode" => {
                 return Some(AppAction::CycleMode);
             }
             "chat:externalEditor" => self.pending_edit_prompt = true,
@@ -3329,10 +3316,6 @@ impl App {
                     PickerKind::Model => {
                         AppAction::Command(SlashCommand::Model(Some(item.value.clone())))
                     }
-                    PickerKind::Mode => {
-                        let mode = Mode::parse(&item.value).unwrap_or(Mode::Genie);
-                        AppAction::Command(SlashCommand::Mode(Some(mode)))
-                    }
                     PickerKind::Effort => {
                         let effort = match item.value.as_str() {
                             "low" => Some(ReasoningEffort::Low),
@@ -3633,16 +3616,9 @@ impl App {
                 }
                 None
             }
-            // Shift+Tab cycles genie → ask → plan → omakase. Sovereign and chat
-            // stay put: `/mode` is what leaves them. A picker captures
-            // BackTab before this arm, so it still moves a selection.
             KeyCode::BackTab => {
                 self.welcome_dismissed = true;
-                if self.mode() == crate::config::Mode::Genie {
-                    Some(AppAction::CycleMode)
-                } else {
-                    None
-                }
+                Some(AppAction::CycleMode)
             }
             KeyCode::Esc => {
                 if self.console.is_some() {

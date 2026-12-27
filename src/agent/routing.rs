@@ -1,16 +1,12 @@
-//! Decision-routed prompt loading. Before the first model call of a session,
-//! one [`crate::agent::decisions`] call scores the user's prompt against the
-//! conditional sections of the sovereign prompt and against every installed
-//! skill. Sections that clear `section_min` stay in the system prompt and the
-//! rest are left out; skills that clear `skill_min` have their bodies loaded
-//! next to the skills index.
+//! Before the first model call, score the request against the available skills.
+//! Load the bodies of skills that clear `skill_min` next to the skills index.
 //!
 //! ## The system prompt is decided once
 //!
 //! It is the prefix of every request, so rewriting it on a later prompt would
 //! throw the provider's prompt cache away. The first prompt's answer is
 //! therefore final for the system prompt. A later prompt is still scored, and
-//! a section or skill it needs that is not loaded yet is appended after it as
+//! a skill it needs that is not loaded yet is appended after it as
 //! a system note, which leaves everything before it byte-identical.
 //!
 //! A call that fails or times out pins the unrouted prompt for the same
@@ -20,57 +16,12 @@ use std::time::Instant;
 
 use tokio::sync::mpsc;
 
-use super::prompts::{self, PromptSection, SOVEREIGN_SYSTEM_PROMPT};
+use super::prompts::PromptSection;
 use super::{Agent, AgentEvent, emit};
 use crate::agent::decisions::{Question, Scores};
 use crate::agent::skills::Skill;
-use crate::config::{DecisionsConfig, Mode};
+use crate::config::DecisionsConfig;
 use crate::llm::ChatMessage;
-
-/// A part of the sovereign prompt that only some tasks need.
-pub struct Section {
-    pub id: &'static str,
-    /// The yes/no question that keeps it. One short positive statement: on
-    /// gpt-6-luna a trailing "answer no when" clause pushed a plain question
-    /// and "hi" from under 0.1 to 0.5 and above.
-    pub question: &'static str,
-    /// Where it sits in `sovereign_prompt.md`: a `## ` heading owns everything
-    /// down to the next heading, a `- ` prefix owns that one bullet.
-    parts: &'static [&'static str],
-}
-
-pub const SECTIONS: &[Section] = &[
-    Section {
-        id: "codebase",
-        question: "The request is to change code in an existing project: fix a bug, add or change a feature, refactor, or write tests.",
-        parts: &["## Editing"],
-    },
-    Section {
-        id: "deliverables",
-        question: "The request asks for a result to be written to a named output file, or in a stated format, schema or list of allowed IDs or labels.",
-        parts: &[
-            "## Deliverables",
-            "- When it lists allowed IDs",
-            "- Copy a shown example's schema",
-            "- When several answers are asked for",
-        ],
-    },
-    Section {
-        id: "services",
-        question: "The request needs a server, daemon, virtual machine or other long-running process to be started and left running after the work is done.",
-        parts: &["## Services and long jobs"],
-    },
-    Section {
-        id: "native-install",
-        question: "The request involves building or installing a package from its source, or compiling a native extension (C, C++, Cython, Fortran or Rust) so that it can be imported.",
-        parts: &["## Installing from source"],
-    },
-    Section {
-        id: "images",
-        question: "The request involves looking at an image, screenshot, photo, diagram or chart to answer or act on it.",
-        parts: &["## Images"],
-    },
-];
 
 pub const MAX_SKILLS: usize = 3;
 pub const MAX_SKILL_CHARS: usize = 8000;
@@ -78,57 +29,10 @@ pub const MAX_SKILL_CHARS: usize = 8000;
 /// What routing put in the system prompt. Fixed once set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Routing {
-    /// Conditional sections kept in the sovereign prompt. `None` leaves the
-    /// personality whole: it was not the baked sovereign prompt when the
-    /// session was routed, or the call failed.
-    pub sections: Option<Vec<&'static str>>,
     /// Skills whose bodies sit in the system prompt.
     pub skills: Vec<String>,
-    /// Section ids and skill names sent since as trailing notes.
+    /// Skill names sent since as trailing notes.
     pub added: Vec<String>,
-}
-
-/// Each line of the sovereign prompt with the conditional section it belongs
-/// to, if any.
-fn owned_lines() -> impl Iterator<Item = (Option<&'static str>, &'static str)> {
-    let owner = |line: &str| {
-        SECTIONS
-            .iter()
-            .find(|s| s.parts.iter().any(|part| line.starts_with(part)))
-            .map(|s| s.id)
-    };
-    let (mut heading, mut bullet) = (None, None);
-    SOVEREIGN_SYSTEM_PROMPT
-        .split_inclusive('\n')
-        .map(move |line| {
-            if line.starts_with("## ") {
-                heading = owner(line);
-                bullet = None;
-            } else if line.starts_with("- ") {
-                bullet = owner(line);
-            } else if !line.starts_with("  ") {
-                bullet = None;
-            }
-            (bullet.or(heading), line)
-        })
-}
-
-/// The sovereign prompt with only the conditional sections in `keep`.
-pub fn sovereign_with(keep: &[&str]) -> String {
-    owned_lines()
-        .filter(|(owner, _)| owner.is_none_or(|id| keep.contains(&id)))
-        .map(|(_, line)| line)
-        .collect()
-}
-
-/// The text of the conditional sections in `ids`, on their own.
-fn section_text(ids: &[&str]) -> String {
-    owned_lines()
-        .filter(|(owner, _)| owner.is_some_and(|id| ids.contains(&id)))
-        .map(|(_, line)| line)
-        .collect::<String>()
-        .trim_end()
-        .to_string()
 }
 
 /// A skill routing may load: listed in the prompt, with a body that is not
@@ -137,10 +41,6 @@ fn loadable(skill: &Skill) -> bool {
     crate::agent::skills::skill_visible(skill)
         && !skill.meta.always
         && !skill.body.trim().is_empty()
-}
-
-fn section_question(section: &Section) -> Question {
-    Question::new(format!("section_{}", section.id), section.question)
 }
 
 fn skill_question(index: usize, skill: &Skill) -> Question {
@@ -157,20 +57,6 @@ fn skill_question(index: usize, skill: &Skill) -> Question {
                 .trim()
         ),
     )
-}
-
-/// The sections in `asked` that clear `min`. One with no answer is kept: a
-/// spare rule costs tokens, a missing one costs the task.
-fn pick_sections(asked: &[&'static Section], scores: &Scores, min: f64) -> Vec<&'static str> {
-    asked
-        .iter()
-        .filter(|s| {
-            scores
-                .get(&section_question(s).name)
-                .is_none_or(|p| *p >= min)
-        })
-        .map(|s| s.id)
-        .collect()
 }
 
 /// The skills in `asked` that clear `min`, best first, within the count and
@@ -204,16 +90,8 @@ fn skill_bodies(skills: &[Skill], names: &[String]) -> String {
         .join("\n\n")
 }
 
-/// Rewrite `sections` to what `routing` decided: the sovereign personality
-/// cut to its kept sections, and the loaded skills' bodies after the skills
-/// index. A personality that is not the baked sovereign prompt is left alone.
+/// Insert the selected skill bodies after the index.
 pub fn apply(sections: &mut Vec<PromptSection>, skills: &[Skill], routing: &Routing) {
-    if let Some(keep) = &routing.sections
-        && let Some(personality) = sections.iter_mut().find(|s| s.name == "personality")
-        && personality.text == SOVEREIGN_SYSTEM_PROMPT
-    {
-        personality.text = sovereign_with(keep);
-    }
     let bodies = skill_bodies(skills, &routing.skills);
     if let Some(index) = sections.iter().position(|s| s.name == "skills")
         && !bodies.is_empty()
@@ -230,15 +108,11 @@ pub fn apply(sections: &mut Vec<PromptSection>, skills: &[Skill], routing: &Rout
     }
 }
 
-fn list(names: &[impl AsRef<str>]) -> String {
+fn list(names: &[String]) -> String {
     if names.is_empty() {
         return "none".to_string();
     }
-    names
-        .iter()
-        .map(AsRef::as_ref)
-        .collect::<Vec<_>>()
-        .join(", ")
+    names.join(", ")
 }
 
 fn system_prompt_tokens(agent: &Agent) -> u64 {
@@ -259,37 +133,27 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
     ) -> Option<ChatMessage> {
         let provider = self.decisions.clone()?;
-        if self.mode == Mode::Chat {
-            return None;
-        }
         let config: DecisionsConfig = self.config.decisions.clone().unwrap_or_default();
         let first = self.routing.is_none();
-        let have = self.routing.clone().unwrap_or_default();
         let held = |name: &str| {
-            have.sections.as_ref().is_some_and(|s| s.contains(&name))
-                || have.skills.iter().chain(&have.added).any(|n| n == name)
+            self.routing
+                .as_ref()
+                .is_some_and(|r| r.skills.iter().chain(&r.added).any(|n| n == name))
         };
 
-        let sovereign = self.mode == Mode::Sovereign
-            && prompts::base_system_prompt(self.mode) == SOVEREIGN_SYSTEM_PROMPT
-            && (first || have.sections.is_some());
-        let sections: Vec<&'static Section> = SECTIONS
-            .iter()
-            .filter(|s| sovereign && !held(s.id))
-            .collect();
         let skills: Vec<&Skill> = self
             .skills
             .iter()
             .filter(|s| loadable(s) && !held(&s.name))
             .collect();
-        if sections.is_empty() && skills.is_empty() {
+        if skills.is_empty() {
             self.routing.get_or_insert_default();
             return None;
         }
-        let questions: Vec<Question> = sections
+        let questions: Vec<Question> = skills
             .iter()
-            .map(|s| section_question(s))
-            .chain(skills.iter().enumerate().map(|(i, s)| skill_question(i, s)))
+            .enumerate()
+            .map(|(i, s)| skill_question(i, s))
             .collect();
 
         let started = Instant::now();
@@ -306,51 +170,31 @@ impl Agent {
             }
         };
         let ms = started.elapsed().as_millis();
-        let picked_sections = pick_sections(&sections, &scores, config.section_min);
         let picked_skills = pick_skills(&skills, &scores, config.skill_min);
 
         let (summary, note) = if first {
             let unrouted = system_prompt_tokens(self);
             self.routing = Some(Routing {
-                sections: sovereign.then(|| picked_sections.clone()),
                 skills: picked_skills.clone(),
                 added: Vec::new(),
             });
             self.refresh_system_prompt();
-            let sections = if sovereign {
-                format!("sections {}; ", list(&picked_sections))
-            } else {
-                String::new()
-            };
             let summary = format!(
-                "routed in {ms} ms: {sections}skills {}; system prompt ~{} tokens, ~{unrouted} unrouted",
+                "routed in {ms} ms: skills {}; system prompt ~{} tokens, ~{unrouted} unrouted",
                 list(&picked_skills),
                 system_prompt_tokens(self),
             );
             (summary, None)
         } else {
-            let mut parts = Vec::new();
-            let text = section_text(&picked_sections);
-            if !text.is_empty() {
-                parts.push(text);
-            }
             let bodies = skill_bodies(&self.skills, &picked_skills);
-            if !bodies.is_empty() {
-                parts.push(format!("## Skills for this task\n\n{bodies}"));
-            }
-            let added: Vec<String> = picked_sections
-                .iter()
-                .map(|id| id.to_string())
-                .chain(picked_skills)
-                .collect();
-            let summary = format!("routed in {ms} ms: added {}", list(&added));
-            self.routing.get_or_insert_default().added.extend(added);
-            let note = (!parts.is_empty()).then(|| {
-                ChatMessage::system(format!(
-                    "[routing] This request also calls for the guidance below. Follow it.\n\n{}",
-                    parts.join("\n\n")
-                ))
-            });
+            let summary = format!("routed in {ms} ms: added {}", list(&picked_skills));
+            self.routing
+                .get_or_insert_default()
+                .added
+                .extend(picked_skills);
+            let note = (!bodies.is_empty()).then(|| ChatMessage::system(format!(
+                "[routing] This request also calls for the guidance below. Follow it.\n\n## Skills for this task\n\n{bodies}"
+            )));
             (summary, note)
         };
         emit(events, AgentEvent::Notice(summary.clone())).await;
@@ -378,93 +222,6 @@ mod tests {
 
     fn scores(pairs: &[(&str, f64)]) -> Scores {
         pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
-    }
-
-    fn all() -> Vec<&'static Section> {
-        SECTIONS.iter().collect()
-    }
-
-    #[test]
-    fn every_part_names_text_the_sovereign_prompt_still_has() {
-        for section in SECTIONS {
-            for part in section.parts {
-                assert!(
-                    part.starts_with("## ") || part.starts_with("- "),
-                    "{part:?} is neither a heading nor a bullet"
-                );
-                assert_eq!(
-                    SOVEREIGN_SYSTEM_PROMPT
-                        .lines()
-                        .filter(|line| line.starts_with(part))
-                        .count(),
-                    1,
-                    "{part:?} must match exactly one line of sovereign_prompt.md"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn keeping_every_section_is_the_prompt_byte_for_byte() {
-        let ids: Vec<&str> = SECTIONS.iter().map(|s| s.id).collect();
-        assert_eq!(sovereign_with(&ids), SOVEREIGN_SYSTEM_PROMPT);
-    }
-
-    #[test]
-    fn a_dropped_section_goes_whole_and_takes_nothing_else_with_it() {
-        let core = sovereign_with(&[]);
-        for gone in [
-            "## Services and long jobs",
-            "nohup",
-            "## Installing from source",
-            "site-packages",
-            "## Editing",
-            "## Deliverables",
-            "allowed IDs",
-            "schema literally",
-            "several answers",
-            "## Images",
-            "counting",
-        ] {
-            assert!(!core.contains(gone), "{gone:?} survived");
-        }
-        for kept in [
-            "You are Wizard in sovereign mode",
-            "## The request is the spec",
-            "- Never edit, rename or delete a file",
-            "## Done means checked",
-            "- Verify by running things",
-            "install and use it",
-        ] {
-            assert!(core.contains(kept), "{kept:?} was lost");
-        }
-        assert!(!core.contains("\n\n\n"));
-        assert!(core.len() * 10 < SOVEREIGN_SYSTEM_PROMPT.len() * 7);
-
-        let one = sovereign_with(&["services"]);
-        assert!(one.contains("## Services and long jobs") && one.contains("nohup"));
-        assert!(!one.contains("## Installing from source"));
-        assert_eq!(
-            section_text(&["images"]).lines().nth(1),
-            Some(
-                "- `read_file` on an image returns the image. Look at it; don't infer its content"
-            )
-        );
-        assert!(section_text(&["services"]).ends_with("for jobs you will wait on or stop."));
-    }
-
-    #[test]
-    fn a_section_at_the_threshold_is_kept_and_so_is_one_with_no_answer() {
-        let s = scores(&[
-            ("section_codebase", 0.4),
-            ("section_deliverables", 0.39),
-            ("section_services", 0.0),
-            ("section_images", 1.0),
-        ]);
-        assert_eq!(
-            pick_sections(&all(), &s, 0.4),
-            ["codebase", "native-install", "images"]
-        );
     }
 
     #[test]
@@ -511,7 +268,7 @@ mod tests {
     fn sections(skills: &[Skill]) -> Vec<PromptSection> {
         let mut sections = vec![PromptSection {
             name: "personality",
-            text: SOVEREIGN_SYSTEM_PROMPT.to_string(),
+            text: crate::agent::prompts::GENIE_SYSTEM_PROMPT.to_string(),
         }];
         let index = crate::agent::skills::render_for_prompt(skills);
         if !index.is_empty() {
@@ -528,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn applying_a_routing_cuts_the_personality_and_loads_bodies_after_the_index() {
+    fn applying_a_routing_loads_bodies_after_the_index() {
         let skills = [
             skill("frontend", "- Use the design tokens."),
             skill("git", "- Rebase."),
@@ -539,14 +296,13 @@ mod tests {
             &mut routed,
             &skills,
             &Routing {
-                sections: Some(vec!["codebase"]),
                 skills: vec!["frontend".to_string()],
                 added: Vec::new(),
             },
         );
         let names: Vec<&str> = routed.iter().map(|s| s.name).collect();
         assert_eq!(names, ["personality", "skills", "skills-loaded", "memory"]);
-        assert_eq!(routed[0].text, sovereign_with(&["codebase"]));
+        assert_eq!(routed[0], before[0]);
         assert_eq!(routed[1], before[1], "the index is untouched");
         assert!(
             routed[2]
@@ -561,14 +317,7 @@ mod tests {
 
         let mut overridden = before.clone();
         overridden[0].text = "A harness wrote this.".to_string();
-        apply(
-            &mut overridden,
-            &skills,
-            &Routing {
-                sections: Some(Vec::new()),
-                ..Routing::default()
-            },
-        );
+        apply(&mut overridden, &skills, &Routing::default());
         assert_eq!(overridden[0].text, "A harness wrote this.");
     }
 

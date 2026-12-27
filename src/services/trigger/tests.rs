@@ -198,7 +198,7 @@ fn run_starts_a_headless_wizard_with_the_prompt_and_logs_it() {
     wait_for(&runs.join(format!("{run_id}.exit")));
     let log = std::fs::read_to_string(runs.join(format!("{run_id}.log"))).unwrap();
     assert!(log.contains("[-p] [do the thing]"), "{log}");
-    assert!(log.contains("[--mode] [sovereign]"), "{log}");
+    assert!(!log.contains("[--mode]"), "{log}");
     let listed = store.runs(&t.id);
     assert_eq!(listed[0]["id"], run_id);
     assert_eq!(listed[0]["status"], "completed");

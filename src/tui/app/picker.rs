@@ -1,7 +1,7 @@
 //! Popup pickers, command suggestions, the status bar, and mouse selection.
 
 use crate::commands::{CustomCommand, Listing};
-use crate::config::{Mode, StepBudget};
+use crate::config::StepBudget;
 
 /// One row in the suggestion popup: a [`Listing`], built-in or plugin, the
 /// popup does not care which, or a custom command loaded from
@@ -63,7 +63,6 @@ pub(super) fn is_builtin_command(name: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerKind {
     Model,
-    Mode,
     /// Reasoning-effort level (item values are `low`/`medium`/`high`/`default`).
     Effort,
     /// A turn to rewind to (item values are turn ids).
@@ -125,7 +124,7 @@ pub enum PickerKind {
 /// One selectable row in a picker popup.
 #[derive(Debug)]
 pub struct PickerItem {
-    /// Value applied on selection (model tag / mode name).
+    /// Value applied on selection (model tag / effort).
     pub value: String,
     /// Secondary text shown dimmed next to the value.
     pub detail: String,
@@ -147,7 +146,7 @@ pub struct Picker {
 }
 
 impl Picker {
-    /// True when typing narrows the list: the long ones. Mode/Effort and the
+    /// True when typing narrows the list: the long ones. Effort and the
     /// multi-selects keep their single-key bindings.
     pub fn filterable(&self) -> bool {
         matches!(
@@ -307,7 +306,6 @@ pub struct StatusLine {
     pub model: String,
     /// The model answering in place of `model` after a safeguard fallback.
     pub served_by: Option<String>,
-    pub mode: Mode,
     /// Current step within the running turn (0 when idle).
     pub step: u32,
     /// The turn's step budget, unlimited unless `max_steps` is configured.

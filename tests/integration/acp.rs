@@ -489,7 +489,7 @@ fn acp_names_a_rules_only_session_by_what_it_does() {
     );
 }
 
-/// A client picks the model, effort, and mode per session through config
+/// A client picks the model and effort per session through config
 /// options, and a session it only opened to read them leaves no file behind
 /// when the server is stopped the way Zeron stops it (SIGTERM).
 #[cfg(unix)]
@@ -557,7 +557,13 @@ fn acp_sessions_offer_model_options_and_probes_leave_no_file() {
     let effort = option(options, "thought_level");
     assert_eq!(effort["category"], "thought_level");
     assert_eq!(effort["currentValue"], "default");
-    assert_eq!(option(options, "wizard_mode")["currentValue"], "genie");
+    assert!(
+        !options
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["id"] == "wizard_mode")
+    );
 
     let sessions = home.0.join(".wizard").join("sessions");
     let files = || {
@@ -1195,7 +1201,7 @@ fn acp_advertises_the_commands_it_runs() {
         .filter_map(|command| command["name"].as_str())
         .collect();
     for expected in [
-        "model", "mode", "effort", "plan", "compact", "diff", "usage", "memory", "ultra", "fusion",
+        "model", "effort", "plan", "compact", "diff", "usage", "memory", "ultra", "fusion",
         "rewind", "todos", "agents", "provider", "help", "ui",
     ] {
         assert!(
@@ -1203,7 +1209,18 @@ fn acp_advertises_the_commands_it_runs() {
             "/{expected} not advertised: {names:?}"
         );
     }
-    for terminal_only in ["vim", "view", "settings", "dashboard", "quit", "resume"] {
+    for terminal_only in [
+        "mode",
+        "genie",
+        "chat",
+        "sovereign",
+        "vim",
+        "view",
+        "settings",
+        "dashboard",
+        "quit",
+        "resume",
+    ] {
         assert!(
             !names.contains(&terminal_only),
             "/{terminal_only} advertised: {names:?}"
@@ -1786,7 +1803,7 @@ fn acp_effort_command_updates_the_session_and_its_picker() {
     let session_id = acp.session_id.clone();
     let (set, _) = acp.call(
         "session/set_config_option",
-        serde_json::json!({"sessionId": session_id, "configId": "wizard_mode", "value": "sovereign"}),
+        serde_json::json!({"sessionId": session_id, "configId": "search_backend", "value": "auto"}),
     );
     assert_eq!(
         option(&set["result"]["configOptions"], "thought_level")["currentValue"],

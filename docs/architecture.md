@@ -13,9 +13,9 @@ flowchart TB
 
     subgraph runtime [Wizard]
         CLI[clap CLI] --> Mode{surface}
-        Mode -->|genie| TUI[wizard-tui]
+        Mode -->|interactive| TUI[wizard-tui]
         Mode -->|fallback| Builtin[built-in TUI]
-        Mode -->|sovereign / continuous| Headless[autonomous loop]
+        Mode -->|print / continuous| Headless[autonomous loop]
         Mode -->|gui| GUI[installed desktop app]
         Mode -->|acp| ACP[wizard acp]
         Mode -->|mcp-serve / gateway| Other[other surfaces]
@@ -55,7 +55,7 @@ wizard/
 │   ├── tools/               # native tools + registry + scripted + code mode (lua.rs, code.rs), http.rs
 │   ├── commands/            # slash-command registry, shared by every surface
 │   ├── tui/                 # app state and main loop, rendering, skins, theme, vim, onboarding
-│   ├── headless/            # the sovereign runner, its output sinks and progress spinners
+│   ├── headless/            # the headless runner, its output sinks and progress spinners
 │   ├── claude/              # Claude Code compatibility: flags, subcommands, .claude/,
 │   │                        #   settings, keybindings, statusline, transcripts, stream-json
 │   ├── ext/                 # plugin kernel and loader, hooks, MCP, evolve, the skills registry,
@@ -84,7 +84,6 @@ Loaded from `~/.wizard/config.toml` with optional env overrides (`WIZARD_MODEL`,
 
 ```toml
 active_provider = "local"
-mode = "genie"
 # 0 = no step limit: a turn runs until the model stops calling tools.
 max_steps = 0
 
@@ -133,11 +132,11 @@ All of that is llama.cpp's. `src/llm/server.rs` holds the three-method `LocalSer
 └─────────────────────────────────────────┘
 ```
 
-A turn runs until the model stops calling tools. `max_steps = 0` (the default) puts no ceiling on that; a positive `max_steps` caps the round trips. A turn is also bounded by a user interrupt or the sovereign loop-control file, the `--max-hours` limit, and the circuit breaker after repeated identical failures.
+A turn runs until the model stops calling tools. `max_steps = 0` (the default) puts no ceiling on that; a positive `max_steps` caps the round trips. A turn is also bounded by a user interrupt or the loop-control file, the `--max-hours` limit, and the circuit breaker after repeated identical failures.
 
 Sessions append to `~/.wizard/sessions/<timestamp>.jsonl` after each turn. Auto-compaction and the agent's native `compact` tool shrink in-memory history while leaving the JSONL intact. The progress note is appended as a system note with a `keeps` count of the messages still in context behind it, and a resume loads from the last such note; readers that do not know the field load the whole file. See [Agent-managed context](usage.md#agent-managed-context).
 
-Genie is the interactive TUI personality. Sovereign is headless autonomy for one task. Continuous (`--continuous`) is perpetual sovereign: durable mission under `<project>/.wizard/mission.toml`, sleep-and-wake on provider blips, context compaction, and re-exec after evolve. Details in [modes.md](modes.md).
+Genie runs in the TUI or headless (`-p`). `--continuous` adds a durable mission under `<project>/.wizard/mission.toml`, sleep-and-wake on provider blips, context compaction, and re-exec after evolve. Details in [modes.md](modes.md).
 
 ### Images
 
@@ -172,7 +171,7 @@ Base64 stays on the `ChatMessage` in history for vision models. A tool's images 
 | `exit_plan` / `interview` | Plan-mode completion and clarifying questions |
 | `evolve` / `publish` | Self-extension and fork-and-distribute |
 
-Per-action y/n prompts are opt-in ([permissions.md](permissions.md)); by default only plan mode and hooks gate a call. Genie is conversational; sovereign/continuous run unattended. Plan mode keeps non-read-only tools blocked until `exit_plan` is approved (or omakase auto-approves).
+Per-action y/n prompts are opt-in ([permissions.md](permissions.md)); by default only plan mode and hooks gate a call. Plan mode keeps non-read-only tools blocked until `exit_plan` is approved (or omakase auto-approves).
 
 Beyond the built-ins, the registry also serves scripted tools (`~/.wizard/tools/`, default runtime **embedded LuaJIT**) and MCP tools. All three kinds present the same interface to the agent loop.
 
@@ -251,7 +250,7 @@ Evolution events go to `~/.wizard/evolution.jsonl`. `/publish` pushes `~/.wizard
 | `~/.wizard/trusted_projects` | Per-project trust decisions for project hooks (mode 0600) |
 | `~/.wizard/logs/` | Per-process JSONL diagnostic logs, filtered by `WIZARD_LOG` ([logging.md](logging.md)) |
 | `~/.wizard/bundles/` | `wizard doctor --bundle` bug-report bundles (mode 0700) |
-| `<project>/.wizard/loop-control` | Sovereign/continuous run control |
+| `<project>/.wizard/loop-control` | Headless run control |
 | `<project>/.wizard/mission.toml` | Continuous-mode durable mission |
 | `<project>/.wizard/plan.md` | Last plan-mode plan |
 | `<project>/.wizard/checkpoints/` | Per-file edit snapshots for `/rewind` |
@@ -288,5 +287,5 @@ Back-compat shim: downloads `install.sh` and runs it with `WIZARD_BYOM=1`.
 - Inference goes to the active provider and nowhere else
 - Beyond the active provider, the core makes outbound calls only for things you invoke or configure: native web tools, the messaging gateway, model download at install, deep evolve's source clone, the skills registry (`wizard skills`), `wizard sync pull` from a URL, `wizard update`'s release check. MCP servers and scripted tools you add can make their own calls; they run with your privileges
 - The `execute` tool runs real shell commands and cannot be confined to the working directory. Treat tool execution as full local access
-- Per-action y/n prompts are opt-in ([permissions.md](permissions.md)); by default only plan mode and hooks gate a call. Genie is interactive; sovereign runs one task unattended; continuous is perpetual. Prefer a container or VM for untrusted work. Full threat model in [SECURITY.md](../SECURITY.md)
+- Per-action y/n prompts are opt-in ([permissions.md](permissions.md)); by default only plan mode and hooks gate a call. Prefer a container or VM for untrusted work. Full threat model in [SECURITY.md](../SECURITY.md)
 - A project's own `.wizard/hooks.toml` loads only after a recorded per-project trust decision (`~/.wizard/trusted_projects`); with no terminal to ask on, it is refused unless `WIZARD_TRUST_PROJECT=1` opts that one process in, and a recorded refusal outranks even that. See [hooks.md](hooks.md#project-trust)

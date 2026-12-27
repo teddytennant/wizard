@@ -562,7 +562,7 @@ fn only_a_pick_is_saved_as_the_default() {
         (Request::UseModel("xai/grok-4.6".into()), &json!(null)),
         (Request::SetEffort("low".into()), &save),
         (Request::UseEffort("low".into()), &json!(null)),
-        (Request::SetMode("chat".into()), &json!(null)),
+        (Request::SetPermissionMode("auto".into()), &json!(null)),
     ] {
         run.request(request.clone());
         let params = &run.sent.last().unwrap()["params"];
@@ -825,9 +825,7 @@ fn refresh_replays_cached_commands_and_config() {
     drain(&mut run);
     run.request(Request::Refresh);
     assert!(matches!(&run.events[0], Event::Commands(c) if c.len() == 3));
-    assert!(
-        matches!(&run.events[1], Event::ConfigChanged(c) if c.effort == "low" && c.mode == "genie")
-    );
+    assert!(matches!(&run.events[1], Event::ConfigChanged(c) if c.effort == "low"));
 }
 
 #[test]
@@ -1262,7 +1260,7 @@ fn a_setting_changed_mid_turn_is_made_before_the_next_message() {
     let from = run.sent.len();
     run.request(Request::SetEffort("low".into()));
     run.request(Request::SetEffort("high".into()));
-    run.request(Request::SetMode("chat".into()));
+    run.request(Request::SetPermissionMode("auto".into()));
     run.request(Request::Prompt("two".into()));
     assert!(sent_methods(&run, from).is_empty(), "not while it runs");
     assert!(!drain(&mut run)
@@ -1286,7 +1284,7 @@ fn a_setting_changed_mid_turn_is_made_before_the_next_message() {
     );
     assert_eq!(
         sent_methods(&run, from),
-        ["thought_level=high", "wizard_mode=chat", "prompt two"]
+        ["thought_level=high", "permission_mode=auto", "prompt two"]
     );
     let evs = drain(&mut run);
     let refused =

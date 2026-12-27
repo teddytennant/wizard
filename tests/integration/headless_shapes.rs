@@ -162,7 +162,7 @@ impl Home {
         std::fs::write(
             dir.join(".wizard").join("config.toml"),
             format!(
-                "model = \"fake-model\"\nactive_provider = \"fake\"\nmode = \"sovereign\"\n\n\
+                "model = \"fake-model\"\nactive_provider = \"fake\"\n\n\
                  [[providers]]\nname = \"fake\"\nkind = \"openai\"\n\
                  base_url = \"http://127.0.0.1:{}/v1\"\nmodel = \"fake-model\"\n\
                  usd_per_mtok_in = 1.0\nusd_per_mtok_out = 2.0\n\n\
@@ -1188,9 +1188,6 @@ fn a_reply_served_in_fast_mode_is_priced_as_fast() {
 fn a_task_in_plain_words_runs_without_a_terminal() {
     let mock = Mock::start();
     let home = Home::new(&mock);
-    let config = home.0.join(".wizard/config.toml");
-    let text = std::fs::read_to_string(&config).expect("config");
-    std::fs::write(&config, text.replace("mode = \"sovereign\"\n", "")).expect("config");
     let out = home.run(&["say", "something"]);
     assert!(
         out.status.success(),

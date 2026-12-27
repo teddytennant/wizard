@@ -159,7 +159,7 @@ impl Home {
         std::fs::write(
             dir.join(".wizard").join("config.toml"),
             format!(
-                "model = \"fake-model\"\nactive_provider = \"fake\"\nmode = \"sovereign\"\n\n\
+                "model = \"fake-model\"\nactive_provider = \"fake\"\n\n\
                  [[providers]]\nname = \"fake\"\nkind = \"{kind}\"\nbase_url = \"http://127.0.0.1:{}{}\"\n\
                  model = \"fake-model\"\napi_key = \"k\"\n\n[update]\nnotify = false\nauto = false\n",
                 mock.port,

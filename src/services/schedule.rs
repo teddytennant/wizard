@@ -81,7 +81,7 @@ pub struct ScheduleEntry {
     pub prompt: String,
     /// Directory the run executes in.
     pub cwd: PathBuf,
-    /// "sovereign" (default) or "continuous".
+    /// "single" (default) or "continuous".
     #[serde(default = "default_mode")]
     pub mode: String,
     /// Wall-clock cap in hours for the spawned run.
@@ -120,7 +120,7 @@ impl ScheduleEntry {
 }
 
 fn default_mode() -> String {
-    "sovereign".to_string()
+    "single".to_string()
 }
 
 fn default_enabled() -> bool {
@@ -237,8 +237,8 @@ fn validate_name(name: &str) -> Result<()> {
 /// Reject anything but the two headless job modes.
 fn validate_mode(mode: &str) -> Result<()> {
     match mode {
-        "sovereign" | "continuous" => Ok(()),
-        other => bail!("invalid mode {other:?} (expected sovereign or continuous)"),
+        "single" | "sovereign" | "continuous" => Ok(()),
+        other => bail!("invalid mode {other:?} (expected single or continuous)"),
     }
 }
 
@@ -423,11 +423,7 @@ fn list(path: &Path) -> Result<()> {
 pub fn child_args(entry: &ScheduleEntry) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     if entry.mode == "continuous" {
-        // --continuous implies sovereign.
         args.push("--continuous".to_string());
-    } else {
-        args.push("--mode".to_string());
-        args.push("sovereign".to_string());
     }
     args.push("-p".to_string());
     args.push(entry.prompt.clone());
@@ -970,7 +966,7 @@ mod tests {
             cron: cron.to_string(),
             prompt: "do the thing".to_string(),
             cwd: std::env::temp_dir(),
-            mode: "sovereign".to_string(),
+            mode: "single".to_string(),
             max_hours: None,
             enabled: true,
             once: false,
@@ -1214,7 +1210,7 @@ mod tests {
         assert_eq!(file.entries.len(), 2);
         assert_eq!(file.entries[0].name, "nightly");
         assert_eq!(file.entries[0].cron, "0 3 * * *");
-        assert_eq!(file.entries[0].mode, "sovereign");
+        assert_eq!(file.entries[0].mode, "single");
         assert!(file.entries[0].enabled, "enabled defaults to true");
 
         // Duplicate names are rejected.
@@ -1348,7 +1344,7 @@ mod tests {
                     prompt = \"p\"\n\
                     cwd = \"/tmp\"\n";
         let file: ScheduleFile = toml::from_str(text).expect("parses");
-        assert_eq!(file.entries[0].mode, "sovereign");
+        assert_eq!(file.entries[0].mode, "single");
         assert_eq!(file.entries[0].max_hours, None);
         assert!(file.entries[0].enabled);
     }
@@ -1426,7 +1422,7 @@ mod tests {
     }
 
     #[test]
-    fn child_args_sovereign_with_cap() {
+    fn child_args_single_with_cap() {
         let mut e = entry("n", "0 3 * * *");
         e.prompt = "tidy the repo".to_string();
         e.cwd = PathBuf::from("/home/user/proj");
@@ -1434,8 +1430,6 @@ mod tests {
         assert_eq!(
             child_args(&e),
             vec![
-                "--mode",
-                "sovereign",
                 "-p",
                 "tidy the repo",
                 "--cwd",

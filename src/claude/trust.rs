@@ -5,7 +5,7 @@
 //! carry `<project>/.wizard/hooks.toml`, whose entries Wizard runs through
 //! `sh -c` at fixed lifecycle points, or a `.mcp.json` naming servers to
 //! start, and `session_start` fires on every
-//! surface (TUI, sovereign, gateway, GUI, fleet) before the model has said a
+//! surface (TUI, headless, gateway, GUI, fleet) before the model has said a
 //! word. Ungated, `git clone` plus `wizard` is arbitrary code execution with
 //! the user's privileges.
 //!
@@ -20,7 +20,7 @@
 //! thread on stdin, which is only safe when the caller knows that nothing else
 //! is reading the terminal, so that knowledge is a capability the caller
 //! declares ([`Console`]) and never something this module infers from
-//! `isatty`. Every path that declares nothing (sovereign runs, the gateway,
+//! `isatty`. Every path that declares nothing (headless runs, the gateway,
 //! the GUI server, CI, and every mid-session agent rebuild underneath the TUI)
 //! gets "untrusted" and refuses out loud; nothing is recorded, so the next
 //! interactive run in that directory still gets to decide. [`TRUST_ENV`] is the

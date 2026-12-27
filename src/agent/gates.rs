@@ -1,7 +1,7 @@
 //! Quality gates: the commands a headless run must pass before it is allowed
 //! to call itself finished.
 //!
-//! Sovereign mode already has brakes. The circuit breakers stop a run that is
+//! The circuit breakers stop a run that is
 //! failing the same way over and over, `--max-hours` and `max_steps` stop one
 //! that is taking too long, and `max_consecutive_failures` stops a perpetual
 //! run whose setup is broken. Every one of those answers the question "should
@@ -45,7 +45,7 @@ use tokio::sync::mpsc;
 
 use crate::agent::{AgentEvent, DoneReason};
 use crate::claude::trust;
-use crate::config::{Config, Mode};
+use crate::config::Config;
 use crate::tools::ToolContext;
 
 /// Process exit code for a run that ended with a gate still failing.
@@ -420,13 +420,10 @@ pub fn gate_commands(config: &Config, cli_gates: &[String], project_root: &Path)
 
 /// Why the project's gate file is being left alone, or `None` when it may run.
 ///
-/// Its lines are shell commands that arrived with the checkout. A sovereign or
-/// continuous run has always run them. Any other run does so only in a project
-/// the user trusts, so that `git clone` plus `wizard -p` runs nothing the
-/// repository chose.
+/// Its lines are shell commands that arrived with the checkout. Only continuous
+/// runs opt in without project trust. A plain `wizard -p` does not.
 pub fn skipped_project_gates(config: &Config, project_root: &Path) -> Option<String> {
-    if config.mode == Mode::Sovereign || config.continuous || project_gates(project_root).is_empty()
-    {
+    if config.continuous || project_gates(project_root).is_empty() {
         return None;
     }
     let trusted = match trust::status(project_root) {
@@ -696,17 +693,10 @@ mod tests {
             .expect("valid args")
     }
 
-    fn sovereign() -> Config {
-        Config {
-            mode: Mode::Sovereign,
-            ..Config::default()
-        }
-    }
-
     /// A `Gates` over `root` with everything but the command lines defaulted.
     fn runner(root: &Path, commands: &[&str]) -> Gates {
         Gates::for_run(
-            &sovereign(),
+            &Config::default(),
             &cli(&commands
                 .iter()
                 .flat_map(|command| ["--gate", command])
@@ -743,7 +733,7 @@ mod tests {
     }
 
     /// An initialized repo with one committed file, which is the shape a
-    /// sovereign run works in.
+    /// continuous run works in.
     fn repo() -> tempfile::TempDir {
         let tmp = tempfile::tempdir().expect("tempdir");
         git(tmp.path(), &["init", "-q", "-b", "main"]);
@@ -822,7 +812,7 @@ mod tests {
         // about where it gives up.
         let config = Config {
             gate_max_attempts: 0,
-            ..sovereign()
+            ..Config::default()
         };
         let mut gates = Gates::for_run(
             &config,
@@ -892,7 +882,7 @@ mod tests {
         let project = repo();
         let config = Config {
             gate_max_attempts: 2,
-            ..sovereign()
+            ..Config::default()
         };
         let mut gates = Gates::for_run(
             &config,
@@ -939,7 +929,7 @@ mod tests {
     }
 
     #[test]
-    fn every_headless_mode_gets_the_same_gates() {
+    fn only_continuous_runs_take_untrusted_project_gates() {
         let project = repo();
         std::fs::create_dir_all(project.path().join(".wizard")).expect("mkdir");
         std::fs::write(
@@ -947,23 +937,22 @@ mod tests {
             "gates = [\"cargo test\"]\n",
         )
         .expect("write");
-        let genie = Config {
-            mode: Mode::Genie,
+        let one_shot = Config {
             gates: vec!["cargo fmt --check".to_string()],
             ..Config::default()
         };
         let flags = cli(&["--gate", "cargo clippy"]);
-        let commands = gate_commands(&genie, &flags.gate, project.path());
+        let commands = gate_commands(&one_shot, &flags.gate, project.path());
         assert_eq!(commands.first().unwrap(), "cargo fmt --check");
         assert_eq!(commands.last().unwrap(), "cargo clippy");
 
-        // A sovereign run also takes the project's own, trusted or not.
-        let sovereign = Config {
-            mode: Mode::Sovereign,
-            ..genie
+        // A continuous run takes the project's own, trusted or not.
+        let continuous = Config {
+            continuous: true,
+            ..one_shot
         };
         assert_eq!(
-            gate_commands(&sovereign, &flags.gate, project.path()),
+            gate_commands(&continuous, &flags.gate, project.path()),
             vec!["cargo fmt --check", "cargo test", "cargo clippy"],
             "config, then the project's own, then the flags"
         );
@@ -974,7 +963,7 @@ mod tests {
         let project = repo();
         let config = Config {
             gates: vec!["cargo test".to_string(), "  ".to_string()],
-            ..sovereign()
+            ..Config::default()
         };
         assert_eq!(
             gate_commands(
@@ -992,7 +981,7 @@ mod tests {
         let project = repo();
         let config = Config {
             gate_timeout_secs: 1,
-            ..sovereign()
+            ..Config::default()
         };
         let mut gates = Gates::for_run(
             &config,
@@ -1114,7 +1103,7 @@ mod tests {
         let command = format!("test -f {}", flag.display());
         let config = Config {
             gate_max_attempts: 2,
-            ..sovereign()
+            ..Config::default()
         };
         let mut gates = Gates::for_run(
             &config,

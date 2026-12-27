@@ -1,5 +1,4 @@
 active_provider = "claude-code"
-mode = "genie"
 
 [[providers]]
 name = "claude-code"

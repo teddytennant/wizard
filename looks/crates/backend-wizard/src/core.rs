@@ -495,7 +495,6 @@ impl Core {
             }
             Request::SetEffort(v) => self.set_option("thought_level", v, true),
             Request::UseEffort(v) => self.set_option("thought_level", v, false),
-            Request::SetMode(v) => self.set_option("wizard_mode", v, false),
             Request::SetPermissionMode(v) => self.set_option("permission_mode", v, false),
             Request::Refresh => {
                 if !self.commands.is_empty() {

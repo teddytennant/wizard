@@ -15,7 +15,6 @@ use tokio::sync::mpsc;
 use super::engine::{HookEngine, Outcome};
 use super::event::HookEvent;
 use crate::agent::AgentEvent;
-use crate::config::Mode;
 
 type Events<'a> = Option<&'a mpsc::Sender<AgentEvent>>;
 
@@ -46,7 +45,6 @@ impl HookEngine {
         &self,
         last_message: &str,
         stop_hook_active: bool,
-        mode: Mode,
         events: Events<'_>,
     ) -> Option<String> {
         let extra = json!({
@@ -55,16 +53,16 @@ impl HookEngine {
             "background_tasks": [],
             "session_crons": [],
         });
-        let out = self.emit(HookEvent::Stop, None, extra, mode, events).await;
+        let out = self.emit(HookEvent::Stop, None, extra, events).await;
         let context = out.context_text();
         out.block.or(context)
     }
 
     /// `StopFailure`: the turn ended on a provider error. Observational.
-    pub async fn stop_failure(&self, kind: &str, details: &str, mode: Mode, events: Events<'_>) {
+    pub async fn stop_failure(&self, kind: &str, details: &str, events: Events<'_>) {
         let extra =
             json!({ "error": kind, "error_details": details, "last_assistant_message": details });
-        self.emit(HookEvent::StopFailure, Some(kind), extra, mode, events)
+        self.emit(HookEvent::StopFailure, Some(kind), extra, events)
             .await;
     }
 
@@ -73,19 +71,12 @@ impl HookEngine {
         &self,
         agent_type: &str,
         agent_id: &str,
-        mode: Mode,
         events: Events<'_>,
     ) -> Option<String> {
         let extra = json!({ "agent_id": agent_id, "agent_type": agent_type });
-        self.emit(
-            HookEvent::SubagentStart,
-            Some(agent_type),
-            extra,
-            mode,
-            events,
-        )
-        .await
-        .context_text()
+        self.emit(HookEvent::SubagentStart, Some(agent_type), extra, events)
+            .await
+            .context_text()
     }
 
     /// `SubagentStop`: `Some(feedback)` sends the subagent back to work.
@@ -95,7 +86,6 @@ impl HookEngine {
         agent_id: &str,
         last_message: &str,
         stop_hook_active: bool,
-        mode: Mode,
         events: Events<'_>,
     ) -> Option<String> {
         let extra = json!({
@@ -105,13 +95,7 @@ impl HookEngine {
             "last_assistant_message": last_message,
         });
         let out = self
-            .emit(
-                HookEvent::SubagentStop,
-                Some(agent_type),
-                extra,
-                mode,
-                events,
-            )
+            .emit(HookEvent::SubagentStop, Some(agent_type), extra, events)
             .await;
         let context = out.context_text();
         out.block.or(context)
@@ -122,20 +106,19 @@ impl HookEngine {
         &self,
         trigger: &str,
         instructions: Option<&str>,
-        mode: Mode,
         events: Events<'_>,
     ) -> Option<String> {
         let extra = json!({ "trigger": trigger, "custom_instructions": instructions });
         let out = self
-            .emit(HookEvent::PreCompact, Some(trigger), extra, mode, events)
+            .emit(HookEvent::PreCompact, Some(trigger), extra, events)
             .await;
         out.block
     }
 
     /// `PostCompact`: observational.
-    pub async fn post_compact(&self, trigger: &str, summary: &str, mode: Mode, events: Events<'_>) {
+    pub async fn post_compact(&self, trigger: &str, summary: &str, events: Events<'_>) {
         let extra = json!({ "trigger": trigger, "compact_summary": summary });
-        self.emit(HookEvent::PostCompact, Some(trigger), extra, mode, events)
+        self.emit(HookEvent::PostCompact, Some(trigger), extra, events)
             .await;
     }
 
@@ -143,7 +126,6 @@ impl HookEngine {
     pub async fn post_tool_batch(
         &self,
         calls: &[BatchCall<'_>],
-        mode: Mode,
         events: Events<'_>,
     ) -> BatchVerdict {
         if !self.listens(HookEvent::PostToolBatch) {
@@ -165,7 +147,6 @@ impl HookEngine {
                 HookEvent::PostToolBatch,
                 None,
                 json!({ "tool_calls": calls }),
-                mode,
                 events,
             )
             .await;
@@ -182,7 +163,6 @@ impl HookEngine {
         command_name: &str,
         command_args: &str,
         prompt: &str,
-        mode: Mode,
         events: Events<'_>,
     ) -> Result<Option<String>, String> {
         let extra = json!({
@@ -196,7 +176,6 @@ impl HookEngine {
                 HookEvent::UserPromptExpansion,
                 Some(command_name),
                 extra,
-                mode,
                 events,
             )
             .await;
@@ -213,11 +192,10 @@ impl HookEngine {
         kind: &str,
         title: Option<&str>,
         message: &str,
-        mode: Mode,
         events: Events<'_>,
     ) {
         let extra = json!({ "notification_type": kind, "title": title, "message": message });
-        self.emit(HookEvent::Notification, Some(kind), extra, mode, events)
+        self.emit(HookEvent::Notification, Some(kind), extra, events)
             .await;
     }
 
@@ -228,7 +206,6 @@ impl HookEngine {
         server: &str,
         message: &str,
         schema: &Value,
-        mode: Mode,
         events: Events<'_>,
     ) -> Outcome {
         let extra = json!({
@@ -236,7 +213,7 @@ impl HookEngine {
             "message": message,
             "requested_schema": schema,
         });
-        self.emit(HookEvent::Elicitation, Some(server), extra, mode, events)
+        self.emit(HookEvent::Elicitation, Some(server), extra, events)
             .await
     }
 
@@ -246,18 +223,11 @@ impl HookEngine {
         server: &str,
         action: &str,
         content: &Value,
-        mode: Mode,
         events: Events<'_>,
     ) {
         let extra = json!({ "mcp_server_name": server, "action": action, "content": content });
-        self.emit(
-            HookEvent::ElicitationResult,
-            Some(server),
-            extra,
-            mode,
-            events,
-        )
-        .await;
+        self.emit(HookEvent::ElicitationResult, Some(server), extra, events)
+            .await;
     }
 
     /// `ConfigChange`: `Some(reason)` asks that the change not be applied.
@@ -265,20 +235,18 @@ impl HookEngine {
         &self,
         source: &str,
         file: Option<&Path>,
-        mode: Mode,
         events: Events<'_>,
     ) -> Option<String> {
         let extra = json!({ "source": source, "file_path": file });
-        self.emit(HookEvent::ConfigChange, Some(source), extra, mode, events)
+        self.emit(HookEvent::ConfigChange, Some(source), extra, events)
             .await
             .block
     }
 
     /// `CwdChanged`.
-    pub async fn cwd_changed(&self, old: &Path, new: &Path, mode: Mode, events: Events<'_>) {
+    pub async fn cwd_changed(&self, old: &Path, new: &Path, events: Events<'_>) {
         let extra = json!({ "old_cwd": old, "new_cwd": new });
-        self.emit(HookEvent::CwdChanged, None, extra, mode, events)
-            .await;
+        self.emit(HookEvent::CwdChanged, None, extra, events).await;
     }
 
     /// `InstructionsLoaded`: an instructions file entered the context.
@@ -287,7 +255,6 @@ impl HookEngine {
         file: &Path,
         memory_type: &str,
         load_reason: &str,
-        mode: Mode,
         events: Events<'_>,
     ) {
         let extra = json!({
@@ -299,7 +266,6 @@ impl HookEngine {
             HookEvent::InstructionsLoaded,
             Some(load_reason),
             extra,
-            mode,
             events,
         )
         .await;
@@ -310,12 +276,11 @@ impl HookEngine {
         &self,
         task_id: &str,
         subject: &str,
-        mode: Mode,
         events: Events<'_>,
     ) -> Result<(), String> {
         let extra = json!({ "task_id": task_id, "task_subject": subject });
         match self
-            .emit(HookEvent::TaskCreated, None, extra, mode, events)
+            .emit(HookEvent::TaskCreated, None, extra, events)
             .await
             .block
         {
@@ -329,12 +294,11 @@ impl HookEngine {
         &self,
         task_id: &str,
         subject: &str,
-        mode: Mode,
         events: Events<'_>,
     ) -> Result<(), String> {
         let extra = json!({ "task_id": task_id, "task_subject": subject });
         match self
-            .emit(HookEvent::TaskCompleted, None, extra, mode, events)
+            .emit(HookEvent::TaskCompleted, None, extra, events)
             .await
             .block
         {
@@ -344,56 +308,49 @@ impl HookEngine {
     }
 
     /// `TeammateIdle`: `Some(feedback)` keeps the worker going.
-    pub async fn teammate_idle(
-        &self,
-        name: &str,
-        mode: Mode,
-        events: Events<'_>,
-    ) -> Option<String> {
+    pub async fn teammate_idle(&self, name: &str, events: Events<'_>) -> Option<String> {
         let extra = json!({ "teammate_name": name });
-        self.emit(HookEvent::TeammateIdle, None, extra, mode, events)
+        self.emit(HookEvent::TeammateIdle, None, extra, events)
             .await
             .block
     }
 
     /// `WorktreeCreate`.
-    pub async fn worktree_create(&self, name: &str, mode: Mode, events: Events<'_>) {
+    pub async fn worktree_create(&self, name: &str, events: Events<'_>) {
         self.emit(
             HookEvent::WorktreeCreate,
             None,
             json!({ "name": name }),
-            mode,
             events,
         )
         .await;
     }
 
     /// `WorktreeRemove`.
-    pub async fn worktree_remove(&self, path: &Path, mode: Mode, events: Events<'_>) {
+    pub async fn worktree_remove(&self, path: &Path, events: Events<'_>) {
         self.emit(
             HookEvent::WorktreeRemove,
             None,
             json!({ "worktree_path": path }),
-            mode,
             events,
         )
         .await;
     }
 
     /// `DirectoryAdded`.
-    pub async fn directory_added(&self, dir: &Path, source: &str, mode: Mode, events: Events<'_>) {
+    pub async fn directory_added(&self, dir: &Path, source: &str, events: Events<'_>) {
         let extra = json!({ "directory": dir, "source": source });
-        self.emit(HookEvent::DirectoryAdded, Some(source), extra, mode, events)
+        self.emit(HookEvent::DirectoryAdded, Some(source), extra, events)
             .await;
     }
 
     /// `MessageDisplay`: assistant text reached the user. Observational.
-    pub async fn message_display(&self, text: &str, mode: Mode, events: Events<'_>) {
+    pub async fn message_display(&self, text: &str, events: Events<'_>) {
         if !self.listens(HookEvent::MessageDisplay) {
             return;
         }
         let extra = json!({ "index": 0, "final": true, "delta": text });
-        self.emit(HookEvent::MessageDisplay, None, extra, mode, events)
+        self.emit(HookEvent::MessageDisplay, None, extra, events)
             .await;
     }
 
@@ -404,7 +361,6 @@ impl HookEngine {
         from: &str,
         to: &str,
         source: &str,
-        mode: Mode,
         events: Events<'_>,
     ) -> Option<String> {
         let extra = json!({
@@ -414,7 +370,7 @@ impl HookEngine {
             "source": source,
         });
         let out = self
-            .emit(HookEvent::PreModelSwitch, Some(to), extra, mode, events)
+            .emit(HookEvent::PreModelSwitch, Some(to), extra, events)
             .await;
         out.block.or_else(|| {
             (out.verdict == Some(super::protocol::Verdict::Deny)).then(|| {
@@ -431,7 +387,6 @@ impl HookEngine {
         from: &str,
         to: &str,
         source: &str,
-        mode: Mode,
         events: Events<'_>,
     ) -> Option<String> {
         let extra = json!({
@@ -440,15 +395,15 @@ impl HookEngine {
             "requested_model": to,
             "source": source,
         });
-        self.emit(HookEvent::PostModelSwitch, Some(to), extra, mode, events)
+        self.emit(HookEvent::PostModelSwitch, Some(to), extra, events)
             .await
             .context_text()
     }
 
     /// `Setup`: one-time project setup.
-    pub async fn setup(&self, trigger: &str, mode: Mode, events: Events<'_>) {
+    pub async fn setup(&self, trigger: &str, events: Events<'_>) {
         let extra = json!({ "trigger": trigger });
-        self.emit(HookEvent::Setup, Some(trigger), extra, mode, events)
+        self.emit(HookEvent::Setup, Some(trigger), extra, events)
             .await;
     }
 }

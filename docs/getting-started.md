@@ -174,9 +174,9 @@ With no config, Wizard asks "How do you want to run Wizard?":
 
 Wizard writes `~/.wizard/config.toml` and opens the TUI. Esc goes back one screen; Ctrl-C quits without saving. While the transcript is empty, the card offers up to three starter prompts drawn from the directory: ↓ then Enter runs one.
 
-Inside Wizard, `/provider`, `/model`, `/effort`, `/mode` and `/ui` change their setting and save it. `wizard setup` (or `wizard --onboard`) asks about everything from the shell: providers, including the BYOM llama.cpp and Ollama ones, model, mode, interface, web search, the Telegram gateway and importing from Claude Code.
+Inside Wizard, `/provider`, `/model`, `/effort` and `/ui` change their setting and save it. `wizard setup` (or `wizard --onboard`) asks about everything from the shell: providers, including the BYOM llama.cpp and Ollama ones, model, interface, web search, the Telegram gateway and importing from Claude Code.
 
-`wizard -p "<task>"`, piped input, `wizard acp` and `wizard mcp-serve` never open onboarding. Without a config they exit with ``no config yet: run `wizard` once to pick a provider``, unless the run names `--provider` or is a sovereign, chat or continuous `-p` job, which runs on the defaults and the `WIZARD_*` environment. See [Headless runs](headless.md).
+`wizard -p "<task>"`, piped input, `wizard acp` and `wizard mcp-serve` never open onboarding. Without a config they exit with ``no config yet: run `wizard` once to pick a provider``, unless the run names `--provider` or is a `-p` job, which runs on the defaults and the `WIZARD_*` environment. See [Headless runs](headless.md).
 
 To time the first run on your machine, `contrib/first-run-pty.py --bin target/release/wizard --out /tmp/screens` drives it under a pty with a fresh HOME. `--scenario oauth` times the xAI sign-in and `--scenario compat` a local endpoint; with `WIZARD_PTY_KEY` set it pastes that key, and without it the run is offline.
 
@@ -289,7 +289,6 @@ Settings live in `~/.wizard/config.toml`. `WIZARD_HOME` moves the whole `~/.wiza
 
 ```toml
 active_provider = "local"
-mode = "genie"
 max_steps = 0
 
 [[providers]]
@@ -305,7 +304,6 @@ The keys most people change:
 | Key | What it does |
 |-----|--------------|
 | `active_provider` | Name of the `[[providers]]` entry to use. `/provider use <name>` sets it |
-| `mode` | `genie` (default), `sovereign` or `chat` ([Personality modes](modes.md)) |
 | `reasoning_effort` | `low`, `medium`, `high` or `xhigh`, sent to models that take one (Grok 4.x, OpenAI o-series and gpt-5, Anthropic thinking models). Unset uses the provider's default. `/effort` sets it |
 | `max_steps` | Model-to-tool round trips allowed per turn. `0` (default) means no limit |
 | `[ui] skin` | Terminal client: `wizard` (default), `claude`, `codex`, `grok`, `opencode` or `pi`. `/ui` sets it ([UI skins](ui-skins.md)) |

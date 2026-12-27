@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use super::engine::{Before, HookEngine};
 use crate::agent::permissions::judge_tests::Fake;
 use crate::agent::permissions::{PermissionMode, Policy};
-use crate::config::Mode;
 use crate::tools::ToolAccess;
 
 fn engine_with(reply: &str) -> (HookEngine, Arc<Fake>) {
@@ -24,14 +23,12 @@ fn engine_with(reply: &str) -> (HookEngine, Arc<Fake>) {
 }
 
 async fn asked(engine: &HookEngine, request: &str) {
-    engine
-        .user_prompt_submit_with_prompt(request, Mode::default(), None)
-        .await;
+    engine.user_prompt_submit_with_prompt(request, None).await;
 }
 
 async fn call(engine: &HookEngine, tool: &str, access: ToolAccess, args: Value) -> Before {
     engine
-        .before_tool(tool, access, &args, "toolu_1", Mode::default(), None)
+        .before_tool(tool, access, &args, "toolu_1", None)
         .await
 }
 

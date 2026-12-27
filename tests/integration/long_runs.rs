@@ -174,10 +174,6 @@ struct Home(PathBuf);
 
 impl Home {
     fn new(mock: &Mock) -> Self {
-        Self::in_mode(mock, "sovereign")
-    }
-
-    fn in_mode(mock: &Mock, mode: &str) -> Self {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("wizard-longrun-{}-{seq}", std::process::id()));
@@ -185,7 +181,7 @@ impl Home {
         std::fs::write(
             dir.join(".wizard").join("config.toml"),
             format!(
-                "model = \"fake-model\"\nactive_provider = \"fake\"\nmode = \"{mode}\"\n\
+                "model = \"fake-model\"\nactive_provider = \"fake\"\n\
                  retry_base_secs = 1\nretry_max_secs = 1\n\n\
                  [[providers]]\nname = \"fake\"\nkind = \"openai\"\n\
                  base_url = \"http://127.0.0.1:{}/v1\"\nmodel = \"fake-model\"\n\n\
@@ -433,7 +429,7 @@ fn an_unattended_run_waits_out_a_rate_limit() {
         _ => Reply::Text("Both steps are in log.txt."),
     });
     let home = Home::new(&mock);
-    let mut child = home.spawn(&["--no-completion-review"]);
+    let mut child = home.spawn(&["--max-hours", "1", "--no-completion-review"]);
     let (exit, _) = exit_within(&mut child, Duration::from_secs(120));
     assert_eq!(exit, Some(0));
     let log = std::fs::read_to_string(home.0.join("log.txt")).expect("log");
@@ -445,7 +441,7 @@ fn an_unattended_run_waits_out_a_rate_limit() {
 #[test]
 fn a_plain_print_run_still_gives_up_on_an_outage() {
     let mock = Mock::start(|_| Reply::Status(429));
-    let home = Home::in_mode(&mock, "genie");
+    let home = Home::new(&mock);
     let mut child = home.spawn(&["--print"]);
     let (exit, _) = exit_within(&mut child, Duration::from_secs(60));
     assert_eq!(exit, Some(1));
@@ -457,7 +453,7 @@ fn a_plain_print_run_still_gives_up_on_an_outage() {
 fn an_unattended_run_fails_fast_on_a_bad_key() {
     let mock = Mock::start(|_| Reply::Status(401));
     let home = Home::new(&mock);
-    let mut child = home.spawn(&["--no-completion-review"]);
+    let mut child = home.spawn(&["--max-hours", "1", "--no-completion-review"]);
     let (exit, _) = exit_within(&mut child, FEW_SECONDS);
     assert_eq!(exit, Some(1));
     assert_eq!(mock.requests().len(), 1);

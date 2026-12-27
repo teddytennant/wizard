@@ -153,8 +153,6 @@ fn status(app: &App) -> Line<'static> {
         spans.push(Span::styled("fusion  ", accent()));
     }
     spans.extend([
-        mode_span(status.mode),
-        Span::raw("  "),
         model_span(app),
         Span::styled(
             format!("  {} context", fmt_tokens(status.context_tokens)),

@@ -264,7 +264,7 @@ pub(super) async fn startup_client(config: &mut Config) -> Result<Arc<dyn LlmPro
             let active = picked.active();
             let client = crate::agent::ready_client(&active).await?;
             // The first-run screen wrote a default config with that one
-            // provider. Everything else here (gateway, mode, skin, the other
+            // provider. Everything else here (gateway, skin, the other
             // providers) still stands, so the pick is merged in and the file
             // rewritten from the merge.
             adopt_provider(config, &picked);
@@ -481,7 +481,6 @@ mod tests {
     #[test]
     fn adopting_a_provider_keeps_the_rest_of_the_config() {
         let mut config = Config {
-            mode: crate::config::Mode::Sovereign,
             providers: vec![provider("dead", ProviderKind::OPENAI)],
             active_provider: Some("dead".to_string()),
             ..Config::default()
@@ -498,7 +497,6 @@ mod tests {
 
         adopt_provider(&mut config, &picked);
 
-        assert_eq!(config.mode, crate::config::Mode::Sovereign);
         assert_eq!(config.ui.skin.as_deref(), Some("codex"));
         assert_eq!(config.active().name, "fresh");
         assert_eq!(config.providers.len(), 2, "the old entry stays");

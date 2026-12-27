@@ -61,8 +61,8 @@ fn help_prints_usage_and_documented_flags() {
     assert!(output.status.success(), "help all must exit 0");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Usage:"), "help shows usage:\n{stdout}");
+    assert!(!stdout.split_whitespace().any(|s| s == "--mode"));
     for flag in [
-        "--mode",
         "--prompt",
         "--evolve",
         "--deep",
@@ -202,7 +202,7 @@ fn unreachable_ollama_provider_fails_with_actionable_error() {
          base_url = \"http://127.0.0.1:1\"\n\
          model = \"qwen3.5:9b\"\n",
     );
-    let output = run_wizard(&home.0, &["--mode", "sovereign", "-p", "do nothing"], &[]);
+    let output = run_wizard(&home.0, &["-p", "do nothing"], &[]);
 
     assert!(
         !output.status.success(),
@@ -243,7 +243,7 @@ fn unreachable_llamacpp_host_fails_with_actionable_error() {
     // that have llama-server installed, so the failure is deterministic.
     let output = run_wizard(
         &home.0,
-        &["--mode", "sovereign", "-p", "do nothing"],
+        &["-p", "do nothing"],
         &[("WIZARD_LLAMACPP_HOST", bogus), ("PATH", "/nonexistent")],
     );
 
@@ -287,11 +287,7 @@ fn fresh_config_resolves_to_the_llamacpp_provider() {
     // point it at port 1 so the probe fails instantly instead of touching
     // whatever might really be listening on the default port.
     write_config(&home.0, "llamacpp_host = \"http://127.0.0.1:1\"\n");
-    let output = run_wizard(
-        &home.0,
-        &["--mode", "sovereign", "-p", "do nothing"],
-        &[("PATH", "/nonexistent")],
-    );
+    let output = run_wizard(&home.0, &["-p", "do nothing"], &[("PATH", "/nonexistent")]);
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -320,7 +316,7 @@ fn legacy_ollama_config_resolves_to_llamacpp() {
     // machines with a real llama-server on the default port.
     let output = run_wizard(
         &home.0,
-        &["--mode", "sovereign", "-p", "do nothing"],
+        &["-p", "do nothing"],
         &[
             ("WIZARD_LLAMACPP_HOST", "http://127.0.0.1:1"),
             ("PATH", "/nonexistent"),
@@ -648,7 +644,7 @@ fn schedule_add_rejects_a_bad_cron_expression() {
 }
 
 /// Real inference end to end: auto-spawn llama-server, load a GGUF, run one
-/// sovereign turn. Opt-in only — set `WIZARD_E2E_GGUF` to a local GGUF path
+/// headless turn. Opt-in only — set `WIZARD_E2E_GGUF` to a local GGUF path
 /// (small models recommended); skipped otherwise so `cargo test` never loads
 /// a model.
 #[test]
@@ -679,8 +675,6 @@ fn e2e_inference_with_auto_spawned_llama_server() {
     let output = run_wizard(
         &home.0,
         &[
-            "--mode",
-            "sovereign",
             "--loop",
             "1",
             "--max-hours",
@@ -702,7 +696,7 @@ fn e2e_inference_with_auto_spawned_llama_server() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
-        "sovereign run must succeed.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        "headless run must succeed.\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
         stdout.contains("started llama-server"),

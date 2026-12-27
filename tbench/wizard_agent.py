@@ -84,7 +84,7 @@ PROVIDERS = {
 
 
 class WizardAgent(BaseInstalledAgent):
-    """Wizard driven headlessly in sovereign mode, one task per container."""
+    """Wizard driven headlessly, one task per container."""
 
     @staticmethod
     @override
@@ -377,7 +377,6 @@ class WizardAgent(BaseInstalledAgent):
 
         lines = [
             f'model = "{model}"',
-            'mode = "sovereign"',
             f'active_provider = "{provider}"',
             "",
             "[[providers]]",
@@ -452,7 +451,7 @@ class WizardAgent(BaseInstalledAgent):
         # `--prompt=` rather than `-p`: clap rejects a bare value that starts
         # with a hyphen, and one task's instruction opens with "- ".
         command = (
-            "wizard --mode sovereign --output-format text "
+            "wizard --print --verbose --output-format text "
             f"--prompt={shlex.quote(instruction)} 2>&1 | tee /logs/agent/wizard.txt"
         )
         await self.exec_as_agent(environment, command, env=env)

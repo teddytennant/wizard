@@ -14,8 +14,8 @@ By default `wizard` opens [the Wizard TUI](#the-wizard-tui) (`wizard-tui`). If t
 can't start, `wizard` uses its built-in terminal UI. `wizard agents` and the completion-review
 flags also use this in-process TUI.
 
-`wizard --prompt "task"` opens the Wizard TUI with that first message. `--resume`, `-c`,
-`--plan` and `--mode` reach the selected look.
+`wizard --prompt "task"` opens the Wizard TUI with that first message. `--resume`, `-c` and
+`--plan` reach the selected look.
 
 For a different layout, install one of the [five optional looks](https://github.com/teddytennant/wizard-clients/blob/main/docs/ui-skins.md)
 from [wizard-clients](https://github.com/teddytennant/wizard-clients). Use `/ui` to list looks,
@@ -143,7 +143,7 @@ message in quotes, without the `@`. A pasted or dropped image path becomes `[ima
 and is sent as `@path`. Ctrl-V reads the clipboard of the machine the Wizard TUI runs on (with `wl-paste`,
 `xclip` or `pngpaste`); over SSH that is not your clipboard.
 
-`/provider` opens Wizard's providers as a list, and `/model`, `/effort` and `/mode` open lists. A
+`/provider` opens Wizard's providers as a list, and `/model` and `/effort` open lists. A
 pick is your default for new sessions ([commands.md](commands.md#model-effort-and-modes)). Picked
 during a turn, it applies when the turn ends, and the footer shows
 `grok-4.7 → grok-4.6 after this turn` until Wizard confirms it. Plan mode cannot change while a
@@ -279,7 +279,7 @@ on the machine (each one writes a heartbeat to `~/.wizard/running/`). They are g
 so read the row to tell a clean finish from a crash. ↑ and ↓ move, and on a terminal 80 columns or
 wider a panel beside the list shows the selected session's recent transcript.
 
-- Type a prompt and press Enter to start a background session: a detached headless sovereign run
+- Type a prompt and press Enter to start a background session: a detached headless run
   (`wizard --bg`) that shows in the same list and outlives your session.
 - Ctrl-X stops the selected background session. `wizard stop <id>` does the same from the shell,
   keeping the conversation, and `wizard rm <id>` forgets a finished one.

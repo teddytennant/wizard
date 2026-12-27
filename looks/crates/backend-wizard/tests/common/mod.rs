@@ -132,7 +132,6 @@ impl Run {
                 self.request(match p["configId"].as_str().unwrap() {
                     "model" => Request::SetModel(v),
                     "thought_level" => Request::SetEffort(v),
-                    "wizard_mode" => Request::SetMode(v),
                     other => panic!("config {other}"),
                 });
             }
@@ -183,8 +182,7 @@ pub fn ready() -> Run {
     run.inbound(&json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","configOptions":[
         {"id":"model","category":"model","currentValue":"openrouter/anthropic/claude-sonnet-5","options":[
             {"value":"openrouter/anthropic/claude-sonnet-5","name":"x"},{"value":"xai/grok-4.6","name":"y"},{"value":"xai-oauth/grok-4.6","name":"z"}]},
-        {"id":"thought_level","category":"thought_level","currentValue":"low","options":[{"value":"low"},{"value":"high"}]},
-        {"id":"wizard_mode","currentValue":"genie","options":[{"value":"genie"},{"value":"sovereign"}]}]}}));
+        {"id":"thought_level","category":"thought_level","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}]}}));
     run.inbound(&json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
         "sessionUpdate":"available_commands_update","availableCommands":[
             {"name":"model","description":"d","input":{"hint":"[tag]"}},{"name":"status","description":"d"},{"name":"todos","description":"d"}]}}}));

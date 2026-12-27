@@ -1,8 +1,8 @@
-//! `wizard fleet`, parallel sovereign workers over git worktrees.
+//! `wizard fleet`, parallel workers over git worktrees.
 //!
 //! `fleet run -n <N> -p "<mission>"` runs one in-process planning turn that
 //! decomposes the mission into independent tasks, then spawns up to N
-//! headless `wizard --mode sovereign` children, each in its own git worktree
+//! headless `wizard -p` children, each in its own git worktree
 //! on its own `fleet/<i>-<slug>` branch. The coordinator claims tasks for
 //! workers (atomic rename from `queue/` into `claimed/`), supervises the
 //! children (watchdog, heartbeat, stop sentinel, ctrl-c), records one result
@@ -464,7 +464,7 @@ fn describe_exit(result: &TaskResult) -> String {
 // Workers: argv, claiming, spawning
 // ---------------------------------------------------------------------------
 
-/// Argv (after the binary itself) of one worker child: a headless sovereign
+/// Argv (after the binary itself) of one worker child: a headless
 /// run in the slot's worktree emitting one final JSON summary on stdout.
 ///
 /// `max_minutes` rides along as `--max-hours` so the worker knows the cap it
@@ -474,8 +474,6 @@ fn describe_exit(result: &TaskResult) -> String {
 /// no idea any limit existed is what this avoids.
 pub fn worker_args(prompt: &str, worktree: &Path, max_minutes: u64) -> Vec<String> {
     let mut args = vec![
-        "--mode".to_string(),
-        "sovereign".to_string(),
         "-p".to_string(),
         prompt.to_string(),
         "--cwd".to_string(),
@@ -1735,8 +1733,6 @@ mod tests {
         assert_eq!(
             args,
             vec![
-                "--mode",
-                "sovereign",
                 "-p",
                 "do the thing",
                 "--cwd",

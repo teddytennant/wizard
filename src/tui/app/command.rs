@@ -24,9 +24,7 @@ use crate::commands::surface::{
 };
 use crate::commands::{PluginsAction, ProviderAction, ServerAction, SlashCommand};
 use crate::config::providers::{self, Check};
-use crate::config::{
-    Config, Mode, ProviderConfig, ProviderKind, ReasoningEffort, StepBudget, UltraConfig,
-};
+use crate::config::{Config, ProviderConfig, ProviderKind, ReasoningEffort, UltraConfig};
 use crate::ext::evolve::{EvolveRequest, EvolveTier, Evolver};
 use crate::ext::mcp::{McpConfig, McpManager};
 use crate::llm::provider::LlmProvider;
@@ -256,7 +254,6 @@ pub(super) struct CommandContext<'a> {
     pub(super) skills: &'a mut Vec<Skill>,
     pub(super) project_root: &'a Path,
     pub(super) mcp_path: &'a Path,
-    pub(super) genie_max_steps: StepBudget,
     pub(super) events: &'a EventLoop,
 }
 
@@ -518,38 +515,6 @@ impl CommandContext<'_> {
         );
     }
 
-    /// Open the interactive mode picker.
-    fn open_mode_picker(&mut self) {
-        if self.agent_unavailable("switch modes") {
-            return;
-        }
-        let items = vec![
-            PickerItem {
-                value: "genie".to_string(),
-                detail: "interactive — bypass permissions; acts without asking".to_string(),
-                current: self.app.mode() == Mode::Genie,
-            },
-            PickerItem {
-                value: "sovereign".to_string(),
-                detail: "autonomous — works continuously; self-directing".to_string(),
-                current: self.app.mode() == Mode::Sovereign,
-            },
-            PickerItem {
-                value: "chat".to_string(),
-                detail: "conversation — web search only, no project tools".to_string(),
-                current: self.app.mode() == Mode::Chat,
-            },
-        ];
-        let selected = items.iter().position(|item| item.current).unwrap_or(0);
-        self.app.picker = Some(Picker {
-            kind: PickerKind::Mode,
-            title: " select mode ".to_string(),
-            items,
-            selected,
-            filter: String::new(),
-        });
-    }
-
     /// `/agents`: open the subagent roster picker. Lists the built-in and
     /// user-defined subagents with their purpose, tool scope, and step budget.
     /// Selecting one pre-fills a delegation request (subagents are spawned by
@@ -603,11 +568,7 @@ impl CommandContext<'_> {
 
     /// Shift+Tab. Genie walks genie → ask → plan → omakase → genie. The ask
     /// stop is skipped when the session's own permission mode already asks.
-    /// Sovereign and chat are `/mode`'s, and this does not leave them.
     pub(crate) fn cycle_mode(&mut self) {
-        if self.app.mode() != crate::config::Mode::Genie {
-            return;
-        }
         let plan = PlanState {
             plan: self.app.plan_mode,
             omakase: self.app.omakase,
@@ -910,30 +871,6 @@ impl CommandContext<'_> {
         }
         self.app.notice(format!("forking: {task}"));
         self.app.pending_fork = Some(task);
-    }
-
-    fn switch_mode(&mut self, mode: Mode) -> bool {
-        if self.agent_unavailable("switch modes") {
-            return false;
-        }
-        if let Some(agent) = self.agent_slot.as_mut() {
-            agent.set_mode(mode);
-        }
-        self.app.config.mode = mode;
-        self.app.keep(Setting::Mode);
-        self.app.status.mode = mode;
-        match mode {
-            Mode::Sovereign => {
-                self.app.config.max_steps = self.app.config.max_steps.for_mode(Mode::Sovereign);
-            }
-            Mode::Genie | Mode::Chat => {
-                self.app.config.max_steps = self.genie_max_steps;
-            }
-        }
-        self.app.status.max_steps = self.app.config.max_steps;
-        // Persist so the mode survives a restart (consistent with /provider).
-        self.persist_config();
-        true
     }
 
     /// Open the interactive reasoning-effort picker (`/effort`).
@@ -1964,7 +1901,6 @@ impl CommandSurface for CommandContext<'_> {
             provider_name: provider.name.clone(),
             provider_kind: provider.kind,
             provider_base_url: provider.base_url.clone(),
-            mode: self.app.mode(),
             effort: self.app.config.reasoning_effort,
             max_steps: None,
             session: agent.map(|agent| agent.session().id.clone()),
@@ -2027,10 +1963,6 @@ impl CommandSurface for CommandContext<'_> {
             Some((name, model)) => self.switch_provider_model(name, model).await,
             None => self.switch_model(tag),
         }
-    }
-
-    async fn set_mode(&mut self, mode: Mode) -> bool {
-        self.switch_mode(mode)
     }
 
     async fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool {
@@ -2098,7 +2030,6 @@ impl CommandSurface for CommandContext<'_> {
     async fn open(&mut self, chooser: Chooser) -> bool {
         match chooser {
             Chooser::Model => self.open_model_picker().await,
-            Chooser::Mode => self.open_mode_picker(),
             Chooser::Effort => self.open_effort_picker(),
             Chooser::Rewind => self.open_rewind_picker(),
             Chooser::Resume => self.app.open_resume_picker(self.events.sender(), false),
@@ -2332,7 +2263,6 @@ mod tests {
                 skills: &mut self.skills,
                 project_root: self.root.path(),
                 mcp_path: self.root.path(),
-                genie_max_steps: StepBudget::default(),
                 events: &self.events,
             }
         }

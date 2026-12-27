@@ -1981,7 +1981,6 @@ write_config() {
         cat >"$cfg" <<EOF
 # Wizard configuration — see https://github.com/${REPO}
 active_provider = "local"
-mode = "genie"
 # 0 = no step limit: a turn runs until the model is done.
 max_steps = 0
 
@@ -2002,7 +2001,6 @@ EOF
     cat >"$cfg" <<EOF
 # Wizard configuration — see https://github.com/${REPO}
 active_provider = "local"
-mode = "genie"
 # 0 = no step limit: a turn runs until the model is done.
 max_steps = 0
 

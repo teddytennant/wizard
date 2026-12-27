@@ -138,7 +138,7 @@ seconds, then tells the model you have the screen and to look again before
 acting. **Give back** removes it. A lease left by a process that has exited is
 ignored.
 
-The terminal UI and sovereign mode show only the tool call lines, as before.
+The terminal UI and headless runs show only the tool call lines, as before.
 
 ## How the model drives it
 

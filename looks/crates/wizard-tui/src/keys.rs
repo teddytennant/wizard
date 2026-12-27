@@ -18,7 +18,6 @@ pub const LOCAL: &[(&str, &str)] = &[
     ("model", "switch model"),
     ("provider", "switch provider"),
     ("effort", "how hard the model thinks"),
-    ("mode", "wizard's mode"),
     ("status", "the session, its model and its context"),
     ("help", "what the keys do"),
     ("copy", "copy the last reply"),
@@ -317,7 +316,6 @@ pub fn refresh_menu(app: &mut App) {
                 | Kind::Providers
                 | Kind::Field
                 | Kind::Efforts
-                | Kind::Modes
         )
     );
     if keep_other {
@@ -461,12 +459,7 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Char(c)
             if matches!(
                 kind,
-                Kind::Models
-                    | Kind::Sessions
-                    | Kind::Rewind
-                    | Kind::Providers
-                    | Kind::Efforts
-                    | Kind::Modes
+                Kind::Models | Kind::Sessions | Kind::Rewind | Kind::Providers | Kind::Efforts
             ) && !ctrl =>
         {
             let q = format!("{}{c}", m.query);
@@ -476,12 +469,7 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Backspace
             if matches!(
                 kind,
-                Kind::Models
-                    | Kind::Sessions
-                    | Kind::Rewind
-                    | Kind::Providers
-                    | Kind::Efforts
-                    | Kind::Modes
+                Kind::Models | Kind::Sessions | Kind::Rewind | Kind::Providers | Kind::Efforts
             ) =>
         {
             let mut q = m.query.clone();
@@ -530,7 +518,6 @@ fn choose(app: &mut App, kind: Kind, item: menu::Item, enter: bool) {
         }
         Kind::Sessions => app.open_session(item.value.clone()),
         Kind::Efforts => app.set(Setting::Effort, &item.value),
-        Kind::Modes => app.set(Setting::Mode, &item.value),
         Kind::History => {
             app.editor.set_text(&item.value);
         }

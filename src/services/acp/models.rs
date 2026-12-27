@@ -1,5 +1,5 @@
 //! What an ACP client can choose per session: the model (every configured
-//! provider, with the models it can run), the reasoning effort, and the mode.
+//! provider, with the models it can run), the reasoning effort, and the search backend.
 //!
 //! A model is named `<provider>/<model>`, where `<provider>` is the `name` of
 //! a `[[providers]]` entry in `~/.wizard/config.toml` — or `local` when none
@@ -30,16 +30,12 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::permissions::PermissionMode;
-use crate::config::{Config, Mode, ProviderConfig, ProviderKind, ReasoningEffort};
+use crate::config::{Config, ProviderConfig, ProviderKind, ReasoningEffort};
 
 /// Config option id for the model select (category `model`).
 pub(super) const MODEL_OPTION: &str = "model";
 /// Config option id for the reasoning-effort select (category `thought_level`).
 pub(super) const EFFORT_OPTION: &str = "thought_level";
-/// Config option id for Wizard's genie, sovereign or chat mode. Deliberately not
-/// category `mode`: ACP clients read that one as a permission mode, and
-/// Wizard never asks for permission in either.
-pub(super) const MODE_OPTION: &str = "wizard_mode";
 /// Config option id for the permission mode, advertised only while permissions
 /// are on (a mode, rule or sandbox was asked for; Wizard asks nothing
 /// otherwise). Category `mode`, the one ACP clients read as a permission mode.
@@ -92,13 +88,12 @@ pub(super) async fn fetch(provider: &ProviderConfig) -> Option<Vec<String>> {
     }
 }
 
-/// What one session runs: a provider and model, an effort, and a mode.
+/// What one session runs: a provider and model, an effort, and a search backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Selection {
     pub provider: String,
     pub model: String,
     pub effort: Option<ReasoningEffort>,
-    pub mode: Mode,
     /// `[web] search_backend` for this session, as chosen (`auto` stays
     /// `auto`; what it resolves to is shown in the option's description).
     pub search_backend: String,
@@ -115,7 +110,6 @@ impl Selection {
             provider: active.name,
             model: active.model,
             effort: config.reasoning_effort,
-            mode: config.mode,
             search_backend: parse_search_backend(&config.web.search_backend)
                 .unwrap_or_else(|| config.web.search_backend.trim().to_ascii_lowercase()),
             permission: None,
@@ -131,7 +125,6 @@ impl Selection {
     pub fn apply(&self, config: &Config) -> Config {
         let mut config = config.clone();
         config.reasoning_effort = self.effort;
-        config.mode = self.mode;
         config.web.search_backend = self.search_backend.clone();
         match config
             .providers
@@ -192,11 +185,6 @@ pub(super) fn parse_effort(value: &str) -> Option<Option<ReasoningEffort>> {
     })
 }
 
-/// Parse a mode select value.
-pub(super) fn parse_mode(value: &str) -> Option<Mode> {
-    Mode::parse(value)
-}
-
 /// The permission modes a client may pick between, in the order Shift+Tab
 /// walks them. `plan` is left out: Wizard's plan mode is its own switch
 /// (`/plan`), not a permission mode.
@@ -234,10 +222,6 @@ pub(super) fn parse_permission(value: &str) -> Option<PermissionMode> {
         .iter()
         .map(|(mode, _, _)| *mode)
         .find(|mode| mode.as_str() == value)
-}
-
-fn mode_value(mode: Mode) -> &'static str {
-    mode.as_str()
 }
 
 /// Parse a `search_backend` value: one of [`SEARCH_BACKENDS`], any case, with
@@ -570,14 +554,6 @@ pub(super) fn config_options(
         SessionConfigSelectOption::new(value, name).description(description.to_string())
     })
     .collect::<Vec<_>>();
-    let modes = vec![
-        SessionConfigSelectOption::new("genie", "Genie")
-            .description("Interactive: acts on each request and reports back".to_string()),
-        SessionConfigSelectOption::new("sovereign", "Sovereign")
-            .description("Autonomous: keeps working toward the goal on its own".to_string()),
-        SessionConfigSelectOption::new("chat", "Chat")
-            .description("Conversation with web search; no file, shell or edit tools".to_string()),
-    ];
     let permission = selection.permission.map(|current| {
         let choices = PERMISSION_CHOICES
             .iter()
@@ -606,8 +582,6 @@ pub(super) fn config_options(
         .description(
             "Reasoning effort, for models that take one (Grok 4.x, GPT-5, o-series)".to_string(),
         ),
-        SessionConfigOption::select(MODE_OPTION, "Mode", mode_value(selection.mode), modes)
-            .description("Wizard's personality mode".to_string()),
         SessionConfigOption::select(
             SEARCH_OPTION,
             "Web search",
@@ -708,12 +682,10 @@ mod tests {
         selection.provider = "chatgpt".into();
         selection.model = "gpt-5.6-mini".into();
         selection.effort = Some(ReasoningEffort::High);
-        selection.mode = Mode::Sovereign;
         let applied = selection.apply(&config);
         assert_eq!(applied.active().name, "chatgpt");
         assert_eq!(applied.active().model, "gpt-5.6-mini");
         assert_eq!(applied.reasoning_effort, Some(ReasoningEffort::High));
-        assert_eq!(applied.mode, Mode::Sovereign);
         // The original is untouched: a session's pick is its own.
         assert_eq!(config.active().name, "xai");
         assert_eq!(config.active().model, "grok-4.6");
@@ -757,9 +729,6 @@ mod tests {
         assert_eq!(parse_effort("default"), Some(None));
         assert_eq!(parse_effort("xhigh"), Some(Some(ReasoningEffort::Xhigh)));
         assert_eq!(parse_effort("max"), None);
-        assert_eq!(parse_mode("sovereign"), Some(Mode::Sovereign));
-        assert_eq!(parse_mode("chat"), Some(Mode::Chat));
-        assert_eq!(parse_mode("yolo"), None);
     }
 
     #[test]
@@ -786,10 +755,8 @@ mod tests {
         assert_eq!(selection.search_backend, "grok");
 
         selection.search_backend = "duckduckgo".into();
-        selection.mode = Mode::Chat;
         let applied = selection.apply(&config);
         assert_eq!(applied.web.search_backend, "duckduckgo");
-        assert_eq!(applied.mode, Mode::Chat);
         assert_eq!(config.web.search_backend, "xai");
     }
 
@@ -939,22 +906,12 @@ mod tests {
         assert_eq!(options[1]["id"], EFFORT_OPTION);
         assert_eq!(options[1]["category"], "thought_level");
         assert_eq!(options[1]["currentValue"], "medium");
-        assert_eq!(options[2]["id"], MODE_OPTION);
+        assert_eq!(options[2]["id"], SEARCH_OPTION);
         assert!(options[2].get("category").is_none());
-        assert_eq!(options[2]["currentValue"], "genie");
-        let modes: Vec<&str> = options[2]["options"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["value"].as_str().unwrap())
-            .collect();
-        assert_eq!(modes, ["genie", "sovereign", "chat"]);
-        assert_eq!(options[3]["id"], SEARCH_OPTION);
-        assert!(options[3].get("category").is_none());
-        assert_eq!(options[3]["currentValue"], "auto");
+        assert_eq!(options[2]["currentValue"], "auto");
         assert_eq!(
             options.as_array().unwrap().len(),
-            4,
+            3,
             "no permissions, no option"
         );
     }
@@ -966,10 +923,10 @@ mod tests {
         selection.permission = Some(PermissionMode::Auto);
         let options =
             serde_json::to_value(config_options(&config, &Catalog::default(), &selection)).unwrap();
-        assert_eq!(options[4]["id"], PERMISSION_OPTION);
-        assert_eq!(options[4]["category"], "mode");
-        assert_eq!(options[4]["currentValue"], "auto");
-        let modes: Vec<&str> = options[4]["options"]
+        assert_eq!(options[3]["id"], PERMISSION_OPTION);
+        assert_eq!(options[3]["category"], "mode");
+        assert_eq!(options[3]["currentValue"], "auto");
+        let modes: Vec<&str> = options[3]["options"]
             .as_array()
             .unwrap()
             .iter()

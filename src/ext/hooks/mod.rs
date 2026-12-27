@@ -1,5 +1,5 @@
 //! Lifecycle hooks: user-supplied shell commands that observe and steer the
-//! agent at fixed points of every mode (TUI genie, sovereign headless,
+//! agent at fixed points of every mode (TUI, headless,
 //! perpetual continuous, gateway). See `docs/hooks.md`.
 //!
 //! Hooks are declared in `~/.wizard/hooks.toml` and
@@ -31,7 +31,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::claude::settings::{self as claude, ClaudeSettings};
-use crate::config::{Config, Mode};
+use crate::config::Config;
 
 /// Wall-clock budget for one hook when `timeout_secs` is not set.
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
@@ -245,9 +245,7 @@ impl HookEngine {
         };
         let engine = std::sync::Arc::clone(self);
         handle.spawn(async move {
-            engine
-                .emit(event, subject.as_deref(), extra, Mode::default(), None)
-                .await;
+            engine.emit(event, subject.as_deref(), extra, None).await;
         });
     }
 
@@ -664,7 +662,7 @@ mod tests {
             "an untrusted project contributes no hooks: {defs:?}"
         );
         let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
-        engine.session_start(Mode::default(), None).await;
+        engine.session_start(None).await;
         assert!(
             !sentinel.exists(),
             "the hook of an untrusted project must not execute"
@@ -682,7 +680,7 @@ mod tests {
         let defs = load_decided(&root);
         assert_eq!(defs.len(), 1, "the project hook is loaded: {defs:?}");
         let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
-        engine.session_start(Mode::default(), None).await;
+        engine.session_start(None).await;
         assert!(
             sentinel.exists(),
             "a trusted project's hook fires as before"
@@ -714,7 +712,7 @@ mod tests {
         let defs = load_decided(&root);
         assert_eq!(defs.len(), 1, "the approved project's hook loads: {defs:?}");
         let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
-        engine.session_start(Mode::default(), None).await;
+        engine.session_start(None).await;
         assert!(
             sentinel.exists(),
             "an approved project's session_start hook actually executes"
@@ -740,7 +738,7 @@ mod tests {
         let defs = load_decided(&root);
         assert!(defs.is_empty(), "a refused project loads nothing: {defs:?}");
         let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
-        engine.session_start(Mode::default(), None).await;
+        engine.session_start(None).await;
         assert!(!sentinel.exists());
 
         let _ = std::fs::remove_dir_all(&root);
@@ -814,14 +812,14 @@ mod tests {
 
     #[tokio::test]
     async fn an_undecided_project_is_refused_when_there_is_nobody_to_ask() {
-        // No console declared, which is the position of a sovereign run, the
+        // No console declared, which is the position of an unattended run, the
         // gateway, the GUI server, CI, and every agent rebuild: default
         // untrusted, and nothing asked.
         let (root, sentinel) = project_with_session_start_hook();
         let defs = load_undecided(&root);
         assert!(defs.is_empty(), "no decision on record means no hooks");
         let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
-        engine.session_start(Mode::default(), None).await;
+        engine.session_start(None).await;
         assert!(!sentinel.exists());
         assert_eq!(
             crate::claude::trust::status(&root),
@@ -856,7 +854,7 @@ mod tests {
             "the edited file is a new question: {defs:?}"
         );
         let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
-        engine.session_start(Mode::default(), None).await;
+        engine.session_start(None).await;
         assert!(!sentinel.exists());
 
         let _ = std::fs::remove_dir_all(&root);
@@ -873,14 +871,7 @@ mod tests {
 
         for _ in 0..3 {
             let extra = engine
-                .post_tool_use_with_output(
-                    "read_file",
-                    &json!({}),
-                    "",
-                    false,
-                    Mode::default(),
-                    Some(&tx),
-                )
+                .post_tool_use_with_output("read_file", &json!({}), "", false, Some(&tx))
                 .await;
             assert_eq!(
                 extra.as_deref(),
@@ -909,14 +900,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(16);
         let fire = async |tx: &mpsc::Sender<AgentEvent>| {
             engine
-                .post_tool_use_with_output(
-                    "read_file",
-                    &json!({}),
-                    "",
-                    false,
-                    Mode::default(),
-                    Some(tx),
-                )
+                .post_tool_use_with_output("read_file", &json!({}), "", false, Some(tx))
                 .await;
         };
 
@@ -943,14 +927,7 @@ mod tests {
 
         for _ in 0..3 {
             engine
-                .post_tool_use_with_output(
-                    "read_file",
-                    &json!({}),
-                    "",
-                    false,
-                    Mode::default(),
-                    Some(&tx),
-                )
+                .post_tool_use_with_output("read_file", &json!({}), "", false, Some(&tx))
                 .await;
         }
         drop(tx);
@@ -967,7 +944,7 @@ mod tests {
     async fn user_prompt_submit_with_prompt_puts_the_prompt_in_the_payload() {
         let engine = engine(vec![def(HookEvent::UserPromptSubmit, None, "cat")]);
         match engine
-            .user_prompt_submit_with_prompt("deploy to prod", Mode::default(), None)
+            .user_prompt_submit_with_prompt("deploy to prod", None)
             .await
         {
             PromptSubmit::Continue(Some(payload)) => {
@@ -994,7 +971,6 @@ mod tests {
                 &json!({ "command": "true" }),
                 "exit code: 3",
                 true,
-                Mode::default(),
                 None,
             )
             .await
@@ -1018,7 +994,7 @@ mod tests {
         // wrong language.
         let engine = engine(vec![def(HookEvent::SessionStart, None, "printf %s \"$0\"")]);
         let context = engine
-            .session_start(Mode::default(), None)
+            .session_start(None)
             .await
             .expect("the hook prints its shell's name");
         assert_eq!(context.trim(), crate::platform::shell::name());

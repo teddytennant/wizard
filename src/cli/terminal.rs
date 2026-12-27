@@ -22,7 +22,7 @@ use Handling::{Elsewhere, Ignored, Works};
 
 /// By clap id, in the order `wizard help all` lists them.
 const FLAGS: &[(&str, Handling)] = &[
-    ("mode", Works),
+    ("legacy_mode", Works),
     ("prompt", Works),
     ("evolve", Elsewhere),
     ("deep", Elsewhere),

@@ -726,10 +726,7 @@ async fn blocked(
     engine: &crate::ext::hooks::HookEngine,
     args: serde_json::Value,
 ) -> Option<String> {
-    match engine
-        .pre_tool_use("write_file", &args, crate::config::Mode::Genie, None)
-        .await
-    {
+    match engine.pre_tool_use("write_file", &args, None).await {
         crate::ext::hooks::PreToolUse::Block(reason) => Some(reason),
         crate::ext::hooks::PreToolUse::Continue(_) => None,
     }

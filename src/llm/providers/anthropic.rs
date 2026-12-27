@@ -220,8 +220,8 @@ impl AnthropicProvider {
             })
             .collect();
         // Tools render first, so the breakpoint on the tail of the schema
-        // list is the one that survives a system-prompt edit (a `/mode`
-        // switch, a charter reload): the schemas stay cached even when
+        // list is the one that survives a system-prompt edit (a charter
+        // reload): the schemas stay cached even when
         // everything after them has to be written again.
         if let Some(last) = tools.last_mut() {
             last["cache_control"] = cache_control(CacheTtl::Hour);

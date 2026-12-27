@@ -64,9 +64,9 @@ Cancelling in the editor (`session/cancel`) interrupts the turn cooperatively at
 the next stream or tool boundary. Wizard does its own file and shell I/O, and
 asks the editor for permission only when [permission prompts](permissions.md) are on.
 
-## Choosing the model, effort, and mode
+## Choosing the model, effort, and search backend
 
-Every session advertises five config options in its `session/new` and
+A session advertises up to four config options in its `session/new` and
 `session/load` answers, and a client changes them with
 `session/set_config_option`:
 
@@ -82,9 +82,6 @@ Every session advertises five config options in its `session/new` and
 - **`thought_level`** (category `thought_level`): `default`, `low`, `medium`,
   `high`, `xhigh`, the same levels as `/effort`, sent to models that take a
   reasoning effort and ignored by the rest.
-- **`wizard_mode`**: `genie`, `sovereign` or `chat`, as `/mode`. `chat` is
-  plain conversation with web search and nothing else (see
-  [modes.md](modes.md#chat-mode)); it is what a chat app wants.
 - **`search_backend`**: which backend `web_search` uses: `auto` (Grok when
   signed in with xAI, else DuckDuckGo; the description says which it is right
   now), `grok`, or `duckduckgo`. A keyed backend from `[web] search_backend`
@@ -101,7 +98,7 @@ to `config.toml`, and later sessions start on it. In `session/prompt` the same
 picks. The native `wizard-tui` sends it for picks, not for `--model` or for setting a
 session's model again. When the save fails the choice still applies, and
 `_meta.wizard.saveError` in the answer (for a command, its text) says why.
-Effort, mode and search backend apply in place; a model switch
+Effort and search backend apply in place; a model switch
 rebuilds the session's agent over its saved history, so the conversation
 continues on the new model. The answer carries the options' new state. Options can be set
 between turns, not while one is running. A session reopened with
@@ -121,7 +118,7 @@ prompt whose first word is one of them runs through the same command code the
 TUI uses instead of going to the model, and its answer comes back as
 `agent_message_chunk`s followed by `end_turn`. It applies to that session only,
 unless the prompt asks for it to be saved (see above).
-When it changes the model, effort, or mode, a `config_option_update` follows so
+When it changes the model, effort, or search backend, a `config_option_update` follows so
 the client's pickers match.
 
 Advertised:
@@ -129,7 +126,6 @@ Advertised:
 | Command | Over ACP |
 |---|---|
 | `/model <provider>/<model>` | switch this session's model (a bare tag stays on the current provider). Bare `/model` points at the model menu |
-| `/mode <genie\|sovereign\|chat>`, `/genie`, `/sovereign`, `/chat` | switch mode |
 | `/effort <low\|medium\|high\|xhigh\|default>` | set reasoning effort |
 | `/plan`, `/omakase` | toggle plan mode (the editor is asked to approve a finished plan) |
 | `/rewind [turn [what]]` | list rewindable turns, or go back to before one: `code`, `conversation`, `both` or `summary` |

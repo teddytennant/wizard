@@ -10,13 +10,11 @@ use crate::print_streams::{Home, Mock, Reply};
 
 const FORMATS: [&str; 3] = ["text", "json", "stream-json"];
 
-/// A plain `-p` run, the genie mode a default install is in.
+/// A plain `-p` run.
 fn run(home: &Home, format: &str, gate: &str) -> Output {
     home.run(&[
         "-p",
         "write a file",
-        "--mode",
-        "genie",
         "--gate",
         gate,
         "--no-completion-review",
@@ -154,12 +152,12 @@ fn the_config_gates_hold_a_plain_run_too() {
     let config = home.0.join(".wizard/config.toml");
     let text = std::fs::read_to_string(&config).expect("config");
     std::fs::write(&config, format!("gates = [\"false\"]\n{text}")).expect("config");
-    let out = home.run(&["-p", "write a file", "--mode", "genie"]);
+    let out = home.run(&["-p", "write a file"]);
     assert_eq!(out.status.code(), Some(5), "{}", said(&out));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "done\n");
 }
 
-/// A sovereign run paused a minute before the rework: the tree had not moved
+/// A one-shot run paused a minute before the rework: the tree had not moved
 /// since the gate failed, which is the reason there is a rework.
 #[test]
 fn a_one_shot_run_goes_straight_to_the_rework() {
@@ -180,7 +178,7 @@ fn a_one_shot_run_goes_straight_to_the_rework() {
 
 /// A clone can carry a gate file, and a plain `-p` must not run it unasked.
 #[test]
-fn a_projects_gate_file_needs_trust_outside_sovereign() {
+fn a_projects_gate_file_needs_trust_for_a_one_shot_run() {
     let mock = Mock::start(Vec::new());
     let home = Home::new(&mock);
     let project = home.0.join("clone");
@@ -191,7 +189,7 @@ fn a_projects_gate_file_needs_trust_outside_sovereign() {
     )
     .expect("gates");
     let cwd = project.to_str().expect("path");
-    let plain = ["-p", "say hi", "--mode", "genie", "--cwd", cwd];
+    let plain = ["-p", "say hi", "--cwd", cwd];
 
     let out = home.run(&plain);
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
@@ -205,9 +203,6 @@ fn a_projects_gate_file_needs_trust_outside_sovereign() {
         .expect("runs");
     assert_eq!(out.status.code(), Some(5), "{}", said(&out));
     assert!(project.join("ran").exists());
-
-    let out = home.run(&["-p", "say hi", "--cwd", cwd]);
-    assert_eq!(out.status.code(), Some(5), "sovereign: {}", said(&out));
 }
 
 #[test]
@@ -228,8 +223,6 @@ fn every_stream_json_input_message_is_gated() {
                 "--output-format",
                 "stream-json",
                 "--verbose",
-                "--mode",
-                "genie",
                 "--gate",
                 gate,
             ])

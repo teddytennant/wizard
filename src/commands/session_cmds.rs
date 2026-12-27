@@ -106,8 +106,6 @@ pub fn background(session: Option<&str>, task: &str, root: &Path) -> Result<Stri
     let exe = std::env::current_exe().map_err(|err| format!("the wizard binary: {err}"))?;
     std::process::Command::new(exe)
         .arg("--bg")
-        .arg("--mode")
-        .arg("sovereign")
         .arg("--resume")
         .arg(&copy.id)
         .arg("-p")

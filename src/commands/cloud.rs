@@ -324,7 +324,7 @@ fn remote_control(store: &Triggers, args: &str) -> Result<String, String> {
     match existing {
         Some(t) => {
             out.push_str(&format!(
-                "\nHTTP trigger (on, runs a headless sovereign session in {}):\n  \
+                "\nHTTP trigger (on, runs a headless session in {}):\n  \
                  start it: wizard schedule trigger serve   (listens on 127.0.0.1:{}; tunnel it with ssh -L, or --bind a private interface)\n  \
                  call it:  curl -X POST -H 'Authorization: Bearer {}' -d 'what to do' http://{host}:{}{}\n\
                  Anyone with that token can make this machine run the agent in that directory. /remote-control off revokes it.",

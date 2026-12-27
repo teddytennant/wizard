@@ -1,4 +1,4 @@
-//! Headless output sinks: how a sovereign (`-p`) run reports its events.
+//! Headless output sinks: how a print (`-p`) run reports its events.
 //!
 //! The agent loop emits [`AgentEvent`]s; [`crate::headless::run`] forwards
 //! them to one

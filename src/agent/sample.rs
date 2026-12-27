@@ -207,7 +207,7 @@ impl Sampler {
             tools: ask.tools,
             stream: true,
             options: Some(ChatOptions {
-                temperature: Some(self.config.mode.temperature()),
+                temperature: Some(super::GENIE_TEMPERATURE),
                 num_ctx: None,
                 reasoning_effort: ask
                     .effort

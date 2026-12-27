@@ -901,12 +901,7 @@ fn menu_rows(m: &menu::List, cols: usize, spinner: &'static str, room: usize) ->
     // lists with a filter of their own show it, so what is typed is never invisible
     if matches!(
         m.kind,
-        Kind::Models
-            | Kind::Sessions
-            | Kind::Rewind
-            | Kind::Providers
-            | Kind::Efforts
-            | Kind::Modes
+        Kind::Models | Kind::Sessions | Kind::Rewind | Kind::Providers | Kind::Efforts
     ) && !m.query.is_empty()
     {
         rows.push(Line::new(vec![
@@ -1028,11 +1023,6 @@ fn footer(app: &App) -> Line {
     };
     let model = said(&answering_model(app), Setting::Model);
     let effort = said(&app.cfg.effort, Setting::Effort);
-    let chat = match app.cfg.mode.as_str() {
-        "genie" => "",
-        m => m,
-    };
-    let mode = said(chat, Setting::Mode);
     for part in [model, effort] {
         if !part.is_empty() {
             parts.push(plain(part.trim_start().to_string()));
@@ -1047,8 +1037,6 @@ fn footer(app: &App) -> Line {
         parts.push(span(what, style::dim()));
     } else if app.plan {
         parts.push(span("plan", style::warn()));
-    } else if !mode.is_empty() {
-        parts.push(plain(mode.trim_start().to_string()));
     }
     match app.cfg.permission_mode.as_str() {
         "" => {}
@@ -1601,7 +1589,6 @@ fn status_panel(app: &App) -> Vec<Line> {
         ("branch", &app.branch),
         ("model", &c.model),
         ("effort", &c.effort),
-        ("mode", &c.mode),
         ("permissions", &c.permission_mode),
         ("plan mode", plan),
         ("context", &ctx),

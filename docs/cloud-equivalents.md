@@ -33,7 +33,7 @@ Not available, and named in the reply when a call asks for it: `capabilities` (l
 
 ## RemoteTrigger, and scheduled routines
 
-`RemoteTrigger` keeps Claude Code's schema (`action`, `trigger_id`, `session_id`, `cursor`, `body`) and its reply frame (`HTTP 200`, a JSON body, `→` summary lines). A trigger is a prompt that Wizard runs as a headless session (`wizard --mode sovereign -p ...`) in a directory.
+`RemoteTrigger` keeps Claude Code's schema (`action`, `trigger_id`, `session_id`, `cursor`, `body`) and its reply frame (`HTTP 200`, a JSON body, `→` summary lines). A trigger is a prompt that Wizard runs as a headless session (`wizard -p ...`) in a directory.
 
 | Action | What it does |
 | :- | :- |

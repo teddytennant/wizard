@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::agent::prompts::SOVEREIGN_SYSTEM_PROMPT;
+use crate::agent::prompts::GENIE_SYSTEM_PROMPT;
 use crate::agent::subagent;
 use crate::tools::registry::ToolRegistry;
 
@@ -45,13 +45,13 @@ pub fn run(cmd: HarnessCmd) -> Result<()> {
 pub fn export(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
 
-    // System prompt: the sovereign personality. Evolution loops drive
-    // headless (`wizard -p`) runs, which are sovereign; the charter and
+    // System prompt: the Genie prompt. Evolution loops drive
+    // headless (`wizard -p`) runs, where the charter and
     // skills/instructions/memory sections are appended on top at runtime and
     // are not part of the evolvable base prompt.
     std::fs::write(
         dir.join("system_prompt.md"),
-        format!("{}\n", SOVEREIGN_SYSTEM_PROMPT.trim_end()),
+        format!("{}\n", GENIE_SYSTEM_PROMPT.trim_end()),
     )?;
 
     // Tool descriptions: one markdown file per compiled-in tool, named after
@@ -208,7 +208,7 @@ empty file falls back to that default.
 
 ## Components
 
-- `system_prompt.md` — the base personality prompt (sovereign mode). The
+- `system_prompt.md` — the base personality prompt. The
   wizard charter, skills index, project instructions, and memory sections
   are appended on top at runtime and cannot be edited from here.
 - `tool_descriptions/<tool>.md` — the description advertised to the model

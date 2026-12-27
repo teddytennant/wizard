@@ -93,7 +93,7 @@ pub enum Token {
     Border,
     /// Something went wrong and the user must read it.
     Error,
-    /// Something is off but the turn continues (sovereign mode, a provider
+    /// Something is off but the turn continues (a provider
     /// that did not answer its health probe).
     Warning,
     /// A step completed.

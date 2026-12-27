@@ -25,7 +25,6 @@ use super::{
 };
 use crate::agent::permissions::{Decision, Policy, Rule};
 use crate::agent::{AgentEvent, PermissionAnswer, PermissionGate};
-use crate::config::Mode;
 use crate::ext::kernel::{Event, EventBus};
 use crate::tools::ToolAccess;
 
@@ -117,7 +116,6 @@ pub struct Fire<'a> {
     pub subject: Option<&'a str>,
     /// Event fields merged into the payload.
     pub extra: Option<Value>,
-    pub mode: Mode,
     pub events: Option<&'a mpsc::Sender<AgentEvent>>,
     /// Native hooks on the original events append stdout as context only
     /// where the event always did.
@@ -125,13 +123,12 @@ pub struct Fire<'a> {
 }
 
 impl<'a> Fire<'a> {
-    pub fn new(event: HookEvent, mode: Mode, events: Option<&'a mpsc::Sender<AgentEvent>>) -> Self {
+    pub fn new(event: HookEvent, events: Option<&'a mpsc::Sender<AgentEvent>>) -> Self {
         Fire {
             event,
             tool: None,
             subject: None,
             extra: None,
-            mode,
             events,
             capture: false,
         }
@@ -385,7 +382,7 @@ impl HookEngine {
     }
 
     /// Tell hooks the model is asking the user something (`interview`).
-    async fn elicit(&self, args: &Value, mode: Mode, events: Option<&mpsc::Sender<AgentEvent>>) {
+    async fn elicit(&self, args: &Value, events: Option<&mpsc::Sender<AgentEvent>>) {
         if !self.listens(HookEvent::Elicitation) {
             return;
         }
@@ -401,18 +398,12 @@ impl HookEngine {
             })
             .collect();
         let message = questions.join("\n");
-        self.elicitation("wizard", &message, args, mode, events)
-            .await;
+        self.elicitation("wizard", &message, args, events).await;
     }
 
     /// Diff a `todo` write against the last list seen and fire
     /// `TaskCreated` / `TaskCompleted` for what changed.
-    async fn todo_events(
-        &self,
-        args: &Value,
-        mode: Mode,
-        events: Option<&mpsc::Sender<AgentEvent>>,
-    ) {
+    async fn todo_events(&self, args: &Value, events: Option<&mpsc::Sender<AgentEvent>>) {
         if args.get("action").and_then(Value::as_str) != Some("write")
             || !(self.listens(HookEvent::TaskCreated) || self.listens(HookEvent::TaskCompleted))
         {
@@ -438,15 +429,15 @@ impl HookEngine {
             let id = format!("todo-{}", index + 1);
             match previous.get(content) {
                 None => {
-                    let _ = self.task_created(&id, content, mode, events).await;
+                    let _ = self.task_created(&id, content, events).await;
                 }
                 Some(was) if was != status && status == "completed" => {
-                    let _ = self.task_completed(&id, content, mode, events).await;
+                    let _ = self.task_completed(&id, content, events).await;
                 }
                 _ => {}
             }
             if !previous.contains_key(content) && status == "completed" {
-                let _ = self.task_completed(&id, content, mode, events).await;
+                let _ = self.task_completed(&id, content, events).await;
             }
         }
     }
@@ -458,11 +449,10 @@ impl HookEngine {
         &self,
         tool: &str,
         args: &Value,
-        mode: Mode,
         events: Option<&mpsc::Sender<AgentEvent>>,
     ) -> PreToolUse {
         let out = self
-            .run_event(Fire::new(HookEvent::PreToolUse, mode, events).tool(tool, args))
+            .run_event(Fire::new(HookEvent::PreToolUse, events).tool(tool, args))
             .await;
         match hook_veto(&out) {
             Some(reason) => PreToolUse::Block(reason),
@@ -484,10 +474,9 @@ impl HookEngine {
         access: ToolAccess,
         args: &Value,
         tool_use_id: &str,
-        mode: Mode,
         events: Option<&mpsc::Sender<AgentEvent>>,
     ) -> Before {
-        self.before_tool_cancellable(tool, access, args, tool_use_id, mode, events, None)
+        self.before_tool_cancellable(tool, access, args, tool_use_id, events, None)
             .await
     }
 
@@ -500,11 +489,10 @@ impl HookEngine {
         access: ToolAccess,
         args: &Value,
         tool_use_id: &str,
-        mode: Mode,
         events: Option<&mpsc::Sender<AgentEvent>>,
         cancel: Option<&crate::agent::CancelHandle>,
     ) -> Before {
-        let fire = Fire::new(HookEvent::PreToolUse, mode, events)
+        let fire = Fire::new(HookEvent::PreToolUse, events)
             .tool(tool, args)
             .extra(json!({ "tool_use_id": tool_use_id }));
         // Stopped here, the call has not started, and is said not to have.
@@ -532,7 +520,7 @@ impl HookEngine {
             return Before::Blocked(format!("blocked by pre_tool_use hook: {reason}"));
         }
         if tool == crate::tools::interview::INTERVIEW_TOOL_NAME {
-            self.elicit(args, mode, events).await;
+            self.elicit(args, events).await;
         }
         let args = out.updated_input.clone().unwrap_or_else(|| args.clone());
         let context = out.context_text();
@@ -569,14 +557,14 @@ impl HookEngine {
         match decision {
             Decision::Allow => Before::Proceed { args, context },
             Decision::Deny(message) => {
-                self.denied(tool, &args, &message, mode, events).await;
+                self.denied(tool, &args, &message, events).await;
                 Before::Blocked(message)
             }
             Decision::Judge(message) | Decision::Ask(message) => {
-                self.notification("permission_prompt", None, &message, mode, events)
+                self.notification("permission_prompt", None, &message, events)
                     .await;
                 let offer = crate::agent::permissions::offer(tool, &args, &policy.cwd);
-                let fire = Fire::new(HookEvent::PermissionRequest, mode, events)
+                let fire = Fire::new(HookEvent::PermissionRequest, events)
                     .tool(tool, &args)
                     .extra(json!({
                         "tool_use_id": tool_use_id,
@@ -612,7 +600,7 @@ impl HookEngine {
                     },
                     Some(PermissionRequestDecision { message: text, .. }) => {
                         let text = text.unwrap_or(message);
-                        self.denied(tool, &args, &text, mode, events).await;
+                        self.denied(tool, &args, &text, events).await;
                         Before::Blocked(denied_by("a hook", tool, &text))
                     }
                     None => {
@@ -625,7 +613,7 @@ impl HookEngine {
                                     context,
                                 },
                                 Err(text) => {
-                                    self.denied(tool, &args, &text, mode, events).await;
+                                    self.denied(tool, &args, &text, events).await;
                                     Before::Blocked(denied_by(
                                         "the permission prompt tool",
                                         tool,
@@ -647,7 +635,7 @@ impl HookEngine {
                             PermissionAnswer::Deny { feedback } => {
                                 let text =
                                     crate::agent::permissions::rejection(feedback.as_deref());
-                                self.denied(tool, &args, &text, mode, events).await;
+                                self.denied(tool, &args, &text, events).await;
                                 match feedback {
                                     Some(_) => Before::Blocked(text),
                                     None => Before::Stopped(text),
@@ -662,7 +650,7 @@ impl HookEngine {
                                          allow rule, or answer with a PermissionRequest hook."
                                     )
                                 };
-                                self.denied(tool, &args, &text, mode, events).await;
+                                self.denied(tool, &args, &text, events).await;
                                 Before::Blocked(text)
                             }
                         }
@@ -808,13 +796,12 @@ impl HookEngine {
         tool: &str,
         args: &Value,
         reason: &str,
-        mode: Mode,
         events: Option<&mpsc::Sender<AgentEvent>>,
     ) {
         if !self.listens(HookEvent::PermissionDenied) {
             return;
         }
-        let fire = Fire::new(HookEvent::PermissionDenied, mode, events)
+        let fire = Fire::new(HookEvent::PermissionDenied, events)
             .tool(tool, args)
             .extra(json!({ "reason": reason }));
         self.run_event(fire).await;
@@ -828,10 +815,9 @@ impl HookEngine {
         args: &Value,
         output: &str,
         is_error: bool,
-        mode: Mode,
         events: Option<&mpsc::Sender<AgentEvent>>,
     ) -> Option<String> {
-        self.after_tool(tool, args, output, is_error, "", mode, events)
+        self.after_tool(tool, args, output, is_error, "", events)
             .await
     }
 
@@ -845,7 +831,6 @@ impl HookEngine {
         output: &str,
         is_error: bool,
         tool_use_id: &str,
-        mode: Mode,
         events: Option<&mpsc::Sender<AgentEvent>>,
     ) -> Option<String> {
         let capped = cap_tool_output(output);
@@ -858,21 +843,15 @@ impl HookEngine {
         let mut context = Vec::new();
         if !is_error {
             if tool == crate::tools::interview::INTERVIEW_TOOL_NAME {
-                self.elicitation_result(
-                    "wizard",
-                    "accept",
-                    &json!({ "answers": capped }),
-                    mode,
-                    events,
-                )
-                .await;
+                self.elicitation_result("wizard", "accept", &json!({ "answers": capped }), events)
+                    .await;
             } else if tool == crate::tools::todo::TODO_TOOL_NAME {
-                self.todo_events(args, mode, events).await;
+                self.todo_events(args, events).await;
             }
         }
         let out = self
             .run_event(
-                Fire::new(HookEvent::PostToolUse, mode, events)
+                Fire::new(HookEvent::PostToolUse, events)
                     .tool(tool, args)
                     .extra(extra)
                     .capture(true),
@@ -883,7 +862,7 @@ impl HookEngine {
             let extra = json!({ "error": capped, "is_error": true, "tool_use_id": tool_use_id });
             let out = self
                 .run_event(
-                    Fire::new(HookEvent::PostToolUseFailure, mode, events)
+                    Fire::new(HookEvent::PostToolUseFailure, events)
                         .tool(tool, args)
                         .extra(extra),
                 )
@@ -900,7 +879,7 @@ impl HookEngine {
                     .unwrap_or_default();
                 let extra = json!({ "file_path": abs, "event": "change" });
                 self.run_event(
-                    Fire::new(HookEvent::FileChanged, mode, events)
+                    Fire::new(HookEvent::FileChanged, events)
                         .subject(&base)
                         .extra(extra),
                 )
@@ -915,7 +894,6 @@ impl HookEngine {
     pub async fn user_prompt_submit_with_prompt(
         &self,
         prompt: &str,
-        mode: Mode,
         events: Option<&mpsc::Sender<AgentEvent>>,
     ) -> PromptSubmit {
         if !prompt.trim().is_empty() {
@@ -923,7 +901,7 @@ impl HookEngine {
         }
         let out = self
             .run_event(
-                Fire::new(HookEvent::UserPromptSubmit, mode, events)
+                Fire::new(HookEvent::UserPromptSubmit, events)
                     .extra(json!({ "prompt": prompt }))
                     .capture(true),
             )
@@ -937,12 +915,8 @@ impl HookEngine {
 
     /// `session_start`: extra system context for the session, if any matching
     /// hook printed some.
-    pub async fn session_start(
-        &self,
-        mode: Mode,
-        events: Option<&mpsc::Sender<AgentEvent>>,
-    ) -> Option<String> {
-        self.session_start_from("startup", mode, events).await
+    pub async fn session_start(&self, events: Option<&mpsc::Sender<AgentEvent>>) -> Option<String> {
+        self.session_start_from("startup", events).await
     }
 
     /// [`Self::session_start`] with the Claude `source` (`startup`, `resume`,
@@ -950,11 +924,10 @@ impl HookEngine {
     pub async fn session_start_from(
         &self,
         source: &str,
-        mode: Mode,
         events: Option<&mpsc::Sender<AgentEvent>>,
     ) -> Option<String> {
         self.run_event(
-            Fire::new(HookEvent::SessionStart, mode, events)
+            Fire::new(HookEvent::SessionStart, events)
                 .subject(source)
                 .extra(json!({ "source": source }))
                 .capture(true),
@@ -964,9 +937,9 @@ impl HookEngine {
     }
 
     /// `session_end`: observational; output is ignored.
-    pub async fn session_end(&self, mode: Mode, events: Option<&mpsc::Sender<AgentEvent>>) {
+    pub async fn session_end(&self, events: Option<&mpsc::Sender<AgentEvent>>) {
         self.run_event(
-            Fire::new(HookEvent::SessionEnd, mode, events)
+            Fire::new(HookEvent::SessionEnd, events)
                 .subject("other")
                 .extra(json!({ "reason": "other" })),
         )
@@ -988,9 +961,8 @@ impl HookEngine {
     }
 
     /// `turn_end`: observational; output is ignored.
-    pub async fn turn_end(&self, mode: Mode, events: Option<&mpsc::Sender<AgentEvent>>) {
-        self.run_event(Fire::new(HookEvent::TurnEnd, mode, events))
-            .await;
+    pub async fn turn_end(&self, events: Option<&mpsc::Sender<AgentEvent>>) {
+        self.run_event(Fire::new(HookEvent::TurnEnd, events)).await;
     }
 
     /// Fire `event` for observers. The outcome is returned for the callers
@@ -1000,10 +972,9 @@ impl HookEngine {
         event: HookEvent,
         subject: Option<&str>,
         extra: Value,
-        mode: Mode,
         events: Option<&mpsc::Sender<AgentEvent>>,
     ) -> Outcome {
-        let mut fire = Fire::new(event, mode, events).extra(extra);
+        let mut fire = Fire::new(event, events).extra(extra);
         fire.subject = subject;
         self.run_event(fire).await
     }
@@ -1378,7 +1349,7 @@ impl HookEngine {
         }
         if origin == Origin::Native {
             map.insert("event".into(), json!(event.name()));
-            map.insert("mode".into(), json!(fire.mode.to_string()));
+            map.insert("mode".into(), json!("genie"));
         }
         if let Some(Value::Object(fields)) = &fire.extra {
             map.extend(fields.clone());

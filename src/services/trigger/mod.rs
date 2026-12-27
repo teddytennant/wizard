@@ -382,8 +382,8 @@ impl Triggers {
             trigger.cwd = default_cwd.to_path_buf();
         }
         if let Some(mode) = body.get("mode").and_then(Value::as_str) {
-            if !matches!(mode, "sovereign" | "continuous") {
-                return Err(ApiError::new(400, "mode must be sovereign or continuous"));
+            if !matches!(mode, "single" | "sovereign" | "continuous") {
+                return Err(ApiError::new(400, "mode must be single or continuous"));
             }
             trigger.mode = mode.to_string();
         }
@@ -463,7 +463,7 @@ impl Triggers {
             cron_expression: None,
             run_once_at: None,
             enabled: true,
-            mode: "sovereign".into(),
+            mode: "single".into(),
             max_hours: Some(DEFAULT_MAX_HOURS),
             webhook_token: None,
             created_at: Utc::now(),

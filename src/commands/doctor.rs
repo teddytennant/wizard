@@ -482,9 +482,8 @@ fn secret_storage_verdict(
 /// baked prompt every run starts from. `cache_breakpoint` is the byte offset a
 /// provider-side prompt cache should be cut at, and it is here because a
 /// number nobody can see is a number nobody maintains.
-pub fn check_system_prompt(mode: crate::config::Mode) -> Check {
+pub fn check_system_prompt() -> Check {
     let sections = crate::agent::prompts::system_prompt_sections(
-        mode,
         &[],
         None,
         None,
@@ -712,7 +711,7 @@ mod gateway_allow_list_tests {
     /// The allow-list authorises a *chat*, not a person, the inbound message
     /// type does not carry the sender at all, so a group id admits every
     /// member of that group, now and later, and anyone in it who can add people
-    /// grants that too. Given an allowed message runs a sovereign turn with
+    /// grants that too. Given an allowed message runs an unattended turn with
     /// `execute`, this is the only place that ever says so.
     #[test]
     fn a_group_chat_id_is_called_out() {
@@ -989,7 +988,7 @@ pub async fn run_checks(project_root: &Path) -> Vec<Check> {
                 checks.push(check_cloud_route());
             }
             checks.extend(check_gateway(&config));
-            checks.push(check_system_prompt(config.mode));
+            checks.push(check_system_prompt());
         }
         // a file that does not parse has been shown once, above
         Err(err) => checks.push(match config_parses {
@@ -2860,13 +2859,12 @@ mod tests {
 
     #[test]
     fn system_prompt_check_breaks_the_prompt_down_by_section() {
-        let check = check_system_prompt(crate::config::Mode::Genie);
+        let check = check_system_prompt();
         // A measurement, never a verdict: it must not move the exit code.
         assert_eq!(check.status, Status::Pass, "{}", check.detail);
         // Every section is named, because the point of the breakdown is
         // knowing which one grew.
         let sections = crate::agent::prompts::system_prompt_sections(
-            crate::config::Mode::Genie,
             &[],
             None,
             None,

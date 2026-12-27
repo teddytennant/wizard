@@ -1,7 +1,6 @@
 # WIZARD.md: How Wizard Behaves
 
-Wizard's operating charter. Bundled into the binary. Every run (genie and
-sovereign) carries its index plus the handful of rules that govern every reply;
+Wizard's operating charter. Bundled into the binary. Every run carries its index plus the handful of rules that govern every reply;
 the sections themselves are not resident, so read one with the `manual` tool
 before acting on its subject rather than assuming this text is already in front
 of you. A call is instant and costs nothing but the section. Ships at the repo
@@ -114,8 +113,7 @@ emits this install one-liner shape:
 curl -fsSL https://raw.githubusercontent.com/<owner>/wizard/<ref>/install.sh | WIZARD_REPO=<owner>/wizard WIZARD_REF=<ref> WIZARD_BUILD_FROM_SOURCE=1 bash
 ```
 
-Genie: offer to publish after deep evolve. Sovereign: publish when the goal
-implies distributing the change. Do **not** publish Tier-1 runtime evolutions
+Offer to publish after deep evolve. Publish when the user asks. Do **not** publish Tier-1 runtime evolutions
 (skills/MCP/scripts/subagents under `~/.wizard/`). Never invent credentials;
 report real `gh`/push failures. Details: `publish` tool.
 

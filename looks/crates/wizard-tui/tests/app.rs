@@ -2085,8 +2085,6 @@ fn config() -> agent_core::Config {
         models: vec![model("xai/grok-4.7"), model("xai/grok-4.6")],
         effort: "high".into(),
         efforts: vec!["low".into(), "high".into()],
-        mode: "genie".into(),
-        modes: vec!["genie".into(), "chat".into()],
         ..Default::default()
     }
 }
@@ -2134,7 +2132,7 @@ fn a_setting_is_shown_as_made_only_once_wizard_says_so() {
 }
 
 #[test]
-fn effort_and_mode_are_lists_and_take_a_value() {
+fn effort_is_a_list_and_takes_a_value() {
     let (mut app, mut rx) = app();
     app.on_event(Event::ConfigChanged(config()));
     typed(&mut app, "/effort");
@@ -2143,14 +2141,7 @@ fn effort_and_mode_are_lists_and_take_a_value() {
     assert_eq!(menu.selected().unwrap().label, "high", "at the one it has");
     key(&mut app, KeyCode::Up);
     key(&mut app, KeyCode::Enter);
-    app.submit("/mode chat".into());
-    assert_eq!(
-        sent(&mut rx),
-        [
-            Request::SetEffort("low".into()),
-            Request::SetMode("chat".into())
-        ]
-    );
+    assert_eq!(sent(&mut rx), [Request::SetEffort("low".into()),]);
     assert!(app.turn.is_none() && !scrollback(&mut app).contains("usage"));
 }
 

@@ -63,10 +63,6 @@ pub fn build_config(options: &[Value], cwd: &str, backend: &str) -> Config {
         c.effort = str_of(e, "currentValue").to_string();
         c.efforts = option_values(e);
     }
-    if let Some(m) = find_option(options, "wizard_mode", "mode") {
-        c.mode = str_of(m, "currentValue").to_string();
-        c.modes = option_values(m);
-    }
     if let Some(p) = options
         .iter()
         .find(|o| str_of(o, "id") == "permission_mode")

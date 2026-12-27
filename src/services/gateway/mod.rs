@@ -2,7 +2,7 @@
 //! drive one autonomous agent turn each and the reply is sent back.
 //!
 //! The gateway runs as a long-lived headless process (`wizard --gateway`). It
-//! builds a single [`Agent`](crate::agent::Agent) in sovereign / auto-approve
+//! builds a single [`Agent`](crate::agent::Agent) in headless / auto-approve
 //! posture and keeps it for the whole session, so the conversation continues
 //! across messages. The transport is abstracted behind the [`Gateway`] trait;
 //! [`telegram::Telegram`] is the first concrete backend, and [`none`] is a
@@ -48,7 +48,7 @@ use crate::agent::{
     Agent, AgentEvent, CancelHandle, PlanVerdict, build_headless_agent_for_session,
 };
 use crate::cli::GatewayCmd;
-use crate::config::{Config, GatewayKind, Mode};
+use crate::config::{Config, GatewayKind};
 use crate::platform::text::panic_message;
 
 /// Telegram's hard cap is 4096 UTF-16 code units; stay well under it.
@@ -289,7 +289,7 @@ pub fn advertised_commands() -> Vec<AdvertisedCommand> {
 /// Whether `chat_id` may drive the agent. The allow-list is closed: the id
 /// must be listed explicitly, and an **empty list allows nobody**.
 ///
-/// This is deliberately fail-closed. A gateway turn runs in sovereign posture
+/// This is deliberately fail-closed. A gateway turn runs in headless posture
 /// with the unrestricted tool set on the operator's machine, and `/plan` can
 /// turn the read-only phase off, so "no list configured" must not mean
 /// "anyone who guesses the bot's handle owns this box". An operator who wants
@@ -476,7 +476,7 @@ pub async fn run_service(cmd: GatewayCmd) -> Result<i32> {
     }
 }
 
-/// Drive a gateway: build one sovereign agent, then loop, poll for inbound
+/// Drive a gateway: build one headless agent, then loop, poll for inbound
 /// messages (retrying network errors with backoff), enforce the allow-list
 /// ([`authorize_inbound`]), run one agent turn per message, and send the reply
 /// (split into platform-sized chunks). Runs until Ctrl-C.
@@ -501,12 +501,6 @@ pub async fn run_service(cmd: GatewayCmd) -> Result<i32> {
 /// so there is one turn at a time, except for `/stop`, which is the only thing
 /// with anything to say to a turn already in flight.
 async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Path) -> Result<()> {
-    // The gateway is fully autonomous: there is no terminal, so run in
-    // sovereign posture.
-    let mut agent_config = config.clone();
-    agent_config.mode = Mode::Sovereign;
-    agent_config.max_steps = agent_config.max_steps.for_mode(Mode::Sovereign);
-
     // The gateway has no console at all: it is a daemon whose only user is on
     // the other end of a chat. So it declares nothing (`build_headless_agent`
     // below loads hooks through `crate::claude::trust::Console::Unavailable`) and an
@@ -534,7 +528,7 @@ async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Pat
     // of nothing for somebody to scroll past.
     let session_path = session.path().to_path_buf();
     let mut agent =
-        match build_headless_agent_for_session(&agent_config, project_root, session, Some(&mcp))
+        match build_headless_agent_for_session(&config, project_root, session, Some(&mcp))
             .await
             .context("building gateway agent")
         {
@@ -544,6 +538,7 @@ async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Pat
                 return Err(err);
             }
         };
+    agent.set_unattended(true);
     // `plan_first = true`: the first turn plans read-only; the collector in
     // run_one_turn auto-approves the plan and includes it in the reply.
     if config.plan_first {
@@ -580,7 +575,7 @@ async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Pat
         );
     } else {
         println!("allowed chat ids: {allowed:?}");
-        // Given that an allowed message runs a sovereign turn with `execute`,
+        // Given that an allowed message runs a headless turn with `execute`,
         // a group id is worth one loud line at the moment it is happening
         // rather than a sentence in a document nobody re-reads.
         if let Some(warning) = crate::config::group_chat_warning(&allowed) {
@@ -640,7 +635,7 @@ async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Pat
                     tracing::debug!("typing indicator failed: {err:#}");
                 }
                 let mut ctx = command::GatewayCtx {
-                    config: &agent_config,
+                    config: &config,
                     project_root,
                     mcp: &mut mcp,
                     fusion: &mut fusion,
@@ -1296,7 +1291,7 @@ impl Disposition {
 /// Split out of [`serve`]'s loop because `serve` cannot be driven by a test:
 /// it needs a provider, a session, a network and a Ctrl-C to stop. With the
 /// decision inside the loop, deleting the allow-list check left the whole
-/// suite green while a stranger's message reached a sovereign agent turn. This
+/// suite green while a stranger's message reached a headless agent turn. This
 /// is the ordering that matters: refuse before the commands, before the
 /// console line, before the typing indicator, before the turn.
 async fn disposition(gateway: &dyn Gateway, message: Inbound, allowed: &[i64]) -> Disposition {
@@ -1337,7 +1332,7 @@ async fn disposition(gateway: &dyn Gateway, message: Inbound, allowed: &[i64]) -
 /// * A name the table does *not* know is a command only when it is the whole
 ///   message and it is shaped like one, one word of `[A-Za-z0-9_-]`, no path
 ///   separator, no dot. `/notacommand` is a typo worth answering ("unknown
-///   command, try /help") rather than a sovereign agent turn spent on a
+///   command, try /help") rather than a headless agent turn spent on a
 ///   misspelling; `/etc/hosts` and `/deploy the release to prod` are not.
 ///
 /// Telegram appends `@botname` to a command picked from the menu in a group
@@ -1978,7 +1973,7 @@ mod tests {
     /// Adversarial: the serve loop's own ordering. The other tests drive
     /// `authorize_inbound` directly, so without this the
     /// call site could be deleted and the suite would stay green while a
-    /// stranger's message drove a sovereign agent turn.
+    /// stranger's message drove a headless agent turn.
     #[tokio::test]
     async fn the_allow_list_is_consulted_before_anything_a_message_can_ask_for() {
         let gateway = RecordingGateway::default();
@@ -2039,7 +2034,7 @@ mod tests {
     /// Every command the menu offers is one the router will actually recognise
     /// as a command. The router matches exactly `/plan` and `/omakase` itself,
     /// so any other advertised command must be recognised as a command or it
-    /// asks the *model* about its own text, a menu entry that costs a sovereign
+    /// asks the *model* about its own text, a menu entry that costs a headless
     /// turn and answers with a guess.
     #[test]
     fn every_advertised_command_is_routed_as_a_command() {
@@ -2266,7 +2261,7 @@ mod tests {
         );
     }
 
-    /// Adversarial: `/stop` is a control over a sovereign agent, so it is
+    /// Adversarial: `/stop` is a control over a headless agent, so it is
     /// allow-listed like everything else, and costs a stranger exactly what
     /// any other message costs them, which is one vague refusal.
     #[tokio::test]
@@ -2800,10 +2795,6 @@ mod tests {
         for (line, expected) in [
             ("/notacommand", "unknown command '/notacommand' — try /help"),
             (
-                "/mode sideways",
-                "unknown mode 'sideways' (genie|sovereign|chat)",
-            ),
-            (
                 "/rewind soon",
                 "usage: /rewind [turn [code|conversation|both|summary]]",
             ),
@@ -2898,7 +2889,7 @@ mod tests {
 
     /// Adversarial: a stranger who finds the bot gets nothing. An empty
     /// allow-list is the default and must not mean "allow everyone", which
-    /// handed any sender a sovereign agent turn with the unrestricted tool
+    /// handed any sender a headless agent turn with the unrestricted tool
     /// set (and `/plan` to switch the read-only phase off). Empty must refuse.
     #[test]
     fn empty_allow_list_refuses_every_chat() {

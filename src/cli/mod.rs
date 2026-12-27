@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
-use crate::config::{Config, Mode};
+use crate::config::Config;
 
 /// A flag's value that names nothing there is. Exit code 2, as for one clap refuses.
 #[derive(Debug, thiserror::Error)]
@@ -44,15 +44,13 @@ fn parse_max_hours(raw: &str) -> Result<f64, String> {
 #[derive(Debug, Clone, Parser)]
 #[command(name = "wizard", version = crate::platform::update::display_version(), about, long_about = None, subcommand_precedence_over_arg = true)]
 pub struct Cli {
-    /// Personality mode: genie (interactive TUI), sovereign (autonomous), or
-    /// chat (conversation with web search, no project tools).
-    #[arg(long, value_enum)]
-    pub mode: Option<Mode>,
+    // Accept old job scripts without exposing a personality selector. Never
+    // accept `chat`: those callers didn't opt into project tools.
+    #[arg(long = "mode", hide = true, value_parser = ["genie", "sovereign"])]
+    pub(crate) legacy_mode: Option<String>,
 
     /// Initial task. `-p` runs it and prints the answer, as `claude -p`
-    /// does; `--prompt` fills in the first message in genie mode. The task to
-    /// complete in sovereign / evolve mode; the one question to answer in
-    /// chat mode. A pasted task can start with
+    /// does; `--prompt` fills in the first message in the TUI. A pasted task can start with
     /// `-` (a list item, a diff line), so the value is taken as written:
     /// put it last, or write `--prompt=TEXT`, since a flag right after
     /// `--prompt` is read as the task.
@@ -85,16 +83,16 @@ pub struct Cli {
     #[arg(long)]
     pub omakase: bool,
 
-    /// Time limit in hours for a sovereign-mode run.
+    /// Time limit in hours for a headless run.
     #[arg(long, value_parser = parse_max_hours)]
     pub max_hours: Option<f64>,
 
-    /// Max outer loop iterations for a sovereign-mode run.
+    /// Max outer loop iterations for a headless run.
     #[arg(long = "loop", value_name = "N")]
     pub loop_limit: Option<u32>,
 
     /// Quality gate: a command that must exit zero before a headless run (`-p`,
-    /// sovereign, continuous) may finish. Repeatable; every gate must pass. A
+    /// continuous) may finish. Repeatable; every gate must pass. A
     /// failing gate is fed back to the model as another turn, and a run that
     /// ends with one still failing exits 5 however it ended. Merged with the
     /// `gates` config key and the project's own `.wizard/gates.toml`. Ignored
@@ -104,7 +102,7 @@ pub struct Cli {
 
     /// Review the claim of done before acting on it: a fresh reviewer checks
     /// the request was actually satisfied, and a failed review buys one round
-    /// of rework. On by default for headless, sovereign, continuous and
+    /// of rework. On by default for headless, continuous and
     /// scheduled runs; off by default in the TUI, where you are reading the
     /// claim yourself. Overrides the `completion_review` config key.
     #[arg(long = "completion-review", overrides_with = "no_completion_review")]
@@ -114,9 +112,9 @@ pub struct Cli {
     #[arg(long = "no-completion-review", overrides_with = "completion_review")]
     pub no_completion_review: bool,
 
-    /// Run sovereign mode perpetually: keep working toward the goal,
+    /// Run perpetually: keep working toward the goal,
     /// self-directing and self-improving, until stopped (loop-control
-    /// `stop` or --max-hours). Implies --mode sovereign.
+    /// `stop` or --max-hours).
     #[arg(long)]
     pub continuous: bool,
 
@@ -126,7 +124,7 @@ pub struct Cli {
     #[arg(long, hide = true)]
     pub bg: bool,
 
-    /// Output format for headless (sovereign `-p`) runs: `text` writes the
+    /// Output format for headless (`-p`) runs: `text` writes the
     /// final answer when the run ends (default), `json` emits one final JSON
     /// summary object, `stream-json` emits one JSON object per line as events
     /// arrive. Ignored by the TUI and the gateway.
@@ -223,6 +221,10 @@ pub struct Cli {
 }
 
 impl Cli {
+    pub(crate) fn legacy_headless(&self) -> bool {
+        self.legacy_mode.as_deref() == Some("sovereign")
+    }
+
     /// Names of top-level flags set on this invocation that a self-contained
     /// subcommand (doctor, schedule, scheduler, fleet, usage, evolve,
     /// update, sync) would silently ignore. `--cwd` is honored everywhere and
@@ -231,7 +233,7 @@ impl Cli {
     /// silently dropping the flags.
     pub fn ignored_top_level_flags(&self) -> Vec<&'static str> {
         let mut ignored = Vec::new();
-        if self.mode.is_some() {
+        if self.legacy_mode.is_some() {
             ignored.push("--mode");
         }
         if self.prompt.is_some() {
@@ -648,7 +650,7 @@ pub enum Command {
 
     /// Run the full setup wizard, then start Wizard.
     ///
-    /// It covers provider, gateway, mode, interface, web search and Claude
+    /// It covers provider, gateway, interface, web search and Claude
     /// import. The same as `--onboard`; the first run asks one question and
     /// `/setup` in the TUI has the rest.
     Setup,
@@ -951,8 +953,8 @@ pub enum ScheduleCmd {
         #[arg(long, value_parser = parse_max_hours)]
         max_hours: Option<f64>,
 
-        /// Run mode for the job: `sovereign` (default) or `continuous`.
-        #[arg(long, default_value = "sovereign")]
+        /// Run mode for the job: `single` (default) or `continuous`.
+        #[arg(long, default_value = "single")]
         mode: String,
     },
 
@@ -1032,10 +1034,6 @@ const SHORT_FLAGS: &[(&str, &str)] = &[
         "The task: `-p` prints the answer, `--prompt` opens the TUI with it",
     ),
     ("print", "Print the answer and exit"),
-    (
-        "mode",
-        "genie (interactive), sovereign (autonomous) or chat",
-    ),
     ("model", "Model for this run"),
     ("provider", "Provider for this run"),
     (
@@ -1044,7 +1042,7 @@ const SHORT_FLAGS: &[(&str, &str)] = &[
     ),
     ("continue_session", "Continue the last conversation here"),
     ("cwd", "Project directory"),
-    ("max_hours", "Time limit for a sovereign run"),
+    ("max_hours", "Time limit for a headless run"),
 ];
 
 /// `command` cut down for `-h` and `--help`: the lines in [`SHORT_COMMANDS`] and
@@ -1206,14 +1204,8 @@ fn from_matches(matches: &clap::ArgMatches) -> Cli {
 
 impl Config {
     /// Apply CLI flag overrides on top of file/env config for this run.
-    /// CLI mode wins; sovereign mode raises a capped `max_steps` to its floor
-    /// (an unlimited budget stays unlimited).
     pub fn apply_cli(&mut self, cli: &Cli) {
-        if let Some(mode) = cli.mode {
-            self.mode = mode;
-        }
         if cli.continuous {
-            self.mode = Mode::Sovereign;
             self.continuous = true;
         }
         if cli.plan {
@@ -1242,10 +1234,7 @@ impl Config {
         if self.omakase {
             self.plan_first = true;
         }
-        self.max_steps = self.max_steps.for_mode(self.mode);
         self.apply_permission_flags(cli);
-        // Claude Code's `--model`, `--effort` and `--max-turns`: after the mode
-        // floor, so a deliberately small `--max-turns` stays small.
         cli.claude.apply_to(self);
     }
 
@@ -1288,7 +1277,6 @@ mod tests {
     use clap::{CommandFactory, Parser};
 
     use super::*;
-    use crate::config::Mode;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("wizard").chain(args.iter().copied()))
@@ -1339,7 +1327,6 @@ mod tests {
     #[test]
     fn defaults_when_no_args() {
         let cli = parse(&[]).expect("bare invocation parses");
-        assert_eq!(cli.mode, None);
         assert_eq!(cli.prompt, None);
         assert!(!cli.evolve);
         assert!(!cli.deep);
@@ -1369,8 +1356,6 @@ mod tests {
     #[test]
     fn parses_all_documented_flags() {
         let cli = parse(&[
-            "--mode",
-            "sovereign",
             "-p",
             "add tests",
             "--plan",
@@ -1386,7 +1371,6 @@ mod tests {
             "--gateway",
         ])
         .expect("full flag set parses");
-        assert_eq!(cli.mode, Some(Mode::Sovereign));
         assert_eq!(cli.prompt.as_deref(), Some("add tests"));
         assert!(cli.plan);
         assert_eq!(cli.max_hours, Some(1.5));
@@ -1471,12 +1455,8 @@ mod tests {
         let cli = parse(&["--prompt=- x"]).expect("inline form parses");
         assert_eq!(cli.prompt.as_deref(), Some("- x"));
 
-        let cli = parse(&["-p", "-x", "--mode", "sovereign"]).expect("later flags still parse");
+        let cli = parse(&["-p", "-x", "--continuous"]).expect("later flags still parse");
         assert_eq!(cli.prompt.as_deref(), Some("-x"));
-        assert_eq!(cli.mode, Some(Mode::Sovereign));
-
-        let cli = parse(&["--mode", "chat", "-p", "what's new?"]).expect("chat mode parses");
-        assert_eq!(cli.mode, Some(Mode::Chat));
 
         let err = parse(&["-p"]).expect_err("a bare -p still needs a value");
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
@@ -1523,8 +1503,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_mode() {
-        let err = parse(&["--mode", "warlock"]).expect_err("unknown mode must be rejected");
+    fn rejects_legacy_chat() {
+        let err = parse(&["--mode", "chat"]).expect_err("chat must not enable project tools");
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
@@ -1945,7 +1925,7 @@ mod tests {
         assert_eq!(prompt, "tidy up");
         assert_eq!(cwd, Some(PathBuf::from("/tmp/proj")));
         assert_eq!(max_hours, None);
-        assert_eq!(mode, "sovereign");
+        assert_eq!(mode, "single");
     }
 
     #[test]

@@ -443,7 +443,7 @@ impl Policy {
             cancel: Some(agent.cancel.clone()),
             model: agent.model.clone(),
             native_tools: agent.native_tools,
-            temperature: agent.mode.temperature(),
+            temperature: super::GENIE_TEMPERATURE,
             reasoning_effort: agent
                 .config
                 .reasoning_effort
@@ -475,7 +475,7 @@ impl Policy {
             // being told the provider is down beats a silent quarter-hour.
             wait_out_outage: agent.config.continuous || agent.unattended,
             // A turn is the last thing that will catch a cutoff: nothing above
-            // it is positioned to try again, and in sovereign mode the failure
+            // it is positioned to try again, and when headless the failure
             // is the end of the run.
             recover_truncation: true,
             retry_base_secs: agent.config.retry_base_secs,
@@ -485,7 +485,7 @@ impl Policy {
             prune_after_tokens: agent.config.prune_after_tokens,
             auto_compact: agent.config.auto_compact,
             background_drain: true,
-            operator_control: agent.mode == crate::config::Mode::Sovereign,
+            operator_control: agent.unattended || agent.config.continuous,
             pressure_signal: true,
             last_step_notice: false,
             finish_ends_background: agent.print,
@@ -523,9 +523,7 @@ impl Policy {
             cancel: None,
             model,
             native_tools,
-            // A delegated run is autonomous by construction, whatever the
-            // parent's mode is.
-            temperature: crate::config::Mode::Sovereign.temperature(),
+            temperature: 0.6,
             reasoning_effort,
             breaker,
             retry_budget: Some(RETRY_ATTEMPTS),
@@ -560,7 +558,7 @@ impl Policy {
             // not the parent's transcript.
             background_drain: true,
             // Declined: `.wizard/loop-control` is the operator's handle on the
-            // session's sovereign run. A `skip` written for the parent would be
+            // session's headless run. A `skip` written for the parent would be
             // eaten by whichever of N concurrent sub-runs happened to look
             // first, and the parent would never see it.
             operator_control: false,
@@ -2600,15 +2598,13 @@ impl Host for TurnHost<'_> {
     ) -> Option<String> {
         let hooks = &self.agent.hooks;
         if !stop_hook_active && !last_text.trim().is_empty() {
-            hooks
-                .message_display(last_text, self.agent.mode, sink.channel())
-                .await;
+            hooks.message_display(last_text, sink.channel()).await;
         }
         if !hooks.listens(crate::ext::hooks::event::HookEvent::Stop) {
             return None;
         }
         hooks
-            .stop(last_text, stop_hook_active, self.agent.mode, sink.channel())
+            .stop(last_text, stop_hook_active, sink.channel())
             .await
     }
 
@@ -2639,11 +2635,7 @@ impl Host for TurnHost<'_> {
                 },
             )
             .collect();
-        Some(
-            hooks
-                .post_tool_batch(&batch, self.agent.mode, sink.channel())
-                .await,
-        )
+        Some(hooks.post_tool_batch(&batch, sink.channel()).await)
     }
 
     async fn dispatch(&mut self, call: &ToolCall, sink: &Sink) -> DispatchOutcome {
@@ -2737,12 +2729,7 @@ impl Agent {
             Err(mut err) => {
                 let detail = format!("{err:#}");
                 self.hooks
-                    .stop_failure(
-                        stop_failure_kind(&detail),
-                        &detail,
-                        self.mode,
-                        Some(&events),
-                    )
+                    .stop_failure(stop_failure_kind(&detail), &detail, Some(&events))
                     .await;
                 if self.print {
                     err = crate::config::providers::advise_shell(err, &self.config.active());
@@ -2770,7 +2757,7 @@ impl Agent {
         // However the turn ended, ultra's guidance goes with it.
         self.drop_ultra_guidance();
         // turn_end hooks: observational, fired however the turn ended.
-        self.hooks.turn_end(self.mode, Some(&events)).await;
+        self.hooks.turn_end(Some(&events)).await;
         self.record_turn_usage();
         // And the turn's event channel comes back out of the host bridge.
         //
@@ -2831,7 +2818,7 @@ impl Agent {
         // extra context to it.
         let input = match self
             .hooks
-            .user_prompt_submit_with_prompt(input, self.mode, Some(events))
+            .user_prompt_submit_with_prompt(input, Some(events))
             .await
         {
             PromptSubmit::Block(reason) => {
@@ -2977,7 +2964,7 @@ impl Agent {
         match ran {
             Ok(ran) => Ok(ran.reason),
             // Endpoint breaker open: end the turn as a circuit breaker (rolled
-            // back and clean in sovereign) rather than a hard error.
+            // back and clean when headless) rather than a hard error.
             Err(err) if err.is::<breaker::LlmBreakerOpen>() => Ok(DoneReason::CircuitBreaker),
             Err(err) => Err(err),
         }
@@ -3004,18 +2991,13 @@ impl Agent {
             ),
             Some(list @ Selection::List { .. }) => list.apply(&mut self.history),
             Some(forget) => {
-                if self
-                    .hooks
-                    .pre_compact("auto", None, self.mode, None)
-                    .await
-                    .is_some()
-                {
+                if self.hooks.pre_compact("auto", None, None).await.is_some() {
                     ToolOutput::error("Nothing forgotten: blocked by PreCompact hook.")
                 } else {
                     let output = forget.apply(&mut self.history);
                     if !output.is_error {
                         self.usage.clear_last_prompt();
-                        self.hooks.post_compact("auto", "", self.mode, None).await;
+                        self.hooks.post_compact("auto", "", None).await;
                         sink.turn_event(AgentEvent::ContextSize {
                             tokens: self.context_tokens(),
                         })
@@ -3681,18 +3663,18 @@ mod tests {
         }]
     }
 
-    fn sovereign_agent(
+    fn unattended_agent(
         root: &std::path::Path,
         provider: Arc<ScriptedProvider>,
         registry: ToolRegistry,
     ) -> Agent {
         let mut agent = test_agent(root, provider, registry);
-        agent.set_mode(crate::config::Mode::Sovereign);
+        agent.set_unattended(true);
         agent
     }
 
     #[tokio::test]
-    async fn a_sovereign_reply_cut_off_by_length_is_told_to_go_on() {
+    async fn an_unattended_reply_cut_off_by_length_is_told_to_go_on() {
         let dir = tempfile::tempdir().expect("tempdir");
         let provider = Arc::new(ScriptedProvider::new(vec![
             stopped_with("The cause is", "length"),
@@ -3700,7 +3682,7 @@ mod tests {
                 "the null check. Fixed.",
             ))],
         ]));
-        let mut agent = sovereign_agent(dir.path(), Arc::clone(&provider), ToolRegistry::new());
+        let mut agent = unattended_agent(dir.path(), Arc::clone(&provider), ToolRegistry::new());
 
         let (tx, _rx) = mpsc::channel(256);
         let reason = agent.run_turn("fix it", tx).await.expect("turn ok");
@@ -3711,7 +3693,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sovereign_tool_stop_with_no_call_is_asked_for_the_call() {
+    async fn an_unattended_tool_stop_with_no_call_is_asked_for_the_call() {
         let dir = tempfile::tempdir().expect("tempdir");
         let provider = Arc::new(ScriptedProvider::new(vec![
             stopped_with("Deleting the temp file.", "tool_calls"),
@@ -3721,7 +3703,7 @@ mod tests {
         let dispatches = Arc::new(AtomicUsize::new(0));
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(CountingTool(Arc::clone(&dispatches))));
-        let mut agent = sovereign_agent(dir.path(), Arc::clone(&provider), registry);
+        let mut agent = unattended_agent(dir.path(), Arc::clone(&provider), registry);
 
         let (tx, _rx) = mpsc::channel(256);
         let reason = agent.run_turn("delete it", tx).await.expect("turn ok");
@@ -3737,7 +3719,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let cut = || stopped_with("and then", "length");
         let provider = Arc::new(ScriptedProvider::new(vec![cut(), cut(), cut(), cut()]));
-        let mut agent = sovereign_agent(dir.path(), Arc::clone(&provider), ToolRegistry::new());
+        let mut agent = unattended_agent(dir.path(), Arc::clone(&provider), ToolRegistry::new());
 
         let (tx, _rx) = mpsc::channel(256);
         let reason = agent.run_turn("go", tx).await.expect("turn ok");
@@ -4580,7 +4562,7 @@ mod tests {
         assert_eq!(byte_threshold, 48_000);
         assert_eq!(max_context_tokens, 150_000);
         assert_eq!(prune_after_tokens, 32_000);
-        assert_eq!(temperature, crate::config::Mode::Sovereign.temperature());
+        assert_eq!(temperature, 0.6);
 
         // What it declines, and why. The deadline and the interrupt are not
         // missing: `spawn` races the whole loop against both, which also ends a
@@ -4634,11 +4616,9 @@ mod tests {
         assert!(turn.background_drain);
         assert!(turn.pressure_signal);
         assert!(turn.cancel.is_some());
-        // Operator control is sovereign-only on a turn too, so it is asserted
-        // where the mode is, not here.
         assert_eq!(
             turn.operator_control,
-            agent.mode == crate::config::Mode::Sovereign
+            agent.unattended || agent.config.continuous
         );
     }
 

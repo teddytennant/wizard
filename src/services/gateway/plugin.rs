@@ -28,7 +28,7 @@ impl GatewayPlugin {
                     // writes a unit file and a 0600 token file for a process
                     // that inherits no environment.
                     Capability::Filesystem,
-                    // A gateway turn is a sovereign turn: it runs `execute`
+                    // A gateway turn is an unattended turn: it runs `execute`
                     // on this machine on behalf of whoever is in an allowed
                     // chat. Declaring less would be the manifest lying about
                     // the blast radius, which is what the grant prompt is

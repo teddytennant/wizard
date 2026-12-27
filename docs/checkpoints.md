@@ -76,7 +76,7 @@ rollback_failed_cycles = true   # default false
 ```
 
 When a headless run ends in a circuit breaker or a hard error, the cycle's file edits are
-restored before the run ends. This applies to any sovereign run, not only `--continuous`;
+restored before the run ends. This applies to any headless run, not only `--continuous`;
 the note in the mission's progress log (`.wizard/mission.toml`) is the continuous-only
 part, because that is where a mission exists. Restoration is best-effort: a failure is
 logged and the run still ends. Off by default: a failed cycle's partial work is sometimes

@@ -8,7 +8,6 @@
 # for your hardware (largest single-GPU-fitting Qwen, or the smallest tier on
 # CPU-only / undetectable systems).
 
-mode = "genie"
 
 # Steps (model → tool → model round trips) one turn may take. 0 = no limit: the
 # turn runs until the model is done. Interrupt (Esc), the time limit and the

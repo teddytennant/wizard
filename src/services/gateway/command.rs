@@ -39,7 +39,7 @@ use async_trait::async_trait;
 use crate::agent::{Agent, RewindCandidate, RewindWhat, ultra};
 use crate::commands::surface::{CommandSurface, PlanState, SessionSnapshot, Surface, dispatch};
 use crate::commands::{ServerAction, SlashCommand};
-use crate::config::{Config, Mode, ReasoningEffort};
+use crate::config::{Config, ReasoningEffort};
 use crate::ext::mcp::McpManager;
 use crate::llm::provider::{LlmProvider, NATIVE_TOOLS_ON_PROBE_FAILURE};
 use crate::tools::tasks::Task;
@@ -53,7 +53,7 @@ use crate::tools::tasks::Task;
 /// running one copy of every configured MCP server per reload, each a real OS
 /// process that nothing later shuts down.
 pub struct GatewayCtx<'a> {
-    /// The config the gateway's agent was built from (sovereign posture, with
+    /// The config the gateway's agent was built from (with
     /// the step budget that follows from it).
     pub config: &'a Config,
     /// The workspace `/goal`, `/memory` and `/doctor` answer about.
@@ -82,7 +82,7 @@ pub async fn apply_command(agent: &mut Agent, ctx: &mut GatewayCtx<'_>, line: &s
     let command = match SlashCommand::parse(line) {
         Some(Ok(command)) => command,
         // The parser's own words: "unknown command '/x' — try /help",
-        // "unknown mode 'sideways' (genie|sovereign|chat)", "usage: /btw <question>".
+        // "usage: /btw <question>".
         Some(Err(message)) => return message,
         // Unreachable through `command_line`, which only builds lines that
         // start with a slash. Answered rather than asserted: this is a daemon,
@@ -205,7 +205,6 @@ impl CommandSurface for GatewaySurface<'_, '_> {
             provider_name: provider.name.clone(),
             provider_kind: provider.kind,
             provider_base_url: provider.base_url.clone(),
-            mode: self.agent.mode(),
             effort: self.agent.reasoning_effort(),
             max_steps: Some(self.ctx.config.max_steps),
             session: Some(self.agent.session().id.clone()),
@@ -259,11 +258,6 @@ impl CommandSurface for GatewaySurface<'_, '_> {
         };
         self.agent.set_model(tag.clone(), native);
         self.say(format!("switched to model {tag}"));
-    }
-
-    async fn set_mode(&mut self, mode: Mode) -> bool {
-        self.agent.set_mode(mode);
-        true
     }
 
     async fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool {

@@ -207,7 +207,6 @@ pub fn shell_command(text: &str) -> Option<&str> {
 pub enum Setting {
     Model,
     Effort,
-    Mode,
 }
 
 /// A command wizard lists only to say that it does not have it.
@@ -1144,7 +1143,6 @@ impl App {
         self.wanted.retain(|(what, value)| match what {
             Setting::Model => *value != c.model,
             Setting::Effort => *value != c.effort,
-            Setting::Mode => *value != c.mode,
         });
         if !c.backend.is_empty() {
             self.version = c.version().to_string();
@@ -2204,16 +2202,8 @@ impl App {
                 self.menu = Some(Menu::efforts(&self.cfg));
                 true
             }
-            "mode" if arg.is_empty() && !self.cfg.modes.is_empty() => {
-                self.menu = Some(Menu::modes(&self.cfg));
-                true
-            }
             "effort" if self.cfg.efforts.iter().any(|e| e == arg) => {
                 self.set(Setting::Effort, arg);
-                true
-            }
-            "mode" if self.cfg.modes.iter().any(|m| m == arg) => {
-                self.set(Setting::Mode, arg);
                 true
             }
             "model" if arg.is_empty() => {
@@ -2514,7 +2504,6 @@ impl App {
         let now = match what {
             Setting::Model => &self.cfg.model,
             Setting::Effort => &self.cfg.effort,
-            Setting::Mode => &self.cfg.mode,
         };
         if now != value {
             self.wanted.push((what, value.to_string()));
@@ -2523,7 +2512,6 @@ impl App {
         self.send(match what {
             Setting::Model => Request::SetModel(value.to_string()),
             Setting::Effort => Request::SetEffort(value.to_string()),
-            Setting::Mode => Request::SetMode(value.to_string()),
         });
     }
 

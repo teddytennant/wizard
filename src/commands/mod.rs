@@ -45,7 +45,7 @@ use std::path::{Path, PathBuf};
 
 use crate::agent::RewindWhat;
 use crate::claude::import::ImportSelection;
-use crate::config::{Config, Mode, ProviderConfig, ProviderKind, ReasoningEffort, UltraConfig};
+use crate::config::{Config, ProviderConfig, ProviderKind, ReasoningEffort, UltraConfig};
 
 pub mod claude;
 mod cloud;
@@ -72,8 +72,6 @@ pub enum SlashCommand {
     Clear,
     /// `/model [tag]` — show current model, or switch to `tag`.
     Model(Option<String>),
-    /// `/mode [genie|sovereign]`, show or switch mode.
-    Mode(Option<Mode>),
     /// `/effort [low|medium|high|xhigh|default]`, set the reasoning effort sent to
     /// models that support it. `None` opens the picker; `Some(None)` clears
     /// back to the provider default; `Some(Some(e))` sets the level.
@@ -136,7 +134,7 @@ pub enum SlashCommand {
     Turing(TuringAction),
     /// Run the environment diagnostics (same checks as `wizard doctor`).
     Doctor,
-    /// Show the session status: model, provider, mode, session id, usage,
+    /// Show the session status: model, provider, session id, usage,
     /// todo progress, background tasks, plan mode.
     Status,
     /// `/bashes` — list background tasks (`execute` with
@@ -151,7 +149,7 @@ pub enum SlashCommand {
     /// with the main session; its report is injected into history when done.
     Fork(String),
     /// `/goal [text]` — show the standing mission goal, or set it. `None`
-    /// shows the current goal; `Some` sets it (drives sovereign/continuous
+    /// shows the current goal; `Some` sets it (drives continuous
     /// mode), persisting to `<project_root>/.wizard/mission.toml`.
     Goal(Option<String>),
     /// `/goal clear`, stop any goal loop and drop the standing goal.
@@ -564,15 +562,6 @@ impl SlashCommand {
             "help" => Ok(Self::Help),
             "clear" => Ok(Self::Clear),
             "model" => Ok(Self::Model(args.first().map(|s| s.to_string()))),
-            "mode" => match args.first() {
-                None => Ok(Self::Mode(None)),
-                Some(name) => Mode::parse(name)
-                    .map(|mode| Self::Mode(Some(mode)))
-                    .ok_or_else(|| format!("unknown mode '{name}' (genie|sovereign|chat)")),
-            },
-            "genie" => Ok(Self::Mode(Some(Mode::Genie))),
-            "sovereign" => Ok(Self::Mode(Some(Mode::Sovereign))),
-            "chat" => Ok(Self::Mode(Some(Mode::Chat))),
             "effort" => match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
                 None => Ok(Self::Effort(None)),
                 Some("low") => Ok(Self::Effort(Some(Some(ReasoningEffort::Low)))),
@@ -758,7 +747,7 @@ impl SlashCommand {
     /// tool), and if not, the reason to report back to the model.
     ///
     /// Allowed: read-only status/info commands and state changes the agent can
-    /// sensibly apply to its own session (effort, model, mode, goal, planning
+    /// sensibly apply to its own session (effort, model, goal, planning
     /// modes, reload, compact, and the UI toggles). Refused: commands that need
     /// a human at an interactive picker (the no-argument forms), that end or
     /// rewind the session, or that reach outside it to set up providers.
@@ -767,7 +756,6 @@ impl SlashCommand {
         match self {
             // State the agent can set on itself, plus read-only info toggles.
             Model(Some(_))
-            | Mode(Some(_))
             | Effort(Some(_))
             | Goal(_)
             | Diff
@@ -816,7 +804,6 @@ impl SlashCommand {
             // Interactive pickers: there is no human at the keyboard mid-turn,
             // so require the argument that names the choice directly.
             Model(None) => Err("name a model, e.g. `/model claude-sonnet-5-6`".into()),
-            Mode(None) => Err("name a mode, e.g. `/mode sovereign`".into()),
             Effort(None) => Err("name a level, e.g. `/effort high`".into()),
             Fusion(FusionAction::Config) => {
                 Err("`/fusion config` opens an interactive editor; use `/fusion` to toggle".into())
@@ -886,7 +873,7 @@ impl SlashCommand {
     }
 
     /// The table row this command belongs to, by name. Aliases fold into the
-    /// command they are aliases *of* (`/genie` into `/mode`, `/q` into
+    /// command they are aliases *of* (`/q` into
     /// `/quit`), and the two variants the pickers emit rather than the parser
     /// (`ImportClaude`) fold into the command that opened the
     /// picker. So every parsed built-in has exactly one row, and
@@ -900,7 +887,6 @@ impl SlashCommand {
             Help => "help",
             Clear => "clear",
             Model(_) => "model",
-            Mode(_) => "mode",
             Effort(_) => "effort",
             Evolve { .. } => "evolve",
             Reload => "reload",
@@ -1070,7 +1056,7 @@ pub enum DuringTurn {
     /// Touches neither the conversation nor the running model call: a view, a panel, a setting
     /// of the screen. Runs at once.
     Now,
-    /// Changes what the agent is built from (model, effort, mode, provider, plugins). It takes
+    /// Changes what the agent is built from (model, effort, provider, plugins). It takes
     /// effect at the next request, and is run when the turn ends, with a notice saying so.
     AtEnd,
     /// Changes the conversation or the turn itself, or is a prompt to the model: waits like a
@@ -1095,10 +1081,6 @@ const DURING_TURN: &[(&str, DuringTurn)] = &{
     use DuringTurn::{AtEnd, Now, Wait};
     [
         ("model", AtEnd),
-        ("mode", AtEnd),
-        ("genie", AtEnd),
-        ("sovereign", AtEnd),
-        ("chat", AtEnd),
         ("effort", AtEnd),
         ("plan", AtEnd),
         ("omakase", AtEnd),
@@ -1221,46 +1203,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "model",
         args: "[tag]",
         description: "pick or switch the model",
-        takes_args: false,
-        tui: Execution::Agent,
-        gui: Execution::Agent,
-        gateway: Execution::Agent,
-        acp: Execution::Agent,
-    },
-    CommandSpec {
-        name: "mode",
-        args: "[genie|sovereign|chat]",
-        description: "pick or switch personality mode",
-        takes_args: false,
-        tui: Execution::Agent,
-        gui: Execution::Agent,
-        gateway: Execution::Agent,
-        acp: Execution::Agent,
-    },
-    CommandSpec {
-        name: "genie",
-        args: "",
-        description: "switch to genie mode",
-        takes_args: false,
-        tui: Execution::Agent,
-        gui: Execution::Agent,
-        gateway: Execution::Agent,
-        acp: Execution::Agent,
-    },
-    CommandSpec {
-        name: "sovereign",
-        args: "",
-        description: "switch to sovereign mode",
-        takes_args: false,
-        tui: Execution::Agent,
-        gui: Execution::Agent,
-        gateway: Execution::Agent,
-        acp: Execution::Agent,
-    },
-    CommandSpec {
-        name: "chat",
-        args: "",
-        description: "switch to chat mode (web search, no project tools)",
         takes_args: false,
         tui: Execution::Agent,
         gui: Execution::Agent,
@@ -2108,7 +2050,7 @@ pub struct Listing {
 /// plugin-registered ones in name order.
 ///
 /// Built-ins first and plugins after, rather than interleaved alphabetically,
-/// because the table's order is a designed order (`/model`, `/mode`, `/effort`
+/// because the table's order is a designed order (`/model`, `/effort`
 /// … then the rare ones) and dropping a plugin's `/deploy` into the middle of it
 /// would scramble a list people navigate by position.
 pub fn listing(surface: Surface) -> Vec<Listing> {
@@ -2777,7 +2719,6 @@ mod tests {
             SlashCommand::Help,
             SlashCommand::Clear,
             SlashCommand::Model(None),
-            SlashCommand::Mode(None),
             SlashCommand::Effort(None),
             SlashCommand::Evolve {
                 deep: false,
@@ -2856,18 +2797,12 @@ mod tests {
     }
 
     #[test]
-    fn chat_mode_has_a_mode_argument_and_a_shorthand() {
-        assert_eq!(
-            SlashCommand::parse("/mode chat"),
-            Some(Ok(SlashCommand::Mode(Some(Mode::Chat))))
-        );
-        assert_eq!(
-            SlashCommand::parse("/chat"),
-            Some(Ok(SlashCommand::Mode(Some(Mode::Chat))))
-        );
-        assert!(
-            matches!(SlashCommand::parse("/mode chatty"), Some(Err(message)) if message.contains("genie|sovereign|chat"))
-        );
+    fn personality_commands_are_not_builtins() {
+        for line in ["/mode", "/mode chat", "/genie", "/sovereign", "/chat"] {
+            assert!(
+                matches!(SlashCommand::parse(line), Some(Err(message)) if message.contains("unknown command"))
+            );
+        }
     }
 
     #[test]

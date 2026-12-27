@@ -253,7 +253,7 @@ pub fn write_private_atomic(path: &Path, data: &[u8]) -> Result<()> {
 /// but must never be found half-written.
 ///
 /// `config.toml` is the reason this exists: it is rewritten on every
-/// `/settings`, `/mode` and `/vim` and on every provider change, and a
+/// `/settings` and `/vim` and on every provider change, and a
 /// truncating `fs::write` crashed inside that window leaves a file that does
 /// not parse, after which wizard refuses to start, because the config it
 /// needs to start is the one that was being written. Everything else that

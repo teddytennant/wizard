@@ -1,4 +1,4 @@
-//! Sovereign headless runner: the surface that drives an [`Agent`] from the
+//! Headless runner: the surface that drives an [`Agent`] from the
 //! command line instead of a terminal UI.
 //!
 //! It lives outside `crate::agent` on purpose. The agent core is UI-agnostic:
@@ -448,7 +448,7 @@ pub(crate) fn record_failed_cycle(
 /// little wall clock is left that relaunching is pure waste.
 ///
 /// The relaunch must carry the terms the run was started under, not a fixed
-/// `--mode sovereign --continuous --cwd <root>`. A `--max-hours 8` run that
+/// `--continuous --cwd <root>`. A `--max-hours 8` run that
 /// evolved itself at hour one would otherwise come back with no deadline, an
 /// eight-hour job that never ends being the worst way to lose a machine
 /// overnight. A `--output-format json` consumer would get human prose in the
@@ -468,8 +468,6 @@ pub(crate) fn reexec_args(
         return None;
     }
     let mut args = vec![
-        "--mode".to_string(),
-        "sovereign".to_string(),
         "--continuous".to_string(),
         "--cwd".to_string(),
         project_root.display().to_string(),
@@ -570,7 +568,7 @@ pub(crate) fn persist(mission: &mission::Mission, project_root: &Path) {
 /// Ask the run to wind down at the next boundary when the process is signalled,
 /// and report the flag the cycle loop reads.
 ///
-/// A sovereign run is the one surface where a signal is routinely how the run
+/// A print run is the one surface where a signal is routinely how the run
 /// ends: `systemctl stop`, a terminal closing on a `nohup`'d mission (SIGHUP),
 /// a container shutting down, or an operator's Ctrl-C. The default disposition
 /// for all of them is to terminate the process outright, which drops everything
@@ -924,7 +922,7 @@ enum Flow {
     Stop,
 }
 
-/// The state a sovereign run carries from cycle to cycle.
+/// The state a headless run carries from cycle to cycle.
 struct Run {
     agent: Agent,
     config: Config,
@@ -1661,7 +1659,7 @@ fn mark_unverified(sink: &mut dyn crate::headless::output::EventSink) {
     sink.annotate("stop_reason", serde_json::Value::Null);
 }
 
-/// Sovereign-mode headless runner: builds an [`Agent`] and drives it in an
+/// Headless runner: builds an [`Agent`] and drives it in an
 /// outer loop. The goal comes from `cli.prompt`, or (on a self-evolve
 /// re-exec) from the persisted [`mission::Mission`]. With `--continuous` it
 /// runs perpetually, persisting a mission, self-directing the next action
@@ -1719,7 +1717,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // is what loads the project's hooks) and before anything else has taken
     // stdio over.
     //
-    // A sovereign run is headless, not necessarily unattended: `wizard -p
+    // A print run is headless, not necessarily unattended: `wizard -p
     // "..."` in a terminal has a human in front of it, and `Console::Owned` is
     // exactly the declaration for that. It is only permission, not a promise
     // that a terminal exists: `crate::claude::trust::can_ask` still requires a tty on
@@ -1783,11 +1781,10 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     let deadline = time_budget.as_ref().map(|budget| budget.deadline());
     agent.set_time_budget(time_budget);
     // Unattended is something the user said, not something read off the
-    // terminal: sovereign mode, a continuous mission, or a deadline. A plain
+    // terminal: a continuous mission, or a deadline. A plain
     // `--print` is somebody (or a script) waiting on one answer, and it keeps
     // the retry limit it always had.
-    let unattended =
-        config.mode == crate::config::Mode::Sovereign || config.continuous || deadline.is_some();
+    let unattended = cli.bg || config.continuous || deadline.is_some() || cli.legacy_headless();
     agent.set_unattended(unattended);
     agent.set_print(true);
     // Quality gates (`--gate`, the `gates` config key, the project's
@@ -1817,7 +1814,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     //
     // Every surface applies it: the TUI, the GUI and the gateway all call
     // `set_omakase`. Honouring only `plan_first` here would make
-    // `wizard --omakase "..."` in sovereign, headless and continuous run plain
+    // `wizard --omakase "..."` in headless and continuous run plain
     // plan mode with the flag doing nothing at all.
     if config.omakase {
         agent.set_omakase(true);
@@ -1852,7 +1849,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             },
             cwd: project_root.display().to_string(),
             model: model.clone(),
-            mode: "sovereign".to_string(),
+            mode: "genie".to_string(),
             state: crate::agent::session_registry::SessionState::Working,
             activity: format!("working: {headline}"),
             pid: std::process::id(),
@@ -1888,8 +1885,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // empty unless something went wrong, as with `claude -p` and `pi -p`. A run
     // nobody watches, or one that loops, has its progress on stderr to show for
     // itself, and `--verbose` asks for it.
-    let progress =
-        cli.claude.verbose || unattended || config.continuous || cli.loop_limit.unwrap_or(1) > 1;
+    let progress = cli.claude.verbose || unattended || cli.loop_limit.unwrap_or(1) > 1;
 
     let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
     // The sink consumes every agent event off the run loop; it is returned
@@ -1956,8 +1952,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
 
     if text_mode && progress {
         crate::headless::output::eprint_line(&format!(
-            "wizard {} — model {model}{} — task: {goal}",
-            config.mode,
+            "wizard — model {model}{} — task: {goal}",
             crate::config::ProviderConfig::at_url(&endpoint)
         ));
         if let Some(gates) = gates.as_ref() {
@@ -2020,16 +2015,13 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // Is the claim of done reviewed before the loop acts on it? Headless is
     // never the interactive surface, so this is the config key or the default
     // for an unattended run, which is yes.
-    // Chat mode has nothing to review: it answers a question and cannot write
-    // a file or run a command.
-    let review_on = config.mode != crate::config::Mode::Chat
-        && critic::review_enabled(config.completion_review, false);
+    let review_on = critic::review_enabled(config.completion_review, false);
     // Iterations spent on a review's rework, which extend the `--loop` bound
     // for the same reason gate remediation does: `--loop` is the budget for
     // the work, and a review with no turn to fix what it found is a review
     // that only slows the run down. Its own bound is `REVIEW_MAX_ROUNDS`.
     let review_iterations: u32 = 0;
-    let self_check_on = config.self_check && !review_on && config.mode != crate::config::Mode::Chat;
+    let self_check_on = config.self_check && !review_on;
     // Reviews spent on the claim currently being judged. Reset when one lands,
     // so a continuous mission gets a review per cycle rather than one ever.
     let review_rounds: u32 = 0;
@@ -2789,10 +2781,7 @@ mod tests {
 
         // No deadline: the command line is what it always was.
         let args = reexec_args(root, None, &cli(&[])).expect("no deadline, always re-exec");
-        assert_eq!(
-            args,
-            vec!["--mode", "sovereign", "--continuous", "--cwd", "/tmp/proj"]
-        );
+        assert_eq!(args, vec!["--continuous", "--cwd", "/tmp/proj"]);
 
         // A deadline rides across, so an 8-hour run that evolves at hour one
         // does not come back immortal.

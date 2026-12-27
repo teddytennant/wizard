@@ -27,7 +27,6 @@ pub enum Kind {
     /// One thing to type for a provider being added: a key, a URL. `query` holds it.
     Field,
     Efforts,
-    Modes,
 }
 
 #[derive(Clone, Debug)]
@@ -163,10 +162,6 @@ impl List {
 
     pub fn efforts(cfg: &Config) -> List {
         List::values(Kind::Efforts, "effort", &cfg.efforts, &cfg.effort)
-    }
-
-    pub fn modes(cfg: &Config) -> List {
-        List::values(Kind::Modes, "mode", &cfg.modes, &cfg.mode)
     }
 
     /// The values a setting can have, opened at the one it has.
@@ -312,7 +307,7 @@ impl List {
                 .collect();
         } else {
             // what was typed in full comes first, then names that start with it, then the
-            // fuzzy rest: `/mode` and Enter runs /mode, never /model
+            // fuzzy rest: `/new` and Enter runs /new, never /news
             let ql = q.to_lowercase();
             let tier = |hay: &str| -> u8 {
                 let h = hay.to_lowercase();
@@ -500,21 +495,21 @@ mod tests {
         // a name typed in full wins over a longer one it starts
         let cmds = vec![
             SlashCommand {
-                name: "model".into(),
+                name: "news".into(),
                 description: String::new(),
                 input_hint: String::new(),
                 ..Default::default()
             },
             SlashCommand {
-                name: "mode".into(),
+                name: "new".into(),
                 description: String::new(),
                 input_hint: String::new(),
                 ..Default::default()
             },
         ];
         let mut l = List::slash(&cmds, &[]);
-        l.filter("mode");
-        assert_eq!(l.selected().unwrap().value, "mode");
+        l.filter("new");
+        assert_eq!(l.selected().unwrap().value, "new");
     }
 
     #[test]

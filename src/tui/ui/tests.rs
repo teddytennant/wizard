@@ -1082,7 +1082,7 @@ fn no_overlay_panics_at_any_terminal_size() {
     let overlays: Vec<(&str, OpenOverlay)> = vec![
         ("picker", |app, nasty| {
             app.picker = Some(crate::tui::app::Picker {
-                kind: crate::tui::app::PickerKind::Mode,
+                kind: crate::tui::app::PickerKind::Effort,
                 title: nasty[3].clone(),
                 items: nasty
                     .iter()
@@ -1125,7 +1125,7 @@ fn no_overlay_panics_at_any_terminal_size() {
                 name: nasty[4].clone(),
                 cwd: nasty[9].clone(),
                 model: nasty[7].clone(),
-                mode: "sovereign".to_string(),
+                mode: "genie".to_string(),
                 state: crate::agent::session_registry::SessionState::Working,
                 activity: nasty[12].clone(),
                 pid: 1,

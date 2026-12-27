@@ -1,4 +1,4 @@
-//! Durable mission state for continuous sovereign mode.
+//! Durable mission state for continuous mode.
 //!
 //! A `Mission` is the long-lived goal a perpetual agent works toward. It is
 //! persisted to `<project_root>/.wizard/mission.toml` so the loop survives
@@ -34,7 +34,7 @@ pub fn reload_marker(project_root: &Path) -> PathBuf {
     control_dir(project_root).join("evolve-reload")
 }
 
-/// A durable, long-lived goal for a continuous sovereign agent.
+/// A durable, long-lived goal for a continuous agent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Mission {
     /// The standing goal the agent works toward.
@@ -272,14 +272,14 @@ mod tests {
     #[test]
     fn round_trips() {
         let tmp = TempDir::new();
-        let mut mission = Mission::new("ship the sovereign loop");
+        let mut mission = Mission::new("ship the loop");
         mission.record_cycle(Some("first pass".to_string()));
         mission.save(&tmp.0).expect("save mission");
 
         let loaded = Mission::load(&tmp.0)
             .expect("load mission")
             .expect("mission present");
-        assert_eq!(loaded.goal, "ship the sovereign loop");
+        assert_eq!(loaded.goal, "ship the loop");
         assert_eq!(loaded.cycles, 1);
         assert_eq!(loaded.notes, vec!["first pass".to_string()]);
     }

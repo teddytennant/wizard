@@ -939,7 +939,6 @@ impl Host for SubRun<'_> {
                 &self.run_id,
                 last_text,
                 stop_hook_active,
-                crate::config::Mode::default(),
                 None,
             )
             .await
@@ -1254,10 +1253,7 @@ async fn run_loop(
     );
     policy.retry_patience = options.patience;
     let run_id = format!("agent-{run}");
-    if let Some(extra) = hooks
-        .subagent_start(&config.name, &run_id, crate::config::Mode::default(), None)
-        .await
-    {
+    if let Some(extra) = hooks.subagent_start(&config.name, &run_id, None).await {
         history.push(ChatMessage::user(format!("[subagent_start hook]\n{extra}")));
     }
     let mut host = SubRun {

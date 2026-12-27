@@ -439,11 +439,7 @@ async fn a_lua_veto_blocks_a_tool_call_through_the_hook_engine() {
     let fire = |command: &'static str| {
         let args = json!({ "command": command });
         let hooks = &hooks;
-        async move {
-            hooks
-                .pre_tool_use("execute", &args, Default::default(), None)
-                .await
-        }
+        async move { hooks.pre_tool_use("execute", &args, None).await }
     };
     assert!(matches!(
         fire("rm -rf /").await,

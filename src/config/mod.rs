@@ -47,51 +47,17 @@ pub(crate) fn use_full_prompt() {
     FULL_PROMPT.set(true);
 }
 
-/// Personality mode. Genie and sovereign share tools and model and differ in
-/// prompting, temperature, step budget, and confirmation behavior; chat keeps
-/// only the web tools (`docs/modes.md`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
-#[serde(rename_all = "lowercase")]
-#[clap(rename_all = "lowercase")]
-pub enum Mode {
-    /// Interactive TUI. Runs tools without asking first.
-    #[default]
-    Genie,
-    /// Autonomous agent. Works continuously without human intervention;
-    /// self-directing and self-improving.
-    Sovereign,
-    /// Plain conversation. No project tools: only web search and fetch, plus
-    /// X search when the active provider is xAI.
-    Chat,
-}
-
-impl Mode {
-    /// Sampling temperature for this mode (genie 0.8, sovereign 0.6, chat 0.7).
-    pub fn temperature(self) -> f32 {
-        match self {
-            Mode::Genie => 0.8,
-            Mode::Sovereign => 0.6,
-            Mode::Chat => 0.7,
-        }
-    }
-
-    /// The name `--mode`, `/mode` and the ACP `wizard_mode` option use.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Mode::Genie => "genie",
-            Mode::Sovereign => "sovereign",
-            Mode::Chat => "chat",
-        }
-    }
-
-    /// Parse a mode name, as typed after `/mode` or sent as an ACP option.
-    pub fn parse(name: &str) -> Option<Self> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "genie" => Some(Mode::Genie),
-            "sovereign" => Some(Mode::Sovereign),
-            "chat" => Some(Mode::Chat),
-            _ => None,
-        }
+// Older installs saved a personality. Chat had no local tools, so silently
+// treating it as a coding session would grant access the user never chose.
+fn legacy_mode<'de, D: serde::Deserializer<'de>>(de: D) -> Result<(), D::Error> {
+    match String::deserialize(de)?.as_str() {
+        "genie" | "sovereign" => Ok(()),
+        "chat" => Err(serde::de::Error::custom(
+            "Chat mode is no longer available. Remove `mode` from config.toml to use Genie with project and shell tools.",
+        )),
+        _ => Err(serde::de::Error::custom(
+            "Unknown mode. Remove `mode` from config.toml.",
+        )),
     }
 }
 
@@ -99,7 +65,7 @@ impl Mode {
 ///
 /// Zero, the default, means *unlimited*: the turn ends when the model stops
 /// calling tools, or when something else stops it (interrupt, time limit,
-/// circuit breaker, sovereign loop-control file). A positive value re-imposes a
+/// circuit breaker, headless loop-control file). A positive value re-imposes a
 /// ceiling; the turn then ends in [`DoneReason::MaxSteps`] when it is reached.
 ///
 /// [`DoneReason::MaxSteps`]: crate::agent::DoneReason::MaxSteps
@@ -110,11 +76,6 @@ pub struct StepBudget(u32);
 impl StepBudget {
     /// No ceiling: the turn runs until the work is done.
     pub const UNLIMITED: Self = Self(0);
-
-    /// Floor on a *finite* budget in sovereign mode. Nobody is waiting at a
-    /// prompt to say "continue", so a hand-set budget below this is raised to
-    /// it. An unlimited budget is already more permissive and is left alone.
-    const SOVEREIGN_FLOOR: u32 = 100;
 
     /// A budget of `steps` steps. Zero is [`Self::UNLIMITED`].
     pub const fn new(steps: u32) -> Self {
@@ -133,17 +94,6 @@ impl StepBudget {
         match self.cap() {
             Some(cap) => cap,
             None => u32::MAX,
-        }
-    }
-
-    /// This budget as `mode` needs it: sovereign lifts a finite budget to
-    /// [`Self::SOVEREIGN_FLOOR`]; everything else is returned unchanged.
-    pub fn for_mode(self, mode: Mode) -> Self {
-        match (mode, self.cap()) {
-            (Mode::Sovereign, Some(cap)) if cap < Self::SOVEREIGN_FLOOR => {
-                Self(Self::SOVEREIGN_FLOOR)
-            }
-            _ => self,
         }
     }
 }
@@ -166,12 +116,6 @@ impl fmt::Display for StepBudget {
             Some(cap) => write!(f, "{cap} steps"),
             None => write!(f, "no step limit"),
         }
-    }
-}
-
-impl fmt::Display for Mode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 
@@ -767,7 +711,7 @@ pub const DEFAULT_WRAP_UP_AT: f64 = 0.6;
 /// Fraction of the budget spent before the note says to stop changing things.
 ///
 /// The last seventh of a run is one or two model calls at the latencies a
-/// sovereign run actually sees, which is room to save and say where it is and
+/// headless run actually sees, which is room to save and say where it is and
 /// not much else.
 pub const DEFAULT_FINISH_AT: f64 = 0.85;
 
@@ -834,9 +778,6 @@ pub struct DecisionsConfig {
     pub timeout_ms: u64,
     /// A skill scored at or above this has its body loaded into the prompt.
     pub skill_min: f64,
-    /// A conditional prompt section scored at or above this is kept. Lower
-    /// than `skill_min` because a missing rule costs more than a spare one.
-    pub section_min: f64,
 }
 
 impl Default for DecisionsConfig {
@@ -848,7 +789,6 @@ impl Default for DecisionsConfig {
             api_key_env: None,
             timeout_ms: 2000,
             skill_min: 0.6,
-            section_min: 0.4,
         }
     }
 }
@@ -1197,8 +1137,9 @@ pub struct Config {
     /// used when Wizard spawns `llama-server` itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gguf_path: Option<String>,
-    /// Default personality mode.
-    pub mode: Mode,
+    #[doc(hidden)]
+    #[serde(rename = "mode", skip_serializing, deserialize_with = "legacy_mode")]
+    pub legacy_mode: (),
     /// Reasoning effort forwarded to models that support a `reasoning_effort`
     /// request field (xAI Grok 4.x, OpenAI o-series / gpt-5); set with
     /// `/effort`. `None` leaves the provider default.
@@ -1206,10 +1147,9 @@ pub struct Config {
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Agent loop limit per turn, on every surface, TUI, headless, gateway,
     /// GUI. `0` (the default) is unlimited: a turn runs until the model stops
-    /// calling tools. A positive value caps the turn; sovereign raises a cap
-    /// below its floor, since no one is at the prompt.
+    /// calling tools. A positive value caps the turn.
     pub max_steps: StepBudget,
-    /// Perpetual sovereign operation: keep working/self-directing/self-improving
+    /// Perpetual operation: keep working/self-directing/self-improving
     /// until stopped.
     pub continuous: bool,
     /// Start every session in plan mode (the `--plan` flag sets this for one
@@ -1269,10 +1209,10 @@ pub struct Config {
     pub idle_backoff_secs: u64,
     /// Cap on the idle backoff ladder, in seconds. Default 900 (15 minutes).
     pub idle_backoff_max_secs: u64,
-    /// Quality gates: commands that must exit zero before a sovereign or
-    /// continuous run is allowed to finish (see [`crate::agent::gates`] and
+    /// Quality gates: commands that must exit zero before a headless
+    /// run is allowed to finish (see [`crate::agent::gates`] and
     /// `docs/modes.md`). Merged with `--gate` flags and the project's own
-    /// `.wizard/gates.toml`; never applied in genie mode.
+    /// `.wizard/gates.toml`; never applied in the TUI.
     ///
     /// Here as well as on the command line because a gate is a standing rule,
     /// not a per-invocation one. A user who has to remember `--gate 'cargo
@@ -1482,7 +1422,7 @@ impl Default for Config {
             ollama_host: "http://127.0.0.1:11434".to_string(),
             llamacpp_host: DEFAULT_LLAMACPP_HOST.to_string(),
             gguf_path: None,
-            mode: Mode::Genie,
+            legacy_mode: (),
             reasoning_effort: None,
             max_steps: StepBudget::UNLIMITED,
             continuous: false,
@@ -1988,7 +1928,7 @@ impl Config {
     ///
     /// Through the scratch-file-and-rename primitive, not `fs::write`, which
     /// truncates the target and then fills it. That window is short but this
-    /// runs constantly, `/settings`, `/mode`, `/vim`, every provider change,
+    /// runs constantly, `/settings`, `/vim`, every provider change,
     /// every onboarding step, and what it truncates is the file wizard needs
     /// to start. A crash, a full disk or a `kill -9` inside it left a
     /// config.toml that does not parse, and the next launch refused to run

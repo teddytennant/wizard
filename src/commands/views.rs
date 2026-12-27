@@ -294,7 +294,6 @@ mod tests {
             provider_name: "p".to_string(),
             provider_kind: crate::config::ProviderKind::OLLAMA,
             provider_base_url: "u".to_string(),
-            mode: crate::config::Mode::Genie,
             effort: None,
             max_steps: None,
             session: None,

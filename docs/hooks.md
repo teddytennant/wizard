@@ -1,6 +1,6 @@
 # Lifecycle hooks
 
-Hooks are commands (or an HTTP call, a model prompt, an MCP tool) that Wizard runs at fixed points in the agent's lifecycle: before and after every tool call, when a prompt is submitted, when the model stops, around compaction and model switches, and at session boundaries. There are 34 events. They fire in **every mode** (genie TUI, sovereign headless, perpetual `--continuous`, and the gateway) and apply to subagent tool calls too. Use them to enforce policy (block dangerous commands), inject context (project status, time of day), or log activity.
+Hooks are commands (or an HTTP call, a model prompt, an MCP tool) that Wizard runs at fixed points in the agent's lifecycle: before and after every tool call, when a prompt is submitted, when the model stops, around compaction and model switches, and at session boundaries. There are 34 events. They fire on every surface (TUI, headless, perpetual `--continuous`, and the gateway) and apply to subagent tool calls too. Use them to enforce policy (block dangerous commands), inject context (project status, time of day), or log activity.
 
 Wizard doesn't ask before the model's tool calls unless you turn [permission prompts](permissions.md) on. Hooks and permission rules are the programmable seam for guardrails. There *is* one prompt about hooks themselves: a project's own hook files need a trust decision before they load, see [Project trust](#project-trust).
 
@@ -89,8 +89,8 @@ Exactly two surfaces make the declaration, and both do it in the same place: onc
 
 | Surface | Can ask? | Where the refusal shows up |
 |---------|----------|----------------------------|
-| Genie TUI (`wizard`) | **Yes**, before raw mode and the alternate screen are set up | As a notice in the transcript, on the first draw |
-| Headless (`wizard -p "…"`, `--mode sovereign`, `--continuous`) with the default `--output-format text` | **Yes**, before the spinner starts | `wizard: <reason>` on stderr |
+| TUI (`wizard`) | **Yes**, before raw mode and the alternate screen are set up | As a notice in the transcript, on the first draw |
+| Headless (`wizard -p "…"`, `--continuous`) with the default `--output-format text` | **Yes**, before the spinner starts | `wizard: <reason>` on stderr |
 | The same headless run under any other `--output-format` | No: stdout is a machine-readable stream and a prompt would be the first thing in it | The log |
 | Gateway (`wizard --gateway`) | No | Printed to stdout at startup and logged, so it lands in `journalctl` next to the refusals |
 | The window (`wizard gui`) | No | A notice in that chat's own event stream, plus the log |
@@ -140,7 +140,7 @@ If you are never asked (an unattended run, or any surface that does not own the 
 **`WIZARD_TRUST_PROJECT=1`** (also `true` or `yes`; anything else, including `0`, is not an opt-in) trusts the project for that one process:
 
 ```bash
-WIZARD_TRUST_PROJECT=1 wizard --mode sovereign -p "run the release checklist"
+WIZARD_TRUST_PROJECT=1 wizard -p "run the release checklist"
 ```
 
 It answers an *open* question only. It cannot override a no you recorded, and it is never persisted, so it cannot leak a decision into a later interactive run. It is the right tool for a machine whose project hooks are your own: a CI job, a systemd unit running the gateway on a repo you control. Exporting it globally in a shell profile is not, since it then applies to every repository you happen to clone.

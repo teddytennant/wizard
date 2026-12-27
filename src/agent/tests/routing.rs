@@ -14,7 +14,7 @@ fn routing_skill(name: &str, body: &str) -> Skill {
     }
 }
 
-/// A sovereign agent with two skills and `decisions` as its decision model,
+/// An agent with two skills and `decisions` as its decision model,
 /// scripted for `turns` one-step turns.
 fn routed_agent(
     tmp: &TempDir,
@@ -31,7 +31,6 @@ fn routed_agent(
         })
         .collect();
     let (mut agent, provider) = test_agent_in(tmp, responses, Vec::new(), ToolRegistry::new());
-    agent.set_mode(Mode::Sovereign);
     agent.set_skills(vec![
         routing_skill("frontend", "- Use the design tokens."),
         routing_skill("release", "- Tag after the changelog."),
@@ -57,7 +56,7 @@ async fn without_a_decision_model_every_request_is_what_it_was() {
         agent.compose_system_prompt().text(),
         "composing is unchanged with routing off"
     );
-    assert!(unrouted.starts_with(prompts::SOVEREIGN_SYSTEM_PROMPT));
+    assert!(unrouted.starts_with(prompts::GENIE_SYSTEM_PROMPT));
 
     let notices = routed_turn(&mut agent, "fix the off-by-one in parse()").await;
     routed_turn(&mut agent, "now start a server").await;
@@ -77,20 +76,13 @@ async fn without_a_decision_model_every_request_is_what_it_was() {
 async fn the_first_prompt_routes_the_system_prompt_and_later_ones_only_append() {
     crate::config::use_full_prompt();
     let tmp = TempDir::new();
-    let decisions = FakeDecisions::new(Some(vec![
-        ("section_codebase", 0.97),
-        ("section_services", 0.1),
-        ("skill_0", 0.9),
-    ]));
+    let decisions = FakeDecisions::new(Some(vec![("skill_0", 0.9)]));
     let (mut agent, provider) = routed_agent(&tmp, Some(Arc::clone(&decisions)), 3);
     let unrouted = agent.history[0].text();
 
     let notices = routed_turn(&mut agent, "make the pricing page nicer on phones").await;
     let routed = agent.history[0].text();
-    assert!(routed.len() < unrouted.len());
-    assert!(routed.contains("## Editing"));
-    assert!(!routed.contains("## Services and long jobs"));
-    assert!(!routed.contains("## Installing from source"));
+    assert!(routed.len() > unrouted.len());
     assert!(routed.contains("## Skills for this task"));
     assert!(routed.contains("### frontend\n\n- Use the design tokens."));
     assert!(!routed.contains("Tag after the changelog"));
@@ -103,7 +95,7 @@ async fn the_first_prompt_routes_the_system_prompt_and_later_ones_only_append() 
         .find(|n| n.starts_with("routed in "))
         .unwrap();
     assert!(
-        notice.contains(" ms: sections codebase; skills frontend; system prompt ~"),
+        notice.contains(" ms: skills frontend; system prompt ~"),
         "{notice}"
     );
     assert!(notice.ends_with(" unrouted"), "{notice}");
@@ -112,23 +104,12 @@ async fn the_first_prompt_routes_the_system_prompt_and_later_ones_only_append() 
         assert_eq!(asked.len(), 1);
         assert_eq!(asked[0].0, "make the pricing page nicer on phones");
         let names: Vec<&str> = asked[0].1.iter().map(|q| q.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "section_codebase",
-                "section_deliverables",
-                "section_services",
-                "section_native-install",
-                "section_images",
-                "skill_0",
-                "skill_1"
-            ]
-        );
+        assert_eq!(names, ["skill_0", "skill_1"]);
     }
 
-    // A later prompt that needs a section and a skill gets them after the
+    // A later prompt that needs a new skill gets it after the
     // user message; what is already loaded is not asked about again.
-    let later = FakeDecisions::new(Some(vec![("section_services", 0.99), ("skill_0", 0.8)]));
+    let later = FakeDecisions::new(Some(vec![("skill_0", 0.8)]));
     agent.set_decisions(Some(
         Arc::clone(&later) as Arc<dyn crate::agent::decisions::DecisionProvider>
     ));
@@ -136,35 +117,18 @@ async fn the_first_prompt_routes_the_system_prompt_and_later_ones_only_append() 
     assert!(
         notices
             .iter()
-            .any(|n| n.starts_with("routed in ") && n.ends_with(" ms: added services, release")),
+            .any(|n| n.starts_with("routed in ") && n.ends_with(" ms: added release")),
         "{notices:?}"
     );
     {
         let asked = later.asked.lock().unwrap();
         let names: Vec<&str> = asked[0].1.iter().map(|q| q.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "section_deliverables",
-                "section_services",
-                "section_native-install",
-                "section_images",
-                "skill_0"
-            ]
-        );
+        assert_eq!(names, ["skill_0"]);
     }
-    // Nothing new the third time: no note, and services is not asked again.
+    // No skills left to ask about.
     let notices = routed_turn(&mut agent, "thanks").await;
-    assert!(
-        notices.iter().any(|n| n.ends_with(" ms: added none")),
-        "{notices:?}"
-    );
-    assert!(
-        later.asked.lock().unwrap()[1]
-            .1
-            .iter()
-            .all(|q| q.name != "section_services")
-    );
+    assert!(notices.iter().all(|n| !n.starts_with("routed in ")));
+    assert_eq!(later.asked.lock().unwrap().len(), 1);
     // A recomposition (here a model switch) keeps the routed prompt.
     agent.set_model("other".to_string(), true);
     assert_eq!(agent.history[0].text(), routed);
@@ -182,7 +146,6 @@ async fn the_first_prompt_routes_the_system_prompt_and_later_ones_only_append() 
     let note = second.last().unwrap();
     assert_eq!(note.role, Role::System);
     assert!(note.text().starts_with("[routing] "));
-    assert!(note.text().contains("## Services and long jobs"));
     assert!(
         note.text()
             .contains("### release\n\n- Tag after the changelog.")
@@ -199,7 +162,7 @@ async fn the_first_prompt_routes_the_system_prompt_and_later_ones_only_append() 
     let usage = std::fs::read_to_string(tmp.0.join("usage.jsonl")).expect("usage log");
     assert_eq!(
         usage.matches("\"routing\":\"routed in ").count(),
-        3,
+        2,
         "{usage}"
     );
 }
@@ -227,7 +190,7 @@ async fn a_failed_or_slow_decision_call_leaves_the_prompt_alone_for_good() {
         assert!(notices.iter().all(|n| !n.contains("routed")), "{notices:?}");
 
         // The model answers now, but the full prompt has already gone out:
-        // sections stay, and only a skill may still be added, as a note.
+        // only a skill may still be added, as a note.
         agent.set_decisions(Some(FakeDecisions::new(Some(vec![("skill_0", 0.9)]))));
         let notices = routed_turn(&mut agent, "restyle the header").await;
         assert!(
@@ -243,39 +206,6 @@ async fn a_failed_or_slow_decision_call_leaves_the_prompt_alone_for_good() {
                 .all(|m| m.role != Role::System)
         );
     }
-}
-
-#[tokio::test]
-async fn genie_routes_skills_only_and_chat_is_never_routed() {
-    crate::config::use_full_prompt();
-    let tmp = TempDir::new();
-    let decisions = FakeDecisions::new(Some(vec![("skill_1", 0.9)]));
-    let (mut agent, _provider) = routed_agent(&tmp, Some(Arc::clone(&decisions)), 2);
-    agent.set_mode(Mode::Chat);
-    routed_turn(&mut agent, "hello").await;
-    assert!(decisions.asked.lock().unwrap().is_empty());
-
-    agent.set_mode(Mode::Genie);
-    let notices = routed_turn(&mut agent, "cut 3.9.0").await;
-    let asked = decisions.asked.lock().unwrap();
-    let names: Vec<&str> = asked[0].1.iter().map(|q| q.name.as_str()).collect();
-    assert_eq!(names, ["skill_0", "skill_1"]);
-    assert!(
-        notices
-            .iter()
-            .any(|n| n.contains(" ms: skills release; system prompt ~")),
-        "{notices:?}"
-    );
-    assert!(
-        agent.history[0]
-            .text()
-            .contains("- Tag after the changelog.")
-    );
-    assert!(
-        agent.history[0]
-            .text()
-            .starts_with(prompts::GENIE_SYSTEM_PROMPT)
-    );
 }
 
 /// The note routing adds goes behind the request, so "everything but the last

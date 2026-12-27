@@ -1,4 +1,4 @@
-//! Genie-mode entry point: the terminal event loop that drives [`App`],
+//! Interactive entry point: the terminal event loop that drives [`App`],
 //! starts agent turns, and drains queued messages and agent commands.
 
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use crate::agent::{
     SideQuestionContext,
 };
 use crate::commands::SlashCommand;
-use crate::config::{Config, Credentials, StepBudget};
+use crate::config::{Config, Credentials};
 use crate::ext::mcp::{McpConfig, McpManager};
 use crate::llm::provider::LlmProvider;
 use crate::tui::event::{Event, EventLoop};
@@ -45,7 +45,7 @@ use super::term::{
 use super::{AgentRebuild, App, AppAction, INTERRUPT_GRACE};
 use crate::tui::skin::handoff::Overlay;
 
-/// Genie-mode entry point: set up the terminal (raw mode + alternate
+/// Interactive entry point: set up the terminal (raw mode + alternate
 /// screen), build the agent stack (LLM provider, registry with scripted +
 /// MCP tools, skills, session), pre-fill `cli.prompt` if given, and drive
 /// the [`EventLoop`](crate::tui::event::EventLoop) until quit. Restores the
@@ -67,7 +67,7 @@ pub async fn run_tui(
         anyhow::bail!("wizard needs a terminal for the TUI; pass -p \"task\" to run headless");
     }
 
-    // Back from a full look: its model and mode, plan mode, and its conversation below.
+    // Back from a full look: its model, plan mode, and its conversation below.
     let file = crate::config::Config::load().ok();
     if let Some(handoff) = &handoff {
         handoff.apply(&mut config);
@@ -155,10 +155,6 @@ pub async fn run_tui(
         agent.set_omakase(true);
     }
 
-    // Genie-mode max_steps as configured, used when switching back from
-    // sovereign in-session.
-    let genie_max_steps = config.max_steps;
-
     // Identity for this session's dashboard heartbeat.
     let session_id = agent_slot
         .as_ref()
@@ -243,7 +239,7 @@ pub async fn run_tui(
         app.first_run_summary = Some(first_run_line());
         app.first_run_notice = first_run.notice;
     }
-    // No startup notice: the welcome screen already shows the model, mode,
+    // No startup notice: the welcome screen already shows the model,
     // and help pointers until the first message arrives.
 
     // ...except this one. The project ships hooks that are not going to run,
@@ -496,7 +492,6 @@ pub async fn run_tui(
         skills,
         project_root,
         mcp_path,
-        genie_max_steps,
         failed_rebuilds: 0,
     };
     let s = &mut session;
@@ -643,7 +638,6 @@ pub async fn run_tui(
         session: Some(agent.session().id.clone()),
         provider: session.app.config.active().name,
         model: agent.model().to_string(),
-        mode: agent.mode(),
         effort: session.app.config.reasoning_effort,
         plan: agent.plan_mode(),
         omakase: agent.omakase(),
@@ -677,9 +671,6 @@ struct Session {
     skills: Vec<Skill>,
     project_root: std::path::PathBuf,
     mcp_path: std::path::PathBuf,
-    /// Genie-mode `max_steps` as configured, for switching back from
-    /// sovereign in-session.
-    genie_max_steps: StepBudget,
     /// Consecutive background rebuilds that came back empty-handed. Reset on
     /// the first one that produces an agent.
     failed_rebuilds: u32,
@@ -696,7 +687,6 @@ impl Session {
             skills: &mut self.skills,
             project_root: &self.project_root,
             mcp_path: &self.mcp_path,
-            genie_max_steps: self.genie_max_steps,
             events: &self.events,
         }
     }

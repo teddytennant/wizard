@@ -1,6 +1,6 @@
 # Fleet: `wizard fleet`
 
-Parallel sovereign workers over git worktrees. One coordinator process plans
+Parallel headless workers over git worktrees. One coordinator process plans
 a mission, fans the resulting tasks out to up to N headless `wizard` children
 (each in its own worktree on its own branch), supervises them, and finally
 merges the fleet branches back into the current branch.
@@ -29,7 +29,7 @@ planning and synthesis turns drive a real in-process agent); `status` and
    supervises on a 1-second tick:
    - **claiming**: the coordinator claims tasks for workers by atomically
      renaming `queue/<id>.json` into `claimed/` and spawns
-     `wizard --mode sovereign -p "<task>" --cwd <worktree> --output-format json`
+     `wizard -p "<task>" --cwd <worktree> --output-format json`
      with `WIZARD_FLEET=1`, at most N
      children at a time. Worker prompts end with three standing instructions:
      commit your changes with a descriptive message, do not push, and never

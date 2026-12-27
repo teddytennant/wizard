@@ -10,7 +10,7 @@
 //!
 //! The *implementation* below is the plain-terminal one. The interactive genie
 //! TUI draws its own spinner (`src/tui/ui/mod.rs`); everything here covers the paths
-//! that print to a normal terminal instead, headless sovereign turns, fleet
+//! that print to a normal terminal instead, headless turns, fleet
 //! workers, and llama-server startup waits, with one shared look: the TUI's
 //! braille frames, white accent, dim text.
 //!
