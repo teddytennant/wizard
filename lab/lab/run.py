@@ -61,7 +61,7 @@ class Driver:
     def __enter__(self):
         self.run.acquire()
         try:
-            if not self.team and 'profile' in self.run.harness:
+            if not self.team and "profile" in self.run.harness:
                 from .team import recover
                 recover(self.run)
             self.log, self.since = self.run.log(), time.monotonic()
@@ -211,6 +211,15 @@ class Driver:
                     break
                 self.team.close(self)
                 reason = audit.assess(self, check)
+                if self.stop.is_set():
+                    raise KeyboardInterrupt
+                # Never certify a stale revision if the user changed the brief during review.
+                self.inbox()
+                if self.queue:
+                    self.deliver()
+                    if self.state.messages[-1]["role"] == "user":
+                        repairs = 0
+                        continue
                 self.add({"kind": "assessment", "passed": not reason, "why": reason})
                 if not reason:
                     break
@@ -405,7 +414,7 @@ class Driver:
             self.checking = box or self.box
             try:
                 if self.stop.is_set():
-                    return False
+                    raise KeyboardInterrupt
                 done = self.checking.run(command, limit, path, 8000)
             finally:
                 self.checking = None
@@ -494,6 +503,8 @@ def create(task: str, dir: str, model: str, spec: dict, provider="", plain=False
                       "max_usd": max_usd, "max_secs": max_secs, "check": check,
                       "named": [p for p in named(f"{task}\n{check}") if not Path(p).is_relative_to(top)]},
                      core.plain(harness) if why else harness, [{"kind": "user", "text": task}] if task else [])
+    if harness.get("profile"):
+        run.update(agent_protocol=2)
     big = Files(run).too_big()
     if big and top != work and not Files(run).tracks(work.relative_to(top)):  # a new project in a home directory that happens to be a repository
         run.update(top=str(work), files=str(work))
@@ -554,6 +565,8 @@ def fork(parent: Run, at: int = None, say: str = "", changes: dict = None, model
     head["named"] = sorted({*head["named"], *(path for path in named(f"{say}\n{answer}") if not Path(path).is_relative_to(head["top"]))})
     model = model or parent.head["model"]
     log = log[:cut]
+    if "agent_protocol" in parent.head:
+        head["agent_protocol"] = parent.head["agent_protocol"]
     if assignment:
         # Same filesystem machinery as a fork, but no inherited transcript or outstanding calls.
         log = [{"kind": "user", "text": clean(assignment)}]

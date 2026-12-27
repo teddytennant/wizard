@@ -183,6 +183,13 @@ class Team:
     def command(self, parent, args):
         action, key = args.get('action', 'start'), args.get('id')
         known = [e['agent'] for e in parent.log if e['kind'] == 'assignment']
+        if action == 'send':
+            if key not in known or key not in parent.children or not parent.children[key].thread.is_alive():
+                raise LabError('not running; use resume')
+            if not isinstance(args.get('task'), str) or not args['task'].strip():
+                raise LabError('send needs a message in task')
+            Run(key).leave({'kind': 'user', 'text': args['task']})
+            return {'queued': key}
         if action == 'list':
             return [{'id': k, 'status': 'active' if k in parent.children else Run(k).info()['status']} for k in known]
         if action != 'start':
@@ -214,6 +221,9 @@ class Team:
             self.join(parent, key)
         child = Run(key)
         result = report(child)
+        last = next((e for e in reversed(parent.log) if e['kind'] == 'spent' and e.get('agent') == key), {})
+        if last.get('error'):
+            raise LabError(f"{key} failed: {last['error']}")
         if action == 'apply':
             if not child.head.get('final') or Files(child).save()['tree'] != result['revision']:
                 raise LabError('child changed after its last snapshot; resume and verify it')

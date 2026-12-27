@@ -89,13 +89,13 @@ def trial(task: Path, model: str, spec: dict, source, live: set, **limits) -> di
     finally:
         live.discard(driver)
         shutil.rmtree(answers, ignore_errors=True)
-    info = run.info()
+    info = {**run.info(), "wall": round(elapsed, 3)}
     if "profile" in run.harness:
         from .team import family
 
         events = [e for member in family(run) for e in member.log()]
         usage = [e['usage'] for e in events if e['kind'] == 'reply']
-        info.update(wall=round(elapsed, 3), delegated=sum(e['kind']=='assignment' for e in events),
+        info.update(delegated=sum(e['kind']=='assignment' for e in events),
                     integrated=sum(e['kind']=='integration' for e in events), edits=sum(e['kind']=='context' for e in events),
                     prompt=sum(u['prompt'] for u in usage), cached=sum(u['cache_read'] for u in usage),
                     output=sum(u['output'] for u in usage), peak=max((u['prompt'] for u in usage), default=0),
@@ -119,7 +119,7 @@ def outside(task: Path, model: str, command: str, max_secs=0.0, **_) -> dict:
         usd, steps = float(reply.get("total_cost_usd", reply.get("cost_usd"))), int(reply.get("num_turns") or 0)
     except (ValueError, IndexError, AttributeError, TypeError):
         reply, usd, steps = reply if isinstance(reply, dict) else {}, None, 0
-    info = {"id": work.name, "dir": str(work), "usd": usd, "secs": round(secs, 1), "steps": steps, "trial": task.name}
+    info = {"id": work.name, "dir": str(work), "usd": usd, "wall": round(secs, 3), "secs": round(secs, 1), "steps": steps, "trial": task.name}
     # No answer from the provider. Wizard ends its own time limit with the same subtype.
     if code and (reply.get("api_error_status") or reply.get("subtype") == "error_during_execution" and reply.get("terminal_reason") != "time_limit"):
         return {**info, "status": "model error", "passed": None, "error": str(reply.get("result") or reply.get("errors") or "")[:300]}

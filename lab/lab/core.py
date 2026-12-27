@@ -28,7 +28,7 @@ EXPERIMENT = {"profile": "solo", "memory": True, "adaptive": False, "rules": "",
               "review": "off", "goals": [], "repairs": 0}
 AGENT = {"description": "Delegate on a private snapshot. Give task and optional acceptance shell check. Background returns an id. Wait or resume by id. Explicitly apply the chosen patch by id; review copies never merge.",
          "parameters": {"type": "object", "properties": {
-             "action": {"type": "string", "enum": ["start", "list", "wait", "resume", "apply", "stop"]},
+             "action": {"type": "string", "enum": ["start", "list", "wait", "send", "resume", "apply", "stop"]},
              "task": {"type": "string"}, "id": {"type": "string"}, "check": {"type": "string"},
              "role": {"type": "string", "enum": ["engineer", "reviewer"]}, "background": {"type": "boolean"}}}}
 KEYS = {**DEFAULT, **EXPERIMENT}
@@ -101,10 +101,12 @@ def plain(harness: dict) -> dict:
     return {**harness, "system": system}
 
 
-def tools(harness: dict) -> list:
+def tools(harness: dict, protocol=2) -> list:
     out = []
     for name in harness["tools"]:
         tool = json.loads(canonical(AGENT if name == "agent" else TOOLS[name]))
+        if name == "agent" and protocol == 1:  # exact replay of early team trials
+            tool["parameters"]["properties"]["action"]["enum"].remove("send")
         for prop in tool["parameters"]["properties"].values():
             if "description" in prop:
                 prop["description"] = (prop["description"].replace("{timeout}", str(harness["timeout"]))
@@ -132,6 +134,7 @@ class State:
         self.harness, self.head = harness, head
         prompt = harness["system"]
         self.edits, self.pins, self.visible = {}, set(), harness["tools"]
+        self.originals = {}
         if "profile" in harness:
             from .context import system
             prompt = system(harness, head)
@@ -181,9 +184,17 @@ class State:
         elif kind == "pins":
             (self.pins.update if e["pin"] else self.pins.difference_update)(e["steps"])
         elif kind == "context":
-            self.edits = {k: v for k, v in {**self.edits, **e["changes"]}.items() if v is not None}
+            changes = {k: v for k, v in e["changes"].items() if k not in self.pins}
+            self.edits = {k: v for k, v in {**self.edits, **changes}.items() if v is not None}
+            for key, original in list(self.originals.items()):
+                block, step = self.where[key]
+                if changes.get(str(step), False) is None:
+                    block["content"] = original
+                    del self.originals[key]
         elif kind == "rewrite":
             for id, words in e["results"].items():
+                if self.harness.get("memory"):
+                    self.originals.setdefault(id, self.where[id][0]["content"])
                 self.where[id][0]["content"] = words
 
     def request(self) -> dict:
@@ -191,7 +202,7 @@ class State:
         if self.edits:
             from .context import projection
             messages = projection(messages, self.edits)
-        return {"model": self.head["model"], "effort": self.harness["effort"], "tools": tools({**self.harness, "tools": self.visible}), "messages": messages}
+        return {"model": self.head["model"], "effort": self.harness["effort"], "tools": tools({**self.harness, "tools": self.visible}, self.head.get("agent_protocol", 1)), "messages": messages}
 
     def droppable(self, steps=None) -> dict:
         """Results that can be dropped, call id -> what to say instead. `steps` picks them, else all but the newest."""

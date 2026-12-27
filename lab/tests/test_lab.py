@@ -2544,6 +2544,24 @@ class Trying(Lab):
         self.assertNotIn('assignment', {e['kind'] for e in self.log('r1')})
         self.lab('replay','r1')
 
+    def test_cache_horizon(self):
+        result = self.team('$ echo saved','$ printf %8000s large', '$ echo tiny | lab ctx replace 1 --horizon 1',
+                           '$ lab ctx apply', '$ lab ctx pin 2; lab ctx drop 2', '$ lab ctx unpin 2', '$ lab forget 2', '$ lab ctx restore 2')
+        log = self.log(result['id'])
+        self.assertIn('staged',self.results('r1')[2])
+        self.assertIn('unpin first',self.results('r1')[4])
+        self.assertEqual([e['changes'] for e in log if e['kind']=='context'], [{'1':'tiny'},{'2':None}])
+        restored = self.info('show','r1','--step','9','--full')['messages']
+        self.assertIn('large',restored[4]['content'][0]['content'])
+        self.lab('replay','r1')
+
+    def test_redirect_worker(self):
+        self.team(self.agent(task='~ 0.6 $ echo before\n= old',background=True),
+                  self.agent(action='send',id='r2',task='$ echo now > redirected\n= new'),
+                  self.agent(action='apply',id='r2'))
+        self.assertEqual((self.work/'redirected').read_text(), 'now\n')
+        self.lab('replay','r2')
+
     def test_memory(self):
         task = ('$ printf %5000s ORIGINAL\n$ echo brief | lab ctx replace 1 --stage; lab ctx preview; lab ctx edit on\n'
                 '$ lab ctx apply\n$ lab ctx restore 1; lab ctx edit off\n= done')

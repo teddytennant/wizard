@@ -1,5 +1,6 @@
 """Lab-only profiles and editable projections. The event log remains the source of truth."""
 import json
+import math
 import os
 import sys
 
@@ -26,7 +27,7 @@ def system(h, head):
         prompt += ' Toggle the exact edit tool with lab ctx edit on|off.'
     if h['references']:
         prompt += ' Run lab ctx read NAME for: ' + ', '.join(h['references']) + '.'
-    if not role and h['goals']:
+    if not role and h.get('goals'):
         prompt += '\nAcceptance requirements (in dependency order):'
         for goal in h['goals']:
             prompt += f"\n{goal['id']}: {goal['task']}"
@@ -58,7 +59,7 @@ def estimate(state, edits):
     size = state.tokens / max(1, len(old))
     same = len(os.path.commonprefix([old, new]))
     saved, uncached = round((len(old) - len(new)) * size), round((len(new) - same) * size)
-    return {'saved': saved, 'uncached': uncached, 'break_even_turns': round(uncached / saved, 1) if saved > 0 else None}
+    return {'saved': saved, 'uncached': uncached, 'break_even_turns': math.ceil(uncached / saved) if saved > 0 else None}
 
 
 def command(args):
@@ -74,7 +75,12 @@ def command(args):
         return 0
     if not h.get('memory') or op in ('edit', 'read'):
         raise LabError('not available in this profile or invalid argument')
+    # Include earlier edits queued by this same shell (pin 1; drop 1).
     state = core.State(h, run.head, run.log())
+    for path in sorted((run.path / 'inbox').glob('*.json')):
+        event = json.loads(path.read_text())
+        if event['kind'] in ('context', 'pins'):
+            state.add(event)
     # The current step still has unanswered calls. Don't let a projection hide them.
     end = state.step - bool(state.pending)
     staged = run.path / 'staged.json'
@@ -116,7 +122,8 @@ def command(args):
             changes = json.load(sys.stdin)
         except ValueError as error:
             raise LabError(str(error)) from None
-        if not isinstance(changes, dict) or any(k not in {str(i) for i in range(1, end + 1)} or v is not None and not isinstance(v, str) for k, v in changes.items()):
+        valid = set(map(str, range(1, end + 1)))
+        if not isinstance(changes, dict) or any(k not in valid or v is not None and not isinstance(v, str) for k, v in changes.items()):
             raise LabError('expected {completed step: summary, empty string to drop, null to restore}')
         draft.update(changes)
     if state.pins.intersection(draft):
@@ -124,8 +131,9 @@ def command(args):
     edits = {k: v for k, v in {**state.edits, **draft}.items() if v is not None}
     stats = estimate(state, edits)
     print(core.canonical(stats))
-    if op == 'preview' or args.stage:
+    if op == 'preview' or args.stage or args.horizon is not None and (not stats['break_even_turns'] or stats['break_even_turns'] > args.horizon):
         write(staged, core.canonical(draft))
+        print('staged; lab ctx apply to commit')
     else:
         run.leave({'kind': 'context', 'changes': draft, **stats})
         staged.unlink(missing_ok=True)
