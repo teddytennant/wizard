@@ -2,13 +2,18 @@
 
 Wizard is a terminal coding agent that runs natively on **Windows, macOS and Linux**. Use your existing subscription, an API key or a local model.
 
+<a href="https://cdn.jsdelivr.net/gh/teddytennant/wizard@bf724f1c9606776744d856e487cbf81ae225d695/demo/wizard.mp4">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="demo/poster.png">
+    <img src="demo/wizard.webp" width="100%" alt="Wizard fixes a missed bounce, rewinds the code without losing the chat, then reapplies the fix and adds a regression test.">
+  </picture>
+</a>
+
+[Install](#install) · [Watch with sound (1080p60)](https://cdn.jsdelivr.net/gh/teddytennant/wizard@bf724f1c9606776744d856e487cbf81ae225d695/demo/wizard.mp4) · [Terminal capture and tests](demo/volley/) · [Docs](docs/README.md) · [Codegen](#how-wizard-generates-its-own-rust)
+
 We gave Wizard, Microsoft FreeHand and Codex the same GPT model and **one shot at each of eight real bugs.**
 
 All three fixed all eight. Wizard finished faster than Codex on every bug and [cost **22% less than FreeHand and 35% less than Codex**](#wizard-vs-freehand-and-codex) at list prices.
-
-[Install](#install) · [Codegen](#how-wizard-generates-its-own-rust) · [Docs](docs/README.md)
-
-[![wizard, claude code, pi and opencode started with one keypress, then wizard fixing a failing test with Claude Opus 5.5](demo/wizard.webp)](demo/wizard.mp4)
 
 ## Install
 
