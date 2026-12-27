@@ -35,6 +35,7 @@ const FILES: &[(&str, &str)] = files![
     "run.py",
     "search.py",
     "store.py",
+    "team.py",
     "system.md",
     "verify.py",
 ];

@@ -23,7 +23,13 @@ NUDGES = DATA["nudges"]  # times an empty or cut-off reply is asked for again
 
 
 # Optional Python experiments, not part of the released kernel or its default request.
-EXPERIMENT = {"profile": "solo", "memory": True, "adaptive": False, "rules": "", "references": {}}
+EXPERIMENT = {"profile": "solo", "memory": True, "adaptive": False, "rules": "", "references": {},
+              "worker": "engineer", "depth": 3, "concurrency": 4, "agents": 12, "reserve_pct": 15, "max_tokens": 0}
+AGENT = {"description": "Delegate on a private snapshot. Give task and optional acceptance shell check. Background returns an id. Wait or resume by id. Explicitly apply the chosen patch by id; review copies never merge.",
+         "parameters": {"type": "object", "properties": {
+             "action": {"type": "string", "enum": ["start", "list", "wait", "resume", "apply", "stop"]},
+             "task": {"type": "string"}, "id": {"type": "string"}, "check": {"type": "string"},
+             "role": {"type": "string", "enum": ["engineer", "reviewer"]}, "background": {"type": "boolean"}}}}
 KEYS = {**DEFAULT, **EXPERIMENT}
 
 
@@ -70,8 +76,12 @@ def lower(spec: dict, model: str) -> dict:
                 raise BadHarness(f"harness key '{key}' should be at least {least}, not {value}")
             flat[key] = value
     if experimental:
-        if flat["profile"] != "solo":
+        if flat["profile"] not in ("solo", "team"):
             raise BadHarness("unknown profile")
+        if flat["worker"] not in ("minimal", "engineer", "adaptive"):
+            raise BadHarness("expected minimal, engineer or adaptive worker")
+        if min(flat[k] for k in ("depth", "agents", "max_tokens", "reserve_pct")) < 0 or flat["reserve_pct"] >= 100 or flat["concurrency"] < 1:
+            raise BadHarness("invalid team limits")
         if not all(isinstance(v, str) for v in flat["references"].values()):
             raise BadHarness("references should map names to text")
     for tool in flat["tools"]:
@@ -91,7 +101,7 @@ def plain(harness: dict) -> dict:
 def tools(harness: dict) -> list:
     out = []
     for name in harness["tools"]:
-        tool = json.loads(canonical(TOOLS[name]))
+        tool = json.loads(canonical(AGENT if name == "agent" else TOOLS[name]))
         for prop in tool["parameters"]["properties"].values():
             if "description" in prop:
                 prop["description"] = (prop["description"].replace("{timeout}", str(harness["timeout"]))
@@ -122,6 +132,8 @@ class State:
         if "profile" in harness:
             from .context import system
             prompt = system(harness, head)
+            if harness["profile"] == "team" and head.get("private") and head.get("snapshots") and head.get("role") != "reviewer" and head.get("depth", 0) < harness["depth"] and harness["agents"]:
+                self.visible = [*self.visible, "agent"]
         system = prompt.replace("{meter}", DATA["metered"] if harness["meter"] else "").replace("{dir}", head["dir"])
         self.messages = [{"role": "system", "content": [{"type": "text", "text": system}]}]
         self.step = 0          # model calls so far; the reply to call n is step n
