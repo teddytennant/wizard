@@ -45,7 +45,7 @@ pub(super) const SEARCH_OPTION: &str = "search_backend";
 
 /// Every backend name `search_backend` accepts, `xai` aside (it is read as
 /// `grok`).
-const SEARCH_BACKENDS: [&str; 7] = [
+const SEARCH_BACKENDS: [&str; 8] = [
     "auto",
     "grok",
     "duckduckgo",
@@ -53,6 +53,7 @@ const SEARCH_BACKENDS: [&str; 7] = [
     "tavily",
     "exa",
     "serper",
+    "keenable",
 ];
 
 /// The effort value that leaves the provider's default in place.
@@ -742,6 +743,10 @@ mod tests {
             Some("duckduckgo")
         );
         assert_eq!(parse_search_backend("brave").as_deref(), Some("brave"));
+        assert_eq!(
+            parse_search_backend("Keenable").as_deref(),
+            Some("keenable")
+        );
         assert_eq!(parse_search_backend("bing"), None);
     }
 

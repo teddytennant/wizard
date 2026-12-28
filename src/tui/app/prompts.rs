@@ -150,6 +150,7 @@ pub(super) const WEB_BACKENDS: &[(&str, &str, &str)] = &[
     ("tavily", "Tavily", "API key · tavily.com"),
     ("exa", "Exa", "API key · exa.ai"),
     ("serper", "Serper (Google)", "API key · serper.dev"),
+    ("keenable", "Keenable", "API key · app.keenable.ai"),
     ("xai", "xAI (Grok)", "sign in with xAI, or API key"),
 ];
 
@@ -168,7 +169,7 @@ pub(super) fn web_backend_label(id: &str) -> &str {
 /// Whether a keyed `web_search` backend needs a pasted API key (vs DuckDuckGo,
 /// which needs none, and xAI, which can use the OAuth session).
 pub(super) fn web_backend_needs_key(id: &str) -> bool {
-    matches!(id, "brave" | "tavily" | "exa" | "serper")
+    matches!(id, "brave" | "tavily" | "exa" | "serper" | "keenable")
 }
 
 /// Whether an xAI OAuth session already exists on disk (`wizard --login xai`),
@@ -353,6 +354,13 @@ mod tests {
                 args: Vec::new(),
             }
         );
+    }
+
+    #[test]
+    fn keyed_web_backends_include_keenable() {
+        assert!(web_backend_needs_key("keenable"));
+        assert!(WEB_BACKENDS.iter().any(|(id, _, _)| *id == "keenable"));
+        assert_eq!(web_backend_label("keenable"), "Keenable");
     }
 
     #[test]
