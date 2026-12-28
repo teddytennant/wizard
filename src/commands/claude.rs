@@ -511,7 +511,7 @@ fn mcp_report(root: &Path) -> String {
 }
 
 fn release_notes() -> String {
-    let log = include_str!("../../CHANGELOG.md");
+    let log = include_str!("../../docs/CHANGELOG.md");
     let mut sections = log.split("\n## ");
     let _preamble = sections.next();
     match sections.find(|section| !section.starts_with("[Unreleased]")) {

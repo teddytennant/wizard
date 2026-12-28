@@ -3,7 +3,7 @@
 Stdlib only — this is a Rust repo with one Python adapter in it, and the guard is
 not worth a pytest dependency and a pyproject to configure it. Run directly:
 
-    python3 tbench/test_guard.py
+    python3 bench/tbench/test_guard.py
 
 Harbor is stubbed rather than installed: the guard never touches Harbor, and
 requiring `uv tool install harbor` just to check a version comparison would mean

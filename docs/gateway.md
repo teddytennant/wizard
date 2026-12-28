@@ -7,7 +7,7 @@ cd ~/your/project
 wizard --gateway
 ```
 
-The gateway is a **long-running foreground process** (Ctrl-C stops it). **Nothing listens until this process is running**; that is the #1 reason Telegram messages get no reply after onboarding. It uses `$WIZARD_GATEWAY_CWD` as the project root when that is set, otherwise the current working directory, and builds **one** agent for the whole session, so the conversation continues across messages. It runs without a terminal: no human in the loop, tool calls execute directly. Read [SECURITY.md](../SECURITY.md) before pointing a public bot at a machine you care about.
+The gateway is a **long-running foreground process** (Ctrl-C stops it). **Nothing listens until this process is running**; that is the #1 reason Telegram messages get no reply after onboarding. It uses `$WIZARD_GATEWAY_CWD` as the project root when that is set, otherwise the current working directory, and builds **one** agent for the whole session, so the conversation continues across messages. It runs without a terminal: no human in the loop, tool calls execute directly. Read [SECURITY.md](SECURITY.md) before pointing a public bot at a machine you care about.
 
 ## Setup: `wizard gateway setup`
 

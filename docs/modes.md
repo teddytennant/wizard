@@ -351,7 +351,7 @@ to `~/.wizard/evolution.jsonl`.
 
 > **Run it in a container or VM.** Continuous mode executes every tool call with no
 > human in the loop and can rewrite its own binary. Point it only at work you're willing
-> to let it touch unattended, and read [SECURITY.md](../SECURITY.md) first.
+> to let it touch unattended, and read [SECURITY.md](SECURITY.md) first.
 
 ## Plan mode
 

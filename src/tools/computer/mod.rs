@@ -656,7 +656,8 @@ mod tests {
         // README.md and SECURITY.md already state the general rule; the threat
         // model additionally has to list this tool among the ungated ones,
         // which it did not, though it enumerates every other one.
-        let security = std::fs::read_to_string(root.join("SECURITY.md")).expect("read SECURITY.md");
+        let security =
+            std::fs::read_to_string(root.join("docs/SECURITY.md")).expect("read SECURITY.md");
         let (ungated, _) = security
             .split_once("Read-only tools include")
             .expect("SECURITY.md lists the state-changing tools before the read-only ones");
@@ -671,7 +672,7 @@ mod tests {
             .split_once("#[cfg(test)]\nmod tests {")
             .expect("this module ends with its test module");
         let changelog =
-            std::fs::read_to_string(root.join("CHANGELOG.md")).expect("read CHANGELOG.md");
+            std::fs::read_to_string(root.join("docs/CHANGELOG.md")).expect("read CHANGELOG.md");
         // Both wordings, because fixing the first one on the module header
         // left the second alive on `access()`, a grep guard that matches one
         // phrasing of a claim protects only that phrasing.

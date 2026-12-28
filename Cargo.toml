@@ -18,7 +18,7 @@ categories = [
 # Media for the README and social preview. `assets/themes/*.toml`,
 # `WIZARD.md` and `wizard-release.pub` are `include_str!`d and must stay in.
 exclude = [
-  "demo/",
+  "assets/demo/",
   "assets/favicon.svg",
   "assets/favicon-*.png",
   "assets/favicon-*.svg",

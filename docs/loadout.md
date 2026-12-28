@@ -45,3 +45,5 @@ These are plain TOML files. Edit them, add your own, or delete the ones you don'
 ## Where it lives in the repo
 
 The source is the repo's [`loadout/`](../loadout) directory (`loadout/mcp.toml`, `loadout/subagents/*.toml`). `install.sh` embeds copies so the one-liner works without a checkout, and a test (`install_sh_ships_the_same_subagents_as_the_loadout`) fails if they drift. `loadout/config.toml.template` is an annotated config reference; the installer writes its own, simpler `config.toml`.
+
+[Bundled skills](../loadout/skills/) live alongside the subagents. `wizard harness export` copies them into `skills/` in the exported bundle.

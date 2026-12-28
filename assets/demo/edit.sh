@@ -3,13 +3,13 @@
 # Builds both demo cuts from the two raw recordings. Needs ffmpeg (libx264, libwebp_anim) and the
 # JetBrains Mono fonts. Terminal frames are only trimmed, scaled and placed; nothing in them is redrawn.
 #
-#   1. record the race  demo/race/race.sh setup; demo/race/race.sh take 1600 900 16 1
+#   1. record the race  assets/demo/race/race.sh setup; assets/demo/race/race.sh take 1600 900 16 1
 #                       (retime.py rebuilds real time; keep the take as $RAW/race/race_stub.mp4)
-#   2. record the take  demo/take/run.sh (1120x630), retime the frames into $RAW/take/take4.mp4 and keep
+#   2. record the take  assets/demo/take/run.sh (1120x630), retime the frames into $RAW/take/take4.mp4 and keep
 #                       its event log as $RAW/take/events4.txt (see take.tape)
-#   3. record the splash  OUT=$RAW/splash/splash.mp4 demo/splash/record.sh (1280x720: a headless cage with
+#   3. record the splash  OUT=$RAW/splash/splash.mp4 assets/demo/splash/record.sh (1280x720: a headless cage with
 #                       a foot terminal and a real virtual pointer; no frame is redrawn)
-#   4. edit             demo/edit.sh
+#   4. edit             assets/demo/edit.sh
 #
 # Outputs: $OUT_X (1920x1080, X), $RAW/tally.mp4 and $RAW/tally.webp (1280x720).
 # Both cuts: the race, then the splash (the hat drawing in, the pointer sweeping across it, a click), then

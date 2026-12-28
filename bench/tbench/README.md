@@ -18,20 +18,16 @@ the adapter uploads this artifact into each task container rather than curling
 an installer at benchmark time; the thing we score is byte-identical to the
 thing we built, and no task depends on a network fetch mid-run.
 
-The build context is the Wizard checkout you want to score, and it is **not**
-this one. This adapter lives on a long-lived branch that does not track Wizard's
-development line, so building `.` here compiles whatever Wizard looked like when
-the branch was cut. Point the context at the checkout you develop in:
+Run from the repo root. To benchmark a different checkout, set `WIZARD_TB_SOURCE`
+to its absolute path before building and running:
 
 ```sh
-export WIZARD_TB_SOURCE=~/path/to/wizard      # the checkout to benchmark
-docker build -f tbench/Dockerfile.build --target export \
-    --output type=local,dest=tbench/dist "$WIZARD_TB_SOURCE"
+docker build -f bench/tbench/Dockerfile.build --target export \
+    --output type=local,dest=bench/tbench/dist "${WIZARD_TB_SOURCE:-.}"
 ```
 
 `WIZARD_TB_SOURCE` is also what the adapter checks the binary against at
-install time; see [Staleness](#staleness). It defaults to this checkout, which
-is almost never what you want.
+install time; see [Staleness](#staleness). It defaults to this checkout.
 
 If the build appears to hang before its first layer, the source checkout is
 missing a `.dockerignore`: `target/` runs to tens of gigabytes and Docker sends
@@ -59,7 +55,7 @@ alone is enough: `--version` catches drift across a release, and a digest over
 `src/`, `Cargo.toml`, `Cargo.lock`, and `build.rs` catches edits within one
 version, where the version string cannot tell a rebuild from a stale artifact.
 
-`Dockerfile.build` writes that digest to `tbench/dist/wizard.sources` as it
+`Dockerfile.build` writes that digest to `bench/tbench/dist/wizard.sources` as it
 builds, and the adapter recomputes it on the host and compares. Keep the two in
 step: the `find | sort | sha256sum` pipeline in the build stage and
 `_source_digest` in the adapter must produce identical output.
@@ -73,7 +69,7 @@ and rebases rewrite mtimes wholesale for the same false result.
 | variable | meaning |
 | --- | --- |
 | `WIZARD_TB_SOURCE` | Checkout the binary must match. Defaults to this one. |
-| `WIZARD_TB_BINARY` | Artifact to upload. Defaults to `tbench/dist/wizard`. |
+| `WIZARD_TB_BINARY` | Artifact to upload. Defaults to `bench/tbench/dist/wizard`. |
 | `WIZARD_TB_ALLOW_STALE` | Downgrade a mismatch to a warning. |
 
 Set `WIZARD_TB_ALLOW_STALE=1` only when the mismatch is the point: bisecting a
@@ -94,7 +90,7 @@ Then Wizard, on one task:
 
 ```sh
 export XAI_API_KEY=...
-PYTHONPATH="$PWD" harbor run -d terminal-bench/terminal-bench-2-1 \
+PYTHONPATH="$PWD/bench" harbor run -d terminal-bench/terminal-bench-2-1 \
     -a tbench.wizard_agent:WizardAgent -m xai/grok-4.5 \
     -i terminal-bench/build-cython-ext -k 1
 ```
@@ -107,7 +103,7 @@ takes the first N instead of naming one.
 A scoring run over the full dataset:
 
 ```sh
-PYTHONPATH="$PWD" harbor run -d terminal-bench/terminal-bench-2-1 \
+PYTHONPATH="$PWD/bench" harbor run -d terminal-bench/terminal-bench-2-1 \
     -a tbench.wizard_agent:WizardAgent -m xai/grok-4.5 \
     -k 5 -n 8 --max-retries 3 --retry-include ApiRateLimitError
 ```

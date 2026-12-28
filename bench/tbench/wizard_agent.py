@@ -2,12 +2,12 @@
 
 Run it with Harbor's custom-agent import path::
 
-    harbor run -d terminal-bench/terminal-bench-2-1 \
+    PYTHONPATH="$PWD/bench" harbor run -d terminal-bench/terminal-bench-2-1 \
         -a tbench.wizard_agent:WizardAgent \
         -m xai/grok-4.5 -k 1 -n 4
 
 Wizard ships as a single static binary, so `install` uploads the one built by
-`tbench/Dockerfile.build` rather than curling an installer inside the task
+`bench/tbench/Dockerfile.build` rather than curling an installer inside the task
 container. That keeps the benchmarked artifact byte-identical to the one we
 built and makes runs reproducible: no network fetch mid-benchmark, and no
 dependence on whatever the latest release happens to be that day.
@@ -37,16 +37,13 @@ from harbor.models.agent.context import AgentContext
 
 logger = logging.getLogger(__name__)
 
-# Where the built binary lands (see tbench/README.md). Overridable so CI or a
+# Where the built binary lands (see bench/tbench/README.md). Overridable so CI or a
 # remote runner can point at an artifact it fetched elsewhere.
 DEFAULT_BINARY = Path(__file__).parent / "dist" / "wizard"
 BINARY_ENV = "WIZARD_TB_BINARY"
 
-# The Wizard checkout the binary is expected to have been built from. This
-# adapter lives on a long-lived branch that does not track Wizard's development
-# line, so its own tree is the wrong default for anyone benchmarking current
-# Wizard: point this at the checkout you actually develop in.
-DEFAULT_SOURCE = Path(__file__).parent.parent
+# Check the binary against this checkout unless a different one was built.
+DEFAULT_SOURCE = Path(__file__).resolve().parents[2]
 SOURCE_ENV = "WIZARD_TB_SOURCE"
 
 # Escape hatch for the deliberate case — bisecting a regression, reproducing an

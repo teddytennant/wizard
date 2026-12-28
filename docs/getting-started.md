@@ -11,7 +11,7 @@ curl -fsSL https://raw.githubusercontent.com/teddytennant/wizard/main/install.sh
 This works on Linux and macOS. The script:
 
 1. Detects your OS and CPU architecture.
-2. Downloads the release tarball from GitHub (or a [mirror](#the-download-mirror)), checks `checksums.txt` against its minisign signature and the tarball against `checksums.txt`, and aborts on any failure. The check needs `minisign`, an OpenSSL with ed25519 and blake2b, or `python3`; see [SECURITY.md](../SECURITY.md#release-signing).
+2. Downloads the release tarball from GitHub (or a [mirror](#the-download-mirror)), checks `checksums.txt` against its minisign signature and the tarball against `checksums.txt`, and aborts on any failure. The check needs `minisign`, an OpenSSL with ed25519 and blake2b, or `python3`; see [SECURITY.md](SECURITY.md#release-signing).
 3. Installs `wizard` and its native terminal client, `wizard-tui`, into `WIZARD_INSTALL_DIR`.
 4. Writes the default loadout: `~/.wizard/mcp.toml` (Playwright browser MCP) and `~/.wizard/subagents/*.toml` (reviewer, researcher, tester, documenter), each file only if it isn't there yet.
 
@@ -364,7 +364,7 @@ wizard update --to v2026.11.30   # install a specific tag
 wizard update --rollback   # restore the previous binary from <name>.bak
 ```
 
-`wizard update` fetches `checksums.txt` and its minisign signature first, checks the signature against the key compiled into the binary and the tarball against `checksums.txt`, then swaps the binary in with an atomic rename. Any failure leaves the current binary alone, and there is no way to skip the check ([SECURITY.md](../SECURITY.md#release-signing)). The new version runs from the next launch. With `WIZARD_MIRROR` set it tries the [mirror](#the-download-mirror) first.
+`wizard update` fetches `checksums.txt` and its minisign signature first, checks the signature against the key compiled into the binary and the tarball against `checksums.txt`, then swaps the binary in with an atomic rename. Any failure leaves the current binary alone, and there is no way to skip the check ([SECURITY.md](SECURITY.md#release-signing)). The new version runs from the next launch. With `WIZARD_MIRROR` set it tries the [mirror](#the-download-mirror) first.
 
 If Homebrew, pacman or Nix installed the binary, `wizard update` prints that manager's command (`brew upgrade wizard`, `sudo pacman -Syu wizard-bin`, `nix profile upgrade wizard`) instead; `--force` updates anyway. When no published asset runs on the machine (Termux, for one), it builds the tag from source with `cargo build --release --locked`.
 

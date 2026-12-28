@@ -63,11 +63,12 @@ wizard/
 │   ├── services/            # ACP server, gateway, fleet, scheduler, triggers, sync, teleport
 │   └── platform/            # OS seams plus update, doctor, logging, trust, credentials
 ├── lab/                     # `wizard lab`, the research harness, in Python; compiled into the binary
-├── bench/                   # the tasks `wizard lab bench` runs, and other measurements
-├── skills/                  # bundled skill definitions
-├── loadout/                 # default mcp.toml + subagents
+├── bench/                   # tasks, measurements and the Terminal-Bench adapter (tbench/)
+├── assets/                  # themes, artwork and the README demo (demo/)
+├── loadout/                 # default mcp.toml, subagents/ and bundled skills/
+├── registry/                # skills and tools available through `wizard skills install`
 ├── looks/                   # native wizard-tui and its supporting crates, a separate Cargo workspace
-├── docs/
+├── docs/                    # guides, changelog, security and contributing policies
 ├── install.sh
 └── install-byom.sh          # back-compat shim: install.sh with WIZARD_BYOM=1
 ```
@@ -287,5 +288,5 @@ Back-compat shim: downloads `install.sh` and runs it with `WIZARD_BYOM=1`.
 - Inference goes to the active provider and nowhere else
 - Beyond the active provider, the core makes outbound calls only for things you invoke or configure: native web tools, the messaging gateway, model download at install, deep evolve's source clone, the skills registry (`wizard skills`), `wizard sync pull` from a URL, `wizard update`'s release check. MCP servers and scripted tools you add can make their own calls; they run with your privileges
 - The `execute` tool runs real shell commands and cannot be confined to the working directory. Treat tool execution as full local access
-- Per-action y/n prompts are opt-in ([permissions.md](permissions.md)); by default only plan mode and hooks gate a call. Prefer a container or VM for untrusted work. Full threat model in [SECURITY.md](../SECURITY.md)
+- Per-action y/n prompts are opt-in ([permissions.md](permissions.md)); by default only plan mode and hooks gate a call. Prefer a container or VM for untrusted work. Full threat model in [SECURITY.md](SECURITY.md)
 - A project's own `.wizard/hooks.toml` loads only after a recorded per-project trust decision (`~/.wizard/trusted_projects`); with no terminal to ask on, it is refused unless `WIZARD_TRUST_PROJECT=1` opts that one process in, and a recorded refusal outranks even that. See [hooks.md](hooks.md#project-trust)

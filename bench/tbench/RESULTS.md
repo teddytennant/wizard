@@ -46,6 +46,6 @@ single completion review are meant to catch; neither is built yet. Two tasks
 though `qemu-startup` now passes some of the time.
 
 ```sh
-harbor run -d terminal-bench/terminal-bench-2-1 -a tbench.wizard_agent:WizardAgent \
+PYTHONPATH="$PWD/bench" harbor run -d terminal-bench/terminal-bench-2-1 -a tbench.wizard_agent:WizardAgent \
     -m xai/grok-4.6 -k 1 -n 4
 ```

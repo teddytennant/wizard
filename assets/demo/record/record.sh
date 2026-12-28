@@ -11,7 +11,7 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 # ufo as it was before https://github.com/unjs/ufo/pull/313, with only vitest installed
 git clone -q https://github.com/unjs/ufo "$work/ufo"
 cd "$work/ufo"
-git checkout -q "$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).ts1.base' "$here/../../bench/holdout-cases.json")"
+git checkout -q "$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).ts1.base' "$here/../../../bench/holdout-cases.json")"
 node -e '
 const fs = require("fs"), p = JSON.parse(fs.readFileSync("package.json")), d = p.devDependencies
 p.devDependencies = { vitest: d.vitest, typescript: d.typescript, "@types/node": d["@types/node"] }

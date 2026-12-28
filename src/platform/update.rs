@@ -3807,7 +3807,7 @@ done
         // the one thing that sentence exists to be honest about.
         let installer = std::fs::read_to_string(install_sh()).expect("read install.sh");
         let lines = installer.lines().count();
-        let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/SECURITY.md"))
+        let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/SECURITY.md"))
             .expect("read SECURITY.md");
         let stated = format!("{},{:03} lines", lines / 1000, lines % 1000);
         assert!(

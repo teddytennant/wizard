@@ -52,16 +52,16 @@ cargo update --workspace
 
 # Promote the changelog when there is something to promote. An empty section
 # gets no heading, and GitHub's generated notes still list the commits.
-first="$(grep -n '^## \[' CHANGELOG.md | sed -n 1p | cut -d: -f1)"
-next="$(grep -n '^## \[' CHANGELOG.md | sed -n 2p | cut -d: -f1)"
-section="$(sed -n "$((first + 1)),$((next - 1))p" CHANGELOG.md)"
+first="$(grep -n '^## \[' docs/CHANGELOG.md | sed -n 1p | cut -d: -f1)"
+next="$(grep -n '^## \[' docs/CHANGELOG.md | sed -n 2p | cut -d: -f1)"
+section="$(sed -n "$((first + 1)),$((next - 1))p" docs/CHANGELOG.md)"
 if [ -n "${section//[[:space:]]/}" ]; then
-  printf '\n## [%s] - %s\n' "$version" "$(date -u +%F)" | sed -i "${first}r /dev/stdin" CHANGELOG.md
+  printf '\n## [%s] - %s\n' "$version" "$(date -u +%F)" | sed -i "${first}r /dev/stdin" docs/CHANGELOG.md
 fi
 
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-git add Cargo.toml Cargo.lock looks/Cargo.toml looks/Cargo.lock CHANGELOG.md
+git add Cargo.toml Cargo.lock looks/Cargo.toml looks/Cargo.lock docs/CHANGELOG.md
 git diff --cached --quiet || git commit -q -m "release $version"
 git tag "v$version"
 
