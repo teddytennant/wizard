@@ -106,16 +106,16 @@ Three failures in 432 attempts are too few to establish an accuracy lead. The ta
 
 [Results and setup](docs/better.md) · [Raw data, first rounds](bench/better-direct.jsonl) · [Later rounds](bench/better-context.jsonl)
 
-### Wizard Lab vs Anthropic’s CLI
+### Wizard Lab vs Claude Code
 
 Both ran the same model twice on each of [15 tasks](bench/README.md#the-hard-tasks), including building a job queue in Go and fixing a garbage collector in C.
 
 | Agent | Passed | Est. cost per completed run |
 | :--- | ---: | ---: |
 | Wizard Lab | 30/30 | $0.23 |
-| Anthropic’s CLI 2.1.358 | 29/30 | $0.35 |
+| Claude Code 2.1.358 | 29/30 | $0.35 |
 
-Wizard Lab cost 33% less on average. Anthropic’s CLI timed out on `arena_replay` after 25 minutes on a busy machine. We counted that attempt as a failure but left it out of the cost average because it reported no usage.
+Wizard Lab cost 33% less on average. Claude Code timed out on `arena_replay` after 25 minutes on a busy machine. We counted that attempt as a failure but left it out of the cost average because it reported no usage.
 
 [Model, setup and results](bench/README.md#what-was-measured)
 
