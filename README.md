@@ -106,20 +106,6 @@ Three failures in 432 attempts are too few to establish an accuracy lead. The ta
 
 [Results and setup](docs/better.md) · [Raw data, first rounds](bench/better-direct.jsonl) · [Later rounds](bench/better-context.jsonl)
 
-### Eight upstream bugs
-
-We gave each agent the same eight bug reports, including the URL bug above, and a checkout with the Git history removed. Each got one attempt per bug with GPT-6.3 Astra at low reasoning effort.
-
-| Agent | Passed | Mean time | Est. cost per fix |
-| :--- | ---: | ---: | ---: |
-| Wizard | 8/8 | 38.8 s | $0.097 |
-| Microsoft FreeHand | 8/8 | 41.1 s | $0.125 |
-| Codex CLI | 8/8 | 45.0 s | $0.150 |
-
-Wizard finished before Codex on all eight bugs and before FreeHand on five. All three passed every hidden test, so this run tells us little about differences in accuracy.
-
-[Full results and setup](docs/holdout.md) · [Bug reports](bench/holdout-cases.json) · [Raw data](bench/holdout.jsonl)
-
 ---
 
 [Terminal guide](docs/usage.md) · [Pi extensions](docs/pi-plugins.md) · [Other clients](https://github.com/teddytennant/wizard-clients) · [Discord](https://discord.gg/PCfBSW3Wv2) · [MIT license](LICENSE-MIT)
