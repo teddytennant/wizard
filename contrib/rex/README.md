@@ -7,7 +7,7 @@ Git review split. Chat, tools and approvals stay in the Wizard TUI.
 
 Use the default Wizard TUI on the Rex server host. Enter needs the matching
 `wizard-tui` binary beside `wizard` or on the server's `PATH`. For a source
-build, see [CONTRIBUTING.md](../../CONTRIBUTING.md).
+build, see [CONTRIBUTING.md](../../docs/CONTRIBUTING.md).
 
 Copy `wizard*.lua` beside the Rex server's `init.lua`. From the repository
 root, for the default Linux config:

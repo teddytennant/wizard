@@ -77,7 +77,7 @@ New here: [Getting started](getting-started.md), then [Using the TUI](usage.md).
 | --- | --- |
 | [Doctor](doctor.md) | `wizard doctor`, `/status`, and `--bundle` for bug reports |
 | [Logging](logging.md) | The JSONL logs under `~/.wizard/logs` and `WIZARD_LOG` |
-| [SECURITY.md](../SECURITY.md) | The threat model: every tool runs as you |
+| [SECURITY.md](SECURITY.md) | The threat model: every tool runs as you |
 
 ## Internals
 
@@ -87,6 +87,6 @@ New here: [Getting started](getting-started.md), then [Using the TUI](usage.md).
 | [Harness engineering](harness-engineering.md) | How the default prompts and token profile were chosen |
 | [Startup benchmark](../bench/startup/README.md) | Start time, memory and install size next to six other agents |
 | [Harness tasks](../bench/README.md) | The tasks `wizard lab bench` runs, and how to check them |
-| [Terminal-Bench](../tbench/README.md) | The Terminal-Bench adapter and how to run it |
+| [Terminal-Bench](../bench/tbench/README.md) | The Terminal-Bench adapter and how to run it |
 
-[CHANGELOG.md](../CHANGELOG.md) lists every release, with the breaking changes to read before upgrading a 1.x install. [CONTRIBUTING.md](../CONTRIBUTING.md) covers building and testing.
+[CHANGELOG.md](../CHANGELOG.md) lists every release, with the breaking changes to read before upgrading a 1.x install. [CONTRIBUTING.md](CONTRIBUTING.md) covers building and testing.

@@ -17,14 +17,14 @@
 
 <a href="https://cdn.jsdelivr.net/gh/teddytennant/wizard@76d0ba5a040ebbedb49225fd390eae9679964066/demo/wizard.mp4">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="demo/poster.png">
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/demo/poster.png">
     <img src="assets/session.webp" width="100%" alt="Wizard fixes two URL helpers in unjs/ufo, adds regression tests and runs the suite. Then git diff piped into wizard -p supplies the commit message.">
   </picture>
 </a>
 
 `/admin/dashboard` is under `/admin`. `/admin-dashboard` isn't. Wizard fixes [the bug in ufo](https://github.com/unjs/ufo/pull/313), runs the tests and writes a commit message from the diff.
 
-[Watch in 1080p](https://cdn.jsdelivr.net/gh/teddytennant/wizard@76d0ba5a040ebbedb49225fd390eae9679964066/demo/wizard.mp4) · [Recording notes](demo/)
+[Watch in 1080p](https://cdn.jsdelivr.net/gh/teddytennant/wizard@76d0ba5a040ebbedb49225fd390eae9679964066/demo/wizard.mp4) · [Recording notes](assets/demo/)
 
 ## Install <a href="https://github.com/teddytennant/wizard/releases/latest"><img align="right" src="https://img.shields.io/github/v/release/teddytennant/wizard?color=567899" alt="Latest release"></a>
 

@@ -4,6 +4,7 @@
 | --- | --- |
 | `hard/` | 15 tasks in Go, C, Rust, Python and shell: concurrency contracts, crash recovery, a garbage collector, protocols, speed under a CPU limit |
 | `tasks/` | 76 small Python repairs, the ones measured in [docs/better.md](../docs/better.md) |
+| [`tbench/`](tbench/README.md) | Terminal-Bench adapter for Harbor |
 | `startup/` | [Start time, memory and install size](startup/README.md) next to six other agents |
 | `completion-review.sh` | What the completion review costs, against a scripted provider |
 | `*.jsonl` | Every attempt behind [docs/better.md](../docs/better.md) and [docs/holdout.md](../docs/holdout.md) |

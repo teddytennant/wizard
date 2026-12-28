@@ -86,7 +86,7 @@ jobs:
           key="$(grep -v '^untrusted comment:' wizard-release.pub | tr -d '[:space:]')"
           case "$key" in
             RELEASE-SIGNING-KEY-NOT-YET-GENERATED*)
-              echo "::error::wizard-release.pub is still the placeholder; generate the release keypair and update install.sh's inlined copy before tagging (see SECURITY.md)" >&2
+              echo "::error::wizard-release.pub is still the placeholder; generate the release keypair and update install.sh's inlined copy before tagging (see docs/SECURITY.md)" >&2
               exit 1
               ;;
           esac
@@ -349,7 +349,7 @@ jobs:
         run: |
           set -eu
           if [ -z "${MINISIGN_SECRET_KEY}" ]; then
-            echo "::error::MINISIGN_SECRET_KEY is not set; releases must be signed (see SECURITY.md)" >&2
+            echo "::error::MINISIGN_SECRET_KEY is not set; releases must be signed (see docs/SECURITY.md)" >&2
             exit 1
           fi
           umask 077
@@ -369,7 +369,7 @@ jobs:
           key="$(grep -v '^untrusted comment:' wizard-release.pub | tr -d '[:space:]')"
           case "$key" in
             RELEASE-SIGNING-KEY-NOT-YET-GENERATED*)
-              echo "::error::wizard-release.pub is still the placeholder; generate the release keypair before tagging (see SECURITY.md)" >&2
+              echo "::error::wizard-release.pub is still the placeholder; generate the release keypair before tagging (see docs/SECURITY.md)" >&2
               exit 1
               ;;
           esac

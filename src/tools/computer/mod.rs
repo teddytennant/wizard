@@ -656,7 +656,8 @@ mod tests {
         // README.md and SECURITY.md already state the general rule; the threat
         // model additionally has to list this tool among the ungated ones,
         // which it did not, though it enumerates every other one.
-        let security = std::fs::read_to_string(root.join("SECURITY.md")).expect("read SECURITY.md");
+        let security =
+            std::fs::read_to_string(root.join("docs/SECURITY.md")).expect("read SECURITY.md");
         let (ungated, _) = security
             .split_once("Read-only tools include")
             .expect("SECURITY.md lists the state-changing tools before the read-only ones");

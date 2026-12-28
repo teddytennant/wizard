@@ -1897,7 +1897,7 @@ mod tests {
             ),
         ];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut dirs = vec![root.join("skills"), root.join("loadout")];
+        let mut dirs = vec![root.join("loadout")];
         while let Some(dir) = dirs.pop() {
             for entry in std::fs::read_dir(&dir).unwrap().flatten() {
                 let path = entry.path();

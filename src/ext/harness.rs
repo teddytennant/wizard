@@ -145,7 +145,7 @@ pub fn export(dir: &Path) -> Result<()> {
 /// and harness roots, since export captures compiled defaults only.
 fn bundled_skill_roots() -> Vec<std::path::PathBuf> {
     let mut roots = Vec::new();
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills");
+    let manifest = crate::agent::skills::checkout_skills_dir();
     if manifest.is_dir() {
         roots.push(manifest);
     }

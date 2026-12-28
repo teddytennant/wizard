@@ -54,10 +54,10 @@ Open an issue first for large or architectural changes. Security-sensitive repor
 
 ## Behavior and docs
 
-- [WIZARD.md](WIZARD.md) is the agent charter forks inherit; change it only when the behavior change is intentional.
+- [WIZARD.md](../WIZARD.md) is the agent charter forks inherit; change it only when the behavior change is intentional.
 - User-facing docs live under `docs/`. Update them when you change commands, flags, or flows.
 - Read [SECURITY.md](SECURITY.md) before changing tools, hooks, MCP, install, or trust boundaries.
 
 ## License
 
-By contributing to Wizard core, you agree to license your work under the [MIT license](LICENSE-MIT).
+By contributing to Wizard core, you agree to license your work under the [MIT license](../LICENSE-MIT).
