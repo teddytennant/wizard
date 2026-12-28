@@ -10,6 +10,8 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ## [Unreleased]
 
+## [2026.12.28] - 2026-12-28
+
 ### Added
 
 - Windows x64 releases include `wizard.exe` and `wizard-tui.exe`. Install and update without WSL or a Rust toolchain. The agent's commands run in PowerShell, or in the shell `[shell] program` names ([docs/getting-started.md](docs/getting-started.md#windows)).
