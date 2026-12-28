@@ -7,7 +7,7 @@ use agent_core::SessionInfo;
 
 /// The changelog this build came from. A release's headline is an HTML comment under its
 /// heading, `<!-- headline: ... -->`, so GitHub does not show it.
-const CHANGELOG: &str = include_str!("../../../../docs/CHANGELOG.md");
+const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 
 /// The headline of `version`'s section in `changelog`, if it has one.
 pub fn headline<'a>(changelog: &'a str, version: &str) -> Option<&'a str> {

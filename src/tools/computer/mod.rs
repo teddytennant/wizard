@@ -672,7 +672,7 @@ mod tests {
             .split_once("#[cfg(test)]\nmod tests {")
             .expect("this module ends with its test module");
         let changelog =
-            std::fs::read_to_string(root.join("docs/CHANGELOG.md")).expect("read CHANGELOG.md");
+            std::fs::read_to_string(root.join("CHANGELOG.md")).expect("read CHANGELOG.md");
         // Both wordings, because fixing the first one on the module header
         // left the second alive on `access()`, a grep guard that matches one
         // phrasing of a claim protects only that phrasing.

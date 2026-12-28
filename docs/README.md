@@ -89,4 +89,4 @@ New here: [Getting started](getting-started.md), then [Using the TUI](usage.md).
 | [Harness tasks](../bench/README.md) | The tasks `wizard lab bench` runs, and how to check them |
 | [Terminal-Bench](../bench/tbench/README.md) | The Terminal-Bench adapter and how to run it |
 
-[CHANGELOG.md](CHANGELOG.md) lists every release, with the breaking changes to read before upgrading a 1.x install. [CONTRIBUTING.md](CONTRIBUTING.md) covers building and testing.
+[CHANGELOG.md](../CHANGELOG.md) lists every release, with the breaking changes to read before upgrading a 1.x install. [CONTRIBUTING.md](CONTRIBUTING.md) covers building and testing.

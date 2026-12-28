@@ -68,7 +68,7 @@ wizard/
 ├── loadout/                 # default mcp.toml, subagents/ and bundled skills/
 ├── registry/                # skills and tools available through `wizard skills install`
 ├── looks/                   # native wizard-tui and its supporting crates, a separate Cargo workspace
-├── docs/                    # guides, changelog, security and contributing policies
+├── docs/                    # guides, security and contributing policies
 ├── install.sh
 └── install-byom.sh          # back-compat shim: install.sh with WIZARD_BYOM=1
 ```
