@@ -19,8 +19,7 @@ Scenarios:
   notty    no terminal, and `-p` in one: no onboarding, one line, exit 1
   narrow   the happy path at 80x24
   compat   the last key-list row against an OpenAI-compatible server the
-           script runs itself (answers /models after a short delay, so the
-           "checking with host…" screen is captured), no key
+           script runs itself (one model under /models), no key
 
 The child gets the pty as its controlling terminal, so Ctrl-C is a real SIGINT.
 """
@@ -308,7 +307,11 @@ def run_scenario(args, home, sessions):
         return dump(session, "first-screen")
 
     def to_key_list(session):
-        session.send("\x1b[B\x1b[B")  # Paste an API key (row 3)
+        rows = session.screen.text().splitlines()
+        current = next(i for i, row in enumerate(rows) if "▸" in row)
+        target = next(i for i, row in enumerate(rows) if "Paste an API key" in row)
+        if target != current:
+            session.send(("\x1b[B" if target > current else "\x1b[A") * abs(target - current))
         session.wait_for(lambda s: "▸ Paste an API key" in s.text(), "the key row")
         session.send("\r")
         session.wait_for(lambda s: "Which provider?" in s.text(), "the provider list")
@@ -451,7 +454,6 @@ def run_scenario(args, home, sessions):
                 pass
 
             def do_GET(self):
-                time.sleep(0.8)  # long enough for the checking screen to be seen
                 body = json.dumps({"object": "list", "data": [{"id": "demo-model"}]}).encode()
                 self.send_response(200 if self.path.endswith("/models") else 404)
                 self.send_header("Content-Type", "application/json")
@@ -462,6 +464,9 @@ def run_scenario(args, home, sessions):
         server = http.server.HTTPServer(("127.0.0.1", 0), Models)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_port}/v1"
+        # Exercise the built-in TUI, not a different version on the host's PATH.
+        env["PATH"] = os.pathsep.join(d for d in env["PATH"].split(os.pathsep)
+                                    if not os.path.exists(os.path.join(d, "wizard-tui")))
         session = start()
         first_screen(session)
         to_key_list(session)
@@ -472,21 +477,17 @@ def run_scenario(args, home, sessions):
         session.wait_for(lambda s: "Base URL" in s.text(), "the URL screen")
         type_key(session, url)
         session.send("\r")
-        session.wait_for(lambda s: "Model id" in s.text(), "the model screen")
-        type_key(session, "demo-model")
-        session.send("\r")
         session.wait_for(lambda s: "Endpoint API key" in s.text(), "the key screen")
         dump(session, "compat-key")
+        session.send("\r")
+        session.wait_for(lambda s: "▸ demo-model" in s.text(), "the model the server listed")
+        dump(session, "compat-model")
         t_enter = time.monotonic()
         session.send("\r")
-        session.wait_for(lambda s: "checking with 127.0.0.1" in s.text(), "the checking screen")
-        text = dump(session, "checking")
-        assert "Endpoint API key" in text, text
-        t = session.wait_for(lambda s: "type a message" in s.text(), "the TUI prompt")
+        t = session.wait_for(lambda s: "demo-model" in s.text() and "type / for commands" in s.text(), "the TUI prompt")
         session.timings["enter_to_tui_prompt"] = t - t_enter
         text = dump(session, "tui")
         assert "⚠" not in text, f"the check passed, nothing to warn about: {text}"
-        assert "saved ~/.wizard/config.toml" in text, text
         with open(config) as f:
             saved = f.read()
         assert f'base_url = "{url}"' in saved and 'model = "demo-model"' in saved, saved

@@ -3309,5 +3309,19 @@ class Verifying(Lab):
             self.assertIn("differ", self.err, old)
 
 
+def load_tests(loader, tests, pattern):
+    # Round-robin within the discovered suite so new tests land on one runner
+    # and slow classes (notably Applying) are spread across runners.
+    if "LAB_SHARD" not in os.environ:
+        return tests
+    if NO_FORKS:
+        raise RuntimeError(NO_FORKS)
+    index, count = map(int, os.environ["LAB_SHARD"].split("/"))
+    cases = [case for group in tests for case in group]
+    if not 1 <= index <= count <= len(cases):
+        raise ValueError(f"invalid LAB_SHARD: {index}/{count}")
+    return unittest.TestSuite(cases[index - 1::count])
+
+
 if __name__ == "__main__":
     unittest.main()

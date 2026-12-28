@@ -4,23 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
-  # For the `coverage` job, which is the only thing here that is manual, and
-  # only until its floor is seeded. See that job.
   workflow_dispatch:
 
-# Nothing here writes to the repository: no releases, no commits, no packages.
-# Stated rather than inherited — the repo default happens to be `read` today,
-# and a workflow whose safety depends on a setting in another system is one
-# settings change away from being wrong.
-#
-# Every checkout below sets `persist-credentials: false` for the same reason.
-# actions/checkout otherwise leaves the run's token in `.git/config`, inside
-# the directory the build then writes into and the artifact steps upload from.
-# Nothing here runs git after the checkout, so it costs nothing.
 permissions:
   contents: read
 
-# Cancel superseded runs on the same ref (frequent pushes to main).
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -29,190 +17,115 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The Linux legs. These three were one job called `rust` until they were
-  # split, and the split is the only reason this file is worth reading twice:
-  # the work did not get cheaper, it stopped being in a line. The old job ran
-  # clippy, the suite and a release build one after another, while every
-  # other job in this file had long finished. Nothing in that sequence needed
-  # the step before it.
-  #
-  # Public repository, so standard runners are not metered and three in
-  # parallel cost exactly what one cost. What they do cost is three checkouts,
-  # three toolchain installs and three cache restores, about 30 seconds each,
-  # which is why this is three jobs and not more: past a point the setup is
-  # the job.
-  #
-  # The required check named "Rust checks" is now the `rust` gate at the
-  # bottom. Read the note there before renaming anything here.
-  rust-lint:
-    name: Rust lint
+  plan:
+    name: Select checks
     runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      lane: ${{ steps.plan.outputs.lane }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 contrib/ci.py plan
 
-      # Needs only the checkout, so it runs before toolchain setup.
+  shellcheck:
+    name: Shellcheck scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Shellcheck
+        run: |
+          shellcheck install.sh install-byom.sh \
+            contrib/check-file-size.sh \
+            contrib/check-coverage.sh \
+            contrib/install-in-container.sh \
+            contrib/aur/bump.sh \
+            contrib/homebrew/formula.sh \
+            contrib/nightly.sh
       - name: File-size ratchet
         run: contrib/check-file-size.sh
+      - name: Registry manifests, checksums and index
+        run: python3 contrib/check-registry.py
 
-      # Properties of this file that no run of it can report on, because every
-      # failure mode looks green: a required check that stops being reported, a
-      # compile step that cannot fail, a gate that stops gating one of its
-      # legs, and a macOS suite that quietly stops existing.
-      #
-      # Deliberately narrow. It checks those invariants and holds no opinion
-      # about anything else in the file, so ordinary edits (a new job, a renamed
-      # step, a matrix entry) do not have to come here first.
-      #
-      # PyYAML is on the hosted images, and the install is the fallback for the
-      # day it is not: a guard that goes red on its own dependency teaches
-      # people to skip past red, which is the failure this file argues about
-      # elsewhere.
+  workflows:
+    name: Workflow lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - *checkout
       - name: Workflow invariants
         run: |
-          set -eu
-          # --break-system-packages because Ubuntu images are PEP 668
-          # "externally managed": a bare `pip install` there fails with
-          # externally-managed-environment, which would make this guard go red
-          # on its own dependency — the exact thing the note above says not to
-          # do. The runner image ships PyYAML, so this fallback has never
-          # fired; it is here for an image that stops shipping it.
-          python3 -c 'import yaml' 2>/dev/null \
-            || python3 -m pip install --quiet --disable-pip-version-check \
-                 --break-system-packages pyyaml
-          python3 - <<'PY'
-          import sys
-          import yaml
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --break-system-packages pyyaml
+          python3 contrib/test_ci.py
+      - name: actionlint
+        run: |
+          curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tar.gz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          # discord.yml also runs on workflow_run, where this repo secret is not a workflow_call input.
+          "$RUNNER_TEMP/actionlint" -ignore 'property "discord_ci_webhook" is not defined'
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        with:
+          tool: zizmor@1.29.0
+      - name: zizmor
+        run: zizmor --offline --min-severity=low .github/workflows/
 
-          jobs = yaml.safe_load(open(".github/workflows/ci.yml"))["jobs"]
-          problems = []
+  supply-chain:
+    name: Supply chain (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        with:
+          tool: cargo-deny
+      - name: Wizard
+        run: cargo deny --locked check
+      # The TUI's path-only workspace dependencies count as wildcards under
+      # the root crate's publication policy. Keep that policy on the root.
+      - name: Native TUI
+        run: cargo deny --manifest-path looks/Cargo.toml --locked check advisories licenses sources
 
-          # 1. Branch protection matches required checks by NAME, and a renamed
-          # check is never reported again. These three are the names it holds.
-          # The matrix placeholder is assembled rather than written out:
-          # GitHub expands every `${`+`{ ... }}` in a `run:` block before the
-          # shell ever sees it, and this job has no matrix to expand against.
-          def placeholder(key):
-              return "$" + "{{ matrix." + key + " }}"
-
-          produced = set()
-          for job in jobs.values():
-              include = (job.get("strategy") or {}).get("matrix", {}).get("include") or [{}]
-              for entry in include:
-                  name = job.get("name", "")
-                  for key, value in entry.items():
-                      name = name.replace(placeholder(key), str(value))
-                  produced.add(name)
-          for required in ("Rust checks", "macOS check", "Shellcheck scripts"):
-              if required not in produced:
-                  problems.append(f"required check {required!r} is no longer reported by any job")
-
-          # 2. The macOS leg's suite may be non-blocking while it is unproven.
-          # Its COMPILE may not: release.yml runs the same compile on macos-15
-          # blocking, and every asset needs it, so a Darwin-only break that
-          # merged here surfaces as a tag publishing zero of seven assets.
-          suite = jobs.get("suite")
-          if suite is None:
-              problems.append("there is no suite job left to carry the macOS compile gate")
-          else:
-              if "continue-on-error" in suite:
-                  problems.append(
-                      "the suite job has a job-level continue-on-error; it promises nothing "
-                      "about this job's own check run, so put it on the step that may fail"
-                  )
-              compiles = [
-                  step for step in suite["steps"]
-                  if str(step.get("run", "")).startswith("cargo check")
-              ]
-              if not compiles:
-                  problems.append("the suite job has no blocking cargo check step left")
-              for step in compiles:
-                  if "continue-on-error" in step:
-                      problems.append(
-                          f"suite step {step.get('name')!r} is a compile and must be able to fail the job"
-                      )
-
-          # 3. The `rust` gate holds the required name on behalf of four jobs it
-          # does not run, which is two new ways to be green and mean nothing. A
-          # new `rust-*` leg that nobody adds to `needs` gates nothing and its
-          # red blocks no pull request. A gate without `if: always()` is SKIPPED
-          # when a leg fails, and a skipped required check is not a failing one:
-          # the pull request waits forever with nothing red to click, the same
-          # dead end a rename produces.
-          gate = jobs.get("rust")
-          if gate is None:
-              problems.append("there is no `rust` gate job left to report 'Rust checks'")
-          else:
-              legs = {name for name in jobs if name.startswith("rust-")}
-              for name in sorted(legs - set(gate.get("needs") or [])):
-                  problems.append(
-                      f"job {name!r} is not in the `rust` gate's needs, so its failure would not block"
-                  )
-              if str(gate.get("if", "")).strip() != "always()":
-                  problems.append(
-                      "the `rust` gate needs `if: always()`, or a failed leg skips it "
-                      "and the required check is never reported"
-                  )
-
-          # 4. The macOS suite moved out of `suite` so the compile gate stops
-          # waiting on it. Nothing notices if it then disappears: `suite` stays
-          # green, the required check stays green, and Darwin stops being tested.
-          def is_macos(job):
-              if str(job.get("runs-on", "")).startswith("macos"):
-                  return True
-              include = (job.get("strategy") or {}).get("matrix", {}).get("include") or []
-              return any(str(entry.get("runner", "")).startswith("macos") for entry in include)
-
-          #
-          # This proves the job EXISTS, not that it ran: `suite-test` skips
-          # itself on pull requests, so the run you are reading this on very
-          # likely did not execute it. Main did.
-          if not any(
-              str(step.get("run", "")).startswith("cargo test")
-              for job in jobs.values() if is_macos(job)
-              for step in job["steps"]
-          ):
-              problems.append("no job runs `cargo test` on macOS any more")
-
-          for problem in problems:
-              print(f"::error::{problem}")
-          sys.exit(1 if problems else 0)
-          PY
-
-      # Pinned by digest, so `toolchain` has to be spelled out: this action
-      # reads the toolchain from the ref it was called by, and a digest is not
-      # a version. The `stable` branch defaults the input, the v1 tag does not.
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+  rust-lint:
+    name: Rust lint
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - &lint-toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
           components: rustfmt, clippy
-
-      # Only pushes to main write a cache; pull requests read one, so per-branch
-      # copies of the dependencies do not evict everything else. `coverage`
-      # saves unconditionally: its instrumented build is reusable by nothing else.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # Prebuilt binary, no cargo-install-from-source in CI.
+      - name: Check formatting
+        run: cargo fmt --check
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
         with:
           tool: cargo-machete
-
-      # Cheapest-first within the job, so a formatting slip does not wait on
-      # clippy: machete -> fmt -> clippy.
-      # --locked makes Cargo.lock drift a hard failure instead of a
-      # silent re-resolve.
       - name: Unused dependencies
         run: cargo machete
-
-      - name: Check formatting
-        run: cargo fmt --check
-
+      # Each job has its own cache. Only main writes, including for coverage.
+      - &cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
-
       - name: Docs
         run: cargo doc --no-deps --locked
         env:
@@ -220,403 +133,190 @@ jobs:
 
   rust-test:
     name: Rust suite
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     env:
-      # Roughly 80 of this job's 130 seconds was compiling, and full debuginfo
-      # is a large share of that and of the cache it writes. `line-tables-only`
-      # keeps file and line in a panic backtrace, which is the only thing CI
-      # ever reads out of it; a `debug = 0` build reports naked addresses on
-      # the one run where somebody needs the trace.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      - *checkout
+      - &stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
+      - *cache
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
+      - name: Compare the Rust and Python kernels
+        run: target/debug/wizard lab verify --core "$PWD/target/debug/wizard core" --fuzz 3000
+      - name: Check generated kernel
+        run: python3 lab/codegen/check.py --fuzz 1000
 
-      # The research half of the harness, on the runner's own Python. Ubuntu's
-      # AppArmor keeps unprivileged processes from mounting, and without that
-      # every test that forks a run is skipped.
-      - name: Lab
-        run: |
-          set -eu
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          python3 lab/tests/test_lab.py
-          # The Rust kernel has to give the bytes the Python one gives.
-          target/debug/wizard lab verify --core "$PWD/target/debug/wizard core" --fuzz 3000
-          python3 lab/codegen/check.py --fuzz 1000
-
-  # The oldest Python it says it runs on, which the images no longer ship, and
-  # repositories that keep their refs as Git 3.0 will by default.
-  lab-oldest:
-    name: Lab on Python 3.10
+  # Lab runs against fake_wizard.py. It needs neither a Rust build nor a cache.
+  lab:
+    name: Lab (${{ matrix.python }}, ${{ matrix.shard }})
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: [system, '3.10']
+        shard: [1/2, 2/2]
+    env:
+      LAB_SHARD: ${{ matrix.shard }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Lab
+      - *checkout
+      - name: Allow private mounts for fork tests
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The launcher routes systemd services to native Wizard. Give the test
+      # a terminal user's cgroup view and stage it outside the worker's /tmp.
+      - name: Daily wrapper and ACP bridge
+        if: matrix.python == 'system' && matrix.shard == '1/2'
+        run: LAB_TEST_DIR="$RUNNER_TEMP" unshare --user --map-current-user --cgroup python3 lab/tests/test_daily.py
+      - name: System Python
+        if: matrix.python == 'system'
+        run: python3 lab/tests/test_lab.py -v
+      - name: Oldest Python with reftable
+        if: matrix.python == '3.10'
         run: |
-          set -eu
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           git config --global init.defaultRefFormat reftable
-          pipx run --spec uv==0.14.0 uv run --no-project --python 3.10 lab/tests/test_lab.py
+          pipx run --spec uv==0.14.0 uv run --no-project --python 3.10 lab/tests/test_lab.py -v
 
   rust-release:
     name: Rust release build
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # This step asks one question: does the tree compile with
-      # `debug_assertions` off and optimisations on. It was answering it with a
-      # full ship build — `[profile.release]` in Cargo.toml is `lto = true`,
-      # `codegen-units = 1` — and paying 334 seconds, 44% of the old job, to
-      # link 729 crates as a single unit that nothing here then runs. rust-cache
-      # drops the workspace crate's own artifacts by design, so that link was
-      # paid in full on every run, cache hit or not.
-      #
-      # Overridden by environment rather than by editing the profile: the
-      # profile is what ships, and release.yml builds seven assets from it
-      # unchanged. What is given up is the small class of break that only fat
-      # LTO finds, mostly duplicate symbols at link time, and release.yml still
-      # finds those before a tag publishes anything.
+      - *checkout
+      - *stable
+      - *cache
+      # Keep optimisations and release cfgs. Only release.yml pays for fat LTO.
       - name: Build (release)
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: cargo build --release --locked
+      - name: First run against a local model list
+        run: |
+          target/release/wizard --version
+          python3 contrib/first-run-pty.py --bin target/release/wizard --scenario compat --out screens
+      - name: Save terminal screens on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: first-run-screens
+          path: screens/*.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
-  # wizard-tui and its support crates live in a separate workspace. Keep its
-  # checks in the Rust gate: every release tarball includes the native TUI.
   rust-looks:
     name: Native TUI
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: looks
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
-
+      - *checkout
+      - *lint-toolchain
+      - name: Check formatting
+        run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: looks
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Check formatting
-        run: cargo fmt --all --check
-
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
-  # The name in branch protection, and nothing else. Four jobs became four
-  # check runs, and the repository's required-status-check rule matches one
-  # name, "Rust checks", which no longer belongs to a job that does anything.
-  # Rather than edit branch protection to list four names — a settings change
-  # in another system, invisible from this file, and one that has to be redone
-  # every time a leg is added — the name stays here on a job whose entire
-  # purpose is to be red when any leg is red.
-  #
-  # Renaming still means editing branch protection. That has not changed, and
-  # the `Workflow invariants` step above will fail before a rename can merge.
-  rust:
-    name: Rust checks
-    needs: [rust-lint, rust-test, lab-oldest, rust-release, rust-looks]
-    # Without this a failed leg SKIPS the gate, and GitHub does not treat a
-    # skipped required check as a failing one: the pull request sits at
-    # "Expected - Waiting for status to be reported" with a green tick on
-    # everything it can see. Asserted in `Workflow invariants` above.
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      # `cancelled` and `skipped` are failures here too. A leg that never ran
-      # proved nothing, and this job exists to say so.
-      - name: Gate
-        env:
-          RESULTS: ${{ toJSON(needs) }}
-        run: |
-          set -eu
-          python3 - <<'PY'
-          import json
-          import os
-          import sys
-
-          results = json.loads(os.environ["RESULTS"])
-          failed = {name: leg["result"] for name, leg in results.items() if leg["result"] != "success"}
-          for name, result in sorted(failed.items()):
-              print(f"::error::{name} was {result}")
-          print(f"{len(results) - len(failed)}/{len(results)} legs green")
-          sys.exit(1 if failed else 0)
-          PY
-
-  # The second platform, running the same suite the Linux job above runs.
-  # macOS used to be a `cargo check` canary, which meant every Darwin-specific
-  # runtime behaviour (paths, process handling, terminal detection) shipped
-  # untested; a suite that only ever runs on one OS is a suite that only
-  # documents one OS.
-  #
-  # The two halves of this job are deliberately not the same shape:
-  #
-  #   - The `cargo check` steps BLOCK, exactly as they did when this leg was
-  #     only a canary. A Darwin-only compile break (a dependency that does not
-  #     build there, a `#[cfg(target_os = "macos")]` arm naming a symbol that
-  #     does not exist) is a code defect, and this is the only check that sees
-  #     it before a tag: release.yml's `test` job runs the same compile on
-  #     macos-15 blocking, and every build and the release itself `needs` it,
-  #     so a break that merged here would surface as a tag publishing zero of
-  #     seven assets.
-  #   - `cargo test` does NOT block, and only until it has been observed green
-  #     (see the matrix entry below).
-  #
-  # The lint/ratchet/release-build steps stay on the Linux job: they are
-  # platform-independent and there is no reason to pay for them twice.
-  #
-  # Windows has a job of its own below, `windows`.
-  #
-  # The reported check-run name comes from the matrix rather than from the job,
-  # because that name is an identifier, not a label: branch protection matches
-  # required checks by it, and a renamed check is never reported again, so
-  # every pull request sits at "Expected - Waiting for status to be reported"
-  # with no failing job to point at. macOS keeps the exact name it has always
-  # had ("macOS check") even though the job now runs the whole suite alongside
-  # the `cargo check` it used to be. Rename it only in a change that also
-  # updates the branch protection rules, the way `rust` above has never been
-  # renamed. It is also why the matrix stays a matrix with one entry: `check-name` and
-  # `experimental` are the two things a second platform needs, and rebuilding
-  # them later is how the name gets fumbled.
   suite:
-    name: ${{ matrix.check-name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # No `experimental` here any more. It marked the SUITE as unproven
-          # and never reached the compile, so when the suite moved to
-          # `suite-test` below the key stayed behind meaning nothing: a flag
-          # you can flip with no effect is worse than no flag. The live one is
-          # in that job's matrix, and the note above it says what promoting it
-          # now costs.
-          #
-          # `macos-15`, not `macos-14`, since 2026-08-08. macos-14 is deprecated
-          # on both architectures (actions/runner-images#13518): brownouts that
-          # *deliberately* fail jobs run through October on eight dated windows,
-          # and the image retires on 2026-11-02. A release cut in either period
-          # would publish nothing, because release.yml's blocking test gate and
-          # both Darwin build legs all sat on it.
-          #
-          # Like for like: macos-14 resolved to Apple Silicon and so does
-          # macos-15, which is what release.yml depends on when it
-          # cross-compiles the x86_64 asset on an arm64 runner. Not `macos-26`
-          # or `macos-latest` — a floating label moves under you, and this is
-          # the gate that decides whether a tag publishes.
-          - runner: macos-15
-            check-name: macOS check
-    runs-on: ${{ matrix.runner }}
+    name: macOS check
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
+    runs-on: macos-15
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # Blocking, and the whole reason this job can still go red on a code
-      # defect. It is the gate this leg carried before it grew a suite, kept
-      # exactly as it was: no `continue-on-error`, no matrix input, nothing
-      # that can turn it off without editing this line.
-      - name: Check
-        run: cargo check --locked
-
-  # The unproven half, moved out of `suite` so the compile gate stops waiting
-  # on it. It was the last two thirds of that job: 105 seconds of `cargo check`
-  # followed by 237 seconds of `cargo test`, in a line, on the slowest runner
-  # in this file. Now "macOS check" reports as soon as the compiles are done,
-  # which is what a required check named after a compile should have been doing
-  # all along.
-  #
-  # `continue-on-error` stays on the step rather than moving to the job, and
-  # that is not a stylistic choice. Job-level `continue-on-error` is documented
-  # as keeping the *workflow run* from failing; it does not promise anything
-  # about this job's own check run. Failing the step and passing the job is the
-  # one shape that is unambiguously non-blocking, and the summary step below is
-  # what stops it from being invisible.
-  #
-  # PROMOTING THIS TO BLOCKING IS NOW TWO EDITS, NOT ONE. Set `experimental:
-  # false` on the macos-15 leg in `suite` above, and add "macOS suite" to the
-  # repository's required status checks. Before the split, the suite rode on
-  # "macOS check" and the second edit did not exist. `Workflow invariants` in
-  # `rust-lint` asserts that this job still runs `cargo test` on macOS, so it
-  # cannot vanish quietly, but no guard in this file can see branch protection.
-  suite-test:
-    name: macOS suite
-    # Pushes to main, not pull requests. Measured at 365s against a 129s
-    # `macOS check`, which made it the slowest thing in this file by a wide
-    # margin and the only one whose result blocks nothing: on a pull request it
-    # was setting the wall clock long after the verdict anybody waits on had
-    # landed. On main it still runs on every commit, which is where a Darwin
-    # regression has to be caught before a tag.
-    #
-    # What this gives up, plainly: a Darwin-only test failure now merges green
-    # and surfaces on the next push to main rather than on the pull request
-    # that caused it. The compile half of that risk is untouched — `macOS
-    # check` above is blocking and still runs on every pull request. This is
-    # the suite only.
-    #
-    # Flipping it back is deleting the `if`, and promoting the suite to
-    # blocking REQUIRES that: a required check that does not run on pull
-    # requests leaves every one of them waiting on a status that never reports.
-    if: github.event_name != 'pull_request'
-    # No `needs: [suite]`. Gating this on the compile job would put its minutes
-    # back behind the compile's and undo the split; both legs compile the same
-    # tree, and on a public repository the second macOS runner is free.
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Blocking since 2026-11-02. release.yml's macOS test gate always
-          # was, and three tests red here behind a green check let the
-          # nightly tag a release that could not publish.
-          - runner: macos-15
-            experimental: false
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Test
-        id: test
-        continue-on-error: ${{ matrix.experimental }}
-        env:
-          CARGO_PROFILE_DEV_DEBUG: line-tables-only
-        run: cargo test --locked
-
-      # The half that keeps an unproven leg from being a hole: whichever way it
-      # went is in the run summary along with the exact edit that promotes it
-      # to blocking. Without this, "flip it once it is green" is a thing nobody
-      # ever does, because nobody opens a green job to read its log.
-      - name: Report unproven-leg outcome
-        if: matrix.experimental
-        env:
-          TEST_OUTCOME: ${{ steps.test.outcome }}
-        run: |
-          set -eu
-          echo "### macOS suite (non-blocking)" >>"$GITHUB_STEP_SUMMARY"
-          if [ "$TEST_OUTCOME" = success ]; then
-            echo "::notice::macOS suite green. Set experimental: false on the macos-15 leg in .github/workflows/ci.yml AND add 'macOS suite' to the required status checks to make it blocking."
-            echo "Green. Set \`experimental: false\` on the macos-15 leg in .github/workflows/ci.yml and add \`macOS suite\` to the required status checks to make this blocking." >>"$GITHUB_STEP_SUMMARY"
-          else
-            echo "::warning::macOS suite failed (cargo test: ${TEST_OUTCOME}). This leg is non-blocking, so it did not fail the run. The compile steps in the macOS check job are blocking."
-            echo "FAILED, and did not fail the run (cargo test: ${TEST_OUTCOME})." >>"$GITHUB_STEP_SUMMARY"
-          fi
-
-
-  # Both workspaces on Windows. Not a required check.
-  windows:
-    name: Windows suite
-    runs-on: windows-2022
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-          components: clippy
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - *checkout
+      - *stable
+      - &both-workspaces
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             .
             looks
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check
+        run: cargo check --locked
+      - name: Check native TUI
+        working-directory: looks
+        run: cargo check --workspace --all-targets --locked
 
-      - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+  suite-test:
+    name: macOS suite
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *stable
+      - *cache
+      - name: Test
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: cargo test --locked --no-fail-fast
 
+  windows:
+    name: Windows suite
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - *checkout
+      - *stable
+      - *cache
       - name: Test
         run: cargo test --locked --no-fail-fast
 
-      - name: Test wizard-tui and its support crates
+  # Windows Clippy and the TUI used to add two minutes to the root suite.
+  windows-lint:
+    name: Windows lint and native TUI
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - *checkout
+      - *lint-toolchain
+      - *both-workspaces
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test native TUI
         if: ${{ !cancelled() }}
         working-directory: looks
         run: cargo test --workspace --locked --no-fail-fast
 
-  # contrib/check-coverage.sh's own regression test, and the reason "it cannot
-  # fail" is not a fair description of the script: a fixture summary below the
-  # floor has to exit 1, the same fixture at the floor has to pass, an unseeded
-  # floor has to exit 1 rather than wave everything through, and no environment
-  # variable may talk it out of either failure. Hermetic, needs no toolchain,
-  # and runs in about a second, which is why it is its own job on every event
-  # instead of a step inside the measurement job below: the test for the
-  # failing path is worthless if it only runs after the merge.
-  #
-  # Each case runs a *copy* of the script with the floor seeded to a known
-  # number, because the floor is a line in the file now and the environment can
-  # only raise it. Seeding the copy is what lets these cases keep testing the
-  # logic after somebody puts a real number on that line; the alternative is a
-  # self-check that quietly stops exercising the unseeded path the day the
-  # floor is set, which is the day it starts mattering.
-  #
-  # jq is preinstalled on the hosted ubuntu images; the script checks for it
-  # and says so if that ever stops being true.
   coverage-selfcheck:
     name: Coverage ratchet self-check
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
+      - *checkout
       # GITHUB_STEP_SUMMARY is blanked so the fixture's invented numbers cannot
       # land in the run summary and be mistaken for a measurement.
       - name: Ratchet self-check
@@ -675,56 +375,26 @@ jobs:
           fi
           sh "$work/at62.sh"
 
-  # Coverage. The floor lives on one marked line in contrib/check-coverage.sh
-  # and was seeded on 2026-08-02 at 78%, from a measured 79.60%. Until then
-  # this job was `workflow_dispatch` only, because the script treats an
-  # unseeded floor as an error and a job that is red on every commit by
-  # construction teaches everyone to ignore it.
-  #
-  # It now runs on push and on pull_request, which the seeding commit was
-  # always supposed to turn on: an instrumented build plus a second run of the
-  # suite is not cheap, but a floor that never runs on a pull request is a
-  # floor pull requests fall straight through, and that is the only place it
-  # could have stopped the regression.
-  #
-  # Deliberately not `continue-on-error`: a check that reports a number it can
-  # never fail on is the thing this job exists not to be.
   coverage:
     name: Coverage report
-    # Nothing above needs it, but paying for an instrumented build to exercise
-    # a script that just failed its own test is a waste of ten minutes.
-    needs: [coverage-selfcheck]
+    needs: [plan, coverage-selfcheck]
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
+      - *checkout
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
-          # cargo-llvm-cov reads the instrumentation with llvm-profdata/llvm-cov
-          # from this component rather than a system LLVM.
           components: llvm-tools-preview
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-
+      - *cache
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
         with:
           tool: cargo-llvm-cov
-
       - name: Coverage
-        id: coverage
         env:
           COVERAGE_SUMMARY_OUT: coverage-summary.json
         run: contrib/check-coverage.sh
-
-      # "Coverage is measured, published and ratcheted" wants the measurement
-      # to outlive the run that produced it. The step summary and the `::notice`
-      # annotation are prose on one run page; this is the numbers, in
-      # cargo-llvm-cov's own JSON, downloadable and diffable against the next
-      # run. `always()` so a run that went red *below the floor* still publishes
-      # the figure that failed it — that is exactly the run someone needs it on.
       - name: Publish the coverage summary
         if: always() && hashFiles('coverage-summary.json') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -733,133 +403,36 @@ jobs:
           path: coverage-summary.json
           retention-days: 90
 
-  # 560+ transitive packages behind a binary that stores API keys and OAuth
-  # refresh tokens. `cargo deny check` covers all four of the questions nobody
-  # was asking: published advisories, yanked versions, licenses the project
-  # cannot ship under, and dependencies arriving from an unexpected source.
-  # Policy, and every exception with its reason, lives in deny.toml.
-  #
-  # Note for whoever finds this job red on a commit that changed nothing: the
-  # advisory database is fetched live, so a newly published advisory can turn
-  # it red on its own. That is the job working. Fix it by updating the
-  # offending dependency, or by adding a dated, reasoned entry to the ignore
-  # list in deny.toml. Never by deleting the job or widening a lint level.
-  supply-chain:
-    name: Supply chain (cargo-deny)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
-        with:
-          tool: cargo-deny
-
-      - name: cargo deny
-        run: cargo deny --locked check
-
-  # install.sh is the documented way to get Wizard, it is 1,900+ lines of
-  # branching, and the only other things that look at it are shellcheck and the
-  # installer tests in `src/platform/update.rs` (which source it with WIZARD_SELFTEST=1
-  # and drive its download path against a stub curl). This runs it, for real,
-  # against the published release, on the distros whose differences it actually
-  # branches on, and then runs the binary it installed.
-  # contrib/install-in-container.sh is the in-container half.
-  #
-  # No leg sets WIZARD_MIRROR: the mirror is off by default, and what this job
-  # exists to prove is that the default path works. The mirror's own behaviour
-  # (try it first, fall back to GitHub, refuse anything that does not verify)
-  # is covered by those installer tests, which need no network.
-  #
-  # "Against the published release" is the catch, and it is why no leg of this
-  # job blocks a pull request (see `continue-on-error` below). install.sh
-  # downloads from releases/latest, so what this job measures is the last
-  # release plus the checked-out install.sh, not the commit under test: a
-  # withdrawn or mid-publish asset would redden every open pull request in the
-  # repo, and a pull request that changes install.sh alongside a new asset name
-  # could not go green until after the release that would make it green. On
-  # push it still blocks, because there the red is a report worth acting on
-  # (either install.sh regressed on main or the published release is broken)
-  # and it is holding nobody's work up.
-  #
-  # It earns the right to block pull requests again the day
-  # contrib/install-in-container.sh can be pointed at an artifact this commit
-  # built rather than at releases/latest.
+  # These install the last published release, not the PR's binary. Report
+  # failures on PRs and block on main, including the two static musl installs.
   install-script:
     name: install.sh on ${{ matrix.label || matrix.image }}
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The mainstream FHS path: /usr/local/bin, the gnu asset.
-          #
-          # These two legs block on push. They were non-blocking while the
-          # newest published release predated release signing, against which
-          # install.sh's mandatory signature check could only report an
-          # accurate refusal; v2.0.0 onwards are signed (current: v2.1.0), and
-          # both legs have verified a real signature and installed a working
-          # binary on every run since.
           - image: ubuntu:22.04
             flavor: default
-          # The same image with its signature checkers taken away, leaving
-          # python3: the shape of a stock Mac, where `openssl` is LibreSSL and
-          # can do neither ed25519 over raw bytes nor blake2b, and minisign is
-          # a Homebrew install away. There is no macOS runner here, and this is
-          # the leg that keeps that path from rotting — it was missing, and
-          # macOS installs failed at the signature check with nothing to do
-          # about it but install Homebrew first.
           - image: ubuntu:22.04
             flavor: default
             verifier: python
             label: "ubuntu:22.04 (python3 as the only verifier)"
-          # Oldest glibc the release binaries claim to support, and the leg
-          # that covers WIZARD_MINIMAL (binary, no loadout).
           - image: debian:oldstable
             flavor: minimal
-          # musl. Marked non-blocking because it fails on a defect outside
-          # this workflow, not on a flake: the published
-          # wizard-x86_64-unknown-linux-musl asset is not static (it requests
-          # the interpreter /lib/ld-musl-x86_64.so.1) and it segfaults under
-          # Alpine's loader. install.sh behaves correctly (its post-download
-          # sanity check rejects the binary and falls through), so the red leg
-          # is an accurate report of a broken release artifact.
-          #
-          # Remove `experimental: true` once the musl asset is genuinely
-          # statically linked and starts on Alpine.
           - image: alpine:3.20
             flavor: default
-            experimental: true
-          # NixOS: no FHS loader, so install.sh must prefer the static musl
-          # asset and install to ~/.local/bin. Blocked by the same musl defect
-          # as the Alpine leg: with the gnu asset unusable here by design,
-          # the musl asset is the only one that can work, so it is
-          # non-blocking for now and goes green the moment that is fixed.
           - image: nixos/nix:latest
             flavor: default
             nixos: true
-            experimental: true
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      # Read-only mount: install.sh writes to its own mktemp dir, to $HOME and
-      # to the install dir, never into the checkout, and this proves it.
-      #
-      # `continue-on-error` is on this step rather than on the job for the
-      # reason `suite` spells out above: job-level `continue-on-error` keeps
-      # the *workflow run* from failing and promises nothing about this job's
-      # own check run, and it is the check run ("install.sh on ubuntu:22.04")
-      # that a required-checks rule matches and a pull request waits on.
-      # `matrix.experimental` is the per-image escape hatch (the two musl
-      # legs); the event check is the non-hermetic one explained above, and it
-      # is why `false || false` has to stay a real boolean expression rather
-      # than a bare `matrix.experimental`.
+      - *checkout
       - name: Run install.sh in ${{ matrix.image }}
         id: install
-        continue-on-error: ${{ matrix.experimental || github.event_name == 'pull_request' }}
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         env:
           IMAGE: ${{ matrix.image }}
           FLAVOR: ${{ matrix.flavor }}
@@ -885,75 +458,31 @@ jobs:
           echo "::warning::install.sh failed on ${IMAGE} and did not fail the run (non-blocking leg); open this job's log."
           echo "### install.sh on ${IMAGE}: FAILED, non-blocking" >>"$GITHUB_STEP_SUMMARY"
 
-  shellcheck:
-    name: Shellcheck scripts
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: shellcheck
-        run: |
-          shellcheck install.sh install-byom.sh \
-            contrib/check-file-size.sh \
-            contrib/check-coverage.sh \
-            contrib/install-in-container.sh \
-            contrib/aur/bump.sh \
-            contrib/homebrew/formula.sh \
-            contrib/nightly.sh
-
-  # shellcheck for the workflow files. The two failure modes it exists for are
-  # the ones nobody reviews for: an expression like `github.event.*`
-  # interpolated straight into a `run:` block, where the shell sees whatever
-  # the title of a pull request says, and a job holding more token scope than
-  # its steps use. Neither is present today, which is the point of adding it
-  # now rather than after one of them lands.
-  #
-  # Pinned to a version, not `latest`: a new audit landing upstream would
-  # otherwise turn an unrelated pull request red, and a check that goes red for
-  # reasons the author did not cause is a check people learn to ignore.
-  # Dependabot does not watch this, so it moves when someone moves it.
-  workflows:
-    name: Workflow lint (zizmor)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
-        with:
-          tool: zizmor@1.29.0
-
-      # No token. `--offline` keeps this to the static audits: the online ones
-      # ask the GitHub API whether each action's ref is a real tag, which needs
-      # a credential and makes the job fail when the API is having a bad day.
-      #
-      # `--min-severity=low` drops the informational tier, which is style
-      # advice rather than a finding. The one it currently emits says to
-      # replace softprops/action-gh-release with `gh release create`, and
-      # rewriting the step that publishes every asset is not a thing to do
-      # because a linter mentioned it.
-      - name: zizmor
-        run: zizmor --offline --min-severity=low .github/workflows/
-
-  # Evaluation only, and that is the point. `nix build` here would compile the
-  # whole crate a second time for no new information, but nothing evaluated
-  # flake.nix at all, so an attribute that is unavailable on a platform — the
-  # Wayland and Xorg libraries the dev shell used to list, which nixpkgs marks
-  # Linux-only — broke `nix develop` and `nix flake check` on macOS and no
-  # check here noticed. `--all-systems` is what makes this leg see the macOS
-  # shell from a Linux runner.
   flake:
     name: Nix flake check
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
+      - *checkout
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v31
-
       - name: nix flake check
         run: nix flake check --all-systems --no-update-lock-file
+
+  # Keep the existing check name. An unexpected skip is a failure, even
+  # when GitHub would otherwise consider the workflow green.
+  rust:
+    name: Rust checks
+    needs: [plan, shellcheck, workflows, supply-chain, rust-lint, rust-test, lab,
+            rust-release, rust-looks, suite, suite-test, windows, windows-lint,
+            coverage-selfcheck, coverage, install-script, flake]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - *checkout
+      - name: Gate
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: python3 contrib/ci.py gate
