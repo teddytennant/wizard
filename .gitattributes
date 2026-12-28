@@ -1,3 +1,9 @@
 # LF everywhere, Windows checkouts included: files are include_str!d and compared byte for byte.
 * text=auto eol=lf
 *.bat text eol=crlf
+
+# Leave C and Go benchmark fixtures and demo scripts out of GitHub's language stats.
+bench/hard/**/*.c linguist-detectable=false
+bench/hard/**/*.h linguist-detectable=false
+bench/hard/**/*.go linguist-detectable=false
+assets/demo/**/*.mjs linguist-detectable=false
