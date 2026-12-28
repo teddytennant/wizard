@@ -2,8 +2,8 @@
 * text=auto eol=lf
 *.bat text eol=crlf
 
-# Leave C and Go benchmark fixtures and demo scripts out of GitHub's language stats.
-bench/hard/**/*.c linguist-detectable=false
-bench/hard/**/*.h linguist-detectable=false
-bench/hard/**/*.go linguist-detectable=false
-assets/demo/**/*.mjs linguist-detectable=false
+# Only count Python, Lua and Rust in GitHub's language breakdown.
+* linguist-detectable=false
+*.py linguist-detectable=true
+*.lua linguist-detectable=true
+*.rs linguist-detectable=true
