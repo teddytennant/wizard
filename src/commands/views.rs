@@ -20,9 +20,9 @@ fn trust_line(root: &Path) -> &'static str {
 }
 
 /// How a mode reads in the report.
-fn mode_note(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::Default => "no rule objects, every call runs",
+fn mode_note(policy: &Policy) -> &'static str {
+    match policy.reported_mode() {
+        PermissionMode::Default => "asks before file edits, commands, the web and MCP tools",
         PermissionMode::Auto => "a model call judges each edit, command and web call",
         PermissionMode::AcceptEdits => "file edits run, other side effects need an allow rule",
         PermissionMode::Plan => "read-only until a plan is approved",
@@ -60,7 +60,12 @@ fn current_policy(root: &Path) -> (Policy, Vec<PathBuf>, Vec<String>) {
     (policy, settings.sources, settings.warnings)
 }
 
-pub fn permissions(session: &SessionSnapshot, root: &Path, args: &str) -> Result<String, String> {
+pub fn permissions(
+    session: &SessionSnapshot,
+    live: Option<Policy>,
+    root: &Path,
+    args: &str,
+) -> Result<String, String> {
     let words: Vec<&str> = args.split_whitespace().collect();
     if let Some((action, rest)) = words.split_first()
         && matches!(*action, "allow" | "ask" | "deny" | "remove")
@@ -68,13 +73,15 @@ pub fn permissions(session: &SessionSnapshot, root: &Path, args: &str) -> Result
         let rule = rest.join(" ");
         return edit_rule(action, &rule);
     }
-    let (policy, sources, warnings) = current_policy(root);
+    let (on_disk, sources, warnings) = current_policy(root);
+    // The session's own, which has this run's flags and Shift+Tab in it.
+    let policy = live.unwrap_or(on_disk);
     let plan = session.plan.plan || session.plan.omakase;
     let mut out = String::from("permissions\n");
     out.push_str(&format!(
         "  mode: {} ({})\n",
-        policy.mode,
-        mode_note(policy.mode)
+        policy.reported_mode(),
+        mode_note(&policy)
     ));
     out.push_str(&format!(
         "  plan mode: {}\n  project trust ({}): {}\n",
@@ -101,11 +108,18 @@ pub fn permissions(session: &SessionSnapshot, root: &Path, args: &str) -> Result
     for warning in &warnings {
         out.push_str(&format!("warning: {warning}\n"));
     }
-    out.push_str(
-        "\n/permissions allow|ask|deny <rule> adds a rule to ~/.wizard/settings.json for the \
+    let config = Config::load().unwrap_or_default();
+    if policy.is_inert()
+        && let Some(dormant) = crate::agent::permissions::dormant_rules(&config, root)
+    {
+        out.push_str(&format!("warning: {dormant}\n"));
+    }
+    out.push_str(&format!(
+        "\n/permissions allow|ask|deny <rule> adds a rule to {} for the \
          next session; /permissions remove <rule> takes it out. Rules read like Claude Code's: \
          Bash(git status:*), Read(./secrets/**), mcp__server__tool.\n",
-    );
+        crate::platform::paths::shown("settings.json")
+    ));
     Ok(out)
 }
 
@@ -232,11 +246,12 @@ pub fn hooks(root: &Path) -> String {
     if settings.disable_all_hooks {
         out.push_str("\ndisableAllHooks is set: Claude-format hooks are off\n");
     }
-    out.push_str(
-        "\nSources: ~/.wizard/hooks.toml, the project's .wizard/hooks.toml, the hooks key of \
+    out.push_str(&format!(
+        "\nSources: {}, the project's .wizard/hooks.toml, the hooks key of \
          Claude-format settings files, and enabled plugins' hooks/hooks.json. Project hooks \
          wait for the project to be trusted.\n",
-    );
+        crate::platform::paths::shown("hooks.toml")
+    ));
     out
 }
 
@@ -265,6 +280,42 @@ mod tests {
         let groups = rules_by_source(&policy);
         assert_eq!(groups["user settings"].len(), 2);
         assert_eq!(groups["--allowedTools"][0].0, "allow");
+    }
+
+    #[test]
+    fn messages_name_the_state_files_where_they_are() {
+        // the suite's own state directory, which is not ~/.wizard
+        let shown = crate::platform::paths::shown;
+        let tmp = tempfile::tempdir().unwrap();
+        let hooks = hooks(tmp.path());
+        assert!(hooks.contains(&shown("hooks.toml")), "{hooks}");
+        let session = SessionSnapshot {
+            model: "m".to_string(),
+            provider_name: "p".to_string(),
+            provider_kind: crate::config::ProviderKind::OLLAMA,
+            provider_base_url: "u".to_string(),
+            effort: None,
+            max_steps: None,
+            session: None,
+            prompt_tokens: 0,
+            cache_tokens: None,
+            apart: Vec::new(),
+            resumed: false,
+            reasoning_tokens: None,
+            completion_tokens: 0,
+            context_tokens: None,
+            background_tasks: None,
+            todos: (0, 0),
+            plan: Default::default(),
+            ultra: None,
+            usd_per_mtok_in: None,
+            usd_per_mtok_out: None,
+        };
+        let permissions = permissions(&session, None, tmp.path(), "").unwrap();
+        assert!(
+            permissions.contains(&shown("settings.json")),
+            "{permissions}"
+        );
     }
 
     #[test]

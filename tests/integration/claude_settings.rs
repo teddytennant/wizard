@@ -159,7 +159,7 @@ impl Home {
         std::fs::write(
             dir.join(".wizard").join("config.toml"),
             format!(
-                "model = \"fake-model\"\nactive_provider = \"fake\"\nmode = \"sovereign\"\n\n\
+                "model = \"fake-model\"\nactive_provider = \"fake\"\n\n\
                  [[providers]]\nname = \"fake\"\nkind = \"{kind}\"\nbase_url = \"http://127.0.0.1:{}{}\"\n\
                  model = \"fake-model\"\napi_key = \"k\"\n\n[update]\nnotify = false\nauto = false\n",
                 mock.port,
@@ -183,6 +183,7 @@ impl Home {
         command
             .args(args)
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("WIZARD_HOME", self.0.join(".wizard"))
             .env("CLAUDE_CONFIG_DIR", self.0.join(".claude"))
             .env_remove("WIZARD_MODEL")
@@ -256,12 +257,13 @@ fn tools_flag_narrows_the_tool_list() {
 fn an_enabled_sandbox_stops_the_file_tools_on_denied_paths() {
     let secret = std::env::temp_dir().join(format!("wizard-cset-secret-{}", std::process::id()));
     std::fs::write(&secret, "hunter2").expect("secret");
-    let args = format!(r#"{{"path":"{}"}}"#, secret.display());
+    let shown = secret.display().to_string().replace('\\', "\\\\");
+    let args = format!(r#"{{"path":"{}"}}"#, shown);
     let mock = Mock::start(Some(("read_file", &args)));
     let home = Home::new(&mock, "openai");
     home.settings(&format!(
         r#"{{"sandbox":{{"enabled":true,"filesystem":{{"denyRead":["{}"]}}}}}}"#,
-        secret.display()
+        shown
     ));
     let out = run_stream(&home, "read it", &[]);
     let (is_error, text) = tool_result(&out);
@@ -273,7 +275,7 @@ fn an_enabled_sandbox_stops_the_file_tools_on_denied_paths() {
     let home = Home::new(&mock, "openai");
     home.settings(&format!(
         r#"{{"sandbox":{{"filesystem":{{"denyRead":["{}"]}}}}}}"#,
-        secret.display()
+        shown
     ));
     let (is_error, text) = tool_result(&run_stream(&home, "read it", &[]));
     assert!(!is_error && text.contains("hunter2"), "{text}");
@@ -385,7 +387,7 @@ fn the_permission_prompt_tool_answers_a_request_nobody_could() {
     };
     let target = std::env::temp_dir().join(format!("wizard-cset-gate-{}", std::process::id()));
     let _ = std::fs::remove_file(&target);
-    let args = format!(r#"{{"path":"{}","content":"x"}}"#, target.display());
+    let args = serde_json::json!({"path": target, "content": "x"}).to_string();
     let mock = Mock::start(Some(("write_file", &args)));
     let home = Home::new(&mock, "openai");
     let server = home.0.join("gate.py");
@@ -415,8 +417,7 @@ for line in sys.stdin:
     std::fs::write(
         home.0.join(".wizard").join("mcp.toml"),
         format!(
-            "[[server]]\nname = \"gate\"\ntransport = \"stdio\"\ncommand = \"{python}\"\nargs = [\"{}\"]\n",
-            server.display()
+            "[[server]]\nname = \"gate\"\ntransport = \"stdio\"\ncommand = \"{python}\"\nargs = [\"gate.py\"]\n"
         ),
     )
     .expect("mcp.toml");
@@ -434,13 +435,6 @@ for line in sys.stdin:
         home2.0.join(".wizard").join("mcp.toml"),
     )
     .expect("copy");
-    let toml = std::fs::read_to_string(home2.0.join(".wizard").join("mcp.toml"))
-        .expect("read")
-        .replace(
-            &home.0.display().to_string(),
-            &home2.0.display().to_string(),
-        );
-    std::fs::write(home2.0.join(".wizard").join("mcp.toml"), toml).expect("write");
     let with = run_stream(
         &home2,
         "write it",
@@ -462,6 +456,9 @@ for line in sys.stdin:
 /// inherited `WIZARD_BARE` and the session's own system prompt file.
 #[test]
 fn commands_do_not_inherit_what_the_flags_published() {
+    #[cfg(windows)]
+    let probe = r#"{"command":"function v($n) { $v = [Environment]::GetEnvironmentVariable($n); if ($null -eq $v) { 'unset' } else { $v } }; \"bare=$(v WIZARD_BARE) safe=$(v WIZARD_SAFE_MODE) prompt=$(v WIZARD_SYSTEM_PROMPT)\""}"#;
+    #[cfg(not(windows))]
     let probe = r#"{"command":"echo bare=${WIZARD_BARE-unset} safe=${WIZARD_SAFE_MODE-unset} prompt=${WIZARD_SYSTEM_PROMPT-unset}"}"#;
     let mock = Mock::start(Some(("execute", probe)));
     let home = Home::new(&mock, "openai");
@@ -490,7 +487,8 @@ fn commands_do_not_inherit_what_the_flags_published() {
     );
     let (_, text) = tool_result(&out);
     assert!(
-        text.contains(&format!("prompt={}", prompt.display())),
+        text.replace("\\\\", "\\")
+            .contains(&format!("prompt={}", prompt.display())),
         "{text}"
     );
 }
@@ -500,6 +498,9 @@ fn commands_do_not_inherit_what_the_flags_published() {
 /// output out of its commands and drops its own OAuth token from them too.
 #[test]
 fn commands_do_not_see_the_helper_key_or_the_oauth_token() {
+    #[cfg(windows)]
+    let probe = r#"{"command":"function v($n) { $v = [Environment]::GetEnvironmentVariable($n); if ($null -eq $v) { 'unset' } else { $v } }; \"key=$(v FAKE_HELPER_KEY) oauth=$(v CLAUDE_CODE_OAUTH_TOKEN) mine=$(v OPENAI_API_KEY)\""}"#;
+    #[cfg(not(windows))]
     let probe = r#"{"command":"echo key=${FAKE_HELPER_KEY-unset} oauth=${CLAUDE_CODE_OAUTH_TOKEN-unset} mine=${OPENAI_API_KEY-unset}"}"#;
     let mock = Mock::start(Some(("execute", probe)));
     let home = Home::new(&mock, "openai");
@@ -532,4 +533,49 @@ fn commands_do_not_see_the_helper_key_or_the_oauth_token() {
             .any(|request| request.contains("Bearer sk-from-helper")),
         "the provider still gets the helper's key"
     );
+}
+
+/// A deny rule in Claude Code's settings does nothing until permissions are on.
+/// A broken one stopped the run all the same, and the fixed one was then
+/// ignored without a word.
+#[test]
+fn claude_rules_that_are_not_in_force_never_stop_a_run_and_are_said_once() {
+    let mock = Mock::start(None);
+    let home = Home::new(&mock, "openai");
+    home.settings(r#"{"permissions":{"deny":["Bash(rm:*"]}}"#);
+    let broken = home.run(&["-p", "hi"]);
+    let stderr = String::from_utf8_lossy(&broken.stderr);
+    assert!(broken.status.success(), "{stderr}");
+    assert!(stderr.contains("the rule is not in force"), "{stderr}");
+    assert!(stderr.contains(r#""permissions": {}"#), "{stderr}");
+
+    home.settings(r#"{"permissions":{"deny":["Bash(rm:*)"]}}"#);
+    let doctor = home.run(&["doctor"]);
+    let said = String::from_utf8_lossy(&doctor.stdout);
+    assert!(said.contains("are not in force"), "{said}");
+    let again = home.run(&["-p", "hi"]);
+    let stderr = String::from_utf8_lossy(&again.stderr);
+    assert!(again.status.success(), "{stderr}");
+    assert!(!stderr.contains("not in force"), "{stderr}");
+
+    // What the line says to do turns them on, and a broken one stops the run.
+    std::fs::write(
+        home.0.join(".wizard/settings.json"),
+        r#"{"permissions": {}}"#,
+    )
+    .expect("own settings");
+    home.settings(r#"{"permissions":{"deny":["Bash(rm:*"]}}"#);
+    let on = home.run(&["-p", "hi"]);
+    assert!(!on.status.success());
+}
+
+/// Allow rules that are ignored cost nothing and get no word.
+#[test]
+fn claude_allow_rules_alone_are_not_mentioned() {
+    let mock = Mock::start(None);
+    let home = Home::new(&mock, "openai");
+    home.settings(r#"{"permissions":{"allow":["Bash(ls:*)"]}}"#);
+    let out = home.run(&["-p", "hi"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("not in force"), "{stderr}");
 }

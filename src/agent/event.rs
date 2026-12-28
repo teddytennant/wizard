@@ -74,6 +74,9 @@ pub enum AgentEvent {
     /// produced, as base64; the [`AgentEvent::Images`] that follows says where
     /// they landed on disk, which is what a renderer wants.
     ToolFinished { name: String, output: ToolOutput },
+    /// The newest output of the foreground command that is running, a few KiB of it, to be
+    /// shown until its [`AgentEvent::ToolFinished`]. Each one replaces the last.
+    ToolOutputTail(String),
     /// A tool call that policy refused: a deny rule, a hook's veto, or an ask
     /// nobody was there to answer. Sent after the call's
     /// [`AgentEvent::ToolStarted`] and before the [`AgentEvent::ToolFinished`]
@@ -98,6 +101,11 @@ pub enum AgentEvent {
         source: ImageSource,
         images: Vec<ImageRef>,
     },
+    /// A model reply that called no tool is complete. Whether the turn ends
+    /// on it is not yet known: the loop may ask again (background work still
+    /// running, a `Stop` hook, a reply cut off), and then this one was not the
+    /// answer and whatever follows is a separate message.
+    ReplyEnded,
     /// One agent step (model round-trip) completed. 1-based.
     StepCompleted { step: u32 },
     /// Non-fatal error surfaced to the user; the loop may continue.
@@ -195,6 +203,24 @@ pub enum AgentEvent {
         /// The part of `prompt_tokens` written to the provider's cache.
         #[serde(default)]
         cache_write_tokens: u64,
+        /// The part of `cache_write_tokens` kept for an hour.
+        #[serde(default)]
+        cache_write_1h_tokens: u64,
+        /// The model and rates the call is billed at. `None` reads as the
+        /// run's own, which is what events written before it was recorded
+        /// meant.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        billed_by: Option<Box<crate::llm::usage::Billing>>,
+        /// How long the call was waited for, request to end of reply.
+        #[serde(default)]
+        api_ms: u64,
+    },
+    /// How much of the last [`Usage`](Self::Usage)'s completion the model spent
+    /// reasoning. Sent only by backends that report the split.
+    Reasoning {
+        tokens: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        billed_by: Option<Box<crate::llm::usage::Billing>>,
     },
     /// Another model is answering in place of the chosen one, because
     /// safeguards flagged a request, or (`None`) the chosen one is back. Sent
@@ -383,6 +409,7 @@ impl AgentEvent {
             Self::TextDelta(_)
             | Self::ThinkingDelta(_)
             | Self::ToolStarted { .. }
+            | Self::ToolOutputTail(_)
             | Self::ToolFinished { .. }
             | Self::ToolDenied { .. }
             | Self::Images { .. }
@@ -390,6 +417,7 @@ impl AgentEvent {
             | Self::Error(_)
             | Self::Notice(_)
             | Self::StreamRetrying
+            | Self::ReplyEnded
             | Self::HookFired { .. }
             | Self::PlanReady { .. }
             | Self::Interview { .. }
@@ -400,6 +428,7 @@ impl AgentEvent {
             | Self::ConsoleClosed { .. }
             | Self::OmakaseProceeding { .. }
             | Self::Usage { .. }
+            | Self::Reasoning { .. }
             | Self::ContextSize { .. }
             | Self::ServedBy(_)
             | Self::UltraGuidance { .. }

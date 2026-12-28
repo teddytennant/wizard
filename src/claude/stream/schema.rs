@@ -8,6 +8,57 @@
 
 use serde_json::Value;
 
+/// The schema in `text`. Refused when it could never be met or checked: not
+/// JSON, not a schema, or a `type` that no value has.
+pub fn parse(text: &str) -> Result<Value, String> {
+    let schema: Value = serde_json::from_str(text).map_err(|err| format!("is not JSON: {err}"))?;
+    if !schema.is_object() && !schema.is_boolean() {
+        return Err("is not a schema: it has to be a JSON object".to_string());
+    }
+    known_types(&schema, "$", 0)?;
+    Ok(schema)
+}
+
+/// Refuse a `type` that names none, wherever a subschema can stand.
+fn known_types(schema: &Value, path: &str, depth: usize) -> Result<(), String> {
+    const TYPES: [&str; 7] = [
+        "null", "boolean", "object", "array", "number", "string", "integer",
+    ];
+    let Some(object) = schema.as_object().filter(|_| depth <= MAX_DEPTH) else {
+        return Ok(());
+    };
+    for (keyword, inner) in object {
+        let at = format!("{path}.{keyword}");
+        match (keyword.as_str(), inner) {
+            ("type", _) => {
+                let wants = inner
+                    .as_array()
+                    .map_or(std::slice::from_ref(inner), Vec::as_slice);
+                if let Some(bad) = wants
+                    .iter()
+                    .find(|want| !want.as_str().is_some_and(|w| TYPES.contains(&w)))
+                {
+                    return Err(format!("has an unknown type at {at}: {bad}"));
+                }
+            }
+            // each value of these is a subschema, under a name of the author's
+            ("properties" | "$defs" | "definitions", Value::Object(named)) => {
+                for (name, sub) in named {
+                    known_types(sub, &format!("{at}.{name}"), depth + 1)?;
+                }
+            }
+            ("items" | "additionalProperties" | "not", _) => known_types(inner, &at, depth + 1)?,
+            ("anyOf" | "oneOf" | "allOf", Value::Array(subs)) => {
+                for sub in subs {
+                    known_types(sub, &at, depth + 1)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Check `value` against `schema`. The error lists every violation, each
 /// prefixed with the path to the value (`$.items[2].name`).
 pub fn validate(schema: &Value, value: &Value) -> Result<(), Vec<String>> {

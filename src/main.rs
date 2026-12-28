@@ -1,6 +1,6 @@
 //! Binary entry point: parse arguments, install a terminal-restoring panic
-//! hook, and hand off to the library runner. Every routing decision (the genie
-//! TUI, the sovereign headless loop, `--evolve`, and each subcommand) lives in
+//! hook, and hand off to the library runner. Every routing decision (the
+//! TUI, the headless loop, `--evolve`, and each subcommand) lives in
 //! [`wizard::run`], so there is exactly one place that answers "what does this
 //! invocation do".
 //!
@@ -11,10 +11,22 @@
 
 use std::io::Write;
 
+const FOLDER_GONE: &str = "error: the folder this shell is in is gone (it was deleted). cd to \
+                           another folder and run wizard again.";
+
+fn folder_is_gone() -> bool {
+    std::env::current_dir().is_err_and(|why| why.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn main() {
     // A child of `wizard-tui` leaves when its parent does, even by `kill -9`.
     // Before the runtime: it edits the environment.
     wizard::platform::process::exit_with_parent();
+    // The flags a `wizard` above a look handed down, out of the environment
+    // before anything is started. SAFETY: no other threads yet.
+    unsafe { wizard::cli::run_flags::take_env() };
+    // And the window a look was started in, for its `wizard acp`. SAFETY: still none.
+    unsafe { wizard::tui::skin::handoff::take_env() };
     // The clock for `--timing` starts here; nothing is written unless the
     // flag, the config or the environment turns it on.
     wizard::platform::logging::timing::begin();
@@ -65,6 +77,12 @@ fn main() {
         default_hook(info);
     }));
 
+    // Bare `wizard` would open, and fail on the first thing it did.
+    if cli.command.is_none() && folder_is_gone() {
+        wizard::platform::stdio::eprint_line(FOLDER_GONE);
+        std::process::exit(1);
+    }
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -80,9 +98,28 @@ fn main() {
             // Make sure the error lands on a sane terminal even when the TUI
             // errored out mid-frame.
             wizard::tui::app::restore_terminal_best_effort();
-            eprintln!("error: {err:#}");
-            1
+            // Whatever failed first, with no folder to run in it says only
+            // "No such file or directory".
+            wizard::platform::stdio::eprint_line(&if folder_is_gone() {
+                FOLDER_GONE.to_string()
+            } else {
+                format!("error: {}", wizard::llm::plain_error(&err))
+            });
+            if err.is::<wizard::cli::Refused>() {
+                2
+            } else {
+                1
+            }
         }
+    };
+    let code = match wizard::platform::stdio::stdout_lost() {
+        Some(why) => {
+            wizard::platform::stdio::eprint_line(&format!(
+                "error: could not write to stdout: {why}"
+            ));
+            2
+        }
+        None => code,
     };
     // Headless runs encode their outcome in the exit code (see
     // `wizard::headless::output::exit_code`); flush before exiting so structured

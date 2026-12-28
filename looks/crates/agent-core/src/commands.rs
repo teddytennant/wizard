@@ -43,8 +43,12 @@ pub fn for_history(text: &str) -> &str {
 }
 
 /// What `/settings` says in a look that has no settings view.
-pub const NO_SETTINGS: &str =
-    "This look has no settings view. Wizard's own settings are in ~/.wizard/config.toml.";
+pub fn no_settings() -> String {
+    format!(
+        "This look has no settings view. Wizard's own settings are in {}.",
+        crate::home::shown("config.toml")
+    )
+}
 
 /// A command in [`SHARED`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +65,7 @@ pub enum Shared {
     Model,
     /// No argument: the session picker. With one: open that session.
     Resume,
-    /// The look's settings view, or [`NO_SETTINGS`].
+    /// The look's settings view, or [`no_settings`].
     Settings,
 }
 
@@ -120,6 +124,11 @@ pub fn during_turn(advertised: &[SlashCommand], text: &str) -> DuringTurn {
         .map_or(DuringTurn::Wait, |c| c.during_turn)
 }
 
+/// Whether `text` starts with a command wizard has: anything else is a message for the model.
+pub fn is_known(advertised: &[SlashCommand], text: &str) -> bool {
+    split(text).is_some_and(|(name, _)| advertised.iter().any(|c| c.name == name))
+}
+
 /// Take the messages out of a look's `queue` for a steer, and leave the commands in it. Wizard
 /// runs a line that starts with one of its commands as a command, which it does at the turn's
 /// end or beside the turn and never as something for the model to read. `text` is how a queued
@@ -129,12 +138,22 @@ pub fn take_messages<T>(
     queue: &mut Vec<T>,
     text: impl Fn(&T) -> &str,
 ) -> Vec<T> {
-    let (commands, messages) = std::mem::take(queue).into_iter().partition(|item| {
-        let line = text(item);
-        split(line).is_some_and(|(name, _)| advertised.iter().any(|c| c.name == name))
-    });
+    let (commands, messages) = std::mem::take(queue)
+        .into_iter()
+        .partition(|item| is_known(advertised, text(item)));
     *queue = commands;
     messages
+}
+
+/// Remove from `waiting` the steered messages that `read` says the agent has read: one of them,
+/// or several in a row, which is how those a turn never got to come back. Says how many.
+pub fn take_read(waiting: &mut Vec<String>, read: &str) -> usize {
+    let found = (0..waiting.len()).find_map(|at| {
+        (at + 1..=waiting.len())
+            .find(|&end| waiting[at..end].join("\n\n") == read)
+            .map(|end| at..end)
+    });
+    found.map_or(0, |run| waiting.drain(run).count())
 }
 
 /// A look's extras from `(name, hint, description)` rows.
@@ -179,6 +198,82 @@ fn usage(c: &SlashCommand) -> String {
     match c.input_hint.is_empty() {
         true => format!("/{}", c.name),
         false => format!("/{} {}", c.name, c.input_hint),
+    }
+}
+
+/// Commands that run when typed out and are in no `/` menu, mostly other names for ones that
+/// are, with what they do.
+const UNLISTED: &[(&str, &str)] = &[
+    ("config", "where wizard's settings are"),
+    ("continue", "open an earlier session"),
+    ("checkpoint", "go back to before an earlier message"),
+    ("dashboard", "how to see every running session"),
+    ("exit", "leave"),
+    ("keys", "what the keys do"),
+    ("last", "the whole session, nothing cut"),
+    ("login", "add a provider or sign in to one"),
+    ("new", "start a new session"),
+    ("providers", "switch provider"),
+    ("q", "leave"),
+    ("reset", "start a new session"),
+    (
+        "resume-claude",
+        "how to continue a Claude Code conversation",
+    ),
+    ("sessions", "open an earlier session"),
+    ("settings", "where wizard's settings are"),
+    ("setup", "where wizard's settings are"),
+    ("ui", "how the terminal looks"),
+    ("undo", "go back to before an earlier message"),
+];
+
+/// What `word` does, when it is a command no menu lists. A menu shows it once it is typed in
+/// full, so that the row on top is what Enter runs.
+pub fn unlisted(word: &str) -> Option<&'static str> {
+    let row = UNLISTED
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(word));
+    row.map(|(_, does)| *does)
+}
+
+/// The looks `/ui` switches to, as wizard names them.
+pub const LOOKS: [&str; 6] = ["wizard", "codex", "grok", "opencode", "pi", "claude"];
+
+/// Whether Enter waits for an argument: `<name>` is required, `[name]` is not.
+pub fn needs_argument(c: &SlashCommand) -> bool {
+    c.input_hint.contains('<')
+}
+
+/// The word of a composer that holds only `/word`.
+pub fn bare_word(text: &str) -> Option<&str> {
+    let word = text.strip_prefix('/')?;
+    (!word.is_empty() && !word.contains(char::is_whitespace)).then_some(word)
+}
+
+/// What Enter does with a `/word` while the menu is open under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuEnter {
+    /// Run what was typed.
+    Typed,
+    /// Run the menu's selection.
+    Chosen,
+    /// Put the selection in the composer and run nothing: it is only a fuzzy match.
+    Complete,
+}
+
+/// `typed` is the word after the slash, `chosen` the selected row's name, `moved` whether the
+/// person moved to it, and `listed` whether `typed` is the name of a row.
+pub fn menu_enter(typed: &str, chosen: &str, moved: bool, listed: bool) -> MenuEnter {
+    let typed = typed.to_lowercase();
+    let chosen = chosen.to_lowercase();
+    if moved || typed == chosen {
+        MenuEnter::Chosen
+    } else if listed || unlisted(&typed).is_some() {
+        MenuEnter::Typed
+    } else if chosen.starts_with(&typed) {
+        MenuEnter::Chosen
+    } else {
+        MenuEnter::Complete
     }
 }
 
@@ -291,5 +386,20 @@ mod tests {
         let taken = take_messages(&advertised, &mut queue, |q| q);
         assert_eq!(taken, ["also this", "/etc/hosts is wrong"]);
         assert_eq!(queue, ["/compact"]);
+    }
+
+    #[test]
+    fn a_command_typed_in_full_is_not_traded_for_a_fuzzy_match() {
+        use MenuEnter::*;
+        assert_eq!(menu_enter("login", "reload-plugins", false, false), Typed);
+        assert_eq!(menu_enter("last", "release-notes", false, false), Typed);
+        assert_eq!(
+            menu_enter("settings", "privacy-settings", false, false),
+            Typed
+        );
+        assert_eq!(menu_enter("mode", "model", false, true), Typed);
+        assert_eq!(menu_enter("mod", "model", false, false), Chosen);
+        assert_eq!(menu_enter("rlod", "reload", false, false), Complete);
+        assert_eq!(menu_enter("rlod", "reload", true, false), Chosen);
     }
 }

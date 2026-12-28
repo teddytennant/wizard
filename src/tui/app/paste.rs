@@ -1,6 +1,7 @@
 //! Clipboard and image-paste plumbing: data-URL parsing, OS clipboard
 //! readers, and resolving pasted path tokens to image files.
 
+use crate::platform::paths::Resolve as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -246,7 +247,7 @@ pub(super) fn resolve_pasted_image_path(token: &str, project_root: &Path) -> Opt
         project_root.join(candidate)
     };
     if path.is_file() && crate::commands::is_image_path(&path) {
-        Some(path.canonicalize().unwrap_or(path))
+        Some(path.resolved().unwrap_or(path))
     } else {
         None
     }

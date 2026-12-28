@@ -1,0 +1,11 @@
+OK 1 0
+OK 2 128
+OK 3 328
+TAG img 2 300
+AT 130 2 +2
+FREED 2 200
+OK 4 112
+MOVED 1 152
+used 240 free 3856 blocks 3 largest 3718
+TFREED img 1 150
+used 90 free 4006 blocks 3 largest 3718

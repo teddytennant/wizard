@@ -549,7 +549,8 @@ pub fn approval(args: &Value) -> (&'static str, Vec<String>) {
         };
         std::fs::read_to_string(full).ok()
     } else if let Some(name) = text("name") {
-        store::find_named(&cwd, dirs::home_dir().as_deref(), name).and_then(|n| n.read().ok())
+        store::find_named(&cwd, crate::platform::paths::home_dir().as_deref(), name)
+            .and_then(|n| n.read().ok())
     } else {
         text("script").map(str::to_string)
     };

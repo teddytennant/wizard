@@ -44,7 +44,11 @@ pub fn parse_header(items: &[String]) -> Result<HashMap<String, String>> {
             item.split_once(':')
                 .filter(|(key, _)| !key.trim().is_empty())
                 .map(|(key, value)| (key.trim().to_string(), value.trim().to_string()))
-                .ok_or_else(|| anyhow!("invalid header '{item}': use \"Name: value\""))
+                .ok_or_else(|| {
+                    crate::platform::usage_error::UsageError::of(format!(
+                        "invalid header '{item}': use \"Name: value\""
+                    ))
+                })
         })
         .collect()
 }
@@ -291,6 +295,14 @@ fn names_of(entries: &[Entry]) -> String {
     names.join(", ")
 }
 
+fn no_such_server(name: &str, entries: &[Entry]) -> String {
+    let missing = format!("No MCP server named \"{name}\".");
+    match entries.is_empty() {
+        true => format!("{missing} None are configured; `wizard mcp add` adds one."),
+        false => format!("{missing} Configured servers: {}", names_of(entries)),
+    }
+}
+
 fn describe_command(server: &McpServerConfig) -> String {
     match server.transport {
         McpTransport::Stdio => {
@@ -359,19 +371,28 @@ pub(crate) fn build_server(
 
 /// `add-json`'s argument, validated the way `.mcp.json` entries are.
 pub(crate) fn server_from_json(name: &str, raw: &str) -> Result<McpServerConfig> {
-    let spec: Value =
-        serde_json::from_str(raw).map_err(|err| anyhow!("invalid JSON for {name}: {err}"))?;
+    let spec: Value = serde_json::from_str(raw).map_err(|err| {
+        crate::platform::usage_error::UsageError::of(format!("invalid JSON for {name}: {err}"))
+    })?;
     if !spec.is_object() {
-        bail!("the JSON for {name} must be an object");
+        return Err(crate::platform::usage_error::UsageError::of(format!(
+            "the JSON for {name} must be an object"
+        )));
     }
     if spec.get("type").and_then(Value::as_str) == Some("sse") {
-        bail!("Wizard's MCP client has no SSE transport; use type \"http\" or \"stdio\"");
+        return Err(crate::platform::usage_error::UsageError::of(
+            "Wizard's MCP client has no SSE transport; use type \"http\" or \"stdio\"",
+        ));
     }
     let wrapped = json!({"mcpServers": {name: spec}});
     crate::claude::import::parse_mcp_servers(&wrapped)
         .0
         .pop()
-        .ok_or_else(|| anyhow!("{name} needs a \"command\" (stdio) or a \"url\" (http)"))
+        .ok_or_else(|| {
+            crate::platform::usage_error::UsageError::of(format!(
+                "{name} needs a \"command\" (stdio) or a \"url\" (http)"
+            ))
+        })
 }
 
 fn added_message(server: &McpServerConfig, scope: Scope, path: &Path, project: &Path) -> String {
@@ -439,10 +460,7 @@ fn remove(store: &Store, name: &str, scope: Option<Scope>) -> Result<i32> {
         }
     }
     let entries = store.entries();
-    eprintln!(
-        "No MCP server named \"{name}\". Configured servers: {}",
-        names_of(&entries)
-    );
+    eprintln!("{}", no_such_server(name, &entries));
     Ok(1)
 }
 
@@ -558,10 +576,7 @@ async fn list(store: &Store) -> Result<i32> {
 async fn get(store: &Store, name: &str) -> Result<i32> {
     let entries = store.entries();
     let Some(entry) = entries.iter().find(|e| e.name == name) else {
-        eprintln!(
-            "No MCP server named \"{name}\". Configured servers: {}",
-            names_of(&entries)
-        );
+        eprintln!("{}", no_such_server(name, &entries));
         return Ok(1);
     };
     let approvals = Approvals::read(&store.project);
@@ -622,7 +637,7 @@ async fn get(store: &Store, name: &str) -> Result<i32> {
 
 /// Claude Desktop's config, where it keeps one: macOS, Windows or Linux.
 fn desktop_config() -> Option<PathBuf> {
-    let home = dirs::home_dir()?;
+    let home = crate::platform::paths::home_dir()?;
     [
         home.join("Library/Application Support/Claude/claude_desktop_config.json"),
         home.join(".config/Claude/claude_desktop_config.json"),

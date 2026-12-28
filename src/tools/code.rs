@@ -310,6 +310,7 @@ impl Tool for RunCodeTool {
             run: crate::agent::subagent::next_run_id(),
             name: "code".to_string(),
             events: None,
+            heard: false,
         };
         let mut inner = Dispatcher::sub_run((*self.registry).clone(), Arc::clone(&self.hooks));
 
@@ -1036,7 +1037,7 @@ fn render(
     // happened. It also means a model that cannot write Lua is nudged at three
     // identical repeats and stopped at six, which is the correct speed. Every
     // other kind is `Reported`: `error()` is a model's `exit 1`, and three
-    // deliberate throws must not walk a sovereign run toward a circuit breaker.
+    // deliberate throws must not walk an unattended run toward a circuit breaker.
     if kind == Kind::Compile {
         // The dispatcher renders a `ToolError` through its `Display`, so what
         // the model actually reads is "invalid arguments for 'run_code':
@@ -1100,7 +1101,6 @@ mod tests {
     use super::*;
     use crate::agent::CancelHandle;
     use crate::agent::dispatch::{IDENTICAL_FAULT_TRIP, TOOL_FAILURE_TRIP};
-    use crate::config::Mode;
     use crate::ext::hooks::{HookDef, HookEvent};
     use crate::tools::file::{EditFileTool, ReadFileTool, WriteFileTool};
 
@@ -1395,7 +1395,7 @@ mod tests {
     /// `is_error`, and earns the right [`Grade`] from a real [`Dispatcher`].
     ///
     /// The grade is the half that matters to a long run: exactly one of these
-    /// may be a `Fault`, because a `Fault` streak is what ends a sovereign turn
+    /// may be a `Fault`, because a `Fault` streak is what ends an unattended turn
     /// on a circuit breaker.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_eight_outcomes_are_distinguishable() {
@@ -1492,12 +1492,8 @@ mod tests {
                 cancel.cancel();
             }
             let ctx = ToolContext::new(&tmp.0).with_cancel(cancel);
-            let mut dispatcher = Dispatcher::new(
-                outer,
-                Mode::Sovereign,
-                hooks,
-                Arc::new(AtomicBool::new(false)),
-            );
+            let mut dispatcher =
+                Dispatcher::new(outer, true, hooks, Arc::new(AtomicBool::new(false)));
             let (tx, _rx) = tokio::sync::mpsc::channel(64);
             let sink = Sink::Turn(tx);
             let call = ToolCall::new(
@@ -1594,8 +1590,8 @@ mod tests {
         assert!(body.contains("boom"), "{body}");
     }
 
-    /// `error()` is a model's `exit 1`. Three deliberate throws must not walk a
-    /// sovereign run toward ending on a circuit breaker, which is exactly the
+    /// `error()` is a model's `exit 1`. Three deliberate throws must not walk an
+    /// unattended run toward ending on a circuit breaker, which is exactly the
     /// bug `src/agent/dispatch.rs` exists to prevent for `execute`.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_thrown_error_is_reported_not_faulted() {
@@ -1623,7 +1619,7 @@ mod tests {
         );
     }
 
-    /// Dispatch the same program `rounds` times through a real sovereign
+    /// Dispatch the same program `rounds` times through a real unattended
     /// dispatcher, in the shape of `dispatch::tests::repeat`.
     async fn repeat_program(code: &str, rounds: u32) -> Vec<Option<crate::agent::DoneReason>> {
         use crate::agent::turn::Sink;
@@ -1637,12 +1633,7 @@ mod tests {
             registry(Vec::new()),
             Arc::clone(&hooks),
         )));
-        let mut dispatcher = Dispatcher::new(
-            outer,
-            Mode::Sovereign,
-            hooks,
-            Arc::new(AtomicBool::new(false)),
-        );
+        let mut dispatcher = Dispatcher::new(outer, true, hooks, Arc::new(AtomicBool::new(false)));
         let (tx, _rx) = tokio::sync::mpsc::channel(256);
         let sink = Sink::Turn(tx);
         let call = ToolCall::new(RUN_CODE_TOOL_NAME, json!({ "code": code }));

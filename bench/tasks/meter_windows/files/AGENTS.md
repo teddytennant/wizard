@@ -1,0 +1,3 @@
+- At one timestamp use the highest revision, last arrival on ties. Drop winning voids before pairing adjacent readings.
+- A drop from [3M/4, M) into [0, M/4) is one wrap (M = modulus). Any other drop is a reset; discard just that span.
+- Interpolate cumulative usage since the left reading, rounding to nearest whole unit, ties to even. Charge differences of these rounded totals, never round slices independently.

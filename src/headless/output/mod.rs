@@ -1,4 +1,4 @@
-//! Headless output sinks: how a sovereign (`-p`) run reports its events.
+//! Headless output sinks: how a print (`-p`) run reports its events.
 //!
 //! The agent loop emits [`AgentEvent`]s; [`crate::headless::run`] forwards
 //! them to one
@@ -81,6 +81,9 @@ pub trait EventSink: Send {
     fn start(&mut self) {}
     fn event(&mut self, event: AgentEvent);
     fn finish(&mut self, reason: DoneReason);
+    /// The run died of `error`. Close the output the way this format closes a
+    /// failed run; `false` when nothing has said so yet and the caller must.
+    fn fail(&mut self, error: &str) -> bool;
     /// Add a field to the closing `result` object (the structured sinks;
     /// the text sink has nowhere to put it).
     fn annotate(&mut self, _key: &str, _value: serde_json::Value) {}
@@ -109,14 +112,18 @@ impl EventSink for BudgetSink {
     }
 
     fn event(&mut self, event: AgentEvent) {
-        if let Some(tokens) = crate::claude::stream::meter::tokens(&event) {
-            self.meter.add(tokens);
+        if let Some((tokens, billed_by)) = crate::claude::stream::meter::usage(&event) {
+            self.meter.add(tokens, billed_by);
         }
         self.inner.event(event);
     }
 
     fn finish(&mut self, reason: DoneReason) {
         self.inner.finish(reason);
+    }
+
+    fn fail(&mut self, error: &str) -> bool {
+        self.inner.fail(error)
     }
 
     fn annotate(&mut self, key: &str, value: serde_json::Value) {
@@ -144,8 +151,8 @@ impl EventSink for BudgetSink {
 ///
 /// The answer is the text of the last model reply, held back until the run
 /// ends because nothing before that says it is the last. A reply followed by a
-/// tool call, by a review that sent the run back, or by the next cycle was
-/// narration, and is written to stderr at that point instead. A reply that a
+/// tool call or by another reply (the loop asked again, a review sent the run
+/// back, the next cycle) was narration, and is written to stderr at that point instead. A reply that a
 /// retry throws away is dropped, so it can neither be printed twice nor reach
 /// stdout half-finished.
 pub struct TextSink {
@@ -158,15 +165,23 @@ pub struct TextSink {
     subagents: HashMap<u64, String>,
     /// The model reply in flight, or the last one of a finished turn.
     reply: String,
-    /// The turn that produced `reply` has ended, so it is the answer unless
-    /// something new starts before the run does.
-    turn_over: bool,
+    /// `reply` is complete, so it is the answer unless something new starts
+    /// before the run ends.
+    reply_over: bool,
+    /// How that turn ended. Said only if another follows it; the last one is
+    /// said once, by `finish`.
+    ended: Option<DoneReason>,
     /// Reasoning was written to stderr and its last line is still open.
     mid_line: bool,
     /// The tool call in flight was refused by policy, not run.
     denied: bool,
     /// Progress goes to stderr; without it only errors and warnings do.
     progress: bool,
+    /// The last error, so the run's own is not printed again.
+    last_error: Option<String>,
+    /// An error that arrived while a reply was still held. The reply goes
+    /// first when the run ends here, the error first when it goes on.
+    held_error: Option<String>,
 }
 
 impl TextSink {
@@ -178,9 +193,18 @@ impl TextSink {
             completion_tokens: 0,
             subagents: HashMap::new(),
             reply: String::new(),
-            turn_over: false,
+            reply_over: false,
+            ended: None,
             mid_line: false,
             denied: false,
+            last_error: None,
+            held_error: None,
+        }
+    }
+
+    fn say_held_error(&mut self) {
+        if let Some(message) = self.held_error.take() {
+            eprint_line(&error_line(&message));
         }
     }
 
@@ -194,11 +218,14 @@ impl TextSink {
             .unwrap_or("subagent")
     }
 
-    /// The model is about to say or do something new. A reply held over from
-    /// a turn that already ended was not the last word after all.
+    /// The model is about to say or do something new. A reply held over after
+    /// it was complete was not the last word after all.
     fn model_active(&mut self) {
-        if std::mem::take(&mut self.turn_over) {
+        if std::mem::take(&mut self.reply_over) {
             self.narrate();
+        }
+        if let Some(reason) = self.ended.take() {
+            self.note(&format!("[{}]", reason.ending()));
         }
     }
 
@@ -230,6 +257,7 @@ impl Drop for TextSink {
     fn drop(&mut self) {
         let text = std::mem::take(&mut self.reply);
         self.say(&text);
+        self.say_held_error();
     }
 }
 
@@ -238,6 +266,18 @@ impl EventSink for TextSink {
         if self.mid_line && !matches!(event, AgentEvent::ThinkingDelta(_)) {
             eprint_str("\n");
             self.mid_line = false;
+        }
+        // These print nothing, so they do not settle whether the run goes on.
+        if !matches!(
+            event,
+            AgentEvent::Done { .. }
+                | AgentEvent::ReplyEnded
+                | AgentEvent::Usage { .. }
+                | AgentEvent::Reasoning { .. }
+                | AgentEvent::ContextSize { .. }
+                | AgentEvent::ServedBy(_)
+        ) {
+            self.say_held_error();
         }
         match event {
             AgentEvent::TextDelta(delta) => {
@@ -323,7 +363,12 @@ impl EventSink for TextSink {
             }
             AgentEvent::Error(message) => {
                 self.spinner.hide();
-                eprint_line(&format!("\nwizard error: {message}"));
+                self.last_error = Some(message.clone());
+                if self.reply.trim().is_empty() {
+                    eprint_line(&error_line(&message));
+                } else {
+                    self.held_error = Some(message);
+                }
             }
             AgentEvent::Notice(message) => {
                 self.spinner.println(&format!("~ {message}"));
@@ -374,13 +419,15 @@ impl EventSink for TextSink {
                 self.completion_tokens += completion_tokens;
             }
             // Context-meter update (TUI only); headless has no live meter.
-            AgentEvent::ContextSize { .. } => {}
+            AgentEvent::ContextSize { .. } | AgentEvent::Reasoning { .. } => {}
             // The notice that came with it already said so.
             AgentEvent::ServedBy(_) => {}
             AgentEvent::TodoUpdated(items) => {
                 self.note(&crate::tools::todo::summary_line(&items));
             }
-            AgentEvent::TaskStarted { .. } | AgentEvent::UserMessageRead(_) => {}
+            AgentEvent::TaskStarted { .. }
+            | AgentEvent::UserMessageRead(_)
+            | AgentEvent::ToolOutputTail(_) => {}
             AgentEvent::TaskFinished {
                 id,
                 command,
@@ -430,12 +477,19 @@ impl EventSink for TextSink {
             | AgentEvent::ConsoleWaiting { .. }
             | AgentEvent::ConsoleOutput { .. }
             | AgentEvent::ConsoleClosed { .. } => {}
+            AgentEvent::ReplyEnded => self.reply_over = true,
             AgentEvent::Done { reason } => {
                 self.spinner.hide();
-                self.note(&format!("[turn done: {reason:?}]"));
-                self.turn_over = true;
+                self.ended = Some(reason);
+                self.reply_over = true;
             }
         }
+    }
+
+    fn fail(&mut self, error: &str) -> bool {
+        self.last_error
+            .as_deref()
+            .is_some_and(|shown| shown.starts_with(error))
     }
 
     fn finish(&mut self, reason: DoneReason) {
@@ -446,23 +500,35 @@ impl EventSink for TextSink {
             }
             print_str(&answer);
         }
+        self.say_held_error();
         // A run that ended any way but finishing is news even to a quiet one.
         if !self.progress && reason == DoneReason::Completed {
             return;
         }
         if self.prompt_tokens > 0 || self.completion_tokens > 0 {
             eprint_line(&format!(
-                "[run finished: {reason:?} — {} prompt + {} completion tokens]",
-                self.prompt_tokens, self.completion_tokens
+                "[{}: {} prompt + {} completion tokens]",
+                reason.ending(),
+                self.prompt_tokens,
+                self.completion_tokens
             ));
         } else {
-            eprint_line(&format!("[run finished: {reason:?}]"));
+            eprint_line(&format!("[{}]", reason.ending()));
         }
     }
 }
 
+/// A retry notice is news, not an error, and only an error is labelled one.
+fn error_line(message: &str) -> String {
+    if message.starts_with("LLM unavailable") {
+        format!("wizard: {message}")
+    } else {
+        format!("error: {message}")
+    }
+}
+
 mod structured;
-pub use structured::{JsonSink, StreamJsonSink};
+pub use structured::{JsonSink, StreamJsonSink, write_failure};
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -522,8 +588,8 @@ pub(crate) mod tests {
         // headless printer task, which drops the event receiver and stops the
         // run partway through. Reaching the end of this test is the assertion:
         // the writes are dropped, nothing unwinds.
-        write_chunk(&mut BrokenPipe, "a streamed delta", false);
-        write_chunk(&mut BrokenPipe, "[run finished: Completed]", true);
+        let _ = write_chunk(&mut BrokenPipe, "a streamed delta", false);
+        let _ = write_chunk(&mut BrokenPipe, "[run finished: Completed]", true);
 
         // The structured sinks write through the same kind of destination, and
         // must survive it far enough to run their own `finish`.
@@ -563,6 +629,9 @@ pub(crate) mod tests {
                 completion_tokens: 20,
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
+                cache_write_1h_tokens: 0,
+                billed_by: None,
+                api_ms: 0,
             },
             AgentEvent::TodoUpdated(vec![TodoItem {
                 content: "ship it".to_string(),
@@ -633,7 +702,7 @@ pub(crate) mod tests {
         let value: serde_json::Value =
             serde_json::from_str(buf.contents().trim()).expect("valid JSON");
         assert_eq!(value["result"], "the answer is 42");
-        assert_eq!(value["text"], "looked around. the answer is 42");
+        assert_eq!(value["text"], "looked around. \n\nthe answer is 42");
     }
 
     #[test]
@@ -780,12 +849,18 @@ pub(crate) mod tests {
             completion_tokens: 3,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
+            billed_by: None,
+            api_ms: 0,
         });
         sink.event(AgentEvent::Usage {
             prompt_tokens: 5,
             completion_tokens: 1,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
+            billed_by: None,
+            api_ms: 0,
         });
         assert_eq!(sink.prompt_tokens, 12);
         assert_eq!(sink.completion_tokens, 4);

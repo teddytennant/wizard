@@ -45,6 +45,8 @@ pub struct Inbox {
     /// Wakes a `subagent_status` wait, so mail from the user is not left
     /// unread behind it.
     arrived: Notify,
+    /// Set by [`Inbox::urge`] until the waiting messages are taken.
+    urged: AtomicBool,
 }
 
 impl Inbox {
@@ -62,13 +64,17 @@ impl Inbox {
 
     /// Everything waiting, oldest first; each message is returned once.
     pub fn take(&self) -> Vec<InboxMessage> {
-        std::mem::take(&mut *self.lock())
+        let mut messages = self.lock();
+        self.urged.store(false, Ordering::SeqCst);
+        std::mem::take(&mut *messages)
     }
 
     /// The user's messages only, oldest first. A surface calls this when a
     /// turn ends with some unread, and runs them as the next turn.
     pub fn take_user(&self) -> Vec<String> {
-        self.lock()
+        let mut messages = self.lock();
+        self.urged.store(false, Ordering::SeqCst);
+        messages
             .extract_if(.., |message| message.from == FROM_USER)
             .map(|message| message.text)
             .collect()
@@ -79,6 +85,19 @@ impl Inbox {
         self.lock()
             .extract_if(.., |message| message.from != FROM_USER)
             .collect()
+    }
+
+    /// The user wants what they sent read now: the calls of this step that have not started
+    /// are not to hold it up. Nothing happens with no message of theirs waiting.
+    pub fn urge(&self) {
+        let messages = self.lock();
+        if messages.iter().any(|message| message.from == FROM_USER) {
+            self.urged.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub(crate) fn urged(&self) -> bool {
+        self.urged.load(Ordering::SeqCst)
     }
 
     fn has_user(&self) -> bool {
@@ -447,6 +466,22 @@ impl SubagentTaskRegistry {
             entry.reported = true;
         }
         self.finished.notify_waiters();
+    }
+
+    /// [`kill_all`](Self::kill_all), then wait until the aborted runs have
+    /// been dropped, which is what ends the commands they were running, or
+    /// until `grace` runs out. For a caller about to exit the process.
+    pub async fn stop_all(&self, grace: std::time::Duration) {
+        let handles: Vec<_> = self
+            .lock()
+            .values_mut()
+            .filter_map(|entry| entry.handle.take())
+            .collect();
+        for handle in &handles {
+            handle.abort();
+        }
+        self.kill_all();
+        let _ = tokio::time::timeout(grace, futures_util::future::join_all(handles)).await;
     }
 
     /// Finished subagent runs not yet reported, each returned exactly once,

@@ -139,6 +139,7 @@ mod tests {
         panic!("monitor #{id} did not finish");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn stdout_lines_become_events_and_stderr_does_not() {
         let dir = tempfile::tempdir().unwrap();

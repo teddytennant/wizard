@@ -16,6 +16,12 @@ use anyhow::{Context, Result, bail};
 use super::{Cli, INSTALL_COMMAND, LOGIN_COMMAND, check_version};
 use crate::config::Config;
 
+/// `claude auth login` came back with nobody signed in: left with Ctrl-C, or
+/// failed and said why itself.
+#[derive(Debug, thiserror::Error)]
+#[error("Claude Code is still not signed in. Run: {LOGIN_COMMAND}")]
+pub struct NotSignedIn;
+
 pub struct Setup<'a> {
     pub path: Option<OsString>,
     pub home: Option<PathBuf>,
@@ -59,7 +65,14 @@ impl Setup<'_> {
                          (or pass --yes to let Wizard run it)"
                     );
                 }
-                if !shell(command)
+                // stdout is for the run's result; the installer's words are not it
+                // unasked, so what is piped to the run is not its to read
+                let mut installer = shell(command);
+                if !self.interactive {
+                    installer.stdin(std::process::Stdio::null());
+                }
+                if !installer
+                    .stdout(std::io::stderr())
                     .status()
                     .context("running the installer")?
                     .success()
@@ -84,7 +97,7 @@ impl Setup<'_> {
             )?;
             cli.login()?;
             if !cli.signed_in()? {
-                bail!("Claude Code is still not signed in. Run: {LOGIN_COMMAND}");
+                return Err(NotSignedIn.into());
             }
         }
         Ok(true)
@@ -128,12 +141,13 @@ pub fn ensure_ready_with(assume_yes: bool) -> Result<bool> {
     let mut input = std::io::stdin().lock();
     Setup {
         path: std::env::var_os("PATH"),
-        home: dirs::home_dir(),
+        home: crate::platform::paths::home_dir(),
         install_command: INSTALL_COMMAND,
         assume_yes,
         interactive: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
         input: &mut input,
-        output: &mut std::io::stdout(),
+        // never stdout: under `-p` that holds the result and nothing else
+        output: &mut std::io::stderr(),
     }
     .run()
 }

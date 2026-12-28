@@ -53,7 +53,7 @@ use tokio::sync::mpsc;
 
 use super::{ConsoleAccess, Tool, ToolContext, ToolError, ToolOutput, parse_args};
 use crate::agent::{AgentEvent, ConsoleGate, ConsoleInput};
-use crate::platform::process::ProcessGroupExt;
+use crate::platform::process::{ProcessGroupExt, Reaper};
 use crate::platform::shell;
 
 pub use crate::config::DEFAULT_FOREGROUND_SECS;
@@ -80,6 +80,12 @@ const SIGPIPE_STATUS: i32 = 128 + 13;
 /// How long to keep draining the output pipes after the child exited (or was
 /// killed). Bounds a stray descendant holding a pipe open.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+/// The same for a command that was killed with everything it started: whoever
+/// still holds a pipe left its group on purpose and will not close it. Well under
+/// the turn's own grace after an interrupt, or the two race and what the command
+/// printed is thrown away with the call.
+const KILLED_DRAIN_GRACE: Duration = Duration::from_millis(500);
 
 /// How quiet a command has to go, after output that did not end in a newline,
 /// before an attended console treats it as a question rather than as work.
@@ -116,6 +122,9 @@ pub(crate) struct CommandResult {
     /// ([`OnTimeout::Detach`]). `stdout`/`stderr` carry what it had said by
     /// then; the rest lands in the task's buffer.
     pub detached: Option<Detached>,
+    /// The user stopped the command. `stdout`/`stderr` carry what it had
+    /// printed by then.
+    pub interrupted: bool,
 }
 
 /// A foreground command that became a background task rather than a corpse.
@@ -125,7 +134,8 @@ pub(crate) struct Detached {
     pub id: u32,
     /// Seconds of foreground time it had before the handover.
     pub after: u64,
-    /// The user asked for it (Ctrl+B), rather than the budget running out.
+    /// The user asked for it (Ctrl+B, or a message to be read now), rather than the budget
+    /// running out.
     pub by_user: bool,
 }
 
@@ -239,6 +249,65 @@ impl Capture {
     }
 }
 
+/// Bytes of recent output a watched command reports while it runs.
+const LIVE_TAIL_BYTES: usize = 4 * 1024;
+
+/// How long a command runs before its output is first reported, so that a quick one only ever
+/// shows its result, and how often it is reported after that.
+const LIVE_TAIL_AFTER: Duration = Duration::from_millis(500);
+const LIVE_TAIL_EVERY: Duration = Duration::from_millis(200);
+
+/// The newest output of both streams together, in the order it was read.
+#[derive(Debug, Default)]
+struct Recent {
+    bytes: VecDeque<u8>,
+    written: usize,
+}
+
+impl Recent {
+    fn append(&mut self, data: &[u8]) {
+        self.written += data.len();
+        self.bytes
+            .extend(&data[data.len().saturating_sub(LIVE_TAIL_BYTES)..]);
+        let excess = self.bytes.len().saturating_sub(LIVE_TAIL_BYTES);
+        self.bytes.drain(..excess);
+    }
+
+    /// What is kept, without the line the cut went through.
+    fn text(&self) -> String {
+        let mut bytes: Vec<u8> = self.bytes.iter().copied().collect();
+        if self.written > bytes.len()
+            && let Some(end) = bytes.iter().position(|b| *b == b'\n')
+            && end + 1 < bytes.len()
+        {
+            bytes.drain(..=end);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+/// Report what `recent` holds whenever it has grown. It never returns: the wait on the command
+/// ends it. A surface that is behind misses a report and the command is not held up.
+async fn report_tail(
+    recent: &Mutex<Recent>,
+    events: &mpsc::Sender<AgentEvent>,
+) -> std::convert::Infallible {
+    let mut reported = 0;
+    tokio::time::sleep(LIVE_TAIL_AFTER).await;
+    loop {
+        let news = {
+            let recent = recent.lock().unwrap();
+            (recent.written != reported).then(|| (recent.written, recent.text()))
+        };
+        if let Some((written, text)) = news
+            && events.try_send(AgentEvent::ToolOutputTail(text)).is_ok()
+        {
+            reported = written;
+        }
+        tokio::time::sleep(LIVE_TAIL_EVERY).await;
+    }
+}
+
 /// One piped output stream read incrementally into a shared sink, so a
 /// timeout can still report what the command produced before it was killed,
 /// or hand the rest of it to a background task.
@@ -248,7 +317,10 @@ struct Pipe {
 }
 
 impl Pipe {
-    fn new(stream: Option<impl tokio::io::AsyncRead + Unpin + Send + 'static>) -> Self {
+    fn new(
+        stream: Option<impl tokio::io::AsyncRead + Unpin + Send + 'static>,
+        recent: Option<Arc<Mutex<Recent>>>,
+    ) -> Self {
         let sink = Arc::new(Mutex::new(Capture::Local(CappedBuffer::default())));
         let task = tokio::spawn({
             let sink = Arc::clone(&sink);
@@ -258,7 +330,12 @@ impl Pipe {
                 loop {
                     match stream.read(&mut chunk).await {
                         Ok(0) | Err(_) => break,
-                        Ok(n) => sink.lock().unwrap().append(&chunk[..n]),
+                        Ok(n) => {
+                            sink.lock().unwrap().append(&chunk[..n]);
+                            if let Some(recent) = &recent {
+                                recent.lock().unwrap().append(&chunk[..n]);
+                            }
+                        }
                     }
                 }
             }
@@ -309,28 +386,33 @@ impl Pipe {
 /// binary running. Disarmed as soon as the child has exited or changed hands:
 /// from then on the group may hold a service the command started with `nohup`
 /// to outlive it, and that must not be signalled.
-struct TreeGuard(Option<u32>);
+pub(crate) struct TreeGuard(Option<u32>, Option<Reaper>);
 
 impl TreeGuard {
-    fn disarm(&mut self) {
+    pub(crate) fn new(leader: Option<u32>) -> Self {
+        // the drop below never runs if this process is killed outright
+        Self(leader, Some(Reaper::watch(leader)))
+    }
+
+    pub(crate) fn disarm(&mut self) {
         self.0 = None;
+        self.1 = None;
     }
 }
 
 impl Drop for TreeGuard {
     fn drop(&mut self) {
         if let Some(leader) = self.0 {
-            crate::platform::process::kill_group(leader);
+            crate::platform::process::kill_tree(leader);
         }
     }
 }
 
-/// SIGKILL `child`'s whole process group and reap it. Mirrors
-/// `tasks::kill_tree`: the shell may fork the command rather than exec it, and
-/// killing only the shell would leave grandchildren running.
-async fn kill_group(child: &mut tokio::process::Child) {
+/// SIGKILL `child` with everything it started, and reap it. The shell may fork the command
+/// rather than exec it, so killing only the shell would leave the command running.
+async fn kill_tree(child: &mut tokio::process::Child) {
     if let Some(pid) = child.id() {
-        crate::platform::process::kill_group(pid);
+        crate::platform::process::kill_tree(pid);
     }
     let _ = child.kill().await;
 }
@@ -374,19 +456,21 @@ pub(crate) async fn run_command(
     command: Command,
     timeout: Duration,
 ) -> Result<CommandResult, ToolError> {
-    run_capturing(tool, command, timeout, OnTimeout::Kill, None).await
+    run_capturing(tool, command, timeout, OnTimeout::Kill, None, None).await
 }
 
 /// [`run_command`] with an explicit policy for outliving the budget, ended
-/// early by `cancel` (see [`run_command_cancellable`]).
+/// early by `cancel` (see [`run_command_cancellable`]). `live` is told the newest output while
+/// the command runs ([`AgentEvent::ToolOutputTail`]).
 pub(crate) async fn run_command_with(
     tool: &str,
     command: Command,
     timeout: Duration,
     on_timeout: OnTimeout<'_>,
     cancel: Option<&crate::agent::CancelHandle>,
+    live: Option<&mpsc::Sender<AgentEvent>>,
 ) -> Result<CommandResult, ToolError> {
-    run_capturing(tool, command, timeout, on_timeout, cancel).await
+    run_capturing(tool, command, timeout, on_timeout, cancel, live).await
 }
 
 /// [`run_command`], additionally ended by the turn's cancel handle.
@@ -396,7 +480,7 @@ pub(crate) async fn run_command_with(
 /// exact complaint [`ToolContext::cancel`](crate::tools::ToolContext::cancel)
 /// exists to answer. Dropping the future would not do either, `kill_on_drop`
 /// reaps the shell and leaves whatever it forked, so the cancel arm has to be
-/// inside, where [`kill_group`] is.
+/// inside, where [`kill_tree`] is.
 ///
 /// The git/search/scripted callers pass no handle: they run short commands
 /// whose result is the whole point of the call.
@@ -406,7 +490,40 @@ pub(crate) async fn run_command_cancellable(
     timeout: Duration,
     cancel: Option<&crate::agent::CancelHandle>,
 ) -> Result<CommandResult, ToolError> {
-    run_capturing(tool, command, timeout, OnTimeout::Kill, cancel).await
+    let result = run_capturing(tool, command, timeout, OnTimeout::Kill, cancel, None).await?;
+    if result.interrupted {
+        return Err(interrupted(tool, ""));
+    }
+    Ok(result)
+}
+
+pub(crate) const INTERRUPTED: &str =
+    "interrupted by the user before it finished; it may have run partly";
+
+fn interrupted(tool: &str, printed: &str) -> ToolError {
+    let printed = match printed {
+        "" => String::new(),
+        printed => format!(". It had printed:\n{printed}"),
+    };
+    ToolError::Execution {
+        tool: tool.to_string(),
+        source: anyhow::anyhow!("{INTERRUPTED}{printed}"),
+    }
+}
+
+/// What both streams said, stderr under its label.
+fn printed(result: &CommandResult) -> String {
+    let stdout = result.stdout.trim_end();
+    let stderr = result.stderr.trim_end();
+    let mut content = stdout.to_string();
+    if !stderr.is_empty() {
+        if !content.is_empty() {
+            content.push('\n');
+        }
+        content.push_str("stderr:\n");
+        content.push_str(stderr);
+    }
+    content
 }
 
 /// The one capture body behind the three entry points above.
@@ -416,6 +533,7 @@ async fn run_capturing(
     timeout: Duration,
     on_timeout: OnTimeout<'_>,
     cancel: Option<&crate::agent::CancelHandle>,
+    live: Option<&mpsc::Sender<AgentEvent>>,
 ) -> Result<CommandResult, ToolError> {
     command
         .stdin(Stdio::null())
@@ -423,7 +541,7 @@ async fn run_capturing(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         // Own process group so a timeout kill reaches the whole tree (see
-        // `kill_group`).
+        // `kill_tree`).
         .own_process_group();
 
     let mut child = command.spawn().map_err(|err| ToolError::Execution {
@@ -431,9 +549,16 @@ async fn run_capturing(
         source: anyhow::Error::new(err).context("failed to spawn process"),
     })?;
 
-    let mut guard = TreeGuard(child.id());
-    let stdout = Pipe::new(child.stdout.take());
-    let stderr = Pipe::new(child.stderr.take());
+    let mut guard = TreeGuard::new(child.id());
+    let recent = live.map(|_| Arc::new(Mutex::new(Recent::default())));
+    let stdout = Pipe::new(child.stdout.take(), recent.clone());
+    let stderr = Pipe::new(child.stderr.take(), recent.clone());
+    let report = async {
+        match (recent.as_deref(), live) {
+            (Some(recent), Some(events)) => report_tail(recent, events).await,
+            _ => std::future::pending().await,
+        }
+    };
 
     let started = Instant::now();
     // Only a command that may become a task hears the user's Ctrl+B.
@@ -445,15 +570,17 @@ async fn run_capturing(
     let exited = tokio::select! {
         biased;
         () = crate::agent::cancelled(cancel) => {
-            kill_group(&mut child).await;
+            kill_tree(&mut child).await;
             guard.disarm();
-            // Drained rather than dropped so the readers stop before the
-            // error goes back up; the bytes themselves have nowhere to go,
-            // because an interrupted call has no result to put them in.
-            let _ = tokio::join!(stdout.finish(DRAIN_GRACE), stderr.finish(DRAIN_GRACE));
-            return Err(ToolError::Execution {
-                tool: tool.to_string(),
-                source: anyhow::anyhow!("interrupted before it finished; it may have run partly"),
+            let (stdout, stderr) =
+                tokio::join!(stdout.finish(KILLED_DRAIN_GRACE), stderr.finish(KILLED_DRAIN_GRACE));
+            return Ok(CommandResult {
+                stdout,
+                stderr,
+                code: None,
+                timed_out: None,
+                detached: None,
+                interrupted: true,
             });
         }
         () = crate::agent::background_requested(backgroundable) => {
@@ -470,6 +597,7 @@ async fn run_capturing(
             }
             Err(_) => None,
         },
+        never = report => match never {},
     };
     // Past the wait, every path below settles the child itself: it exited,
     // it is handed to the task registry, or it is killed by name.
@@ -483,6 +611,7 @@ async fn run_capturing(
             code,
             timed_out: None,
             detached: None,
+            interrupted: false,
         });
     }
 
@@ -504,18 +633,22 @@ async fn run_capturing(
                     after: started.elapsed().as_secs(),
                     by_user,
                 }),
+                interrupted: false,
             })
         }
         OnTimeout::Kill => {
-            kill_group(&mut child).await;
-            let (stdout, stderr) =
-                tokio::join!(stdout.finish(DRAIN_GRACE), stderr.finish(DRAIN_GRACE));
+            kill_tree(&mut child).await;
+            let (stdout, stderr) = tokio::join!(
+                stdout.finish(KILLED_DRAIN_GRACE),
+                stderr.finish(KILLED_DRAIN_GRACE)
+            );
             Ok(CommandResult {
                 stdout,
                 stderr,
                 code: None,
                 timed_out: Some(timeout.as_secs()),
                 detached: None,
+                interrupted: false,
             })
         }
     }
@@ -651,7 +784,7 @@ pub(crate) async fn run_command_interactive(
         source: anyhow::Error::new(err).context("failed to spawn process"),
     })?;
 
-    let mut guard = TreeGuard(child.id());
+    let mut guard = TreeGuard::new(child.id());
     // Held for the life of the command; dropping it is what sends EOF.
     let mut stdin = child.stdin.take();
     let (sink, mut chunks) = mpsc::channel::<(Stream, Vec<u8>)>(64);
@@ -690,6 +823,7 @@ pub(crate) async fn run_command_interactive(
 
     let mut code = None;
     let mut exited = false;
+    let mut cancelled = false;
     // Set when the loop ended because the unattended budget ran out. That is a
     // handover when there is a registry to hand to and a kill otherwise, which
     // is a decision the code after the loop makes.
@@ -732,7 +866,10 @@ pub(crate) async fn run_command_interactive(
                 exited = true;
                 break;
             }
-            Wake::Cancelled => break,
+            Wake::Cancelled => {
+                cancelled = true;
+                break;
+            }
             Wake::Background => {
                 (over_budget, by_user) = (true, true);
                 break;
@@ -877,16 +1014,22 @@ pub(crate) async fn run_command_interactive(
                 after: started.elapsed().as_secs(),
                 by_user,
             }),
+            interrupted: false,
         });
     }
 
     if !exited {
-        kill_group(&mut child).await;
+        kill_tree(&mut child).await;
     }
     // Whatever the pipes still hold belongs both on screen and in the result,
     // so the user and the model do not end up with different readings of what
     // the command said. Bounded, for the same reason `Pipe::finish` is.
-    let _ = tokio::time::timeout(DRAIN_GRACE, async {
+    let grace = if exited {
+        DRAIN_GRACE
+    } else {
+        KILLED_DRAIN_GRACE
+    };
+    let _ = tokio::time::timeout(grace, async {
         while let Some((which, bytes)) = chunks.recv().await {
             match which {
                 Stream::Out => stdout.append(&bytes),
@@ -916,7 +1059,18 @@ pub(crate) async fn run_command_interactive(
         code,
         timed_out: over_budget.then_some(timeout.as_secs()),
         detached: None,
+        interrupted: cancelled,
     })
+}
+
+/// The task a result of `execute` says its command moved to: the call returned and the command
+/// did not, so a row for it must not read as finished. Read off the last line, which
+/// [`render_command_result`] writes, so it holds for a resumed session too.
+pub(crate) fn moved_to_background(content: &str) -> Option<u32> {
+    let last = content.trim_end().rsplit('\n').next()?;
+    let note = last.strip_prefix('[')?.strip_suffix("stops it.]")?;
+    let (_, after) = note.split_once("; moved to background task #")?;
+    after.split_once('.')?.0.parse().ok()
 }
 
 /// Render a [`CommandResult`] as the model-facing tool output: stdout, then a
@@ -924,20 +1078,7 @@ pub(crate) async fn run_command_interactive(
 /// mirrors the exit status. A timed-out result is an error carrying the
 /// partial output.
 pub(crate) fn render_command_result(result: &CommandResult, ctx: &ToolContext) -> ToolOutput {
-    let stdout = result.stdout.trim_end();
-    let stderr = result.stderr.trim_end();
-
-    let mut content = String::new();
-    if !stdout.is_empty() {
-        content.push_str(stdout);
-    }
-    if !stderr.is_empty() {
-        if !content.is_empty() {
-            content.push('\n');
-        }
-        content.push_str("stderr:\n");
-        content.push_str(stderr);
-    }
+    let mut content = printed(result);
 
     // A handover is not a failure. Rendering it as one would teach the model
     // that the way out is a bigger `timeout_secs`, when the point of the
@@ -948,10 +1089,15 @@ pub(crate) fn render_command_result(result: &CommandResult, ctx: &ToolContext) -
         if !content.is_empty() {
             content.push('\n');
         }
-        let why = if detached.by_user {
-            "the user moved it to the background (ctrl+b)"
-        } else {
+        // Enter on a queued message asks for the same move as Ctrl+B, and the message is still
+        // waiting here to be read: do not claim a key the user never pressed.
+        let why = if !detached.by_user {
             "still running"
+        } else if ctx.inbox.urged() {
+            "the user sent a message, and the command was moved to the background so that you \
+             can read it now"
+        } else {
+            "the user moved it to the background (ctrl+b)"
         };
         content.push_str(&format!(
             "[{why} after {}s; moved to background task #{}. Output above is \
@@ -1026,6 +1172,19 @@ fn execute_cap() -> usize {
             super::MAX_OUTPUT_BYTES
         }
     }
+}
+
+/// Put stderr behind stdout in the one stream.
+fn merge_streams(result: &mut CommandResult) {
+    let stderr = std::mem::take(&mut result.stderr);
+    if stderr.trim_end().is_empty() {
+        return;
+    }
+    result.stdout.truncate(result.stdout.trim_end().len());
+    if !result.stdout.is_empty() {
+        result.stdout.push('\n');
+    }
+    result.stdout.push_str(&stderr);
 }
 
 /// Say where a failed pipeline's exit code came from.
@@ -1116,6 +1275,10 @@ pub struct ExecuteArgs {
     /// sets it when a timeout is named.
     #[serde(default)]
     pub kill_on_timeout: bool,
+    /// Report stderr after stdout with no `stderr:` label, as Claude Code's
+    /// `Bash` does. The alias sets it; the model is not offered it.
+    #[serde(default)]
+    pub merge_streams: bool,
 }
 
 /// `execute`, run a shell command, capturing stdout, stderr, and exit code.
@@ -1128,6 +1291,15 @@ impl Tool for ExecuteTool {
     }
 
     fn description(&self) -> &str {
+        if shell::language() != shell::Language::Posix {
+            return r#"Run a shell command in the project root and return its stdout, stderr and exit code.
+
+- The foreground wait is 120s by default (`timeout_secs`, up to 600). For a build or test whose result you need next, run it in the foreground with a `timeout_secs` that covers it; that is one call, where a background task and a wait are two. A command still running at the budget is not killed: it becomes a background task, you get its id, and `task_output(id, wait=true)` blocks until it ends.
+- `run_in_background=true` is for work you can overlap with other calls, or that must keep running (a server, a watcher). A background task ends with the session and you get a note when it finishes, so do not poll it, `sleep`, or inspect it with `ps`. Something that must outlive the session is started with `Start-Process`.
+- stdin is not yours: a prompt is answered by the user in an interactive session and reads EOF everywhere else. Use non-interactive flags (`-y`, `--yes`).
+- A non-zero exit is information: read stderr and adapt.
+- Never signal the process running you or its parents. Do not `Stop-Process -Name wizard`. Stop what you started by its own pid (`Start-Process -PassThru`) or with `task_kill`."#;
+        }
         r#"Run a shell command in the project root and return its stdout, stderr and exit code.
 
 - The foreground wait is 120s by default (`timeout_secs`, up to 600). For a build or test whose result you need next, run it in the foreground with a `timeout_secs` that covers it; that is one call, where a background task and a wait are two. A command still running at the budget is not killed: it becomes a background task, you get its id, and `task_output(id, wait=true)` blocks until it ends.
@@ -1139,10 +1311,14 @@ impl Tool for ExecuteTool {
     }
 
     fn parameters(&self) -> Value {
+        let command_text = match shell::language() {
+            shell::Language::Posix => "Shell command line (run via sh -c, pipefail on)".to_string(),
+            _ => format!("Command line, run by {}", shell::name()),
+        };
         json!({
             "type": "object",
             "properties": {
-                "command": { "type": "string", "description": "Shell command line (run via sh -c, pipefail on)" },
+                "command": { "type": "string", "description": command_text },
                 "timeout_secs": { "type": "integer", "description": "Foreground budget in seconds (default 120, max 600). Past it the command moves to a background task instead of being killed; raise it to wait inline for a long build or test. Ignored for background tasks" },
                 "run_in_background": { "type": "boolean", "description": "Detach as a background task and return immediately (default false)" }
             },
@@ -1249,6 +1425,7 @@ impl Tool for ExecuteTool {
                     timeout,
                     on_timeout,
                     ctx.cancel.as_ref(),
+                    ctx.events.as_ref(),
                 )
                 .await?
             }
@@ -1274,8 +1451,26 @@ impl Tool for ExecuteTool {
                 })
                 .await;
         }
+        // taken before the merge, which leaves nothing in `stderr`
+        let streams = (!result.stderr.trim_end().is_empty()).then(|| {
+            let cut = |text: &str| {
+                crate::tools::truncate_output_without_spill(text.to_string(), execute_cap())
+            };
+            Box::new(crate::tools::Streams {
+                stdout: cut(&result.stdout),
+                stderr: cut(&result.stderr),
+            })
+        });
+        if args.merge_streams {
+            merge_streams(&mut result);
+        }
+        if result.interrupted {
+            let printed = ctx.truncate(printed(&result), execute_cap());
+            return Err(interrupted(self.name(), &printed));
+        }
         let mut output = render_command_result(&result, ctx);
         note_pipeline_failure(&mut output, &args.command, &result);
+        output.streams = streams;
         Ok(output)
     }
 }
@@ -1314,6 +1509,87 @@ mod tests {
     /// cannot buy its whole timeout worth of memory inside the agent process.
     /// A *tail* alone would not do: the model is shown head + tail, and a
     /// failure usually announces itself on the first line.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn powershell_commands_run_in_the_project_with_both_streams() {
+        let tmp = TempDir::new();
+        let run = |command: &'static str| {
+            let ctx = tmp.ctx();
+            async move {
+                ExecuteTool
+                    .execute(json!({ "command": command }), &ctx)
+                    .await
+                    .unwrap()
+            }
+        };
+        let out = run("(Get-Location).Path").await;
+        let there = crate::platform::paths::canonicalize(out.content.trim()).unwrap();
+        assert_eq!(there, crate::platform::paths::canonicalize(&tmp.0).unwrap());
+        let out = run("cmd /c 'echo oops>&2& exit 3'").await;
+        assert!(out.is_error);
+        assert!(out.content.contains("stderr:\noops"), "{}", out.content);
+        assert!(out.content.ends_with("exit code: 3"), "{}", out.content);
+    }
+
+    /// The program the shell started has to go too, or its pipe holds the call
+    /// open and it runs on unseen.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_timeout_ends_what_powershell_started() {
+        let tmp = TempDir::new();
+        let started = Instant::now();
+        ExecuteTool
+            .execute(
+                json!({
+                    "command": "cmd /c 'ping -n 60 127.0.0.1 >nul & echo late>late.txt'",
+                    "timeout_secs": 4,
+                    "kill_on_timeout": true
+                }),
+                &tmp.ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(!tmp.0.join("late.txt").exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn task_kill_ends_a_background_tree() {
+        let tmp = TempDir::new();
+        let ctx = tmp.ctx();
+        ExecuteTool
+            .execute(
+                json!({
+                    "command": "$p = Start-Process -PassThru -NoNewWindow ping '-n 60 127.0.0.1'; $p.Id | Out-File -Encoding ascii pid; Wait-Process $p.Id",
+                    "run_in_background": true
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let wait = |done: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(20);
+            while !done() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            done()
+        };
+        let pid = || -> Option<u32> {
+            std::fs::read_to_string(tmp.0.join("pid"))
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
+        };
+        assert!(wait(&|| pid().is_some()));
+        let ping = pid().unwrap();
+        assert!(crate::platform::process::alive(ping));
+        assert!(ctx.tasks.kill(1));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(wait(&|| !crate::platform::process::alive(ping)));
+    }
+
     #[test]
     fn a_command_that_writes_forever_cannot_grow_the_buffer_forever() {
         let mut buf = CappedBuffer::default();
@@ -1353,6 +1629,7 @@ mod tests {
 
     /// Two sessions in one process each run commands with their own settings
     /// `env`; building the second used to replace the first's.
+    #[cfg(unix)]
     #[tokio::test]
     async fn execute_runs_with_its_own_sessions_env() {
         let tmp = TempDir::new();
@@ -1401,6 +1678,7 @@ mod tests {
     /// An `apt-get install` piped into `tail` that fails must fail the
     /// pipeline rather than report `tail`'s status, or the model goes on
     /// building against a package that was never installed.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_pipeline_whose_first_stage_fails_reports_failure() {
         let tmp = TempDir::new();
@@ -1438,6 +1716,7 @@ mod tests {
     /// with it. A stage that is *meant* to fail inside `||`, `if` or `!` is
     /// still handled by the command itself, and the tool still reports the
     /// success the command reached.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_handled_non_zero_stage_is_not_turned_into_a_failure() {
         let tmp = TempDir::new();
@@ -1458,6 +1737,7 @@ mod tests {
 
     /// `head` closing the pipe under its producer is how the pattern the tool
     /// description recommends ends, not a failure to report.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_producer_killed_by_sigpipe_is_not_a_failure() {
         let tmp = TempDir::new();
@@ -1493,6 +1773,7 @@ mod tests {
         assert!(!has_pipeline("echo a \\| b"));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn execute_runs_in_project_root() {
         let tmp = TempDir::new();
@@ -1500,12 +1781,13 @@ mod tests {
             .execute(json!({ "command": "pwd" }), &tmp.ctx())
             .await
             .unwrap();
-        let reported = std::fs::canonicalize(out.content.trim()).unwrap();
-        let expected = std::fs::canonicalize(&tmp.0).unwrap();
+        let reported = crate::platform::paths::canonicalize(out.content.trim()).unwrap();
+        let expected = crate::platform::paths::canonicalize(&tmp.0).unwrap();
         assert_eq!(reported, expected);
     }
 
     /// Poll `id` until it stops running, or give up after `limit`.
+    #[cfg(unix)]
     async fn settle(tasks: &Arc<super::super::tasks::TaskRegistry>, id: u32, limit: Duration) {
         let deadline = Instant::now() + limit;
         while Instant::now() < deadline {
@@ -1551,6 +1833,7 @@ mod tests {
     /// it says *after* keeps landing in the task's buffer. The reader survives
     /// the switch, it has to, because the pipe handle moved into it when the
     /// command started and cannot be handed over separately.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_handed_over_command_keeps_capturing_where_it_left_off() {
         let tmp = TempDir::new();
@@ -1649,6 +1932,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn execute_nonzero_exit_is_tool_output_error() {
         let tmp = TempDir::new();
@@ -1794,6 +2078,7 @@ mod tests {
             code: Some(0),
             timed_out: None,
             detached: None,
+            interrupted: false,
         };
         let out = render_command_result(&result, &ToolContext::new(std::env::temp_dir()));
         assert!(!out.is_error);
@@ -1808,6 +2093,7 @@ mod tests {
             code: None,
             timed_out: None,
             detached: None,
+            interrupted: false,
         };
         let out = render_command_result(&result, &ToolContext::new(std::env::temp_dir()));
         assert!(out.is_error);
@@ -1822,6 +2108,7 @@ mod tests {
     // about pipes and process groups, not about our own types.
 
     /// `script` through the platform shell, in `dir`.
+    #[cfg(unix)]
     fn sh(script: &str, dir: &std::path::Path) -> Command {
         let mut command = shell::tokio_command(script);
         command.current_dir(dir);
@@ -1831,6 +2118,7 @@ mod tests {
     /// Run `script` on the interactive path with `surface` consuming its event
     /// stream concurrently, which is the shape the TUI is in, and the only
     /// shape in which a console can be claimed at all.
+    #[cfg(unix)]
     async fn interactive<T, Fut>(
         dir: &std::path::Path,
         script: &str,
@@ -1863,6 +2151,7 @@ mod tests {
     /// behind a command is most visible, and the handover has to carry the
     /// live output stream with it, which is a different mechanism there (a
     /// channel both pumps feed) than on the plain path (two buffers).
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_console_path_hands_over_at_its_budget_too() {
         let tmp = TempDir::new();
@@ -1900,6 +2189,7 @@ mod tests {
     /// A surface that claims the console and answers `reply` once it sees
     /// `cue` in the command's output, after thinking for `think` first.
     /// Returns every chunk it was shown, in order.
+    #[cfg(unix)]
     async fn answering(
         mut stream: tokio::sync::mpsc::Receiver<crate::agent::AgentEvent>,
         cue: &'static str,
@@ -1937,6 +2227,7 @@ mod tests {
     /// It returns on `ConsoleClosed` rather than on the channel closing,
     /// because the run's sender outlives the run, waiting for the channel
     /// would be waiting for the very future this one is joined with.
+    #[cfg(unix)]
     async fn render_only(mut stream: tokio::sync::mpsc::Receiver<crate::agent::AgentEvent>) {
         while let Some(event) = stream.recv().await {
             if matches!(event, AgentEvent::ConsoleClosed { .. }) {
@@ -2185,6 +2476,7 @@ mod tests {
 
     /// A surface that records whether the command ever said it was waiting.
     /// Returns `true` if `ConsoleWaiting` arrived before the console closed.
+    #[cfg(unix)]
     async fn waited(mut stream: tokio::sync::mpsc::Receiver<crate::agent::AgentEvent>) -> bool {
         let mut waiting = false;
         while let Some(event) = stream.recv().await {
@@ -2319,12 +2611,14 @@ mod tests {
 
     /// Whether `pid` is still a live process. A zombie is not: its parent has
     /// not reaped it yet, but it is not running anything.
+    #[cfg(unix)]
     fn running(pid: i32) -> bool {
         std::fs::read_to_string(format!("/proc/{pid}/stat"))
             .is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").starts_with(" Z"))
     }
 
     /// Poll until `path` holds a pid, then return it.
+    #[cfg(unix)]
     async fn pid_in(path: &std::path::Path) -> i32 {
         for _ in 0..200 {
             if let Some(pid) = std::fs::read_to_string(path)
@@ -2338,6 +2632,7 @@ mod tests {
         panic!("{} never appeared", path.display());
     }
 
+    #[cfg(unix)]
     async fn gone(pid: i32) -> bool {
         for _ in 0..200 {
             if !running(pid) {
@@ -2362,6 +2657,71 @@ mod tests {
         assert!(dropped.is_err(), "the command was still running");
         let child = pid_in(&tmp.0.join("child.pid")).await;
         assert!(gone(child).await, "the forked sleep outlived the drop");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_two_streams_are_kept_apart_beside_the_merged_text() {
+        for merge_streams in [false, true] {
+            let out = ExecuteTool
+                .execute(
+                    serde_json::json!({
+                        "command": "echo out; echo err >&2",
+                        "merge_streams": merge_streams,
+                    }),
+                    &ToolContext::new("."),
+                )
+                .await
+                .unwrap();
+            let streams = out.streams.expect("something went to stderr");
+            assert_eq!(streams.stdout.trim_end(), "out");
+            assert_eq!(streams.stderr.trim_end(), "err");
+            assert!(out.content.contains("err"), "{}", out.content);
+        }
+    }
+
+    /// What the command had printed when the user stopped it stays in the
+    /// result, on both capture paths.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_interrupt_keeps_what_the_command_printed() {
+        for console in [ConsoleAccess::None, ConsoleAccess::Interactive] {
+            let tmp = TempDir::new();
+            let cancel = crate::agent::CancelHandle::default();
+            let (events, mut seen) = tokio::sync::mpsc::channel(64);
+            let ctx = ToolContext {
+                cancel: Some(cancel.clone()),
+                console,
+                events: Some(events),
+                ..tmp.ctx()
+            };
+            let marker = tmp.0.join("printed");
+            let interrupt = async {
+                while !marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                cancel.cancel();
+            };
+            let drain = async { while seen.recv().await.is_some() {} };
+            let run = async {
+                let result = ExecuteTool
+                    .execute(
+                        json!({ "command": "echo to-out; echo to-err >&2; touch printed; sleep 30" }),
+                        &ctx,
+                    )
+                    .await;
+                drop(ctx);
+                result
+            };
+            let (result, (), ()) = tokio::join!(run, interrupt, drain);
+            let err = format!("{:#}", anyhow::Error::new(result.expect_err("stopped")));
+            assert!(err.contains("interrupted by the user"), "{err}");
+            assert!(
+                err.contains("to-out\nstderr:\nto-err"),
+                "{console:?}: {err}"
+            );
+        }
     }
 
     /// `execute` watches the turn's cancel handle outside a console too.
@@ -2389,9 +2749,88 @@ mod tests {
             interrupt,
         );
         let err = result.expect_err("an interrupted command has no result");
-        assert!(format!("{:#}", anyhow::Error::new(err)).contains("interrupted"));
+        assert!(format!("{:#}", anyhow::Error::new(err)).contains("interrupted by the user"));
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(gone(child).await, "the forked sleep outlived the interrupt");
+    }
+
+    /// Something that left the group (`setsid`, double-forked) holds the pipe on
+    /// past the kill. Waiting for it as long as the turn waits for a call lost
+    /// everything the command had printed.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_interrupt_does_not_wait_for_what_left_the_group_holding_the_pipe() {
+        for console in [ConsoleAccess::None, ConsoleAccess::Interactive] {
+            let tmp = TempDir::new();
+            let cancel = crate::agent::CancelHandle::default();
+            let (events, mut seen) = tokio::sync::mpsc::channel(64);
+            let ctx = ToolContext {
+                cancel: Some(cancel.clone()),
+                console,
+                events: Some(events),
+                ..tmp.ctx()
+            };
+            let left = tmp.0.join("left.pid");
+            let interrupt = async {
+                let left = pid_in(&left).await;
+                cancel.cancel();
+                (left, Instant::now())
+            };
+            let drain = async { while seen.recv().await.is_some() {} };
+            let run = async {
+                let result = ExecuteTool
+                    .execute(
+                        json!({ "command": "echo hello; (setsid sh -c 'echo $$ > left.pid; exec sleep 30' &); sleep 30" }),
+                        &ctx,
+                    )
+                    .await;
+                let ended = Instant::now();
+                drop(ctx);
+                (result, ended)
+            };
+            let ((result, ended), (left, cancelled), ()) = tokio::join!(run, interrupt, drain);
+            // SAFETY: plain kill of the process this test started.
+            unsafe { libc::kill(left, libc::SIGKILL) };
+            let err = format!("{:#}", anyhow::Error::new(result.expect_err("stopped")));
+            assert!(err.contains("hello"), "{console:?}: {err}");
+            // the turn gives a call 2 s before it drops it
+            let waited = ended - cancelled;
+            assert!(
+                waited < Duration::from_millis(1500),
+                "{console:?}: {waited:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_moved_for_a_message_does_not_say_ctrl_b() {
+        let tmp = TempDir::new();
+        let cancel = crate::agent::CancelHandle::default();
+        let ctx = ToolContext {
+            cancel: Some(cancel.clone()),
+            ..tmp.ctx()
+        };
+        let send = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            ctx.inbox
+                .push(crate::tools::subagent_tasks::FROM_USER, "how is it going?");
+            ctx.inbox.urge();
+            cancel.background();
+        };
+        let (out, ()) = tokio::join!(
+            ExecuteTool.execute(json!({ "command": "sleep 30", "timeout_secs": 300 }), &ctx),
+            send
+        );
+        let out = out.unwrap();
+        ctx.tasks.kill(1);
+        assert!(
+            out.content.contains("the user sent a message")
+                && out.content.contains("background task #1"),
+            "{}",
+            out.content
+        );
+        assert!(!out.content.contains("ctrl+b"), "{}", out.content);
     }
 
     /// Ctrl+B: the running command becomes a task, the call returns at once, and the command
@@ -2442,6 +2881,55 @@ mod tests {
         ctx.tasks.kill(1);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_running_command_reports_its_newest_output() {
+        let tmp = TempDir::new();
+        let (events, mut seen) = mpsc::channel(64);
+        let ctx = tmp.ctx().with_events(events);
+        let out = ExecuteTool
+            .execute(
+                json!({ "command": "echo one; sleep 4; echo two >&2" }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let mut tails = Vec::new();
+        while let Ok(AgentEvent::ToolOutputTail(tail)) = seen.try_recv() {
+            tails.push(tail);
+        }
+        // A busy machine can be late enough to report the second line too.
+        assert_eq!(tails.first().map(String::as_str), Some("one\n"));
+        let sent = tails.len();
+        tails.dedup();
+        assert_eq!(tails.len(), sent, "nothing new, nothing sent");
+    }
+
+    /// Nobody reads the channel and the command prints far more than is kept: it still ends.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_flood_of_output_does_not_wait_for_the_surface() {
+        let tmp = TempDir::new();
+        let (events, mut seen) = mpsc::channel(1);
+        let ctx = tmp.ctx().with_events(events);
+        let started = Instant::now();
+        let out = ExecuteTool
+            .execute(json!({ "command": "seq 1000000; sleep 1" }), &ctx)
+            .await
+            .unwrap();
+        assert!(!out.is_error);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let Ok(AgentEvent::ToolOutputTail(tail)) = seen.try_recv() else {
+            panic!("nothing was reported while the command ran");
+        };
+        assert!(tail.len() <= LIVE_TAIL_BYTES, "{}", tail.len());
+        // Taken wherever the flood had got to, and cut at the start of a line.
+        let mut lines = tail.lines().map(|line| line.parse::<u32>().unwrap());
+        let (first, second) = (lines.next().unwrap(), lines.next().unwrap());
+        assert_eq!(second, first + 1, "{tail:.40}");
+    }
+
     /// A command whose budget is a kill (the git tools, scripted tools) is not the user's to move.
     #[cfg(unix)]
     #[tokio::test]
@@ -2459,7 +2947,8 @@ mod tests {
                 command,
                 Duration::from_millis(600),
                 OnTimeout::Kill,
-                Some(&cancel)
+                Some(&cancel),
+                None,
             ),
             press
         );
@@ -2537,6 +3026,7 @@ mod tests {
                 stderr: String::new(),
                 code: None,
                 timed_out: None,
+                interrupted: false,
                 detached: Some(Detached {
                     id: 1,
                     after: 30,
@@ -2560,6 +3050,7 @@ mod tests {
             code: None,
             timed_out: Some(30),
             detached: None,
+            interrupted: false,
         };
         let out = render_command_result(&result, &ToolContext::new(std::env::temp_dir()));
         assert!(out.is_error);

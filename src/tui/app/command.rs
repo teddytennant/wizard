@@ -24,9 +24,7 @@ use crate::commands::surface::{
 };
 use crate::commands::{PluginsAction, ProviderAction, ServerAction, SlashCommand};
 use crate::config::providers::{self, Check};
-use crate::config::{
-    Config, Mode, ProviderConfig, ProviderKind, ReasoningEffort, StepBudget, UltraConfig,
-};
+use crate::config::{Config, ProviderConfig, ProviderKind, ReasoningEffort, UltraConfig};
 use crate::ext::evolve::{EvolveRequest, EvolveTier, Evolver};
 use crate::ext::mcp::{McpConfig, McpManager};
 use crate::llm::provider::LlmProvider;
@@ -164,24 +162,24 @@ async fn git_diff_untracked(root: &Path, file: &str) -> String {
 ///
 /// Every look is a different process (`wizard-ui-*`). The binary is found
 /// before the config is written, then the TUI quits the way `/quit` does and
-/// the look starts once the terminal is restored. Codex without its binary is
+/// the look starts once the terminal is restored. Wizard without its binary is
 /// drawn here instead; any other missing binary is an error.
 ///
 /// Switching brings the new skin's palette with it, unconditionally: a skin
 /// owns its colors outright, so there is no setting to defer to.
 pub(super) fn ui_command(app: &mut App, name: Option<&str>) -> String {
     let Some(name) = name else {
-        return skin::listing(skin::Skin::Codex);
+        return skin::listing(skin::Skin::Wizard);
     };
 
     let Some(switched) = skin::Skin::from_key(name) else {
-        return format!("error: unknown skin '{name}'. /ui lists them.");
+        return format!("error: unknown look '{name}'. /ui lists them.");
     };
 
     if let Some(gone) = skin::retired(name) {
         return format!("error: the {gone} look is gone. /ui lists the rest.");
     }
-    // A full look with no in-process frame has to leave. Codex leaves only
+    // A full look with no in-process frame has to leave. Wizard leaves only
     // when its binary is installed; otherwise it stays drawn here.
     let bin = switched.companion_bin();
     if !switched.in_process() || skin::launch::companion_installed(bin) {
@@ -191,6 +189,18 @@ pub(super) fn ui_command(app: &mut App, name: Option<&str>) -> String {
         };
         if let Err(err) = skin::launch::find_companion(&wizard, bin) {
             return format!("error: {err:#}");
+        }
+        // Leaving ends the turn and what runs in the background: ask once first.
+        if app.ui_asked.take() != Some(switched)
+            && let Some(warning) = skin::switch_warning(
+                switched,
+                app.status.busy,
+                app.status.background_tasks,
+                app.status.background_subagents,
+            )
+        {
+            app.ui_asked = Some(switched);
+            return warning;
         }
         if let Err(err) = save_skin(app, switched) {
             return format!("error: could not save config: {err:#}");
@@ -244,7 +254,6 @@ pub(super) struct CommandContext<'a> {
     pub(super) skills: &'a mut Vec<Skill>,
     pub(super) project_root: &'a Path,
     pub(super) mcp_path: &'a Path,
-    pub(super) genie_max_steps: StepBudget,
     pub(super) events: &'a EventLoop,
 }
 
@@ -313,6 +322,14 @@ impl CommandContext<'_> {
         crate::agent::session_registry::remove(&self.app.session_id);
         self.app.session_id = id;
         crate::agent::session_registry::write(&self.app.session_record());
+        self.forget_verdicts();
+    }
+
+    /// A critic or review still running judges the conversation that was just
+    /// replaced; its rework must not land in this one.
+    fn forget_verdicts(&mut self) {
+        self.app.stop_goal_loop("the conversation changed");
+        self.app.review_request = None;
     }
 
     /// `/clear`: rotate the session and empty the transcript view.
@@ -333,9 +350,6 @@ impl CommandContext<'_> {
         // Drop any prompts queued behind a previous turn, a cleared
         // conversation shouldn't auto-fire messages the user typed mid-turn.
         self.app.message_queue.clear();
-        // That queue may have held the goal's next turn, and the conversation
-        // it was continuing is gone.
-        self.app.stop_goal_loop("the conversation was cleared");
         self.app.scroll_to_bottom();
         // Mirror the agent's counter reset so the status bar drops the previous
         // conversation's totals immediately (not after the next Usage event).
@@ -501,38 +515,6 @@ impl CommandContext<'_> {
         );
     }
 
-    /// Open the interactive mode picker.
-    fn open_mode_picker(&mut self) {
-        if self.agent_unavailable("switch modes") {
-            return;
-        }
-        let items = vec![
-            PickerItem {
-                value: "genie".to_string(),
-                detail: "interactive — bypass permissions; acts without asking".to_string(),
-                current: self.app.mode() == Mode::Genie,
-            },
-            PickerItem {
-                value: "sovereign".to_string(),
-                detail: "autonomous — works continuously; self-directing".to_string(),
-                current: self.app.mode() == Mode::Sovereign,
-            },
-            PickerItem {
-                value: "chat".to_string(),
-                detail: "conversation — web search only, no project tools".to_string(),
-                current: self.app.mode() == Mode::Chat,
-            },
-        ];
-        let selected = items.iter().position(|item| item.current).unwrap_or(0);
-        self.app.picker = Some(Picker {
-            kind: PickerKind::Mode,
-            title: " select mode ".to_string(),
-            items,
-            selected,
-            filter: String::new(),
-        });
-    }
-
     /// `/agents`: open the subagent roster picker. Lists the built-in and
     /// user-defined subagents with their purpose, tool scope, and step budget.
     /// Selecting one pre-fills a delegation request (subagents are spawned by
@@ -586,11 +568,7 @@ impl CommandContext<'_> {
 
     /// Shift+Tab. Genie walks genie → ask → plan → omakase → genie. The ask
     /// stop is skipped when the session's own permission mode already asks.
-    /// Sovereign and chat are `/mode`'s, and this does not leave them.
     pub(crate) fn cycle_mode(&mut self) {
-        if self.app.mode() != crate::config::Mode::Genie {
-            return;
-        }
         let plan = PlanState {
             plan: self.app.plan_mode,
             omakase: self.app.omakase,
@@ -689,6 +667,7 @@ impl CommandContext<'_> {
                     // conversation into the transcript view (same as `/resume`).
                     let entries = agent.session().entries().unwrap_or_default();
                     self.app.load_transcript(&entries);
+                    self.forget_verdicts();
                 }
                 self.app.notice(said);
             }
@@ -892,30 +871,6 @@ impl CommandContext<'_> {
         }
         self.app.notice(format!("forking: {task}"));
         self.app.pending_fork = Some(task);
-    }
-
-    fn switch_mode(&mut self, mode: Mode) -> bool {
-        if self.agent_unavailable("switch modes") {
-            return false;
-        }
-        if let Some(agent) = self.agent_slot.as_mut() {
-            agent.set_mode(mode);
-        }
-        self.app.config.mode = mode;
-        self.app.keep(Setting::Mode);
-        self.app.status.mode = mode;
-        match mode {
-            Mode::Sovereign => {
-                self.app.config.max_steps = self.app.config.max_steps.for_mode(Mode::Sovereign);
-            }
-            Mode::Genie | Mode::Chat => {
-                self.app.config.max_steps = self.genie_max_steps;
-            }
-        }
-        self.app.status.max_steps = self.app.config.max_steps;
-        // Persist so the mode survives a restart (consistent with /provider).
-        self.persist_config();
-        true
     }
 
     /// Open the interactive reasoning-effort picker (`/effort`).
@@ -1482,7 +1437,7 @@ impl CommandContext<'_> {
                     &self.app.config.active().name,
                     &providers::process_env,
                 );
-                self.app.notice(listing);
+                self.app.notice(providers::in_place(listing));
             }
             ProviderAction::Use(name) => self.provider_use(name).await,
             ProviderAction::Connect { what, .. } if what.is_empty() => {
@@ -1564,7 +1519,8 @@ impl CommandContext<'_> {
         let unchecked = match providers::check(&mut add).await {
             Check::Ok => None,
             Check::Rejected(reason) => {
-                return self.app.notice(format!("{reason}. Nothing was added."));
+                let kept = if add.rekeys { "changed" } else { "added" };
+                return self.app.notice(format!("{reason}. Nothing was {kept}."));
             }
             Check::Unreachable(reason) => Some(reason),
         };
@@ -1574,9 +1530,10 @@ impl CommandContext<'_> {
         {
             return self.app.notice(format!("could not store the key: {err:#}"));
         }
+        let did = if add.rekeys { "new key for" } else { "added" };
         let summary = match unchecked {
-            Some(reason) => format!("added {name}, unchecked: {reason}"),
-            None => format!("added {name} · {}", add.provider.model),
+            Some(reason) => format!("{did} {name}, unchecked: {reason}"),
+            None => format!("{did} {name} · {}", add.provider.model),
         };
         self.add_provider_config(add.provider, summary).await;
     }
@@ -1944,7 +1901,6 @@ impl CommandSurface for CommandContext<'_> {
             provider_name: provider.name.clone(),
             provider_kind: provider.kind,
             provider_base_url: provider.base_url.clone(),
-            mode: self.app.mode(),
             effort: self.app.config.reasoning_effort,
             max_steps: None,
             session: agent.map(|agent| agent.session().id.clone()),
@@ -1954,8 +1910,12 @@ impl CommandSurface for CommandContext<'_> {
             // two flat totals and nothing else, so mid-turn there is no cache
             // split to report and `/cost` says so by pricing as all-fresh.
             cache_tokens: agent.map(|agent| agent.usage().session_cache_totals()),
+            apart: agent
+                .map(|agent| agent.usage().session_apart())
+                .unwrap_or_default(),
+            resumed: agent.is_some_and(|agent| agent.usage().resumed()),
             reasoning_tokens: agent.map(|agent| agent.usage().session_reasoning_tokens()),
-            context_tokens: None,
+            context_tokens: agent.map(|agent| agent.context_tokens()),
             background_tasks: agent.map(|agent| agent.running_tasks()),
             todos: crate::tools::todo::progress(&self.app.todos),
             plan: self.plan(),
@@ -1963,6 +1923,10 @@ impl CommandSurface for CommandContext<'_> {
             usd_per_mtok_in: provider.usd_per_mtok_in,
             usd_per_mtok_out: provider.usd_per_mtok_out,
         }
+    }
+
+    fn policy(&self) -> Option<crate::agent::permissions::Policy> {
+        self.agent_slot.as_ref().map(|agent| agent.hooks().policy())
     }
 
     fn plan(&self) -> PlanState {
@@ -1999,10 +1963,6 @@ impl CommandSurface for CommandContext<'_> {
             Some((name, model)) => self.switch_provider_model(name, model).await,
             None => self.switch_model(tag),
         }
-    }
-
-    async fn set_mode(&mut self, mode: Mode) -> bool {
-        self.switch_mode(mode)
     }
 
     async fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool {
@@ -2070,7 +2030,6 @@ impl CommandSurface for CommandContext<'_> {
     async fn open(&mut self, chooser: Chooser) -> bool {
         match chooser {
             Chooser::Model => self.open_model_picker().await,
-            Chooser::Mode => self.open_mode_picker(),
             Chooser::Effort => self.open_effort_picker(),
             Chooser::Rewind => self.open_rewind_picker(),
             Chooser::Resume => self.app.open_resume_picker(self.events.sender(), false),
@@ -2304,7 +2263,6 @@ mod tests {
                 skills: &mut self.skills,
                 project_root: self.root.path(),
                 mcp_path: self.root.path(),
-                genie_max_steps: StepBudget::default(),
                 events: &self.events,
             }
         }
@@ -2362,5 +2320,13 @@ mod tests {
         assert_ne!(new, old);
         assert_eq!(rig.app.session_id, new);
         assert_eq!(rig.app.session_record().id, new);
+    }
+
+    #[tokio::test]
+    async fn clearing_drops_the_review_in_flight() {
+        let mut rig = Rig::new().await;
+        rig.app.review_request = Some("do it".to_string());
+        rig.ctx().clear_conversation();
+        assert_eq!(rig.app.review_request, None);
     }
 }

@@ -1,7 +1,7 @@
 //! Start a look. The looks are separate binaries installed next to `wizard`.
 //! The look runs as a child and this process waits for it, so the update check
 //! it already started can finish and `/ui` inside the look can start another
-//! when it quits. The conversation, model and mode go along as a [`Handoff`];
+//! when it quits. The conversation and model go along as a [`Handoff`];
 //! the session store is the same one `wizard acp` already uses.
 
 use std::path::{Path, PathBuf};
@@ -9,32 +9,36 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use super::Skin;
-use super::handoff::{self, Handoff};
-use crate::agent::permissions::PermissionMode;
+use super::handoff::{self, Handoff, Window};
 use crate::claude::statusline::PROJECT_ENV as PROJECT_STATUS_LINE;
 use crate::claude::trust::{self, Gate};
-use crate::platform::process::{DieWithParentExt, PARENT_ENV};
+use crate::cli::run_flags;
+#[cfg(unix)]
+use crate::platform::process::DieWithParentExt;
+use crate::platform::process::PARENT_ENV;
 
 /// The looks run this binary as `wizard acp`, and read its path from here.
 const WIZARD_BIN: &str = "WIZARD_BIN";
 
 /// Run the `wizard-ui-*` binary for `skin` with `args` and wait for it,
-/// carrying `handoff` into it. Returns its exit code.
+/// carrying `handoff` into it. Returns its exit code, and the switch of looks it asked for.
 ///
 /// The terminal must already be restored: the look sets it up for itself.
 pub async fn run(
     skin: Skin,
     args: &[String],
     handoff: Option<&Handoff>,
-    provider: Option<&str>,
-    permission_mode: Option<PermissionMode>,
-) -> Result<i32> {
+    flags: Option<&str>,
+) -> Result<(i32, Option<(Skin, Handoff)>)> {
     let name = skin.companion_bin();
     let wizard = std::env::current_exe().context("finding this wizard binary")?;
     let program = find_companion(&wizard, name)?;
+    let window = Window::new(skin)?;
     let mut cmd = tokio::process::Command::new(&program);
     cmd.args(args);
     cmd.env(WIZARD_BIN, &wizard);
+    cmd.env(handoff::LOOK_ENV, skin.key());
+    cmd.env(handoff::FILE_ENV, &window.file);
     // `kill -9` of this process must not leave the look drawing on a terminal
     // the shell has taken back. SIGTERM, not SIGKILL: the look puts the
     // terminal right on the way out. Only wizard-tui reads the pid, to notice
@@ -49,15 +53,12 @@ pub async fn run(
     // The look must not see WIZARD_SKIN: its own `wizard acp` children would
     // inherit it, and the choice it already made is the one being run.
     cmd.env_remove(super::ENV_SKIN);
-    // `--provider` is for this run, so the look's `wizard acp` has to be told.
-    match provider {
-        Some(name) => cmd.env(super::ENV_PROVIDER, name),
-        None => cmd.env_remove(super::ENV_PROVIDER),
+    // The flags of this run, for the look's `wizard acp`.
+    match flags {
+        Some(flags) => cmd.env(run_flags::ENV, flags),
+        None => cmd.env_remove(run_flags::ENV),
     };
-    match permission_mode {
-        Some(mode) => cmd.env(super::ENV_PERMISSION_MODE, mode.as_str()),
-        None => cmd.env_remove(super::ENV_PERMISSION_MODE),
-    };
+    cmd.env_remove(run_flags::PERMISSION_MODE_ENV);
     match handoff {
         Some(handoff) => cmd.env(handoff::ENV, handoff.to_env()),
         None => cmd.env_remove(handoff::ENV),
@@ -71,10 +72,14 @@ pub async fn run(
     };
     #[cfg(unix)]
     let _interrupts = IgnoreInterrupts::during(&mut cmd);
+    let signals = Signals::listen()?;
     let mut child = cmd
         .spawn()
         .with_context(|| format!("starting {name} ({})", program.display()))?;
-    wait(&mut child).await
+    let code = signals.wait(&mut child).await;
+    // taken however the look ended, so the file does not stay behind
+    let switch = window.take();
+    Ok((code?, switch))
 }
 
 /// The `statusLine` a trusted project's settings add to the user's, as JSON, for
@@ -92,38 +97,62 @@ fn project_status_line(project: &Path) -> Option<String> {
         .then(|| approved.to_string())
 }
 
-/// Wait for the look. SIGTERM or SIGHUP sent to this process goes on to the
-/// look, which puts the terminal back before it exits; this process then
-/// exits like the signal. Left to their default, they killed `wizard` and
-/// left the look drawing on a terminal the shell had taken back.
+/// SIGTERM and SIGHUP sent to this process go on to the look, which puts the
+/// terminal back before it exits; this process then exits like the signal.
+/// Left to their default, they killed `wizard` and left the look drawing on a
+/// terminal the shell had taken back. Made before the look is started, or one
+/// that comes in between is lost.
 #[cfg(unix)]
-async fn wait(child: &mut tokio::process::Child) -> Result<i32> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut term = signal(SignalKind::terminate()).context("listening for SIGTERM")?;
-    let mut hup = signal(SignalKind::hangup()).context("listening for SIGHUP")?;
-    let mut forwarded = None;
-    loop {
-        let signo = tokio::select! {
-            status = child.wait() => {
-                let status = status.context("waiting for the look")?;
-                return Ok(forwarded.map_or_else(|| exit_code(status), |signo| 128 + signo));
+struct Signals {
+    term: tokio::signal::unix::Signal,
+    hup: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl Signals {
+    fn listen() -> Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self {
+            term: signal(SignalKind::terminate()).context("listening for SIGTERM")?,
+            hup: signal(SignalKind::hangup()).context("listening for SIGHUP")?,
+        })
+    }
+
+    /// Wait for the look to end, and give its exit code.
+    async fn wait(mut self, child: &mut tokio::process::Child) -> Result<i32> {
+        let mut forwarded = None;
+        loop {
+            let signo = tokio::select! {
+                status = child.wait() => {
+                    let status = status.context("waiting for the look")?;
+                    return Ok(forwarded.map_or_else(|| exit_code(status), |signo| 128 + signo));
+                }
+                _ = self.term.recv() => libc::SIGTERM,
+                _ = self.hup.recv() => libc::SIGHUP,
+            };
+            if let Some(pid) = child.id() {
+                // SAFETY: a signal to the child this process started and still waits on.
+                unsafe { libc::kill(pid as libc::pid_t, signo) };
             }
-            _ = term.recv() => libc::SIGTERM,
-            _ = hup.recv() => libc::SIGHUP,
-        };
-        if let Some(pid) = child.id() {
-            // SAFETY: a signal to the child this process started and still waits on.
-            unsafe { libc::kill(pid as libc::pid_t, signo) };
+            forwarded = Some(signo);
         }
-        forwarded = Some(signo);
     }
 }
 
 #[cfg(not(unix))]
-async fn wait(child: &mut tokio::process::Child) -> Result<i32> {
-    Ok(exit_code(
-        child.wait().await.context("waiting for the look")?,
-    ))
+struct Signals;
+
+#[cfg(not(unix))]
+impl Signals {
+    fn listen() -> Result<Self> {
+        Ok(Self)
+    }
+
+    async fn wait(self, child: &mut tokio::process::Child) -> Result<i32> {
+        Ok(exit_code(
+            child.wait().await.context("waiting for the look")?,
+        ))
+    }
 }
 
 fn exit_code(status: std::process::ExitStatus) -> i32 {
@@ -195,7 +224,7 @@ pub fn companion_installed(name: &str) -> bool {
 pub fn find_companion(wizard: &Path, name: &str) -> Result<PathBuf> {
     if let Some(found) = search_dirs(wizard)
         .into_iter()
-        .map(|dir| dir.join(name))
+        .map(|dir| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
         .find(|candidate| candidate.is_file())
     {
         return Ok(found);
@@ -205,7 +234,7 @@ pub fn find_companion(wizard: &Path, name: &str) -> Result<PathBuf> {
         .or_else(|| name.strip_prefix("wizard-"))
         .unwrap_or(name);
     bail!(
-        "the {look} look is not installed. Re-run the installer, or put {name} next to wizard ({}) or on PATH.",
+        "the {look} look is not installed. Run `wizard ui {look}`, or put {name} next to wizard ({}) or on PATH.",
         wizard
             .parent()
             .map(|dir| dir.join(name))
@@ -220,7 +249,10 @@ fn search_dirs(wizard: &Path) -> Vec<PathBuf> {
     let path = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
         .unwrap_or_default();
-    beside.into_iter().chain(path).collect()
+    let clients = crate::platform::paths::state_dir()
+        .ok()
+        .map(|dir| dir.join("clients"));
+    beside.into_iter().chain(path).chain(clients).collect()
 }
 
 /// Tests never look beside the test binary or on `PATH`: a machine with the
@@ -274,22 +306,22 @@ mod tests {
         let _search = pin_search(dir.path());
         let args = ["--prompt".to_string(), "hi there".to_string()];
         assert_eq!(
-            run(Skin::Pi, &args, None, None, None)
+            run(Skin::Pi, &args, None, None)
                 .await
                 .expect("the look runs"),
-            7
+            (7, None)
         );
     }
 
     #[tokio::test]
-    async fn the_runs_provider_reaches_the_look_and_a_stale_one_does_not() {
+    async fn the_runs_flags_reach_the_look_and_stale_ones_do_not() {
         let dir = tempfile::tempdir().expect("tempdir");
         let look = dir.path().join("wizard-ui-claude");
         let seen = dir.path().join("seen");
         std::fs::write(
             &look,
             format!(
-                "#!/bin/sh\nprintf %s \"$WIZARD_RUN_PROVIDER\" > {}\n",
+                "#!/bin/sh\nprintf %s \"$WIZARD_RUN_FLAGS\" > {}\n",
                 seen.display()
             ),
         )
@@ -297,38 +329,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&look, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let _search = pin_search(dir.path());
-        run(Skin::Claude, &[], None, Some("claude"), None)
+        let flags = run_flags::to_env(["wizard", "--model", "m"].map(Into::into));
+        run(Skin::Claude, &[], None, Some(&flags))
             .await
             .expect("the look runs");
-        assert_eq!(std::fs::read_to_string(&seen).expect("written"), "claude");
-        run(Skin::Claude, &[], None, None, None)
-            .await
-            .expect("the look runs");
-        assert_eq!(std::fs::read_to_string(&seen).expect("written"), "");
-    }
-
-    #[tokio::test]
-    async fn the_runs_permission_mode_reaches_the_look() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let look = dir.path().join("wizard-ui-claude");
-        let seen = dir.path().join("seen");
-        std::fs::write(
-            &look,
-            format!(
-                "#!/bin/sh\nprintf %s \"$WIZARD_RUN_PERMISSION_MODE\" > {}\n",
-                seen.display()
-            ),
-        )
-        .expect("write the look");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&look, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        let _search = pin_search(dir.path());
-        let mode = Some(PermissionMode::Default);
-        run(Skin::Claude, &[], None, None, mode)
-            .await
-            .expect("the look runs");
-        assert_eq!(std::fs::read_to_string(&seen).expect("written"), "default");
-        run(Skin::Claude, &[], None, None, None)
+        assert_eq!(std::fs::read_to_string(&seen).expect("written"), flags);
+        run(Skin::Claude, &[], None, None)
             .await
             .expect("the look runs");
         assert_eq!(std::fs::read_to_string(&seen).expect("written"), "");
@@ -354,12 +360,11 @@ mod tests {
             session: Some("s1".into()),
             provider: "beta".into(),
             model: "m".into(),
-            mode: crate::config::Mode::Chat,
             effort: None,
             plan: false,
             omakase: false,
         };
-        run(Skin::Pi, &[], Some(&handoff), None, None)
+        run(Skin::Pi, &[], Some(&handoff), None)
             .await
             .expect("the look runs");
         let seen = std::fs::read_to_string(&seen).expect("the look wrote it");
@@ -370,7 +375,7 @@ mod tests {
     async fn a_missing_look_names_where_it_should_be() {
         let dir = tempfile::tempdir().expect("tempdir");
         let _search = pin_search(dir.path());
-        let err = run(Skin::Grok, &[], None, None, None)
+        let err = run(Skin::Grok, &[], None, None)
             .await
             .expect_err("nothing is installed");
         assert!(format!("{err:#}").contains("wizard-ui-grok"), "{err:#}");
@@ -387,10 +392,11 @@ mod tests {
         let _search = pin_search(dir.path());
         let wizard = dir.path().join("wizard");
         assert!(find_companion(&wizard, "wizard-tui").is_err());
-        std::fs::write(dir.path().join("wizard-tui"), "").expect("write");
+        let look = format!("wizard-tui{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(dir.path().join(&look), "").expect("write");
         assert_eq!(
             find_companion(&wizard, "wizard-tui").expect("found"),
-            dir.path().join("wizard-tui")
+            dir.path().join(look)
         );
     }
 

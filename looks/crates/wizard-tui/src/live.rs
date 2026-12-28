@@ -13,6 +13,9 @@ use crate::style;
 use crate::text::{self, plain, span, Line};
 use crate::transcript::{self, INDENT};
 
+/// How the footer's offer to send what is queued begins.
+const SEND_QUEUED: &str = "↵ send queued";
+
 /// The rows, and where the cursor goes among them.
 /// The live rows, where the cursor goes among them, and how many of the first rows belong to
 /// the conversation (the block being written, running calls, a question) rather than to the
@@ -48,7 +51,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         }
     } else if app.below > 0 {
         bottom.push(Line::blank());
-        bottom.extend(status.take());
+        bottom.extend(status.take().iter().flat_map(|row| status_wrap(row, cols)));
     }
     if let Some(hold) = app.hold {
         bottom.push(Line::blank());
@@ -63,12 +66,34 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
             ),
         ]));
     }
+    if let Some(wait) = &app.loading {
+        bottom.push(Line::blank());
+        let said = Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span(format!("{wait} · esc stops it"), style::dim()),
+        ]);
+        bottom.extend(text::wrap(&said, cols, INDENT));
+    }
     for row in agent_core::subagents::lines(&app.subagents, cols.saturating_sub(INDENT)) {
         bottom.push(Line::new(vec![
             plain(" ".repeat(INDENT)),
             span(row, style::dim()),
         ]));
     }
+    for q in &app.steering {
+        bottom.push(
+            Line::new(vec![
+                plain(" ".repeat(INDENT)),
+                span("↳ ", style::dim()),
+                span(q.lines().next().unwrap_or("").to_string(), style::dim()),
+                span("  not read yet", style::dim()),
+            ])
+            .truncate(cols),
+        );
+    }
+    // one hint for sending now: the footer's `↵` when it has it, the chord when not
+    let footer = footer(app);
+    let entered = footer.text().contains(SEND_QUEUED);
     for (i, q) in app.queue.iter().enumerate().take(crate::app::QUEUE_SHOWN) {
         let lead = if i == 0 { "↳ " } else { "  " };
         bottom.push(
@@ -77,7 +102,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
                 span(lead, style::dim()),
                 span(q.lines().next().unwrap_or("").to_string(), style::dim()),
                 span(
-                    if i == 0 {
+                    if i == 0 && !entered {
                         format!("  {}", agent_core::turn_keys::SEND_NOW_HINT)
                     } else {
                         String::new()
@@ -106,8 +131,15 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     if app.status {
         over.extend(status_panel(app));
     }
+    // what the list cannot use: the composer, its rule, the footer and the blank row that
+    // opens the list
+    let under = match app.menu {
+        Some(_) => composer_rows(app).0.len() + app.statusline_rows().len() + 3,
+        None => 0,
+    };
     if let Some(m) = &app.menu {
-        over.extend(menu_rows(m, cols, feel::spinner(ms, reduced)));
+        let room = app.rows.saturating_sub(bottom.len() + over.len() + under);
+        over.extend(menu_rows(m, cols, feel::spinner(ms, reduced), room));
     }
     if !over.is_empty() {
         over.insert(0, Line::blank());
@@ -134,7 +166,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         cursor = Some((base + cr, cc));
     }
     bottom.extend(app.statusline_rows());
-    bottom.push(footer(app));
+    bottom.push(footer);
     if app.pending.is_some() {
         // with room for it, a row of the conversation and a blank one stay above the question
         let room = app.rows.saturating_sub(bottom.len() + 2);
@@ -259,7 +291,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         if above != Block::None {
             middle.push(Line::blank());
         }
-        middle.push(row);
+        middle.extend(status_wrap(&row, cols));
     }
     if app.todos_live() {
         middle.push(Line::blank());
@@ -305,8 +337,39 @@ fn call_clock(ran: Duration, turn: &crate::app::Turn) -> Option<Duration> {
     (long && more).then_some(ran)
 }
 
-/// A command that is running, whole, with its clock and what it has printed so far in a few
-/// words. `max` rows at most, and it says when that is not all of it.
+/// Rows of a running command's output shown under it.
+const TAIL_ROWS: usize = 3;
+
+/// The newest lines of what a command has printed, always [`TAIL_ROWS`] of them once there is
+/// any, so that what is below stays where it is. Nothing for a command that has said nothing.
+fn tail_rows(output: &str, cols: usize) -> Vec<Line> {
+    let mut lines: Vec<String> = output
+        .lines()
+        .rev()
+        // a progress bar rewrites its line: only the last state of it is on a terminal
+        .filter_map(|l| {
+            l.rsplit('\r')
+                .map(text::clean)
+                .find(|part| !part.trim().is_empty())
+        })
+        .take(TAIL_ROWS)
+        .collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    lines.reverse();
+    lines.resize(TAIL_ROWS, String::new());
+    lines
+        .into_iter()
+        .map(|l| {
+            let l = l.trim_end();
+            Line::new(vec![span(format!("     {l}"), style::dim())]).truncate(cols)
+        })
+        .collect()
+}
+
+/// A command that is running, whole, with its clock, and the newest of what it has printed.
+/// `max` rows at most, and it says when that is not all of it.
 fn running_command(
     app: &App,
     call: &agent_core::ToolCall,
@@ -316,24 +379,18 @@ fn running_command(
     let cols = app.cols;
     let cmd = transcript::command(call);
     let mut rows = transcript::command_rows(span(STILL, style::dim()), "run", &cmd, cols);
-    cut_rows(&mut rows, max, cols);
-    let mut facts = Vec::new();
-    facts.extend(clock.map(feel::duration));
-    let out = text::clean(call.output.as_deref().unwrap_or(""));
-    let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
-    if let Some(newest) = lines.last() {
-        facts.push(transcript::count(lines.len(), "line", "lines"));
-        facts.push(newest.trim().to_string());
-    }
+    let tail = tail_rows(call.output.as_deref().unwrap_or(""), cols);
+    cut_rows(&mut rows, max.saturating_sub(tail.len()).max(2), cols);
     // after the command where there is room, and never in place of any of it
-    if let Some(last) = rows.last_mut().filter(|_| !facts.is_empty()) {
-        let said = format!("  {}", facts.join(" · "));
+    if let (Some(last), Some(ran)) = (rows.last_mut(), clock) {
+        let said = format!("  {}", feel::duration(ran));
         let left = cols.saturating_sub(last.width());
         if left >= 8 {
             let said = Line::new(vec![span(said, style::dim())]).truncate(left);
             last.spans.extend(said.spans);
         }
     }
+    rows.extend(tail);
     rows
 }
 
@@ -439,8 +496,14 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
         l.push(span(" · ", style::dim()));
         l.push(plain(doing));
     }
-    // the one key a running turn needs, and only once something is queued, the other
-    Some(l.truncate(cols))
+    // the one key a running turn needs, and only once something is queued, the other.
+    // Why it is retrying is at the end of the line, so that line wraps instead.
+    let retrying = turn.retry.is_some() && app.pending.is_none();
+    Some(if retrying { l } else { l.truncate(cols) })
+}
+
+fn status_wrap(row: &Line, cols: usize) -> Vec<Line> {
+    text::wrap(row, cols, INDENT + 2)
 }
 
 /// What the turn is doing this moment, in plain words.
@@ -519,7 +582,10 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
     };
     l.push(span(face, st));
     l.push(plain(" "));
-    let took = if p.took < Duration::from_secs(10) {
+    // no time at all rather than `0.0s`
+    let took = if p.took < crate::app::TOO_QUICK_TO_TIME {
+        String::new()
+    } else if p.took < Duration::from_secs(10) {
         format!("{:.1}s", p.took.as_secs_f64())
     } else {
         feel::duration(p.took)
@@ -562,15 +628,26 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
     if let Some(c) = p.cost.filter(|c| *c >= 0.005) {
         facts.push(vec![span(format!("${c:.2}"), style::dim())]);
     }
+    let timed = !took.is_empty();
     let row = |with_word: bool, with_clock: bool| {
         let mut l = l.clone();
         if said_failing {
             l.push(span(lead.to_string(), style::err()));
-            l.push(span(format!(" after {took}"), lead_st));
+            if timed {
+                l.push(span(format!(" after {took}"), lead_st));
+            }
         } else if !word {
-            l.push(span(format!("{lead} {took}"), lead_st));
-        } else if with_word {
-            l.push(span(format!("{lead} for {took}"), lead_st));
+            let lead = match timed {
+                true => format!("{lead} {took}"),
+                false => lead.trim_end_matches(" after").to_string(),
+            };
+            l.push(span(lead, lead_st));
+        } else if with_word || !timed {
+            let lead = match timed {
+                true => format!("{lead} for {took}"),
+                false => lead.to_string(),
+            };
+            l.push(span(lead, lead_st));
         } else {
             l.push(span(took.clone(), lead_st));
         }
@@ -782,7 +859,7 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize), usize) {
     (rows, (crow - start, ccol + 2), start)
 }
 
-fn menu_rows(m: &menu::List, cols: usize, spinner: &'static str) -> Vec<Line> {
+fn menu_rows(m: &menu::List, cols: usize, spinner: &'static str, room: usize) -> Vec<Line> {
     let mut rows = Vec::new();
     if m.kind == Kind::Field {
         // what is asked for, the answer as it is typed (a key as dots), and the two keys
@@ -824,12 +901,7 @@ fn menu_rows(m: &menu::List, cols: usize, spinner: &'static str) -> Vec<Line> {
     // lists with a filter of their own show it, so what is typed is never invisible
     if matches!(
         m.kind,
-        Kind::Models
-            | Kind::Sessions
-            | Kind::Rewind
-            | Kind::Providers
-            | Kind::Efforts
-            | Kind::Modes
+        Kind::Models | Kind::Sessions | Kind::Rewind | Kind::Providers | Kind::Efforts
     ) && !m.query.is_empty()
     {
         rows.push(Line::new(vec![
@@ -893,7 +965,9 @@ fn menu_rows(m: &menu::List, cols: usize, spinner: &'static str) -> Vec<Line> {
             span("▏", Style::default()),
         ]));
     }
-    let win = m.window();
+    // fewer rows than usual in a short window, so that the selected one stays on it, with
+    // one kept for the count under them
+    let win = m.window(room.saturating_sub(rows.len() + 1).clamp(1, menu::ROWS));
     let label_w = m.shown[win.clone()]
         .iter()
         .map(|(i, _)| text::width(&i.label))
@@ -949,11 +1023,6 @@ fn footer(app: &App) -> Line {
     };
     let model = said(&answering_model(app), Setting::Model);
     let effort = said(&app.cfg.effort, Setting::Effort);
-    let chat = match app.cfg.mode.as_str() {
-        "genie" => "",
-        m => m,
-    };
-    let mode = said(chat, Setting::Mode);
     for part in [model, effort] {
         if !part.is_empty() {
             parts.push(plain(part.trim_start().to_string()));
@@ -968,8 +1037,6 @@ fn footer(app: &App) -> Line {
         parts.push(span(what, style::dim()));
     } else if app.plan {
         parts.push(span("plan", style::warn()));
-    } else if !mode.is_empty() {
-        parts.push(plain(mode.trim_start().to_string()));
     }
     match app.cfg.permission_mode.as_str() {
         "" => {}
@@ -1021,7 +1088,11 @@ fn footer(app: &App) -> Line {
             style::err(),
         )]
     } else if app.quit_armed.is_some() {
-        vec![span("ctrl+c again to quit", style::warn())]
+        let again = match app.kills_on_quit() {
+            None => "ctrl+c again to quit".to_string(),
+            Some(warning) => format!("{warning} · ctrl+c again"),
+        };
+        vec![span(again, style::warn())]
     } else if let Some((f, _)) = &app.flash {
         vec![span(f.clone(), Style::default())]
     } else if app.plan_away() {
@@ -1039,10 +1110,15 @@ fn footer(app: &App) -> Line {
         };
         let hint = if app.turn.as_ref().is_some_and(|t| t.stopping) {
             "ctrl+c again to force it".to_string()
-        } else if app.queue.is_empty() {
+        } else if !app.editor.is_empty() {
+            // with a draft in the composer `↵` queues it too, and sends nothing now
+            esc.to_string()
+        } else if app.sends_now() || app.command_running() && app.waits() {
+            format!("{SEND_QUEUED} now · {esc}")
+        } else if !app.message_queued() {
             esc.to_string()
         } else {
-            format!("↵ send queued now · {esc}")
+            format!("{SEND_QUEUED} at the next step · {esc}")
         };
         vec![span(hint, style::dim())]
     } else {
@@ -1513,7 +1589,6 @@ fn status_panel(app: &App) -> Vec<Line> {
         ("branch", &app.branch),
         ("model", &c.model),
         ("effort", &c.effort),
-        ("mode", &c.mode),
         ("permissions", &c.permission_mode),
         ("plan mode", plan),
         ("context", &ctx),

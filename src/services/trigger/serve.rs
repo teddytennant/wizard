@@ -128,7 +128,11 @@ pub async fn run(cmd: TriggerCmd) -> Result<i32> {
             if let Some(h) = max_hours {
                 map.insert("max_hours".into(), json!(h));
             }
-            let t = store.create(&body, &cwd).map_err(api)?;
+            // what it refuses as a bad request came off the command line
+            let t = store.create(&body, &cwd).map_err(|err| match err.status {
+                400 => crate::platform::usage_error::UsageError::of(&err.message),
+                _ => api(err),
+            })?;
             println!(
                 "added {}\n{}",
                 t.id,

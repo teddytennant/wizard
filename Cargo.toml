@@ -1,9 +1,8 @@
 [package]
 name = "wizard"
-version = "2026.12.18"
+version = "2026.12.26"
 edition = "2024"
-# AND, not OR: Wizard is MIT, the terminal-UI ports listed in NOTICE stay Apache-2.0.
-license = "MIT AND Apache-2.0"
+license = "MIT"
 description = "The fastest agent in your terminal."
 repository = "https://github.com/teddytennant/wizard"
 homepage = "https://github.com/teddytennant/wizard"
@@ -19,7 +18,7 @@ categories = [
 # Media for the README and social preview. `assets/themes/*.toml`,
 # `WIZARD.md` and `wizard-release.pub` are `include_str!`d and must stay in.
 exclude = [
-  "demo/",
+  "assets/demo/",
   "assets/favicon.svg",
   "assets/favicon-*.png",
   "assets/favicon-*.svg",
@@ -140,16 +139,31 @@ mlua = { version = "0.12", default-features = false, features = ["luajit", "vend
 # Embedded QuickJS for `plugin.js` plugins. No `loader` or `dyn-load`: they
 # are module resolution and native-library loading, which is the sandbox.
 # `parallel` makes the runtime `Send`, `futures` makes host calls awaitable.
-rquickjs = { version = "0.12", default-features = false, features = ["std", "futures", "parallel", "classes", "properties", "array-buffer", "macro"] }
+rquickjs = { version = "0.15", default-features = false, features = ["std", "futures", "parallel", "classes", "properties", "array-buffer", "macro"] }
+serde_ignored = "0.1.14"
 
 # rquickjs-sys has no pre-generated bindings for Android; bindgen needs libclang
 # (`contrib/android/build.sh` points `LIBCLANG_PATH` at the NDK).
 [target.'cfg(target_os = "android")'.dependencies]
-rquickjs = { version = "0.12", default-features = false, features = ["bindgen"] }
+rquickjs = { version = "0.15", default-features = false, features = ["bindgen"] }
 
 # Process-group kill for background tasks (`task_kill`, timeouts)
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Locks, process trees and owner-only ACLs (`src/platform/win.rs`)
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_IO",
+  "Win32_System_JobObjects",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
 
 # macOS desktop control for the `computer` tool (`src/tools/computer/macos.rs`).
 # `highsierra` gates `CGEvent::new_scroll_event`; nothing else turns it on.
@@ -158,11 +172,6 @@ core-graphics = { version = "0.24", features = ["highsierra"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
-
-# build.rs embeds the GUI binary named by `WIZARD_GUI`.
-[build-dependencies]
-flate2 = "1"
-sha2 = "0.10"
 
 [profile.release]
 strip = true

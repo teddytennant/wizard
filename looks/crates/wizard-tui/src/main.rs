@@ -52,11 +52,15 @@ fn env(name: &str) -> Option<std::ffi::OsString> {
 }
 
 /// What reopens this session, in this look. Started by `wizard` (with `[ui] skin = "wizard"`),
-/// `wizard --resume` comes back here with the newest session of the project; started on its
-/// own, it is this binary as it was typed, with the session's id.
+/// `wizard --resume` comes back here; started on its own, it is this binary as it was typed.
+/// With the session's id, since another window may have the project's latest one. `wizard lab tui` has sessions
+/// of its own and says how in `WIZARD_TUI_RESUME`.
 fn resume_command(by_wizard: bool, session: &str) -> String {
+    if let Some(command) = env("RESUME") {
+        return format!("{} {session}", command.to_string_lossy());
+    }
     if by_wizard {
-        return "wizard --resume".to_string();
+        return format!("wizard --resume {session}");
     }
     let me = std::env::args()
         .next()
@@ -129,7 +133,7 @@ fn state_dir() -> Option<PathBuf> {
 
 async fn real_main(o: Opts) -> anyhow::Result<()> {
     if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-        anyhow::bail!("wizard-tui draws in a terminal; for scripts use `wizard -p`");
+        anyhow::bail!("this needs a terminal; for scripts use `wizard -p`");
     }
     let BackendHandle { tx, mut rx } = if o.mock {
         agent_core::mock::MockBackend::spawn(o.cwd.clone(), o.resume.clone())?
@@ -137,18 +141,19 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
         backend_wizard::WizardBackend::spawn_with(o.cwd.clone(), o.resume.clone(), true)?
     };
     let (msg_tx, msg_rx) = unbounded_channel::<Msg>();
+    #[cfg(unix)]
     run::watch_job_signals(msg_tx.clone());
     let fwd_tx = msg_tx.clone();
     // WIZARD_TUI_LOG=file: every backend event, one per line, for a bug report
     let mut log = env("LOG").filter(|p| !p.is_empty()).and_then(|p| {
+        #[cfg(unix)]
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(p)
-            .ok()?;
+        let mut open = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        open.mode(0o600);
+        let f = open.create(true).append(true).open(p).ok()?;
         // the whole session is in it, and one that was there can be open to others
+        #[cfg(unix)]
         f.set_permissions(PermissionsExt::from_mode(0o600)).ok()?;
         Some(f)
     });
@@ -177,10 +182,7 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
             app.feel = wizard_tui::app::FeelState::load(d.join("feel.json"));
         }
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            let config = std::env::var_os("WIZARD_HOME")
-                .filter(|d| !d.is_empty())
-                .map_or_else(|| home.join(".wizard"), PathBuf::from)
-                .join("config.toml");
+            let config = agent_core::home::dir_in(&home).join("config.toml");
             let on = wizard_tui::modal::starts_on(&config, &home, &o.cwd);
             app.vim.set_enabled(on);
             app.vim_config = Some(config);
@@ -256,6 +258,7 @@ fn wizard_version() -> Option<String> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(unix)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--rex-reference")) {
         return match wizard_tui::reference::send(&std::env::args().skip(2).collect::<Vec<_>>()) {
             Ok(()) => ExitCode::SUCCESS,
@@ -266,7 +269,7 @@ fn main() -> ExitCode {
         };
     }
     // Before the runtime: it edits the environment, and `wizard` may be dead already.
-    #[cfg(unix)]
+    agent_core::home::settle();
     agent_core::parent::exit_with_parent();
     if let Some(bin) = env("WIZARD_BIN") {
         std::env::set_var("OPENW_WIZARD_BIN", bin);
@@ -294,6 +297,9 @@ fn main() -> ExitCode {
         }
     };
     let done = match &o.follow {
+        #[cfg(windows)]
+        Some(_) => Err(anyhow::anyhow!("--follow is not there on Windows")),
+        #[cfg(unix)]
         Some(socket) => rt.block_on(wizard_tui::pop::follow(socket)),
         None => rt.block_on(real_main(o)),
     };
@@ -316,7 +322,7 @@ mod tests {
 
     #[test]
     fn the_way_back_names_this_session() {
-        assert_eq!(resume_command(true, "s1"), "wizard --resume");
+        assert_eq!(resume_command(true, "s1"), "wizard --resume s1");
         assert!(resume_command(false, "2026-11-28T17-13-54").ends_with(" -r 2026-11-28T17-13-54"));
     }
 

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 /// What the scripted server does with one chat request.
+#[derive(Clone)]
 enum Reply {
     Text(&'static str),
     Call(&'static str, Value),
@@ -173,10 +174,6 @@ struct Home(PathBuf);
 
 impl Home {
     fn new(mock: &Mock) -> Self {
-        Self::in_mode(mock, "sovereign")
-    }
-
-    fn in_mode(mock: &Mock, mode: &str) -> Self {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("wizard-longrun-{}-{seq}", std::process::id()));
@@ -184,7 +181,7 @@ impl Home {
         std::fs::write(
             dir.join(".wizard").join("config.toml"),
             format!(
-                "model = \"fake-model\"\nactive_provider = \"fake\"\nmode = \"{mode}\"\n\
+                "model = \"fake-model\"\nactive_provider = \"fake\"\n\
                  retry_base_secs = 1\nretry_max_secs = 1\n\n\
                  [[providers]]\nname = \"fake\"\nkind = \"openai\"\n\
                  base_url = \"http://127.0.0.1:{}/v1\"\nmodel = \"fake-model\"\n\n\
@@ -197,16 +194,21 @@ impl Home {
     }
 
     fn spawn(&self, args: &[&str]) -> Child {
+        self.spawn_to(args, Stdio::null())
+    }
+
+    fn spawn_to(&self, args: &[&str], stdout: Stdio) -> Child {
         Command::new(env!("CARGO_BIN_EXE_wizard"))
             .args(["-p", "Do the task."])
             .args(args)
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("WIZARD_HOME", self.0.join(".wizard"))
             .env("CLAUDE_CONFIG_DIR", self.0.join(".claude"))
             .env_remove("WIZARD_MODEL")
             .current_dir(&self.0)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(stdout)
             .stderr(Stdio::null())
             .spawn()
             .expect("binary runs")
@@ -315,6 +317,39 @@ fn a_signal_ends_a_run_whose_request_is_pending() {
     }
 }
 
+/// A run cut short is not a success, whatever had been said by then.
+#[test]
+fn a_killed_structured_run_reports_an_error() {
+    for (signal, reply) in [
+        (libc::SIGINT, Reply::Hang),
+        (libc::SIGTERM, Reply::Status(429)),
+    ] {
+        for format in ["json", "stream-json"] {
+            let held = reply.clone();
+            let mock = Mock::start(move |_| held.clone());
+            let home = Home::new(&mock);
+            let mut child = home.spawn_to(
+                &["--no-completion-review", "--output-format", format],
+                Stdio::piped(),
+            );
+            mock.asked(1);
+            std::thread::sleep(Duration::from_millis(300));
+            kill(child.id() as i32, signal);
+            let (exit, _) = exit_within(&mut child, FEW_SECONDS);
+            assert_eq!(exit, Some(128 + signal), "{format}");
+            let mut stdout = String::new();
+            std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut stdout).unwrap();
+            let result: Value =
+                serde_json::from_str(stdout.lines().last().expect("a result")).expect("JSON");
+            assert_eq!(result["type"], "result", "{stdout}");
+            assert_eq!(result["subtype"], "error_during_execution", "{stdout}");
+            assert_eq!(result["is_error"], true, "{stdout}");
+            assert_eq!(result["terminal_reason"], "aborted_streaming", "{stdout}");
+            assert!(result["stop_reason"].is_null(), "{stdout}");
+        }
+    }
+}
+
 /// A signal during a command stops the command and everything it forked,
 /// saves the call with a result, and leaves alone the service an earlier
 /// command started with `nohup` to outlive the run.
@@ -394,7 +429,7 @@ fn an_unattended_run_waits_out_a_rate_limit() {
         _ => Reply::Text("Both steps are in log.txt."),
     });
     let home = Home::new(&mock);
-    let mut child = home.spawn(&["--no-completion-review"]);
+    let mut child = home.spawn(&["--max-hours", "1", "--no-completion-review"]);
     let (exit, _) = exit_within(&mut child, Duration::from_secs(120));
     assert_eq!(exit, Some(0));
     let log = std::fs::read_to_string(home.0.join("log.txt")).expect("log");
@@ -406,7 +441,7 @@ fn an_unattended_run_waits_out_a_rate_limit() {
 #[test]
 fn a_plain_print_run_still_gives_up_on_an_outage() {
     let mock = Mock::start(|_| Reply::Status(429));
-    let home = Home::in_mode(&mock, "genie");
+    let home = Home::new(&mock);
     let mut child = home.spawn(&["--print"]);
     let (exit, _) = exit_within(&mut child, Duration::from_secs(60));
     assert_eq!(exit, Some(1));
@@ -418,7 +453,7 @@ fn a_plain_print_run_still_gives_up_on_an_outage() {
 fn an_unattended_run_fails_fast_on_a_bad_key() {
     let mock = Mock::start(|_| Reply::Status(401));
     let home = Home::new(&mock);
-    let mut child = home.spawn(&["--no-completion-review"]);
+    let mut child = home.spawn(&["--max-hours", "1", "--no-completion-review"]);
     let (exit, _) = exit_within(&mut child, FEW_SECONDS);
     assert_eq!(exit, Some(1));
     assert_eq!(mock.requests().len(), 1);

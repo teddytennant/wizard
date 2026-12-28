@@ -3,7 +3,7 @@
 //! cap, the time limit, the circuit breaker, or an interrupt ends the turn).
 //!
 //! The loop is UI-agnostic: it emits [`AgentEvent`]s over a channel that the
-//! Ratatui TUI (genie) or the headless runner (sovereign) consumes.
+//! Ratatui TUI or the headless runner consumes.
 
 pub mod advisor;
 pub mod breaker;
@@ -19,12 +19,23 @@ pub mod fusion;
 pub mod gates;
 pub mod images;
 pub mod instructions;
+pub mod left;
+// Written by lab/codegen for speed, not for reading.
+#[allow(warnings, clippy::all)]
+#[forbid(unsafe_code)]
+pub mod kernel;
+#[cfg(test)]
+#[path = "../../lab/codegen/replay.rs"]
+mod kernel_replay;
+#[cfg(test)]
+mod kernel_tests;
 pub mod memory;
 pub mod mission;
 pub mod permissions;
 pub mod prompts;
 mod retry;
 pub mod routing;
+pub mod sample;
 pub mod session;
 pub mod session_registry;
 pub mod skills;
@@ -49,7 +60,7 @@ use tokio::sync::mpsc;
 use crate::agent::dispatch::Dispatcher;
 use crate::agent::images::{ImageRef, ImageStore};
 use crate::agent::skills::Skill;
-use crate::config::{Config, Mode, ProviderConfig};
+use crate::config::{Config, ProviderConfig};
 use crate::ext::hooks::HookEngine;
 use crate::ext::mcp::{McpConfig, McpManager};
 use crate::llm::provider::LlmProvider;
@@ -59,8 +70,7 @@ use crate::llm::{
 use crate::tools::{CommandDispatch, ToolContext, registry::ToolRegistry};
 
 pub use context::{
-    COMPACT_SUMMARY_HEADING, CONTEXT_PRESSURE_HEADING, CompactOutcome, ContextPressure,
-    PressureLevel, note_summary,
+    COMPACT_SUMMARY_HEADING, CompactOutcome, ContextPressure, PressureLevel, note_summary,
 };
 #[cfg(test)]
 pub(crate) use context::{KEEP_RECENT, PRESSURE_ELEVATED_FRACTION};
@@ -70,6 +80,7 @@ pub use event::{
 };
 use session::{Session, SessionEntry};
 pub use turn::parse_bash_record;
+pub use turn::{NOT_RUN_INTERRUPTED, cut_off, shown_result};
 
 /// Everything a `/btw` side question needs, owned so it can run without
 /// borrowing the live [`Agent`]. Surfaces snapshot this before parking the
@@ -90,6 +101,7 @@ pub struct SideQuestionContext {
 pub struct AgentView {
     pub usage: Arc<crate::llm::usage::UsageTracker>,
     pub tasks: Arc<crate::tools::tasks::TaskRegistry>,
+    pub subagents: Arc<crate::tools::subagent_tasks::SubagentTaskRegistry>,
     pub todos: Arc<std::sync::Mutex<crate::tools::todo::TodoList>>,
     pub plan: bool,
     pub omakase: bool,
@@ -150,6 +162,22 @@ pub struct ForkContext {
     pub read_only: bool,
 }
 
+const GENIE_TEMPERATURE: f32 = 0.8;
+
+/// Write the lines of the calls that were not billed as a turn is.
+fn write_apart(tracker: &crate::llm::usage::UsageTracker, path: &Path, project: &Path) {
+    for line in tracker.take_apart() {
+        crate::llm::usage::log(
+            path,
+            project,
+            &line.billing,
+            line.tokens,
+            line.billed_usd(),
+            None,
+        );
+    }
+}
+
 /// Everything [`Agent::critique_goal`] needs to run an independent critic
 /// without borrowing the agent, so a surface can spawn one off the main loop
 /// (the same mid-turn pattern as [`ForkContext`] and [`SideQuestionContext`]).
@@ -169,13 +197,38 @@ pub struct CritiqueContext {
     cancel: Option<CancelHandle>,
     /// [`critic::run_record`] of the run, for the completion review.
     record: String,
+    /// The print run's patience with a provider that is failing.
+    patience: Option<Duration>,
+    /// Where to log what judging cost.
+    usage_log: Option<PathBuf>,
 }
 
 impl CritiqueContext {
+    /// Tell the review which gates the run had to pass.
+    pub fn with_gates(mut self, commands: &[String]) -> Self {
+        self.record.insert_str(0, &critic::gate_record(commands));
+        self
+    }
+
     /// Run a fresh critic over the current artifact and return its verdict on
     /// `claim`. See [`Agent::critique_goal`] for the semantics; this is the
     /// snapshot form for callers that are out of the agent's slot.
     pub async fn critique(&self, claim: critic::Claim<'_>) -> Result<critic::GoalVerdict> {
+        let verdict = self.judge(claim).await;
+        self.log_usage();
+        verdict
+    }
+
+    /// The judges run when no turn's line is being written, so their tokens
+    /// are logged as soon as they are done.
+    fn log_usage(&self) {
+        let (Some(path), Some(tracker)) = (&self.usage_log, &self.ctx.usage) else {
+            return;
+        };
+        write_apart(tracker, path, &self.ctx.cwd);
+    }
+
+    async fn judge(&self, claim: critic::Claim<'_>) -> Result<critic::GoalVerdict> {
         let (config, task) = critic::critic_run(claim, &self.ctx.cwd);
         let output = self
             .run(&self.model, config, task, subagent::RunScope::Inspect, None)
@@ -200,6 +253,16 @@ impl CritiqueContext {
     /// reply is `Unclear`, never a pass and never a rework: a reviewer that
     /// names no gap gives the agent nothing to fix.
     pub async fn review(
+        &self,
+        claim: critic::Claim<'_>,
+        budget: Option<Duration>,
+    ) -> Result<critic::ReviewVerdict> {
+        let verdict = self.reviewed(claim, budget).await;
+        self.log_usage();
+        verdict
+    }
+
+    async fn reviewed(
         &self,
         claim: critic::Claim<'_>,
         budget: Option<Duration>,
@@ -266,6 +329,9 @@ impl CritiqueContext {
             cancel: self.cancel.clone(),
             breaker: self.breaker.clone(),
             deadline: Some(budget.map_or(default, |left| left.min(default))),
+            apart: true,
+            patience: self.patience,
+            heard: true,
             ..Default::default()
         };
         let result = subagent::spawn(
@@ -450,7 +516,7 @@ impl ForkContext {
     }
 }
 
-/// Why an agent turn (or sovereign run) ended.
+/// Why an agent turn (or headless run) ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DoneReason {
@@ -459,14 +525,27 @@ pub enum DoneReason {
     /// A configured `max_steps` cap was exhausted. Never reached on the default
     /// unlimited budget.
     MaxSteps,
-    /// `--max-hours` elapsed (sovereign).
+    /// `--max-hours` elapsed.
     TimeLimit,
     /// Stopped via the loop-control file or user interrupt.
     Stopped,
     /// Circuit breaker: the LLM endpoint breaker tripped (provider down), or
-    /// repeated identical failures (sovereign), or too many consecutive
+    /// repeated identical failures, or too many consecutive
     /// failures of one tool.
     CircuitBreaker,
+}
+
+impl DoneReason {
+    /// How the run ended, in words, with the flag that would change it.
+    pub fn ending(self) -> &'static str {
+        match self {
+            DoneReason::Completed => "finished",
+            DoneReason::MaxSteps => "stopped at the step limit (--max-turns)",
+            DoneReason::TimeLimit => "stopped at the time limit (--max-hours)",
+            DoneReason::Stopped => "stopped",
+            DoneReason::CircuitBreaker => "gave up after repeated failures",
+        }
+    }
 }
 
 /// Process exit code for a finished headless run. Hard errors exit 1 from
@@ -561,7 +640,7 @@ impl ImageSource {
     }
 }
 
-/// Sovereign-mode run control, read from `.wizard/loop-control` in the
+/// Headless run control, read from `.wizard/loop-control` in the
 /// project between steps (see `docs/modes.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopControl {
@@ -949,11 +1028,20 @@ pub struct Agent {
     /// streaming retry loop when a provider is down instead of retrying it
     /// forever, and recovers on its own. Reset on a provider switch.
     llm_breaker: breaker::LlmBreaker,
+    /// See [`Agent::set_retry_limit`].
+    retry_limit: Option<u32>,
+    /// The last prompt the provider put a size on, kept over a compaction and
+    /// read back on a resume. See [`Agent::context_tokens`].
+    prompt_size: std::sync::Mutex<Option<session::PromptSize>>,
     /// Active model tag (from `config.active().model`); switched by
     /// [`Agent::set_model`].
     model: String,
     /// The model that last answered in place of `model`, if one did.
     served_by: Option<String>,
+    /// What the turn's latest call was billed as, which is what its line in
+    /// the usage log says.
+    /// Behind a lock: the retry ladder bills an attempt through `&Agent`.
+    turn_billing: std::sync::Mutex<Option<crate::llm::usage::Billing>>,
     /// Tool-call pipeline; owns the registry and the failure breakers.
     dispatcher: Dispatcher,
     /// Lifecycle hooks; the dispatcher and the subagent spawner share it.
@@ -962,7 +1050,6 @@ pub struct Agent {
     /// connected, for the headless init line.
     mcp_servers: Vec<(String, bool)>,
     config: Config,
-    mode: Mode,
     /// Full conversation including the system prompt at index 0.
     history: Vec<ChatMessage>,
     session: Session,
@@ -970,7 +1057,7 @@ pub struct Agent {
     /// Whether the model supports native tool calling; when false the loop
     /// uses the prompt-based JSON tool protocol.
     native_tools: bool,
-    /// Skills baked into the system prompt (kept for `/mode` rebuilds).
+    /// Skills baked into the system prompt (kept for prompt rebuilds).
     skills: Vec<Skill>,
     /// Assembled instruction hierarchy (`WIZARD.md` / `AGENTS.md` /
     /// `CLAUDE.md` from the project root up, plus `~/.wizard/WIZARD.md`,
@@ -983,7 +1070,7 @@ pub struct Agent {
     /// Name of the palette the front end draws in, for the environment
     /// section. Only a terminal front end has one; see [`Self::set_ui_theme`].
     ui_theme: String,
-    /// Wall-clock deadline for sovereign runs (`--max-hours`), derived from
+    /// Wall-clock deadline for headless runs (`--max-hours`), derived from
     /// [`Self::time_budget`] and cached here because the loop checks it
     /// between every step and inside every wait.
     deadline: Option<Instant>,
@@ -1058,40 +1145,6 @@ pub struct Agent {
     /// survive its own removal, or switching to a fallback model and back would
     /// lose the tool for the rest of the session.
     code: Option<Arc<dyn crate::tools::Tool>>,
-    /// The full tool registry, set aside while the agent is in chat mode.
-    /// `Some` exactly while [`Mode::Chat`] is active; the dispatcher then holds
-    /// only [`chat_registry`]'s cut of it, and leaving chat puts this back.
-    chat_stash: Option<ToolRegistry>,
-}
-
-/// The tools chat mode keeps, in the order they are advertised. `x_search`
-/// is further conditional, see [`chat_registry`].
-pub const CHAT_TOOLS: &[&str] = &["web_search", "web_fetch", "x_search"];
-
-/// Whether `config`'s active provider is xAI, by API key or account sign-in.
-/// Chat mode offers `x_search` only then.
-pub fn provider_is_xai(config: &Config) -> bool {
-    let kind = config.active().kind;
-    kind == crate::llm::registry::ProviderKind::XAI
-        || kind == crate::llm::registry::ProviderKind::XAI_OAUTH
-}
-
-/// The registry chat mode runs with: [`CHAT_TOOLS`] out of `full`, and
-/// nothing else. No file, shell, edit, subagent or computer tool, and no
-/// `exit_plan`, `interview` or `tool_search` either, so the model is not even
-/// told they exist. `x_search` stays only when `x_search` is true (the active
-/// provider is xAI). A tool the registry lacks is simply absent.
-pub fn chat_registry(full: &ToolRegistry, x_search: bool) -> ToolRegistry {
-    let mut registry = ToolRegistry::new();
-    for name in CHAT_TOOLS {
-        if *name == "x_search" && !x_search {
-            continue;
-        }
-        if let Some(tool) = full.get(name) {
-            registry.register(Arc::clone(tool));
-        }
-    }
-    registry
 }
 
 /// What `/rewind <turn>` puts back.
@@ -1184,7 +1237,7 @@ pub(crate) fn completion_is_empty(content: &str, tool_calls: &[ToolCall]) -> boo
 }
 
 impl Agent {
-    /// Build an agent: compose the system prompt from `mode`, `skills`, and
+    /// Build an agent: compose the system prompt from `skills` and
     /// any project `AGENTS.md`; seed history from `session` (resumed
     /// sessions replay their persisted messages under a fresh system
     /// prompt). `hooks` is loaded by the builders (`crate::ext::hooks::engine_for`)
@@ -1196,10 +1249,11 @@ impl Agent {
         config: Config,
         skills: Vec<Skill>,
         project_root: PathBuf,
-        session: Session,
+        mut session: Session,
         native_tools: bool,
         hooks: Arc<HookEngine>,
     ) -> Result<Self> {
+        session.hold();
         let agents_md = crate::agent::instructions::load_with_style(&project_root, &hooks);
         let memory_index = read_memory_index(&project_root);
         let model = config.active().model;
@@ -1264,6 +1318,9 @@ impl Agent {
         // The agent's token counters, shared into the tool context so a
         // subagent's model calls bill the parent (see `ToolContext::usage`).
         let usage = Arc::new(crate::llm::usage::UsageTracker::new());
+        if prior.iter().any(|message| message.role == Role::Assistant) {
+            usage.set_resumed();
+        }
 
         // Images produced this session (by a tool or by the model) land under
         // `~/.wizard/images/<session>/`, so every surface has a real file to
@@ -1296,21 +1353,24 @@ impl Agent {
             ctx = ctx.with_drafts(drafts);
         }
 
+        let prompt_size = std::sync::Mutex::new(session.last_prompt_size());
         let mut agent = Self {
+            prompt_size,
             client,
             context_window: Arc::default(),
             llm_breaker: breaker::LlmBreaker::new(),
+            retry_limit: None,
             model,
             served_by: None,
+            turn_billing: std::sync::Mutex::new(None),
             dispatcher: Dispatcher::new(
                 registry,
-                config.mode,
+                false,
                 Arc::clone(&hooks),
                 Arc::clone(&plan_mode),
             ),
             hooks,
             mcp_servers: Vec::new(),
-            mode: config.mode,
             decisions: crate::agent::decisions::from_config(config.decisions.as_ref()),
             routing: None,
             turn_routing: None,
@@ -1340,7 +1400,6 @@ impl Agent {
             subagent_model: None,
             ultra: None,
             code: None,
-            chat_stash: None,
         };
         agent.code = agent
             .dispatcher
@@ -1355,7 +1414,6 @@ impl Agent {
             registry.remove(crate::tools::code::RUN_CODE_TOOL_NAME);
             agent.dispatcher.set_registry(registry);
         }
-        agent.sync_chat_tools();
         agent.history.push(agent.compose_system_prompt());
         agent.history.extend(prior);
         agent.bind_host(None);
@@ -1392,40 +1450,6 @@ impl Agent {
         });
     }
 
-    /// Current personality mode.
-    pub fn mode(&self) -> Mode {
-        self.mode
-    }
-
-    /// Switch mode mid-session (`/mode`): swaps the system prompt and
-    /// circuit-breaker behavior for subsequent turns.
-    pub fn set_mode(&mut self, mode: Mode) {
-        self.mode = mode;
-        self.config.mode = mode;
-        self.dispatcher.set_mode(mode);
-        self.sync_chat_tools();
-        self.sync_code_mode();
-        self.refresh_system_prompt();
-    }
-
-    /// Swap the dispatcher's registry to match the mode: chat mode's cut
-    /// ([`chat_registry`]) while in chat, with the full registry stashed, and
-    /// the full one back once the mode is anything else. Idempotent, so every
-    /// path that can change the mode or the registry just calls it.
-    fn sync_chat_tools(&mut self) {
-        if self.mode == Mode::Chat {
-            let full = match self.chat_stash.take() {
-                Some(full) => full,
-                None => self.dispatcher.registry().snapshot(),
-            };
-            let chat = chat_registry(&full, provider_is_xai(&self.config));
-            self.chat_stash = Some(full);
-            self.dispatcher.set_registry(chat);
-        } else if let Some(full) = self.chat_stash.take() {
-            self.dispatcher.set_registry(full);
-        }
-    }
-
     /// Point `web_search` at another backend (`auto`, `grok`, `duckduckgo`,
     /// ...) for the rest of this session. The tools read the backend from the
     /// tool context on every call, so the next search uses it.
@@ -1439,6 +1463,10 @@ impl Agent {
     /// Set the reasoning effort (`/effort`) forwarded on subsequent turns.
     /// `None` leaves the provider default. Only reaches models that accept a
     /// `reasoning_effort` request field; others ignore it.
+    pub fn reasoning_effort(&self) -> Option<crate::config::ReasoningEffort> {
+        self.config.reasoning_effort
+    }
+
     pub fn set_reasoning_effort(&mut self, effort: Option<crate::config::ReasoningEffort>) {
         self.config.reasoning_effort = effort;
     }
@@ -1472,15 +1500,61 @@ impl Agent {
     }
 
     /// Tokens that will load into the next model call: the backend's last
-    /// reported prompt size when known, otherwise a char/4 estimate of the
-    /// current history (used right after `/clear` or compaction, when the
-    /// real count is stale). This is the number the TUI status bar shows,
-    /// *not* the session-lifetime sum of every past prompt.
+    /// reported prompt size when known, otherwise an estimate of the current
+    /// history and the tools sent beside it (used right after a compaction or
+    /// a resume, when the real count is stale), scaled by the last
+    /// [`session::PromptSize`]. This is the number the TUI status bar shows,
+    /// *not* the session-lifetime sum of every past prompt. When to compact is
+    /// decided by [`Agent::context_pressure`], not by this.
     pub fn context_tokens(&self) -> u64 {
-        match self.usage.last_prompt_tokens() {
-            Some(n) => n,
-            None => crate::llm::estimate_history_tokens(&self.history),
+        if let Some(reported) = self.usage.last_prompt_tokens() {
+            return reported;
         }
+        let estimate = self.estimated_tokens();
+        match self.prompt_size().as_ref() {
+            Some(size) => size.scale(estimate, &self.sized_model()),
+            None => estimate,
+        }
+    }
+
+    /// The next prompt at four characters a token.
+    fn estimated_tokens(&self) -> u64 {
+        crate::llm::estimate_history_tokens(&self.history) + self.tool_tokens()
+    }
+
+    /// Note what the provider counted for the request the history now holds.
+    fn note_prompt_size(&self, reported: u64) {
+        let estimate = self.estimated_tokens();
+        if reported > 0 && estimate > 0 {
+            *self.prompt_size() = Some(session::PromptSize {
+                reported,
+                estimate,
+                model: self.sized_model(),
+            });
+        }
+    }
+
+    fn prompt_size(&self) -> std::sync::MutexGuard<'_, Option<session::PromptSize>> {
+        self.prompt_size.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn sized_model(&self) -> String {
+        let billing = self.billing();
+        format!("{}/{}", billing.provider, billing.model)
+    }
+
+    /// The definitions of the tools a request carries, at the same estimate. Without native
+    /// tool calls they are written into the system prompt, and counted with it.
+    fn tool_tokens(&self) -> u64 {
+        let specs = match self.native_tools {
+            true => self.dispatcher.registry().advertised_specs(),
+            false => Vec::new(),
+        };
+        if specs.is_empty() {
+            return 0;
+        }
+        let chars = serde_json::to_string(&specs).map_or(0, |json| json.len());
+        crate::llm::estimate_tokens_from_chars(chars)
     }
 
     /// Live fill of the next model call against the provider window, measured
@@ -1600,6 +1674,7 @@ impl Agent {
             ),
             byte_threshold: self.config.compact_threshold_bytes,
         };
+        self.cancel.clear();
         let pass = context::Pass {
             anchor: context::Anchor::Conversation,
             budget,
@@ -1609,6 +1684,7 @@ impl Agent {
             pinned: None,
             todos: None,
             refused: None,
+            cancel: Some(&self.cancel),
             report: &|_, _| {},
         };
         let (summary, usage) = context::summarize(&span, &pass).await;
@@ -1671,15 +1747,35 @@ impl Agent {
         self.time_budget = budget;
     }
 
-    /// Mark this as a headless run nobody is watching: sovereign mode, a
+    /// Mark this as a headless run nobody is watching: a
     /// continuous mission, or any run given a deadline. Not a plain
     /// `--print`, and not a chat somebody is reading.
     ///
-    /// Two things follow. A provider outage is waited out the way a
+    /// A provider outage is waited out the way a
     /// continuous mission waits (bounded by the deadline and by the ladder's
     /// own patience) instead of ending the run after six retries.
     pub fn set_unattended(&mut self, unattended: bool) {
         self.unattended = unattended;
+        self.dispatcher.set_unattended(unattended);
+    }
+
+    /// Backoff one model call may spend before giving up, when somebody is
+    /// waiting on a `-p` answer. See [`retry::Ladder::patience`].
+    fn retry_patience(&self) -> Option<Duration> {
+        (self.print && !self.config.continuous && !self.unattended)
+            .then_some(turn::PRINT_RETRY_PATIENCE)
+    }
+
+    /// Cap the retries of each model call in the turns that follow, for a
+    /// caller with something else to try, which also reports the error such a
+    /// turn returns: the turn itself does not. `None` is the usual ladder.
+    pub fn set_retry_limit(&mut self, limit: Option<u32>) {
+        self.retry_limit = limit;
+    }
+
+    /// Forget the failures counted against the model so far.
+    pub fn reset_breaker(&mut self) {
+        self.llm_breaker = breaker::LlmBreaker::new();
     }
 
     /// Mark this as a `-p` run, whose process exits when the run does. A
@@ -1690,14 +1786,42 @@ impl Agent {
     }
 
     /// Kill the background commands and subagents this agent started and
-    /// wait, briefly, until the commands are gone.
+    /// wait, briefly, until they are gone.
     ///
     /// Dropping the agent only asks for the kill. A headless run exits right
     /// after, so without this wait the commands would carry on with nothing
     /// left to read them.
     pub async fn stop_background(&self) {
-        self.ctx.subagents.kill_all();
-        self.ctx.tasks.stop_all(Duration::from_secs(2)).await;
+        let grace = Duration::from_secs(2);
+        tokio::join!(
+            self.ctx.subagents.stop_all(grace),
+            self.ctx.tasks.stop_all(grace),
+        );
+    }
+
+    /// Before an exit: save the note of each background command that ended by itself and was
+    /// not read yet, so a resume does not count it among those the exit ended. One that died
+    /// to a signal may be the exit's own doing, and is left to the resume to name.
+    pub fn save_finished_tasks(&mut self) {
+        let by_itself = |status| matches!(status, crate::tools::tasks::TaskStatus::Done(0..=127));
+        for task in self.ctx.tasks.drain_completed_if(by_itself) {
+            self.push(ChatMessage::system(task_note(&task)));
+        }
+    }
+
+    /// This agent is done with its session, and what it runs in the background ends with
+    /// it: save that in the session, for whoever else has it open or opens it next.
+    pub fn leave_background(&mut self) {
+        self.save_finished_tasks();
+        if let Err(err) = left::end(&self.session, &self.ctx.tasks, &self.ctx.subagents) {
+            tracing::warn!("saving what the session left running: {err:#}");
+        }
+    }
+
+    /// Take over what `old` runs in the background, so replacing it ends none of it.
+    pub fn take_background(&mut self, old: &mut Agent) {
+        std::mem::swap(&mut self.ctx.tasks, &mut old.ctx.tasks);
+        std::mem::swap(&mut self.ctx.subagents, &mut old.ctx.subagents);
     }
 
     /// `/clear`: drop everything but the system prompt and start a fresh
@@ -1707,6 +1831,7 @@ impl Agent {
     /// is reset. Session token counters go to zero with the history so the
     /// TUI context meter and `/cost` do not keep the wiped conversation.
     pub fn clear(&mut self) -> Result<()> {
+        self.leave_background();
         self.ctx.tasks.kill_all();
         self.ctx.subagents.kill_all();
         crate::llm::providers::close_idle_children();
@@ -1714,6 +1839,7 @@ impl Agent {
         self.ctx.subagents = Arc::new(crate::tools::subagent_tasks::SubagentTaskRegistry::new());
         self.ctx.todos = Arc::new(std::sync::Mutex::new(Vec::new()));
         self.session = Session::create(&Config::sessions_dir()?)?;
+        self.session.hold();
         // Images follow the session: the fresh conversation writes into its own
         // directory, and the old one's files stay where its transcript points.
         self.ctx.images = open_image_store(&self.session.id);
@@ -1729,6 +1855,7 @@ impl Agent {
         self.history.truncate(1);
         self.dispatcher.reset_failures();
         self.usage.clear_session();
+        *self.prompt_size() = None;
         Ok(())
     }
 
@@ -1826,7 +1953,7 @@ impl Agent {
     /// Fire the `session_start` hooks. Hook stdout is appended to the
     /// session as system context, visible to the model on every turn.
     pub async fn fire_session_start(&mut self, events: &mpsc::Sender<AgentEvent>) {
-        if let Some(extra) = self.hooks.session_start(self.mode, Some(events)).await {
+        if let Some(extra) = self.hooks.session_start(Some(events)).await {
             self.push(ChatMessage::system(format!(
                 "{SESSION_START_HOOK_NOTE}\n{extra}"
             )));
@@ -1836,7 +1963,7 @@ impl Agent {
     /// Fire the `session_end` hooks. `events` is `None` when the surface is
     /// already torn down (e.g. the TUI terminal was restored).
     pub async fn fire_session_end(&self, events: Option<&mpsc::Sender<AgentEvent>>) {
-        self.hooks.session_end(self.mode, events).await;
+        self.hooks.session_end(events).await;
     }
 
     /// Swap the tool registry (after `/reload` or `/evolve`). Re-registers
@@ -1871,10 +1998,6 @@ impl Agent {
             self.code = Some(Arc::clone(tool));
         }
         self.dispatcher.set_registry(registry);
-        // A rebuilt registry in chat mode is the new full set: stash it and
-        // hand the dispatcher chat's cut again.
-        self.chat_stash = None;
-        self.sync_chat_tools();
         // The model's half of the gate, and the only place it is enforced: a
         // fallback model must not be offered a tool whose argument is a Lua
         // program. Runs before `refresh_system_prompt` composes the JSON
@@ -1935,6 +2058,11 @@ impl Agent {
         &self.client
     }
 
+    /// The provider this agent is set to, to say what to do when it refuses.
+    pub fn active_provider(&self) -> crate::config::ProviderConfig {
+        self.config.active()
+    }
+
     /// Active model tag (what the next completion will call).
     pub fn model(&self) -> &str {
         &self.model
@@ -1945,6 +2073,7 @@ impl Agent {
         AgentView {
             usage: Arc::clone(&self.usage),
             tasks: Arc::clone(&self.ctx.tasks),
+            subagents: Arc::clone(&self.ctx.subagents),
             todos: Arc::clone(&self.ctx.todos),
             plan: self.plan_mode(),
             omakase: self.omakase(),
@@ -1981,7 +2110,10 @@ impl Agent {
             messages: self.history.clone(),
             registry: self.dispatcher.registry().snapshot(),
             hooks: Arc::clone(&self.hooks),
-            ctx: self.ctx.clone(),
+            ctx: ToolContext {
+                billing: Some(Arc::new(self.billing())),
+                ..self.ctx.clone()
+            },
             read_only: self.plan_mode(),
         }
     }
@@ -2064,6 +2196,7 @@ impl Agent {
     pub fn critique_context(&self, events: Option<mpsc::Sender<AgentEvent>>) -> CritiqueContext {
         let mut ctx = self.ctx.clone();
         ctx.events = events;
+        ctx.billing = Some(Arc::new(self.billing()));
         let registry = self.dispatcher.registry();
         let review_model = self.config.review_model.clone();
         let review_model = review_model.or_else(|| self.client.small_model(&self.model));
@@ -2079,6 +2212,8 @@ impl Agent {
             ctx,
             breaker: self.llm_breaker.clone(),
             cancel: Some(self.cancel.clone()),
+            patience: self.retry_patience(),
+            usage_log: self.usage_log.clone(),
         }
     }
 
@@ -2091,16 +2226,14 @@ impl Agent {
     /// The caller must also rebuild the tool registry against the new client
     /// ([`build_tool_registry`]), or subagents keep spawning on the old one.
     pub fn set_client(&mut self, client: Arc<dyn LlmProvider>, native_tools: bool) {
-        // In chat mode the registry with the deferral is the stashed one.
-        let stashed = self.chat_stash.as_ref().and_then(ToolRegistry::deferral);
-        if let Some(deferral) = self.dispatcher.registry().deferral().or(stashed) {
+        if let Some(deferral) = self.dispatcher.registry().deferral() {
             deferral.suspend(client.fixed_tools() && !prompts::fast());
         }
         self.client = client;
         self.set_tool_protocol(native_tools);
         // A new endpoint starts with a clean breaker, not the previous
         // provider's failure count.
-        self.llm_breaker = breaker::LlmBreaker::new();
+        self.reset_breaker();
         self.refresh_system_prompt();
         self.sync_code_mode();
         self.bind_host(None);
@@ -2225,7 +2358,7 @@ impl Agent {
         };
         let name = crate::tools::code::RUN_CODE_TOOL_NAME;
         let present = self.dispatcher.registry().get(name).is_some();
-        let wanted = self.native_tools && self.config.code_mode && self.mode != Mode::Chat;
+        let wanted = self.native_tools && self.config.code_mode;
         if present == wanted {
             return;
         }
@@ -2239,25 +2372,17 @@ impl Agent {
         self.refresh_system_prompt();
     }
 
-    // A switch to the JSON fallback must restore inline search results,
-    // including when the coding registry is parked during chat.
+    // A switch to the JSON fallback must restore inline search results.
     fn set_tool_protocol(&mut self, native_tools: bool) {
         if self.native_tools != native_tools && prompts::fast() {
-            let update = |registry: &mut ToolRegistry| {
-                if let Some(deferral) = registry.deferral().cloned() {
-                    registry.register(Arc::new(crate::tools::tool_search::ToolSearchTool::fast(
-                        deferral,
-                        native_tools,
-                    )));
-                }
-            };
-            if let Some(registry) = &mut self.chat_stash {
-                update(registry);
-            } else {
-                let mut registry = self.dispatcher.registry().snapshot();
-                update(&mut registry);
-                self.dispatcher.set_registry(registry);
+            let mut registry = self.dispatcher.registry().snapshot();
+            if let Some(deferral) = registry.deferral().cloned() {
+                registry.register(Arc::new(crate::tools::tool_search::ToolSearchTool::fast(
+                    deferral,
+                    native_tools,
+                )));
             }
+            self.dispatcher.set_registry(registry);
         }
         self.native_tools = native_tools;
     }
@@ -2313,11 +2438,7 @@ impl Agent {
     }
 
     fn compose_system_prompt(&self) -> ChatMessage {
-        if self.mode == Mode::Chat {
-            return ChatMessage::system(self.compose_chat_prompt());
-        }
         let mut sections = prompts::system_prompt_sections(
-            self.mode,
             &self.skills,
             self.agents_md.as_deref(),
             self.memory_index.as_deref(),
@@ -2371,9 +2492,9 @@ impl Agent {
             }
         }
         let min = crate::agent::token_profile::current().min();
-        let descriptive = prompts::descriptive_context();
+        let fast = prompts::fast();
         if !min
-            && descriptive.is_none()
+            && !fast
             && self
                 .dispatcher
                 .registry()
@@ -2387,8 +2508,8 @@ impl Agent {
         // are always on, and the agent should compact / reset deliberately
         // rather than wait for the window to overflow.
         prompt.push_str("\n\n");
-        prompt.push_str(if let Some(context) = descriptive {
-            context
+        prompt.push_str(if fast {
+            prompts::FAST_CONTEXT
         } else if min {
             prompts::MIN_CONTEXT_PROMPT
         } else {
@@ -2408,21 +2529,6 @@ impl Agent {
         }
         content.push(ContentBlock::text(prompt));
         ChatMessage::new(Role::System, content)
-    }
-
-    /// Chat mode's whole system prompt: the conversational personality, the
-    /// search rules for the tools actually present, the date, and the JSON
-    /// tool protocol when the model has no native tool calling. Nothing from
-    /// the coding prompt (charter, skills, memory, todo, plan mode) applies.
-    fn compose_chat_prompt(&self) -> String {
-        let registry = self.dispatcher.registry();
-        let today = chrono::Local::now().format("%A, %B %-d, %Y").to_string();
-        let mut prompt = prompts::chat_system_prompt(registry.get("x_search").is_some(), &today);
-        if !self.native_tools && !registry.is_empty() {
-            prompt.push_str("\n\n");
-            prompt.push_str(&prompts::render_tool_protocol(&registry.advertised_specs()));
-        }
-        prompt
     }
 
     fn refresh_system_prompt(&mut self) {
@@ -2445,6 +2551,9 @@ impl Agent {
         );
         let result = if message.role == Role::System {
             self.session.append_system_note(&message)
+        } else if message.role == Role::Assistant {
+            let sized = self.prompt_size().clone();
+            self.session.append_reply(&message, sized)
         } else {
             self.session.append(&message)
         };
@@ -2475,21 +2584,39 @@ impl Agent {
         self.history.retain(|message| !ultra::is_guidance(message));
     }
 
+    fn turn_billing(&self) -> std::sync::MutexGuard<'_, Option<crate::llm::usage::Billing>> {
+        self.turn_billing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// What a call of this agent's own is billed as.
+    fn billing(&self) -> crate::llm::usage::Billing {
+        crate::llm::usage::Billing::new(&self.config.active(), &self.model)
+    }
+
     /// Append this turn's token usage to the JSONL log. Compaction is not
     /// part of it: it bills itself through
     /// [`record_compaction_usage`](Self::record_compaction_usage).
     fn record_turn_usage(&self) {
         let (prompt_tokens, completion_tokens) = self.usage.turn_totals();
-        let (cache_read_tokens, cache_write_tokens) = self.usage.turn_cache_totals();
+        let cache = self.usage.turn_cache_totals();
+        if let Some(path) = &self.usage_log {
+            write_apart(&self.usage, path, &self.ctx.cwd);
+        }
         self.append_usage_record(
             crate::llm::usage::TurnTokens {
                 prompt: prompt_tokens,
                 completion: completion_tokens,
-                cache_read: cache_read_tokens,
-                cache_write: cache_write_tokens,
+                cache_read: cache.read,
+                cache_write: cache.write,
+                cache_write_1h: cache.write_1h,
                 reasoning: self.usage.turn_reasoning_tokens(),
             },
             self.usage.turn_billed_usd(),
+            self.turn_billing()
+                .clone()
+                .unwrap_or_else(|| self.billing()),
             self.turn_routing.clone(),
         );
     }
@@ -2509,26 +2636,39 @@ impl Agent {
         if !usage.reported() {
             return;
         }
+        let billing = self.compaction_billing(usage);
+        if usage.fast {
+            // the session's `/cost` has to price it as what it was
+            self.usage
+                .record_apart(billing, usage.tokens(), usage.billed_ticks());
+            if let Some(path) = &self.usage_log {
+                write_apart(&self.usage, path, &self.ctx.cwd);
+            }
+            return;
+        }
         self.usage.record_side_call(
             usage.prompt,
             usage.completion,
-            usage.cache_read,
-            usage.cache_write,
+            usage.cache(),
             usage.reasoning,
         );
         self.append_usage_record(
-            crate::llm::usage::TurnTokens {
-                prompt: usage.prompt,
-                completion: usage.completion,
-                cache_read: usage.cache_read,
-                cache_write: usage.cache_write,
-                reasoning: usage.reasoning,
-            },
+            usage.tokens(),
             usage
                 .billed_ticks()
                 .map(|ticks| ticks as f64 * crate::llm::USD_PER_TICK),
+            billing,
             None,
         );
+    }
+
+    fn compaction_billing(&self, usage: &context::CompactUsage) -> crate::llm::usage::Billing {
+        let billing = self.billing();
+        if !usage.fast {
+            return billing;
+        }
+        let fast = format!("{}{}", billing.model, crate::llm::usage::FAST_SUFFIX);
+        billing.with_model(&fast)
     }
 
     /// Append one priced record to the JSONL usage log (when the backend
@@ -2539,69 +2679,13 @@ impl Agent {
         &self,
         tokens: crate::llm::usage::TurnTokens,
         billed_usd: Option<f64>,
+        billing: crate::llm::usage::Billing,
         routing: Option<String>,
     ) {
-        if tokens.prompt == 0 && tokens.completion == 0 {
-            return;
-        }
         let Some(path) = &self.usage_log else {
             return;
         };
-        let crate::llm::usage::TurnTokens {
-            prompt: prompt_tokens,
-            completion: completion_tokens,
-            cache_read: cache_read_tokens,
-            cache_write: cache_write_tokens,
-            reasoning: reasoning_tokens,
-        } = tokens;
-        let provider = self.config.active();
-        // Cost is settled here, at write time, because this is the only place
-        // that holds all three inputs at once: the counts, the model that
-        // produced them, and the provider's configured rates. Whoever reads
-        // usage.jsonl months from now has the counts and neither of the
-        // others, and by then the config may name a different model entirely.
-        let priced = crate::llm::usage::estimate_cost(
-            crate::llm::usage::TurnTokens {
-                prompt: prompt_tokens,
-                completion: completion_tokens,
-                cache_read: cache_read_tokens,
-                cache_write: cache_write_tokens,
-                reasoning: reasoning_tokens,
-            },
-            &crate::llm::usage::PriceInputs {
-                model: &self.model,
-                // The seller, for the open-weight ids several hosts serve at
-                // different prices: `gpt-oss-120b` costs one thing on Groq
-                // and more than twice that on Cerebras, and the model id
-                // alone cannot tell them apart.
-                endpoint: &provider.base_url,
-                usd_per_mtok_in: provider.usd_per_mtok_in,
-                usd_per_mtok_out: provider.usd_per_mtok_out,
-                self_hosted: crate::llm::usage::self_hosted(&provider.kind),
-            },
-        );
-        let priced = billed_usd.map_or(priced, |usd| crate::llm::usage::PricedTurn {
-            usd,
-            source: crate::llm::usage::PriceSource::Billed,
-        });
-        let record = crate::llm::usage::UsageRecord {
-            ts: crate::llm::usage::unix_now(),
-            project: self.ctx.cwd.display().to_string(),
-            model: self.model.clone(),
-            provider: provider.name,
-            prompt_tokens,
-            completion_tokens,
-            cache_read_tokens,
-            cache_write_tokens,
-            reasoning_tokens,
-            cost_usd: Some(priced.usd),
-            price_source: priced.source,
-            mode: self.mode.to_string(),
-            routing,
-        };
-        if let Err(err) = crate::llm::usage::append(path, &record) {
-            tracing::warn!("could not append usage record: {err:#}");
-        }
+        crate::llm::usage::log(path, &self.ctx.cwd, &billing, tokens, billed_usd, routing);
     }
 
     /// Compact the conversation unconditionally, the `/compact` command's
@@ -2616,7 +2700,9 @@ impl Agent {
     /// ([`Session::load_history`]). Nothing is removed from the file: the full
     /// pre-compact transcript remains earlier in the JSONL.
     pub async fn compact_now(&mut self) -> CompactOutcome {
-        self.compact_with(&|_, _| {}, "auto", None).await
+        // Between turns a raised flag is left over from the last one.
+        self.cancel.clear();
+        self.compact_with(&|_, _| {}, "auto", None).await.0
     }
 
     /// `compact_now` with a chunk counter. `report(done, total)` runs before
@@ -2626,22 +2712,27 @@ impl Agent {
         &mut self,
         report: &(dyn Fn(u32, u32) + Sync),
     ) -> CompactOutcome {
-        self.compact_with(report, "manual", None).await
+        self.cancel.clear();
+        self.compact_with(report, "manual", None).await.0
     }
 
     /// The shared core: `PreCompact` hooks may cancel the pass, and
     /// `PostCompact` hooks hear about one that cut something. `trigger` is
     /// Claude Code's `manual` or `auto`. `refused` is
-    /// [`context::Pass::refused`].
+    /// [`context::Pass::refused`]. Also returns what the summary calls used,
+    /// for a caller inside a run to report.
     async fn compact_with(
         &mut self,
         report: &(dyn Fn(u32, u32) + Sync),
         trigger: &str,
         refused: Option<u64>,
-    ) -> CompactOutcome {
-        if let Some(reason) = self.hooks.pre_compact(trigger, None, self.mode, None).await {
+    ) -> (
+        CompactOutcome,
+        Option<(crate::llm::usage::TurnTokens, crate::llm::usage::Billing)>,
+    ) {
+        if let Some(reason) = self.hooks.pre_compact(trigger, None, None).await {
             tracing::info!("compaction cancelled by a PreCompact hook: {reason}");
-            return CompactOutcome::Nothing;
+            return (CompactOutcome::Nothing, None);
         }
         let budget = context::Budget {
             window: context::effective_window(
@@ -2662,6 +2753,7 @@ impl Agent {
                 pinned: self.mission.as_deref(),
                 todos: (!todos.is_empty()).then(|| crate::tools::todo::render(&todos)),
                 refused,
+                cancel: Some(&self.cancel),
                 report,
             },
         )
@@ -2677,7 +2769,10 @@ impl Agent {
         {
             tracing::warn!("session append failed for compact note: {err}");
         }
-        if compacted.outcome != CompactOutcome::Nothing {
+        if !matches!(
+            compacted.outcome,
+            CompactOutcome::Nothing | CompactOutcome::Cancelled
+        ) {
             // The history just shrank: the last reported prompt size is stale
             // and must not re-trigger compaction on the next step. A pass that
             // cut nothing leaves it alone, the reading is still true, and
@@ -2688,11 +2783,15 @@ impl Agent {
                 .as_ref()
                 .map(ChatMessage::text)
                 .unwrap_or_default();
-            self.hooks
-                .post_compact(trigger, &summary, self.mode, None)
-                .await;
+            self.hooks.post_compact(trigger, &summary, None).await;
         }
-        compacted.outcome
+        let used = compacted.usage.reported().then(|| {
+            (
+                compacted.usage.tokens(),
+                self.compaction_billing(&compacted.usage),
+            )
+        });
+        (compacted.outcome, used)
     }
 
     /// Drain background tasks and subagents that finished since the last check
@@ -2752,6 +2851,8 @@ impl Drop for Agent {
     /// every rebuild of the agent, which is every `/model`, every provider
     /// switch, every `/fusion` toggle and every `/reload`.
     fn drop(&mut self) {
+        // before the kill, which would read as each one ending by itself
+        self.leave_background();
         self.ctx.tasks.kill_all();
         self.ctx.subagents.kill_all();
     }
@@ -3005,9 +3106,7 @@ fn apply_tool_deferral(
     if !profile.safe() {
         return;
     }
-    // Measure schema deferral without also changing prompt or output caps.
-    let minimal_tools = std::env::var("WIZARD_MINIMAL_TOOLS").as_deref() == Ok("1");
-    if !profile.lean() && !minimal_tools {
+    if !profile.lean() {
         // `safe` defers MCP tools only, and only when a server brought some:
         // one server can cost more than every native tool together.
         if !registry.has_mcp_tools() && !registry.has_default_deferred() {
@@ -3015,9 +3114,9 @@ fn apply_tool_deferral(
         }
     }
     let deferral = existing.unwrap_or_else(|| {
-        Arc::new(if !profile.lean() && !minimal_tools {
+        Arc::new(if !profile.lean() {
             crate::tools::registry::Deferral::mcp_only()
-        } else if profile.min() || minimal_tools {
+        } else if profile.min() {
             crate::tools::registry::Deferral::new(
                 tool_search::MIN_CORE,
                 tool_search::terse_core_specs(),
@@ -3076,12 +3175,38 @@ pub async fn ready_client(provider: &ProviderConfig) -> Result<Arc<dyn LlmProvid
     let client = provider
         .build()
         .with_context(|| format!("building provider '{}'", provider.name))?;
-    provider.prepare(&provider.model).await?;
+    prepare(provider).await?;
     client
         .health()
         .await
         .with_context(|| format!("LLM health check failed for {}", client.label()))?;
     Ok(client)
+}
+
+/// [`ProviderConfig::prepare`], which can be minutes of download. Whoever is watching can stop
+/// it, and is told how it failed when a session opens all the same.
+async fn prepare(provider: &ProviderConfig) -> Result<()> {
+    let Some(watcher) = crate::platform::progress::watcher() else {
+        return provider.prepare(&provider.model).await;
+    };
+    // dropping the wait keeps what a download has, and the next one goes on from there
+    let done = tokio::select! {
+        biased;
+        () = watcher.stop.notified() => Err(anyhow::anyhow!(match watcher.opening {
+            true => "stopped getting the local model ready. What was downloaded is kept; \
+                     starting wizard again goes on from there, and /provider picks another model",
+            false => "stopped getting the local model ready. What was downloaded is kept, and \
+                      picking it again goes on from there",
+        })),
+        done = provider.prepare(&provider.model) => done,
+    };
+    if let Err(err) = &done {
+        if watcher.opening {
+            (watcher.report)(&format!("{err:#}"), true);
+        }
+        (watcher.report)("", false);
+    }
+    done
 }
 
 async fn build_headless_agent_inner(
@@ -3113,7 +3238,7 @@ async fn build_headless_agent_inner(
         // on it (`wizard acp`) and `--output-format json` frames the run
         // there. A bare line on stdout corrupts both, so the notice goes to
         // stderr, which no surface parses.
-        eprintln!("using the JSON tool protocol for '{model}'");
+        crate::platform::stdio::eprint_line(&format!("using the JSON tool protocol for '{model}'"));
     }
 
     // Session first: the hook engine carries its id in every payload. An

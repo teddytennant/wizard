@@ -194,7 +194,7 @@ with one exception: `os.exit` is removed, because there is no `tool.exit` and it
 is the only call a program has that ends the host process rather than itself.
 And the bound does not hold inside a C call, as above.
 
-See [SECURITY.md](../SECURITY.md).
+See [SECURITY.md](SECURITY.md).
 
 It is also never offered to a model without native tool calling, whatever the
 config says. Those models get their tool roster through a prompt-based JSON

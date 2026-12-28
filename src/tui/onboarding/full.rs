@@ -1,12 +1,13 @@
 //! The full wizard: every question `wizard --onboard`, `wizard setup` and the
 //! `/setup` menu ask, and the plaintext summary it prints.
 
+use crate::platform::paths::shown;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
 use crate::claude::import::{self, ImportSelection};
-use crate::config::{Config, Credentials, GatewayConfig, GatewayKind, Mode, ProviderKind};
+use crate::config::{Config, Credentials, GatewayConfig, GatewayKind, ProviderKind};
 use crate::platform::hardware;
 use crate::tui::skin::Skin;
 use crate::tui::theme;
@@ -154,6 +155,12 @@ fn provider_choices(installed: &[ProviderKind]) -> Vec<ProviderChoice> {
             collect: collect_xai_oauth,
         },
         ProviderChoice {
+            label: "ChatGPT subscription",
+            detail: "on your ChatGPT plan; sign in with `wizard --login chatgpt`".to_string(),
+            kinds: vec![ProviderKind::CHATGPT_OAUTH],
+            collect: collect_chatgpt,
+        },
+        ProviderChoice {
             label: "Claude subscription",
             detail: "Pro or Max, through Claude Code; sign in with `wizard --login claude`"
                 .to_string(),
@@ -200,6 +207,15 @@ fn provider_choices(installed: &[ProviderKind]) -> Vec<ProviderChoice> {
         .collect()
 }
 
+/// Every backend the menu has a row for.
+#[cfg(test)]
+pub(super) fn offered_kinds(installed: &[ProviderKind]) -> Vec<ProviderKind> {
+    provider_choices(installed)
+        .into_iter()
+        .flat_map(|choice| choice.kinds)
+        .collect()
+}
+
 /// Drive the full sequence of steps. Returns `Ok(None)` as soon as any step
 /// is cancelled.
 fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
@@ -233,27 +249,7 @@ fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
         None => return Ok(None),
     };
 
-    // Step 4, mode.
-    let mode_options = [
-        Opt::new(
-            "Genie, interactive",
-            "bypass permissions; acts without asking (recommended)",
-        ),
-        Opt::new("Sovereign, autonomous", "autonomous; works continuously"),
-    ];
-    let mode = match select(
-        terminal,
-        "Mode",
-        "How should Wizard behave by default?",
-        &mode_options,
-        0,
-    )? {
-        Some(0) => Mode::Genie,
-        Some(_) => Mode::Sovereign,
-        None => return Ok(None),
-    };
-
-    // Step 5, the interface. Purely how the terminal looks: the same Wizard
+    // Step 4, the interface. Purely how the terminal looks: the same Wizard
     // commands, onboarding, providers and keys under every one of them, which
     // is what the detail line has to say, because "Claude Code" in a list of
     // options otherwise reads as a choice of *agent*.
@@ -273,7 +269,7 @@ fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
         None => return Ok(None),
     };
 
-    // Step 6, web search backend (used by the `web_search` tool). DuckDuckGo
+    // Step 5, web search backend (used by the `web_search` tool). DuckDuckGo
     // needs no key; the keyed backends prompt for one; xAI reuses an existing
     // sign-in when present so the user is not asked to authenticate twice.
     let (web_search_backend, web_search_api_key) = match collect_web_search(terminal)? {
@@ -281,7 +277,7 @@ fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
         None => return Ok(None),
     };
 
-    // Step 7, optional: import artifacts from an existing Claude Code install.
+    // Step 6, optional: import artifacts from an existing Claude Code install.
     // Only shown when `~/.claude` exists. Esc here skips the import (the rest of
     // the config is already complete) rather than aborting onboarding.
     let claude_import = if import::claude_home().is_some() {
@@ -301,7 +297,6 @@ fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
         gateway_kind: gateway.kind,
         gateway_token_env: gateway.token_env,
         gateway_allowed_chat_ids: gateway.allowed_chat_ids,
-        mode,
         skin,
         web_search_backend,
         web_search_api_key,
@@ -349,7 +344,10 @@ fn collect_gateway(terminal: &mut Tui) -> Result<Option<GatewayAnswers>> {
     let bot_token = match text_input(
         terminal,
         "Telegram bot token",
-        "Paste the token from @BotFather. Stored in ~/.wizard/credentials.toml (0600). Leave empty to use an env var instead.",
+        &format!(
+            "Paste the token from @BotFather. Stored in {} (0600). Leave empty to use an env var instead.",
+            shown("credentials.toml")
+        ),
         "",
     )? {
         Some(value) => value,
@@ -479,7 +477,10 @@ fn collect_web_search(terminal: &mut Tui) -> Result<Option<(String, Option<Strin
     let key = match text_input(
         terminal,
         &format!("{label} API key"),
-        "Paste your API key. Stored locally in ~/.wizard/credentials.toml (0600).",
+        &format!(
+            "Paste your API key. Stored locally in {} (0600).",
+            shown("credentials.toml")
+        ),
         "",
     )? {
         Some(value) => value,
@@ -501,11 +502,11 @@ fn collect_claude_import(terminal: &mut Tui) -> Result<Option<ImportSelection>> 
     let options = [
         Opt::new(
             format!("MCP servers ({mcp})"),
-            "merge into ~/.wizard/mcp.toml",
+            format!("merge into {}", shown("mcp.toml")),
         ),
         Opt::new(
             format!("Custom commands ({commands})"),
-            "copy into ~/.wizard/commands/",
+            format!("copy into {}", shown("commands/")),
         ),
         Opt::new(
             format!("Spinner verbs ({verbs})"),
@@ -548,8 +549,9 @@ fn collect_api_key(
         terminal,
         &format!("{label} {noun}"),
         &format!(
-            "Paste your {noun} here. Stored locally in ~/.wizard/credentials.toml \
-             (mode 0600), never in config.toml. Leave empty to use an env var instead."
+            "Paste your {noun} here. Stored locally in {} \
+             (mode 0600), never in config.toml. Leave empty to use an env var instead.",
+            shown("credentials.toml")
         ),
         "",
     )? {
@@ -629,7 +631,7 @@ fn collect_llamacpp(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
             .and_then(|name| name.to_str())
             .unwrap_or_default()
             .to_string();
-        options.push(Opt::new(label, "found in ~/.wizard/models"));
+        options.push(Opt::new(label, format!("found in {}", shown("models"))));
         paths.push(path.display().to_string());
     }
     for tier in hardware::GGUF_TIERS {
@@ -811,6 +813,19 @@ fn collect_keyed(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
     }))
 }
 
+fn collect_chatgpt(_terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
+    let provider = crate::llm::providers::chatgpt::oauth::provider_config();
+    Ok(Some(ProviderAnswers {
+        provider_name: provider.name,
+        kind: provider.kind,
+        base_url: provider.base_url,
+        model: provider.model,
+        api_key_env: None,
+        api_key: None,
+        gguf_path: None,
+    }))
+}
+
 fn collect_claude_code(_terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
     let provider = crate::llm::providers::claude_code::provider_config();
     Ok(Some(ProviderAnswers {
@@ -909,18 +924,19 @@ fn collect_custom(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
 /// stale export and 401s. The summary has to name the key that will actually
 /// be sent.
 fn api_key_summary(stored: bool, env: Option<&str>, exported: bool) -> Vec<String> {
-    const STORED: &str = "  • API key: stored in ~/.wizard/credentials.toml (mode 0600)";
+    let file = shown("credentials.toml");
+    let stored_line = format!("  • API key: stored in {file} (mode 0600)");
     match (stored, env) {
         (true, Some(env)) if exported => vec![
             format!("  ⚠  API key: ${env} is exported, and it wins over the stored key."),
             format!("     Wizard will send ${env}. Run `unset {env}` (or re-export it)"),
-            "     to use the key just stored in ~/.wizard/credentials.toml.".to_string(),
+            format!("     to use the key just stored in {file}."),
         ],
         (true, Some(env)) => vec![
-            STORED.to_string(),
+            stored_line,
             format!("    (export {env}=... to override it for a run)"),
         ],
-        (true, None) => vec![STORED.to_string()],
+        (true, None) => vec![stored_line],
         (false, Some(env)) if exported => vec![format!("  • API key: read from ${env}")],
         (false, Some(env)) => vec![
             "  ⚠  no API key yet: requests will fail with 401.".to_string(),
@@ -932,13 +948,14 @@ fn api_key_summary(stored: bool, env: Option<&str>, exported: bool) -> Vec<Strin
     }
 }
 
+const CHANGE_SETTINGS: &str =
+    "change settings: run `wizard setup`, or /provider and /model inside Wizard";
+
 /// Print a clean plaintext summary plus concrete next steps to stdout, after
 /// the alternate screen has been left.
 fn print_summary(config: &Config) {
     let provider = config.active();
-    let path = Config::path()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "~/.wizard/config.toml".to_string());
+    let path = shown("config.toml");
 
     println!();
     println!("✓ Wizard is configured.");
@@ -947,7 +964,6 @@ fn print_summary(config: &Config) {
     println!("  model    : {}", provider.model);
     println!("  endpoint : {}", provider.base_url);
     println!("  gateway  : {}", config.gateway.kind);
-    println!("  mode     : {}", config.mode);
     println!("  config   : {path}");
     println!();
     println!("Next steps:");
@@ -1036,10 +1052,13 @@ fn print_summary(config: &Config) {
             crate::platform::credentials::get(crate::platform::credentials::GATEWAY_TOKEN)
                 .is_some_and(|t| !t.trim().is_empty());
         if token_stored {
-            println!("  • Telegram bot token: stored in ~/.wizard/credentials.toml");
+            println!(
+                "  • Telegram bot token: stored in {}",
+                shown("credentials.toml")
+            );
         } else {
             println!("  • store the bot token (credentials preferred over env):");
-            println!("        # ~/.wizard/credentials.toml  (mode 0600)");
+            println!("        # {}  (mode 0600)", shown("credentials.toml"));
             println!("        [keys]");
             println!("        telegram = \"<token from @BotFather>\"");
             println!("    or: export {env}=...");
@@ -1079,7 +1098,7 @@ fn print_summary(config: &Config) {
     }
 
     println!("  • start Wizard:    wizard");
-    println!("  • change settings: run /setup anytime inside Wizard");
+    println!("  • {CHANGE_SETTINGS}");
     println!();
 }
 
@@ -1248,6 +1267,7 @@ mod tests {
             labels,
             [
                 "xAI account sign-in",
+                "ChatGPT subscription",
                 "Claude subscription",
                 "API key",
                 "Local",
@@ -1257,11 +1277,11 @@ mod tests {
             ]
         );
         assert!(
-            choices[2]
+            choices[3]
                 .detail
                 .starts_with("Anthropic, OpenAI, xAI, Gemini and "),
             "{}",
-            choices[2].detail
+            choices[3].detail
         );
     }
 
@@ -1315,5 +1335,14 @@ mod tests {
             tags,
             vec!["qwen3.5:9b", "qwen3.6:35b", "qwen3.6:27b", "qwen3.5:4b"]
         );
+    }
+
+    /// In the Wizard TUI, which setup opens into, `/setup` changes nothing.
+    #[test]
+    fn setup_does_not_send_anyone_to_slash_setup() {
+        for said in [crate::tui::onboarding::CHANGE_LATER, CHANGE_SETTINGS] {
+            assert!(said.contains("wizard setup"), "{said}");
+            assert!(!said.contains("/setup"), "{said}");
+        }
     }
 }

@@ -130,10 +130,10 @@ fn serve_connection(stream: TcpStream, chats: Chats) {
         }
         // Drain the body so the next request on this connection starts at a
         // request line rather than in the middle of JSON.
-        let mut body = Vec::new();
+        let mut request = Vec::new();
         if let Some(len) = headers.get("content-length").and_then(|v| v.parse().ok()) {
-            body = vec![0u8; len];
-            if reader.read_exact(&mut body).is_err() {
+            request = vec![0u8; len];
+            if reader.read_exact(&mut request).is_err() {
                 return;
             }
         }
@@ -151,12 +151,17 @@ fn serve_connection(stream: TcpStream, chats: Chats) {
             // No `tools` capability: the agent falls back to the JSON tool
             // protocol and says so.
             "/api/show" => "{\"capabilities\":[]}".to_string(),
+            // An OpenAI-compatible endpoint's catalog.
+            "/v1/models" => {
+                "{\"object\":\"list\",\"data\":[{\"id\":\"grok-4.6\",\"object\":\"model\"}]}"
+                    .to_string()
+            }
             // A model turn: one line of text, then done.
             "/api/chat" => {
                 chats
                     .lock()
                     .expect("chats lock")
-                    .push(String::from_utf8_lossy(&body).into_owned());
+                    .push(String::from_utf8_lossy(&request).into_owned());
                 "{\"message\":{\"role\":\"assistant\",\"content\":\"the model answered\"},\
                   \"done\":false}\n\
                  {\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\
@@ -165,6 +170,16 @@ fn serve_connection(stream: TcpStream, chats: Chats) {
             }
             _ => String::new(),
         };
+        // a pull of this one starts and never goes on
+        if path == "/api/pull" && String::from_utf8_lossy(&request).contains("stuck") {
+            let _ = writer.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n\
+                  {\"status\":\"pulling manifest\"}\n",
+            );
+            let _ = writer.flush();
+            std::thread::sleep(REPLY_TIMEOUT * 2);
+            return;
+        }
         let status = if body.is_empty() {
             "404 Not Found"
         } else {
@@ -209,6 +224,7 @@ fn acp_writes_nothing_to_stdout_that_is_not_json_rpc() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
         .arg("acp")
         .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0)
         .env_remove("WIZARD_MODEL")
         .env_remove("WIZARD_OLLAMA_HOST")
         .env_remove("WIZARD_LLAMACPP_HOST")
@@ -237,7 +253,7 @@ fn acp_writes_nothing_to_stdout_that_is_not_json_rpc() {
     // Killed on drop from here on, however the assertions below go.
     let mut server = Server(child);
 
-    let cwd = home.0.display().to_string();
+    let cwd = home.0.display().to_string().replace('\\', "\\\\");
     let mut stdin = server.0.stdin.take().expect("piped stdin");
     stdin
         .write_all(
@@ -352,6 +368,7 @@ fn acp_asks_when_the_run_names_a_permission_mode() {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_wizard"));
         cmd.arg("acp")
             .env("HOME", &home.0)
+            .env("USERPROFILE", &home.0)
             .env_remove("WIZARD_HOME")
             .env_remove("WIZARD_RUN_PERMISSION_MODE")
             .current_dir(&home.0)
@@ -415,7 +432,64 @@ fn acp_asks_when_the_run_names_a_permission_mode() {
     assert_eq!(afterwards, Some(serde_json::json!("default")));
 }
 
-/// A client picks the model, effort, and mode per session through config
+/// With rules and no mode named, a call no rule matches runs without asking, so the mode a
+/// look shows must not be the one that asks, and `/permissions` says the same.
+#[cfg(unix)]
+#[test]
+fn acp_names_a_rules_only_session_by_what_it_does() {
+    let home = TempDir::new();
+    let port = spawn_fake_ollama();
+    write_config(&home.0, port);
+    std::fs::write(
+        home.0.join(".wizard").join("settings.json"),
+        r#"{"permissions":{"deny":["Bash(git push:*)"]}}"#,
+    )
+    .expect("settings");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
+        .arg("acp")
+        .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0)
+        .env_remove("WIZARD_HOME")
+        .env_remove("WIZARD_RUN_PERMISSION_MODE")
+        .current_dir(&home.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("wizard acp starts");
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (lines_tx, lines) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { return };
+            if lines_tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let mut server = Server(child);
+    let mut stdin = server.0.stdin.take().expect("piped stdin");
+    request(
+        &mut stdin,
+        &lines,
+        1,
+        "initialize",
+        serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    let session = request(
+        &mut stdin,
+        &lines,
+        2,
+        "session/new",
+        serde_json::json!({"cwd": home.0.display().to_string(), "mcpServers": []}),
+    );
+    assert_eq!(
+        option(&session["result"]["configOptions"], "permission_mode")["currentValue"],
+        "bypassPermissions"
+    );
+}
+
+/// A client picks the model and effort per session through config
 /// options, and a session it only opened to read them leaves no file behind
 /// when the server is stopped the way Zeron stops it (SIGTERM).
 #[cfg(unix)]
@@ -428,6 +502,7 @@ fn acp_sessions_offer_model_options_and_probes_leave_no_file() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
         .arg("acp")
         .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0)
         .env_remove("WIZARD_HOME")
         .env_remove("WIZARD_MODEL")
         .env_remove("WIZARD_OLLAMA_HOST")
@@ -482,7 +557,13 @@ fn acp_sessions_offer_model_options_and_probes_leave_no_file() {
     let effort = option(options, "thought_level");
     assert_eq!(effort["category"], "thought_level");
     assert_eq!(effort["currentValue"], "default");
-    assert_eq!(option(options, "wizard_mode")["currentValue"], "genie");
+    assert!(
+        !options
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["id"] == "wizard_mode")
+    );
 
     let sessions = home.0.join(".wizard").join("sessions");
     let files = || {
@@ -556,6 +637,7 @@ fn initialized_server(
     let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
         .arg("acp")
         .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0)
         .env_remove("WIZARD_HOME")
         .env_remove("WIZARD_MODEL")
         .env_remove("WIZARD_SYSTEM_PROMPT")
@@ -647,6 +729,124 @@ fn new_session_in(
         serde_json::json!({"cwd": cwd, "mcpServers": []}),
     );
     (server, stdin, lines, session)
+}
+
+/// A model that has to be downloaded first is said to the client, which can give up on it and
+/// still gets its session.
+#[test]
+fn acp_tells_the_client_about_a_download_and_stops_it_when_asked() {
+    let home = TempDir::new();
+    write_config(&home.0, spawn_fake_ollama());
+    let path = home.0.join(".wizard").join("config.toml");
+    let config = std::fs::read_to_string(&path).expect("config");
+    std::fs::write(&path, config.replace("fake-model:test", "stuck:test")).expect("config");
+    let (_server, mut stdin, lines) = initialized_server(&home);
+    let new = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "session/new",
+        "params": {"cwd": home.0, "mcpServers": []}});
+    writeln!(stdin, "{new}").expect("write request");
+
+    let next = || -> serde_json::Value {
+        let line = lines.recv_timeout(REPLY_TIMEOUT).expect("a line in time");
+        serde_json::from_str(&line).expect("JSON-RPC")
+    };
+    loop {
+        let message = next();
+        assert_ne!(message["id"], 2, "answered while it was downloading");
+        if message["method"] == "_wizard/loading" && message["params"]["text"] == "pulling manifest"
+        {
+            break;
+        }
+    }
+    let stop =
+        serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/stop_loading", "params": {}});
+    writeln!(stdin, "{stop}").expect("write notification");
+    let mut told = false;
+    loop {
+        let message = next();
+        let text = message["params"]["text"].as_str().unwrap_or_default();
+        told |= text.starts_with("stopped getting the local model ready");
+        if message["id"] == 2 {
+            assert!(message["result"]["sessionId"].is_string(), "{message}");
+            break;
+        }
+    }
+    assert!(told);
+}
+
+/// So is one picked in an open session: giving up keeps the model it had, and a prompt sent
+/// behind the pick waits for that.
+#[test]
+fn acp_stops_a_change_to_a_model_that_is_downloading() {
+    let home = TempDir::new();
+    write_config(&home.0, spawn_fake_ollama());
+    let (_server, mut stdin, lines, opened) = new_session_in(&home);
+    let session = opened["result"]["sessionId"].clone();
+    let pick = serde_json::json!({"jsonrpc": "2.0", "id": 10, "method": "session/set_config_option",
+        "params": {"sessionId": session, "configId": "model", "value": "fake/stuck:test"}});
+    let command = serde_json::json!({"jsonrpc": "2.0", "id": 20, "method": "session/prompt",
+        "params": {"sessionId": session, "prompt": [{"type": "text", "text": "/model stuck:test"}]}});
+    for change in [pick, command] {
+        writeln!(stdin, "{change}").expect("write request");
+        if change["id"] == 10 {
+            let prompt = serde_json::json!({"jsonrpc": "2.0", "id": 11, "method": "session/prompt",
+                "params": {"sessionId": session, "prompt": [{"type": "text", "text": "hello"}]}});
+            writeln!(stdin, "{prompt}").expect("write request");
+        }
+        let last = if change["id"] == 10 { 11 } else { 20 };
+        let mut said = String::new();
+        loop {
+            let line = lines.recv_timeout(REPLY_TIMEOUT).expect("a line in time");
+            let message: serde_json::Value = serde_json::from_str(&line).expect("JSON-RPC");
+            if message["params"]["text"] == "pulling manifest" {
+                assert!(said.is_empty(), "answered while it was downloading: {said}");
+                let stop = serde_json::json!({"jsonrpc": "2.0",
+                    "method": "_wizard/stop_loading", "params": {}});
+                writeln!(stdin, "{stop}").expect("write notification");
+            }
+            if message["id"] == 10 {
+                said.push_str(&message["error"].to_string());
+            }
+            if let Some(text) = message["params"]["update"]["content"]["text"].as_str() {
+                said.push_str(text);
+            }
+            if message["id"] == last {
+                assert!(message["result"].is_object(), "{message}");
+                break;
+            }
+        }
+        assert!(
+            said.contains("stopped getting the local model ready"),
+            "{said}"
+        );
+        assert_eq!(said.contains("the model answered"), last == 11, "{said}");
+    }
+}
+
+/// A mistyped `active_provider` falls back to another provider, and the
+/// session says so before anything is sent.
+#[test]
+fn acp_says_when_the_active_provider_is_not_configured() {
+    let home = TempDir::new();
+    write_config(&home.0, spawn_fake_ollama());
+    let path = home.0.join(".wizard").join("config.toml");
+    let config = std::fs::read_to_string(&path).expect("config");
+    std::fs::write(&path, format!("active_provider = \"fkae\"\n{config}")).expect("config");
+
+    let (_server, _stdin, lines, _session) = new_session_in(&home);
+    let update = loop {
+        let line = lines.recv_timeout(REPLY_TIMEOUT).expect("a warning");
+        let value: serde_json::Value = serde_json::from_str(&line).expect("a JSON frame");
+        let update = value["params"]["update"].clone();
+        if update["sessionUpdate"] == "agent_message_chunk" {
+            break update;
+        }
+    };
+    assert_eq!(
+        update["content"]["text"],
+        "[wizard] active_provider \"fkae\" is not a provider in config.toml, using \"fake\" \
+         (there are: fake)"
+    );
+    assert_eq!(update["_meta"]["wizard"]["level"], "warning");
 }
 
 /// A provider whose sign-in is gone still gets its session, and the first
@@ -794,11 +994,32 @@ impl AcpSession {
         std::fs::create_dir_all(&home.0).expect("create temp dir");
         let (port, chats) = spawn_recording_ollama();
         write_config(&home.0, port);
+        let mut acp = Self::spawn(home, chats, meta, setup);
+        let cwd = acp._home.0.display().to_string();
+        let (reply, _) = acp.call(
+            "session/new",
+            serde_json::json!({"cwd": cwd, "mcpServers": []}),
+        );
+        acp.session_id = reply["result"]["sessionId"]
+            .as_str()
+            .expect("a session id")
+            .to_string();
+        acp
+    }
+
+    /// Start `wizard acp` over `home` and initialize it, with no session.
+    fn spawn(
+        home: TempDir,
+        chats: Chats,
+        meta: serde_json::Value,
+        setup: impl FnOnce(&Path, &mut Command),
+    ) -> Self {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_wizard"));
         setup(&home.0, &mut cmd);
         let mut child = cmd
             .arg("acp")
             .env("HOME", &home.0)
+            .env("USERPROFILE", &home.0)
             .env_remove("WIZARD_HOME")
             .env_remove("WIZARD_MODEL")
             .env_remove("WIZARD_OLLAMA_HOST")
@@ -840,16 +1061,47 @@ impl AcpSession {
                 serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}, "_meta": meta}),
             )
             .0;
-        let cwd = acp._home.0.display().to_string();
-        let (reply, _) = acp.call(
-            "session/new",
-            serde_json::json!({"cwd": cwd, "mcpServers": []}),
-        );
-        acp.session_id = reply["result"]["sessionId"]
-            .as_str()
-            .expect("a session id")
-            .to_string();
         acp
+    }
+
+    /// Quit, then open the session again in a new `wizard acp`.
+    fn reopen(self) -> (Self, Vec<serde_json::Value>) {
+        let Self {
+            stdin,
+            mut _server,
+            _home,
+            chats,
+            session_id,
+            ..
+        } = self;
+        drop(stdin);
+        wait_until("wizard acp to exit", || {
+            _server.0.try_wait().unwrap().is_some()
+        });
+        let mut acp = Self::spawn(_home, chats, serde_json::Value::Null, |_, _| ());
+        let cwd = acp._home.0.display().to_string();
+        let (reply, updates) = acp.call(
+            "session/load",
+            serde_json::json!({"sessionId": session_id, "cwd": cwd, "mcpServers": []}),
+        );
+        assert!(reply["error"].is_null(), "session/load: {reply}");
+        acp.session_id = session_id;
+        (acp, updates)
+    }
+
+    /// Run `command` as a `!` line and move it to the background.
+    fn background(&mut self, command: &str) {
+        let frame = serde_json::json!({"jsonrpc": "2.0", "id": 900, "method": "session/prompt", "params": {
+            "sessionId": self.session_id,
+            "prompt": [{"type": "text", "text": command}],
+            "_meta": {"wizard": {"shell": true}},
+        }});
+        writeln!(self.stdin, "{frame}").expect("write prompt");
+        assert_eq!(self.update("tool_call")["kind"], "execute");
+        let press = serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/background",
+            "params": {"sessionId": self.session_id}});
+        writeln!(self.stdin, "{press}").expect("write notification");
+        while self.next_frame("the backgrounded command")["id"] != 900 {}
     }
 
     /// Send a request; return its reply and the notifications before it.
@@ -911,6 +1163,16 @@ impl AcpSession {
         (stop, updates)
     }
 
+    /// Run `command` as a `!` line.
+    fn shell(&mut self, command: &str) -> (serde_json::Value, Vec<serde_json::Value>) {
+        let params = serde_json::json!({
+            "sessionId": self.session_id,
+            "prompt": [{"type": "text", "text": command}],
+            "_meta": {"wizard": {"shell": true}},
+        });
+        self.call("session/prompt", params)
+    }
+
     fn model_turns(&self) -> Vec<String> {
         self.chats.lock().expect("chats lock").clone()
     }
@@ -939,7 +1201,7 @@ fn acp_advertises_the_commands_it_runs() {
         .filter_map(|command| command["name"].as_str())
         .collect();
     for expected in [
-        "model", "mode", "effort", "plan", "compact", "diff", "usage", "memory", "ultra", "fusion",
+        "model", "effort", "plan", "compact", "diff", "usage", "memory", "ultra", "fusion",
         "rewind", "todos", "agents", "provider", "help", "ui",
     ] {
         assert!(
@@ -947,7 +1209,18 @@ fn acp_advertises_the_commands_it_runs() {
             "/{expected} not advertised: {names:?}"
         );
     }
-    for terminal_only in ["vim", "view", "settings", "dashboard", "quit", "resume"] {
+    for terminal_only in [
+        "mode",
+        "genie",
+        "chat",
+        "sovereign",
+        "vim",
+        "view",
+        "settings",
+        "dashboard",
+        "quit",
+        "resume",
+    ] {
         assert!(
             !names.contains(&terminal_only),
             "/{terminal_only} advertised: {names:?}"
@@ -971,6 +1244,12 @@ fn acp_advertises_the_commands_it_runs() {
 #[test]
 fn acp_ui_saves_the_look_wizard_starts_in() {
     let mut acp = AcpSession::start("ui");
+    let file = acp._home.0.join(".wizard/config.toml");
+    let mine = format!(
+        "# keep me\nsomething_new = 1\n{}",
+        std::fs::read_to_string(&file).expect("a config")
+    );
+    std::fs::write(&file, &mine).expect("write the config");
     let (stop, updates) = acp.prompt("/ui pi");
     assert_eq!(stop, "end_turn");
     let saved = said(&updates);
@@ -978,9 +1257,21 @@ fn acp_ui_saves_the_look_wizard_starts_in() {
     let config = std::fs::read_to_string(acp._home.0.join(".wizard/config.toml"))
         .expect("the config is still there");
     assert!(config.contains("skin = \"pi\""), "{config}");
+    assert!(
+        config.starts_with(&mine),
+        "the rest was rewritten:\n{config}"
+    );
+    assert_eq!(config[mine.len()..].trim(), "[ui]\nskin = \"pi\"");
 
     let (_, updates) = acp.prompt("/ui pi");
     assert_eq!(said(&updates), "already on the pi look");
+    // a client that is not in a look's window is left no handoff
+    let handoffs = std::fs::read_dir(acp._home.0.join(".wizard"))
+        .expect("wizard dir")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with("ui-handoff"))
+        .count();
+    assert_eq!(handoffs, 0);
 
     let (_, updates) = acp.prompt("/ui");
     let listing = said(&updates);
@@ -989,6 +1280,408 @@ fn acp_ui_saves_the_look_wizard_starts_in() {
         acp.model_turns().is_empty(),
         "a command is not a model turn"
     );
+}
+
+/// Another model is another agent over the same session, and what the old one left running
+/// is the new one's.
+#[test]
+fn acp_model_switch_keeps_a_background_command() {
+    let mut acp = AcpSession::start("switch-keeps");
+    acp.background("sleep 119");
+    let id = acp.session_id.clone();
+    let (reply, _) = acp.call(
+        "session/set_config_option",
+        serde_json::json!({"sessionId": id, "configId": "model", "value": "fake/another"}),
+    );
+    assert!(reply["error"].is_null(), "{reply}");
+    let (_, updates) = acp.prompt("/tasks");
+    let listed = said(&updates);
+    assert!(
+        listed.contains("running") && listed.contains("sleep 119"),
+        "{listed}"
+    );
+    let (_, updates) = acp.prompt("/model fake/third");
+    assert!(
+        said(&updates).contains("switched to model"),
+        "{}",
+        said(&updates)
+    );
+    let (_, updates) = acp.prompt("/tasks");
+    assert!(said(&updates).contains("sleep 119"), "{}", said(&updates));
+}
+
+/// Switching looks ends what runs in the background, so `/ui` asks first, as
+/// quitting does, and switches on the second go.
+#[test]
+fn acp_ui_asks_before_it_kills_a_background_command() {
+    let meta = serde_json::json!({"wizard": {"tasks": true}});
+    let mut acp = AcpSession::start_with("ui-kills", meta);
+    acp.background("sleep 120");
+    let config = acp._home.0.join(".wizard/config.toml");
+
+    let (_, updates) = acp.prompt("/ui pi");
+    let warning = said(&updates);
+    assert!(
+        warning.contains("kills the background command that is still running"),
+        "{warning}"
+    );
+    assert!(
+        !std::fs::read_to_string(&config).unwrap().contains("skin"),
+        "nothing is saved before the second /ui"
+    );
+
+    let (_, updates) = acp.prompt("/ui pi");
+    assert!(said(&updates).starts_with("saved [ui] skin = \"pi\""));
+}
+
+/// `/ui` goes by the look its window is in, not by `[ui] skin`, which every window writes, and
+/// leaves the handoff where that window's `wizard` waits for it.
+#[test]
+fn acp_ui_is_about_the_window_it_is_typed_in() {
+    let mut acp = AcpSession::start_in("ui-window", serde_json::Value::Null, |home, command| {
+        let config = home.join(".wizard/config.toml");
+        let mut text = std::fs::read_to_string(&config).expect("a config");
+        text.push_str("[ui]\nskin = \"codex\"\n");
+        std::fs::write(&config, text).expect("write the config");
+        command
+            .env("WIZARD_UI_LOOK", "pi")
+            .env("WIZARD_UI_HANDOFF", home.join("window.json"));
+    });
+    let place = acp._home.0.join("window.json");
+
+    let (_, updates) = acp.prompt("/ui pi");
+    assert_eq!(said(&updates), "already on the pi look");
+    let (_, updates) = acp.prompt("/ui");
+    assert!(said(&updates).contains("● pi"), "{}", said(&updates));
+
+    let (_, updates) = acp.prompt("/ui codex");
+    assert!(said(&updates).starts_with("saved [ui] skin = \"codex\""));
+    let left: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&place).expect("a handoff")).expect("json");
+    assert_eq!(left["look"], "codex");
+
+    // what a session runs is not another window of this wizard
+    let (_, updates) = acp.shell("echo window=[$WIZARD_UI_HANDOFF$WIZARD_UI_LOOK]");
+    let updates = serde_json::to_string(&updates).unwrap();
+    assert!(updates.contains("window=[]"), "{updates}");
+}
+
+/// A `/ui` typed during a turn asks too: the look quits, and the turn with it.
+#[test]
+fn acp_ui_asks_before_it_stops_a_running_turn() {
+    let meta = serde_json::json!({"wizard": {"tasks": true}});
+    let mut acp = AcpSession::start_with("ui-stops", meta);
+    let running = serde_json::json!({"jsonrpc": "2.0", "id": 900, "method": "session/prompt", "params": {
+        "sessionId": acp.session_id,
+        "prompt": [{"type": "text", "text": "sleep 121"}],
+        "_meta": {"wizard": {"shell": true}},
+    }});
+    writeln!(acp.stdin, "{running}").expect("write prompt");
+    assert_eq!(acp.update("tool_call")["kind"], "execute");
+    let (_, updates) = acp.prompt("/ui pi");
+    assert_eq!(
+        said(&updates).trim(),
+        "switching to pi stops the reply in progress. /ui pi again to switch."
+    );
+    let (_, updates) = acp.prompt("/ui pi");
+    assert!(said(&updates).starts_with("saved [ui] skin = \"pi\""));
+}
+
+/// A background command the earlier process never reported is over: the
+/// replay says so, and the model is told once.
+#[test]
+fn acp_load_says_a_background_command_ended_with_wizard() {
+    let mut acp = AcpSession::start("left-running");
+    acp.background("sleep 120");
+
+    let (acp, replayed) = acp.reopen();
+    let replayed = serde_json::to_string(&replayed).unwrap();
+    assert!(replayed.contains("ended when Wizard quit"), "{replayed}");
+
+    let (mut acp, _) = acp.reopen();
+    acp.prompt("hello");
+    let turns = acp.model_turns();
+    let turn = turns.last().expect("a model turn");
+    assert_eq!(
+        turn.matches("[background task #1 ended when Wizard quit] sleep 120")
+            .count(),
+        1,
+        "{turn}"
+    );
+}
+
+/// While another Wizard has the session open, its background work goes on, and whoever opens the
+/// session a second time is not told that it ended. Not until it has.
+#[test]
+fn acp_load_beside_the_wizard_that_runs_the_work_says_so() {
+    let mut acp = AcpSession::start("open-twice");
+    acp.background("sleep 122");
+    let home = acp._home.0.clone();
+    let load = |id: &str| {
+        let home = TempDir(home.clone());
+        let mut beside =
+            AcpSession::spawn(home, Chats::default(), serde_json::Value::Null, |_, _| ());
+        let cwd = beside._home.0.display().to_string();
+        let (reply, updates) = beside.call(
+            "session/load",
+            serde_json::json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
+        );
+        assert!(reply["error"].is_null(), "session/load: {reply}");
+        // the directory is still the first one's
+        std::mem::forget(std::mem::replace(
+            &mut beside._home,
+            TempDir(PathBuf::new()),
+        ));
+        serde_json::to_string(&updates).unwrap()
+    };
+    let file = home.join(format!(".wizard/sessions/{}.jsonl", acp.session_id));
+    let count = |what: &str| {
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .matches(what)
+            .count()
+    };
+    for _ in 0..2 {
+        assert!(!load(&acp.session_id).contains("ended when Wizard quit"));
+    }
+    assert_eq!(
+        count("[background task #1 running in another Wizard when last heard of] sleep 122"),
+        1
+    );
+    assert_eq!(count("ended when Wizard quit"), 0);
+
+    let (_acp, replayed) = acp.reopen();
+    assert!(
+        serde_json::to_string(&replayed)
+            .unwrap()
+            .contains("ended when Wizard quit")
+    );
+    assert_eq!(
+        count("[background task #1 ended when Wizard quit] sleep 122"),
+        1
+    );
+}
+
+/// The Wizard that runs the work ends it when it quits, and writes that down, whether or not
+/// another still has the session open.
+#[test]
+fn acp_quitting_says_its_work_ended_though_the_session_is_open_elsewhere() {
+    let mut owner = AcpSession::start("owner-quits");
+    owner.background("sleep 123");
+    let id = owner.session_id.clone();
+    let home = owner._home.0.clone();
+    let mut beside = AcpSession::spawn(
+        TempDir(home.clone()),
+        Chats::default(),
+        serde_json::Value::Null,
+        |_, _| (),
+    );
+    let cwd = home.display().to_string();
+    let (reply, _) = beside.call(
+        "session/load",
+        serde_json::json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
+    );
+    assert!(reply["error"].is_null(), "session/load: {reply}");
+
+    let AcpSession {
+        stdin,
+        mut _server,
+        _home,
+        ..
+    } = owner;
+    drop(stdin);
+    wait_until("wizard acp to exit", || {
+        _server.0.try_wait().unwrap().is_some()
+    });
+    let text = std::fs::read_to_string(home.join(format!(".wizard/sessions/{id}.jsonl"))).unwrap();
+    assert_eq!(
+        text.matches("[background task #1 ended when Wizard quit] sleep 123")
+            .count(),
+        1,
+        "{text}"
+    );
+    // the directory is the owner's to remove
+    std::mem::forget(std::mem::replace(
+        &mut beside._home,
+        TempDir(PathBuf::new()),
+    ));
+}
+
+/// An OpenAI-compatible server that takes the key "good" alone. A prompt with "slowly" in it gets
+/// the start of a reply and nothing more. Gives the port and the key of each chat request.
+fn spawn_keyed_server() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&keys);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let (mut first, mut key, mut length) = (String::new(), String::new(), 0);
+                reader.read_line(&mut first).expect("request line");
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).expect("header");
+                    let (name, value) = line.split_once(':').unwrap_or((line.as_str(), ""));
+                    match name.trim().to_ascii_lowercase().as_str() {
+                        "" => break,
+                        "content-length" => length = value.trim().parse().expect("a length"),
+                        "authorization" => key = value.replace("Bearer", "").trim().to_string(),
+                        _ => {}
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).expect("body");
+                let body = String::from_utf8_lossy(&body).into_owned();
+                let chat = first.contains("/chat/completions");
+                if chat {
+                    seen.lock().unwrap().push(key.clone());
+                }
+                let (status, kind, body) = if key != "good" {
+                    let refusal = r#"{"error":{"message":"bad key","code":"invalid_api_key"}}"#;
+                    ("401 Unauthorized", "application/json", refusal.to_string())
+                } else if chat {
+                    let text = match body.contains("slowly") {
+                        true => "Once upon a time",
+                        false => "done",
+                    };
+                    let mut sse = format!(
+                        "data: {{\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"created\":1,\
+                         \"model\":\"m\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{text}\"}},\
+                         \"finish_reason\":null}}]}}\n\n"
+                    );
+                    if text == "done" {
+                        sse.push_str("data: [DONE]\n\n");
+                    }
+                    ("200 OK", "text/event-stream", sse)
+                } else {
+                    let models = r#"{"object":"list","data":[{"id":"m","object":"model"}]}"#;
+                    ("200 OK", "application/json", models.to_string())
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nConnection: close\r\n\r\n{body}"
+                );
+                let _ = stream.flush();
+                if body.contains("Once upon") {
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+            });
+        }
+    });
+    (port, keys)
+}
+
+/// A session on [`spawn_keyed_server`], which Wizard has the key `key` for.
+fn start_keyed(tag: &str, port: u16, key: &str) -> AcpSession {
+    AcpSession::start_in(tag, serde_json::Value::Null, |home, command| {
+        std::fs::write(
+            home.join(".wizard/config.toml"),
+            format!(
+                "model = \"m\"\nactive_provider = \"keyed\"\n\n[[providers]]\nname = \"keyed\"\n\
+                 kind = \"openai\"\nbase_url = \"http://127.0.0.1:{port}/v1\"\n\
+                 model = \"m\"\napi_key_env = \"KEYED_TEST_KEY\"\n\n\
+                 [update]\nnotify = false\nauto = false\n"
+            ),
+        )
+        .expect("config");
+        command.env("KEYED_TEST_KEY", key);
+    })
+}
+
+/// The advice a refused key gets, `/provider add <name> <key>`, mends the conversation it is
+/// given in.
+#[test]
+fn acp_a_new_key_is_used_in_the_open_conversation() {
+    let (port, keys) = spawn_keyed_server();
+    let mut acp = start_keyed("new-key", port, "stale");
+    let refused = acp.call(
+        "session/prompt",
+        serde_json::json!({"sessionId": acp.session_id, "prompt": [{"type": "text", "text": "hi"}]}),
+    );
+    let refused = format!("{refused:?}");
+    assert!(refused.contains("/provider add keyed"), "{refused}");
+
+    let (_, updates) = acp.prompt("/provider add keyed good");
+    assert_eq!(
+        said(&updates),
+        "new key for keyed\n\nthis conversation uses it from now on"
+    );
+    let (stop, updates) = acp.prompt("hi again");
+    assert_eq!(
+        (stop.as_str(), said(&updates).as_str()),
+        ("end_turn", "done")
+    );
+    assert_eq!(keys.lock().unwrap().last().unwrap(), "good");
+}
+
+#[cfg(unix)]
+/// What the user had read of a reply is still there when its client went away before the end,
+/// however it went.
+#[test]
+fn acp_keeps_a_reply_that_its_client_left_half_way() {
+    let (port, _keys) = spawn_keyed_server();
+    for hang_up in [false, true] {
+        let mut acp = start_keyed(&format!("half-way-{hang_up}"), port, "good");
+        let frame = serde_json::json!({"jsonrpc": "2.0", "id": 900, "method": "session/prompt", "params": {
+            "sessionId": acp.session_id,
+            "prompt": [{"type": "text", "text": "tell it slowly"}],
+        }});
+        writeln!(acp.stdin, "{frame}").expect("write prompt");
+        let shown = acp.update("agent_message_chunk");
+        assert_eq!(shown["content"]["text"], "Once upon a time");
+        let file = acp
+            ._home
+            .0
+            .join(format!(".wizard/sessions/{}.jsonl", acp.session_id));
+        if hang_up {
+            // SAFETY: signalling our own child by pid.
+            unsafe { libc::kill(acp._server.0.id() as i32, libc::SIGHUP) };
+            wait_until("wizard acp to exit", || {
+                acp._server.0.try_wait().unwrap().is_some()
+            });
+        } else {
+            let (_acp, replayed) = acp.reopen();
+            let replayed = serde_json::to_string(&replayed).unwrap();
+            assert!(replayed.contains("Once upon a time"), "{replayed}");
+            assert_eq!(
+                std::fs::read_to_string(&file)
+                    .unwrap()
+                    .matches("Once upon")
+                    .count(),
+                1
+            );
+            continue;
+        }
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(saved.matches("Once upon a time").count(), 1, "{saved}");
+        assert!(
+            saved.contains("(interrupted: the run stopped while this reply"),
+            "{saved}"
+        );
+    }
+}
+
+/// A first save writes what was chosen, not every default beside it.
+#[test]
+fn acp_first_save_writes_only_what_was_chosen() {
+    let mut acp = AcpSession::start_in("first-save", serde_json::Value::Null, |home, _| {
+        std::fs::remove_file(home.join(".wizard/config.toml")).expect("remove config.toml");
+    });
+    acp.prompt("/ui pi");
+    let written = std::fs::read_to_string(acp._home.0.join(".wizard/config.toml")).unwrap();
+    assert_eq!(written, "[ui]\nskin = \"pi\"\n");
+}
+
+#[test]
+fn acp_provider_takes_a_bare_name_as_use() {
+    let mut acp = AcpSession::start("bare-provider");
+    let (_, updates) = acp.prompt("/provider fake");
+    let bare = said(&updates);
+    let (_, updates) = acp.prompt("/provider use fake");
+    assert_eq!(bare, said(&updates));
 }
 
 /// `/provider` over ACP lists, adds, switches and removes like the terminal's,
@@ -1110,7 +1803,7 @@ fn acp_effort_command_updates_the_session_and_its_picker() {
     let session_id = acp.session_id.clone();
     let (set, _) = acp.call(
         "session/set_config_option",
-        serde_json::json!({"sessionId": session_id, "configId": "wizard_mode", "value": "sovereign"}),
+        serde_json::json!({"sessionId": session_id, "configId": "search_backend", "value": "auto"}),
     );
     assert_eq!(
         option(&set["result"]["configOptions"], "thought_level")["currentValue"],
@@ -1480,6 +2173,116 @@ fn acp_background_moves_the_running_command_to_a_task() {
     );
 }
 
+/// A client that goes, by closing stdin or by a signal, takes what its sessions were running
+/// with it: a background command, or the command of a turn still running. A `wizard acp` that
+/// is killed outright does too, a little later.
+#[cfg(unix)]
+#[test]
+fn acp_leaving_ends_what_it_was_running() {
+    let gone = |pid: &str| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .map_or_else(|_| !alive(pid), |stat| stat.contains(") Z "))
+    };
+    for background in [true, false] {
+        for leave in ["eof", "TERM", "HUP", "KILL"] {
+            let mut acp = AcpSession::start(&format!("leave-{leave}-{background}"));
+            let pidfile = acp._home.0.join("pid");
+            let frame = serde_json::json!({"jsonrpc": "2.0", "id": 900, "method": "session/prompt", "params": {
+                "sessionId": acp.session_id,
+                "prompt": [{"type": "text", "text": "sleep 120 & echo $! > pid.tmp; mv pid.tmp pid; wait"}],
+                "_meta": {"wizard": {"shell": true}},
+            }});
+            writeln!(acp.stdin, "{frame}").expect("write prompt");
+            assert_eq!(acp.update("tool_call")["kind"], "execute");
+            wait_until("the command to start", || pidfile.exists());
+            if background {
+                let press = serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/background",
+                    "params": {"sessionId": acp.session_id}});
+                writeln!(acp.stdin, "{press}").expect("write notification");
+                while acp.next_frame("the backgrounded command")["id"] != 900 {}
+            }
+            let pid = std::fs::read_to_string(&pidfile)
+                .unwrap()
+                .trim()
+                .to_string();
+            let AcpSession {
+                stdin,
+                mut _server,
+                _home,
+                ..
+            } = acp;
+            let server = _server.0.id().to_string();
+            if leave == "eof" {
+                drop(stdin);
+            } else {
+                signal(leave, &server);
+            }
+            wait_until("wizard acp to exit", || {
+                _server.0.try_wait().unwrap().is_some()
+            });
+            let left = format!("{leave}, background: {background}: the command is still running");
+            if leave == "KILL" {
+                wait_until(&left, || gone(&pid));
+            } else {
+                // ended before wizard was, not some time after
+                let ended = gone(&pid);
+                if !ended {
+                    signal("KILL", &pid);
+                }
+                assert!(ended, "{left}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn signal(name: &str, pid: &str) {
+    let _ = Command::new("kill").args(["-s", name, pid]).status();
+}
+
+#[cfg(unix)]
+fn alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-s", "0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + REPLY_TIMEOUT;
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A client that opted in hears that a background command ended without asking, with no turn
+/// running to carry the news.
+#[test]
+fn acp_says_when_a_background_command_ends() {
+    let meta = serde_json::json!({"wizard": {"tasks": true}});
+    let mut acp = AcpSession::start_with("tasks", meta);
+    let frame = serde_json::json!({"jsonrpc": "2.0", "id": 900, "method": "session/prompt", "params": {
+        "sessionId": acp.session_id,
+        "prompt": [{"type": "text", "text": "sleep 2; exit 3"}],
+        "_meta": {"wizard": {"shell": true}},
+    }});
+    writeln!(acp.stdin, "{frame}").expect("write prompt");
+    assert_eq!(acp.update("tool_call")["kind"], "execute");
+    let press = serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/background",
+        "params": {"sessionId": acp.session_id}});
+    writeln!(acp.stdin, "{press}").expect("write notification");
+    let ended = loop {
+        let value = acp.next_frame("the task's end");
+        if value["method"] == "_wizard/tasks" && value["params"]["ended"][0].is_object() {
+            break value["params"].clone();
+        }
+    };
+    assert_eq!(ended["running"], 0, "{ended}");
+    assert_eq!(ended["ended"][0]["status"], "exit 3", "{ended}");
+}
+
 /// What typing a command while a turn runs does is the table's: `/status` answers at once with the
 /// turn still going, `/effort` is held until the turn ends, `/compact` is for the client to queue.
 #[test]
@@ -1647,4 +2450,120 @@ fn acp_an_extensions_command_works_as_the_first_prompt() {
                 .is_some_and(|all| all.iter().any(|c| c["name"] == "crit"))
         });
     assert!(advertised, "{frames:?}");
+}
+
+/// `/login` over ACP: Wizard's own terminal is asked to run the wait, and another editor is
+/// told the shell command. The wait ends when the client says so.
+#[test]
+fn acp_names_slash_login_to_a_client_that_can_sign_in() {
+    let meta = serde_json::json!({"wizard": {"signIn": true}});
+    let mut acp = AcpSession::start_in("signed-out", meta, |home, cmd| {
+        std::fs::write(
+            home.join(".wizard/config.toml"),
+            "[[providers]]\n\
+             name = \"xai-oauth\"\n\
+             kind = \"xaioauth\"\n\
+             base_url = \"https://api.x.ai/v1\"\n\
+             model = \"grok-4.6\"\n",
+        )
+        .expect("write config.toml");
+        cmd.env("BROWSER", "true");
+    });
+    for line in ["hello", "/provider list"] {
+        let (_, updates) = acp.prompt(line);
+        let said = said(&updates);
+        assert!(said.contains("/login xai"), "{line}: {said}");
+        assert!(!said.contains("wizard --login"), "{line}: {said}");
+    }
+}
+
+#[test]
+fn acp_login_asks_wizards_terminal_to_sign_in() {
+    let mut editor = AcpSession::start("login-editor");
+    let (_, updates) = editor.prompt("/login chatgpt");
+    assert!(
+        said(&updates).contains("wizard --login chatgpt"),
+        "{updates:?}"
+    );
+
+    let meta = serde_json::json!({"wizard": {"signIn": true}});
+    let mut acp = AcpSession::start_in("login", meta, |_, cmd| {
+        cmd.env("BROWSER", "true");
+    });
+    let session = acp.session_id.clone();
+    for (line, method, force) in [
+        ("/login chatgpt", "chatgpt-oauth", false),
+        ("/login xai force", "xai-oauth", true),
+        ("/provider add chatgpt", "chatgpt-oauth", false),
+    ] {
+        let (reply, notifications) = acp.call(
+            "session/prompt",
+            serde_json::json!({
+                "sessionId": session,
+                "prompt": [{"type": "text", "text": line}],
+            }),
+        );
+        assert!(reply.get("error").is_none(), "{reply}");
+        let asked = notifications
+            .iter()
+            .find(|frame| frame["method"] == "_wizard/sign_in")
+            .unwrap_or_else(|| panic!("{line}: {notifications:?}"));
+        assert_eq!(asked["params"]["methodId"], method);
+        assert_eq!(asked["params"]["force"], force);
+    }
+
+    let id = acp.next_id;
+    acp.next_id += 1;
+    let wait = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "authenticate",
+        "params": {"methodId": "chatgpt-oauth", "_meta": {"sessionId": session}}});
+    writeln!(acp.stdin, "{wait}").expect("write");
+    loop {
+        let frame = acp.next_frame("the sign-in URL");
+        if frame["method"] == "_wizard/auth_url" {
+            break;
+        }
+        assert!(frame.get("id").is_none(), "ended before a URL: {frame}");
+    }
+    // The session answers while the browser is waited for.
+    acp.prompt("/status");
+    let cancel = serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/cancel_sign_in"});
+    writeln!(acp.stdin, "{cancel}").expect("write");
+    loop {
+        let frame = acp.next_frame("the end of the wait");
+        if frame["id"] == id {
+            assert!(frame.get("error").is_some(), "{frame}");
+            break;
+        }
+    }
+}
+
+/// A sign-in made for a session moves that session to the provider it added.
+#[test]
+fn acp_a_sign_in_for_a_session_switches_it() {
+    let mut acp = AcpSession::start("auth-switch");
+    let port = spawn_fake_ollama();
+    let session = acp.session_id.clone();
+    let (reply, notifications) = acp.call(
+        "authenticate",
+        serde_json::json!({
+            "methodId": "api-key",
+            "_meta": {
+                "sessionId": session,
+                "provider": "openai",
+                "apiKey": "sk-itest-77",
+                "model": "grok-4.6",
+                "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+            },
+        }),
+    );
+    assert!(reply.get("error").is_none(), "{reply}");
+    let switched = notifications
+        .iter()
+        .map(|frame| &frame["params"]["update"])
+        .find(|update| update["sessionUpdate"] == "config_option_update")
+        .unwrap_or_else(|| panic!("no new options: {reply}"));
+    assert_eq!(
+        option(&switched["configOptions"], "model")["currentValue"],
+        "openai/grok-4.6"
+    );
 }

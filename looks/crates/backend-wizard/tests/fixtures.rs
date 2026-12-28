@@ -44,8 +44,6 @@ fn new_session_builds_ready_and_commands() {
         ["default", "low", "medium", "high", "xhigh"]
     );
     assert_eq!(config.effort, "default");
-    assert_eq!(config.modes, ["genie", "sovereign", "chat"]);
-    assert_eq!(config.mode, "genie");
     assert_eq!(config.cwd, "/work/proj");
     assert_eq!(config.backend, "wizard 3.7.1");
     let Event::Commands(cmds) = &run.events[1] else {
@@ -250,20 +248,8 @@ fn config_changes_follow_set_options_and_effort_command() {
             }
         })
         .collect();
-    // set low, set sovereign, set genie, then `/effort high` pushes its own update.
-    assert_eq!(efforts, ["low", "low", "low", "high"]);
-    let modes: Vec<&str> = run
-        .events
-        .iter()
-        .filter_map(|e| {
-            if let Event::ConfigChanged(c) = e {
-                Some(c.mode.as_str())
-            } else {
-                None
-            }
-        })
-        .collect();
-    assert_eq!(modes[..3], ["genie", "sovereign", "genie"]);
+    // set low, then `/effort high` pushes its own update.
+    assert_eq!(efforts, ["low", "high"]);
     let sent: Vec<_> = run
         .sent
         .iter()
@@ -275,14 +261,7 @@ fn config_changes_follow_set_options_and_effort_command() {
             )
         })
         .collect();
-    assert_eq!(
-        sent,
-        [
-            ("thought_level", "low"),
-            ("wizard_mode", "sovereign"),
-            ("wizard_mode", "genie")
-        ]
-    );
+    assert_eq!(sent, [("thought_level", "low"),]);
 }
 
 #[test]

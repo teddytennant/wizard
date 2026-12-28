@@ -132,7 +132,7 @@ impl Home {
         std::fs::write(
             dir.join(".wizard").join("config.toml"),
             format!(
-                "model = \"fake-model\"\nactive_provider = \"fake\"\nmode = \"sovereign\"\n\n\
+                "model = \"fake-model\"\nactive_provider = \"fake\"\n\n\
                  [[providers]]\nname = \"fake\"\nkind = \"openai\"\n\
                  base_url = \"http://127.0.0.1:{}/v1\"\nmodel = \"fake-model\"\n\n\
                  [update]\nnotify = false\nauto = false\n",
@@ -147,6 +147,7 @@ impl Home {
         Command::new(env!("CARGO_BIN_EXE_wizard"))
             .args(args)
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("WIZARD_HOME", self.0.join(".wizard"))
             .env("CLAUDE_CONFIG_DIR", self.0.join(".claude"))
             .env_remove("WIZARD_MODEL")

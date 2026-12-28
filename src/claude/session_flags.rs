@@ -94,17 +94,10 @@ pub fn find(dir: &Path, token: &str) -> Result<Session> {
     if let Some(session) = Session::open_by_id(dir, token)? {
         return Ok(session);
     }
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
-                .collect()
-        })
-        .unwrap_or_default();
-    files.sort();
-    files.reverse();
+    let files: Vec<PathBuf> = crate::agent::session::files_newest_first(dir)
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect();
     let stem = |path: &Path| {
         path.file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -125,12 +118,14 @@ pub fn find(dir: &Path, token: &str) -> Result<Session> {
     match matches.as_slice() {
         [one] => Session::open_by_id(dir, one)?
             .with_context(|| format!("session '{one}' disappeared while opening it")),
-        [] => anyhow::bail!("no session with the id or name '{token}'"),
-        many => anyhow::bail!(
+        [] => anyhow::bail!(crate::cli::Refused(format!(
+            "no session with the id or name '{token}'"
+        ))),
+        many => anyhow::bail!(crate::cli::Refused(format!(
             "'{token}' matches {} sessions ({}); give more of the id",
             many.len(),
             many.iter().take(4).cloned().collect::<Vec<_>>().join(", ")
-        ),
+        ))),
     }
 }
 
@@ -146,10 +141,11 @@ pub fn select(dir: &Path, request: Request<'_>) -> Result<Option<Session>> {
     };
     let session = match (base, request.fork) {
         (Some(base), true) => Some(base.fork(dir, request.session_id)?),
-        (Some(_), false) if request.session_id.is_some() => anyhow::bail!(
+        (Some(_), false) if request.session_id.is_some() => anyhow::bail!(crate::cli::Refused(
             "--session-id with --resume or --continue needs --fork-session, \
              or the new session would share the old one's id"
-        ),
+                .to_string()
+        )),
         (Some(base), false) => Some(base),
         (None, true) if request.resume.is_none() && request.latest => {
             // `--continue` with nothing to continue: start the named one.

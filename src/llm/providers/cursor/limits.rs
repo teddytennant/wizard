@@ -68,7 +68,7 @@ pub async fn subscription() -> Option<Subscription> {
 fn auth_path() -> Option<PathBuf> {
     let base = match std::env::var_os("XDG_CONFIG_HOME") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => dirs::home_dir()?.join(".config"),
+        _ => crate::platform::paths::home_dir()?.join(".config"),
     };
     Some(base.join("cursor").join("auth.json"))
 }

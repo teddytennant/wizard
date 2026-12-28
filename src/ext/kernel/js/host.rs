@@ -27,7 +27,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rquickjs::prelude::{Async, Opt, Rest};
-use rquickjs::{AsyncContext, Ctx as JsCtx, Exception, Function, Module, Object, Value as JsValue};
+use rquickjs::{
+    AsyncContext, Ctx as JsCtx, Exception, Function, JobError, Module, Object, Value as JsValue,
+};
 use serde_json::Value;
 
 use super::super::host_api::{self, Effects, ToolSpec};
@@ -79,7 +81,7 @@ pub(crate) async fn build(
 
     let caps = ctx.capabilities().clone();
     let effects = Effects::default();
-    let built: anyhow::Result<()> = context
+    let built: Result<anyhow::Result<()>, JobError> = context
         .async_with(async |js| {
             narrow_globals(&js).map_err(|err| anyhow::anyhow!("narrowing the globals: {err}"))?;
             install_callback_table(&js)
@@ -93,7 +95,7 @@ pub(crate) async fn build(
             Ok(())
         })
         .await;
-    built?;
+    settled(&context, built).await?;
 
     Ok(VmState {
         context,
@@ -107,7 +109,7 @@ pub(crate) async fn build(
 pub(crate) async fn apply(state: &VmState, script: &str, module_name: &str) -> anyhow::Result<()> {
     let script = script.to_string();
     let module_name = module_name.to_string();
-    state
+    let applied: Result<anyhow::Result<()>, JobError> = state
         .context
         .async_with(async |js| {
             let declared = Module::declare(js.clone(), module_name.as_str(), script.as_str())
@@ -142,7 +144,8 @@ pub(crate) async fn apply(state: &VmState, script: &str, module_name: &str) -> a
             }
             Ok(())
         })
-        .await
+        .await;
+    settled(&state.context, applied).await
 }
 
 /// Call a held callback with JSON arguments and read its answer as JSON. The
@@ -157,7 +160,7 @@ pub(crate) fn call_function(
     let context = state.context.clone();
     async move {
         // Flattened to a `String` while the context is in hand; see `thrown`.
-        let answer: Result<Value, String> = context
+        let answer: Result<anyhow::Result<Value>, JobError> = context
             .async_with(async |js| {
                 let inner = async {
                     let table: rquickjs::Array = js.globals().get(REGISTRY)?;
@@ -187,10 +190,12 @@ pub(crate) fn call_function(
                     };
                     js_to_json(&answer)
                 };
-                inner.await.map_err(|err| thrown(&js, err))
+                inner
+                    .await
+                    .map_err(|err| anyhow::anyhow!("{}", thrown(&js, err)))
             })
             .await;
-        answer.map_err(|message| anyhow::anyhow!("{message}"))
+        settled(&context, answer).await
     }
 }
 
@@ -421,7 +426,11 @@ fn thrown(js: &JsCtx<'_>, err: rquickjs::Error) -> String {
     if !matches!(err, rquickjs::Error::Exception) {
         return err.to_string();
     }
-    let caught = js.catch();
+    described(&js.catch())
+}
+
+/// What [`thrown`] says about one value.
+fn described(caught: &JsValue<'_>) -> String {
     if let Some(exception) = caught.as_exception() {
         let message = exception.message().unwrap_or_default();
         return match exception.stack() {
@@ -430,11 +439,33 @@ fn thrown(js: &JsCtx<'_>, err: rquickjs::Error) -> String {
             _ => message,
         };
     }
-    match js_to_json(&caught) {
+    match js_to_json(caught) {
         Ok(Value::String(text)) => text,
         Ok(json) => json.to_string(),
         Err(_) => "an uncaught exception".to_string(),
     }
+}
+
+/// The answer of an `async_with`, with a queued job that threw as its error.
+/// An ordinary exception in a promise callback is a rejection and never gets
+/// here; what does is the uncatchable kind, the interrupt above all.
+async fn settled<T>(
+    context: &AsyncContext,
+    outcome: Result<anyhow::Result<T>, JobError>,
+) -> anyhow::Result<T> {
+    match outcome {
+        Ok(answer) => answer,
+        Err(job) => Err(anyhow::anyhow!("{}", job_threw(context, &job).await)),
+    }
+}
+
+pub(crate) async fn job_threw(context: &AsyncContext, job: &JobError) -> String {
+    context
+        .with(|js| match job.into_value(&js) {
+            Ok(value) => described(&value),
+            Err(err) => err.to_string(),
+        })
+        .await
 }
 
 // ---------------------------------------------------------------------------

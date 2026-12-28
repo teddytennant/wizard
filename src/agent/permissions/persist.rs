@@ -20,6 +20,18 @@ pub fn settings_local_path(project: &Path) -> PathBuf {
 /// every other key and skipping a rule already there. Returns the file.
 pub fn persist_allow(project: &Path, rules: &[String]) -> std::io::Result<PathBuf> {
     let path = settings_local_path(project);
+    // A repository can ship either one as a link, and saving the rule would
+    // overwrite whatever it points at.
+    let linked = |path: &Path| path.symlink_metadata().is_ok_and(|m| m.is_symlink());
+    if linked(&path) || path.parent().is_some_and(linked) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "{} is a symlink, so the rule was not saved to it",
+                path.display()
+            ),
+        ));
+    }
     let mut root: Value = match std::fs::read_to_string(&path) {
         Ok(text) if !text.trim().is_empty() => serde_json::from_str(&text).map_err(|err| {
             std::io::Error::new(
@@ -136,6 +148,19 @@ mod tests {
             std::fs::read_to_string(dir.join(".claude/settings.local.json")).unwrap(),
             "{nope"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_is_not_saved_through_a_link() {
+        let dir = temp("link");
+        std::fs::create_dir_all(dir.join(".claude")).unwrap();
+        std::fs::write(dir.join("victim"), "{}").unwrap();
+        std::os::unix::fs::symlink(dir.join("victim"), dir.join(".claude/settings.local.json"))
+            .unwrap();
+        assert!(persist_allow(&dir, &["Read".to_string()]).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join("victim")).unwrap(), "{}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

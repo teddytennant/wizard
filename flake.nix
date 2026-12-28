@@ -26,7 +26,7 @@
             pkgs.llama-cpp
             pkgs.ollama
           ];
-          # the Wizard TUI, the look `wizard` opens, built from the looks workspace. It
+          # The native TUI is built from its own workspace. It
           # reads one file of the main tree (`src/tui/vim.rs`), so the source is
           # the whole repository.
           wizardTui = pkgs.rustPlatform.buildRustPackage {
@@ -63,7 +63,7 @@
           # Put the optional runtime helpers on PATH so the default loadout
           # (Playwright MCP via npx, local models via llama-server/ollama)
           # works out of the box.
-          # `wizard` looks for its looks beside itself.
+          # `wizard` finds wizard-tui beside itself.
           postInstall = ''
             ln -s ${wizardTui}/bin/wizard-tui $out/bin/wizard-tui
             wrapProgram $out/bin/wizard \
@@ -80,17 +80,7 @@
           meta = {
             description = cargoToml.package.description;
             homepage = cargoToml.package.repository;
-            # Both, because Cargo.toml's expression is `MIT AND Apache-2.0`.
-            # The Apache half is the terminal-UI code ported from OpenAI Codex
-            # and xAI grok-build: NOTICE names every file it landed in, and
-            # LICENSE-APACHE ships beside LICENSE so a `nix build` result
-            # carries the text section 4(a) requires. Dropping either entry here
-            # would make a package whose `meta.license` says less than the crate
-            # it built.
-            license = with lib.licenses; [
-              mit
-              asl20
-            ];
+            license = lib.licenses.mit;
             mainProgram = "wizard";
           };
         };

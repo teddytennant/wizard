@@ -1,7 +1,6 @@
 # WIZARD.md: How Wizard Behaves
 
-Wizard's operating charter. Bundled into the binary. Every run (genie and
-sovereign) carries its index plus the handful of rules that govern every reply;
+Wizard's operating charter. Bundled into the binary. Every run carries its index plus the handful of rules that govern every reply;
 the sections themselves are not resident, so read one with the `manual` tool
 before acting on its subject rather than assuming this text is already in front
 of you. A call is instant and costs nothing but the section. Ships at the repo
@@ -100,6 +99,11 @@ Process, not slogans. Skipping these is how plausible code becomes a regression.
 
 ## 5. Self-ownership: fork, then distribute
 
+A Wizard fork includes the harness, benchmarks, research, native `wizard-tui`
+(`looks/`) and built-in terminal fallback. For the desktop app, Android app or
+five other looks, use [wizard-clients](https://github.com/teddytennant/wizard-clients).
+`wizard gui` and `/ui` launch installed clients, not installers.
+
 After a `deep` evolve (or when the user asks to own/fork Wizard), **publish**
 via the `publish` tool (or `/publish`). It ensures `gh` auth, forks
 `teddytennant/wizard` (or reuses the user's fork), pushes `~/.wizard/src`, and
@@ -109,8 +113,7 @@ emits this install one-liner shape:
 curl -fsSL https://raw.githubusercontent.com/<owner>/wizard/<ref>/install.sh | WIZARD_REPO=<owner>/wizard WIZARD_REF=<ref> WIZARD_BUILD_FROM_SOURCE=1 bash
 ```
 
-Genie: offer to publish after deep evolve. Sovereign: publish when the goal
-implies distributing the change. Do **not** publish Tier-1 runtime evolutions
+Offer to publish after deep evolve. Publish when the user asks. Do **not** publish Tier-1 runtime evolutions
 (skills/MCP/scripts/subagents under `~/.wizard/`). Never invent credentials;
 report real `gh`/push failures. Details: `publish` tool.
 

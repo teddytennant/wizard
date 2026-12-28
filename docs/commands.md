@@ -24,7 +24,7 @@ tool ([below](#what-the-agent-may-run)).
 | `/compact` | Summarize older history into a progress note now, instead of waiting for the threshold ([usage.md](usage.md#compaction)) | yes |
 | `/rewind [turn [code\|conversation\|both\|summary]]` | Go back to before a turn: the code, the conversation, both (the default) or a summary from there; no argument opens the turn picker ([checkpoints.md](checkpoints.md)) | no |
 | `/resume [id]` | Reopen a past session; no argument opens the session picker | no |
-| `/resume-claude [id]` | Continue a conversation from Claude Code's history ([usage.md](usage.md#from-claude-code)) | no |
+| `/resume-claude` | Names `wizard resume --claude`, which continues a conversation from Claude Code's history ([usage.md](usage.md#from-claude-code)) | no |
 | `/btw <question>` | Ask a side question against the conversation without adding it to history. Works while a turn runs | no |
 | `/fork <task>` | Start a background side quest that inherits the whole conversation; its report comes back when it finishes. With no task it is `/branch` | no |
 | `/agents` | Browse the subagent roster; Enter pre-fills a delegation request | no |
@@ -36,14 +36,14 @@ tool ([below](#what-the-agent-may-run)).
 |---------|--------------|-------|
 | `/model [tag]` | Show the model, or switch to `tag`; no argument opens the picker | with a tag |
 | `/effort [low\|medium\|high\|xhigh\|default]` | Reasoning effort for models that take one (xAI Grok 4.x, OpenAI o-series and gpt-5). No argument opens the picker; `default` (or `off`) goes back to the provider's default | with a level |
-| `/mode [genie\|sovereign\|chat]` | Show or switch the mode. `/genie`, `/sovereign` and `/chat` are shortcuts ([modes.md](modes.md)) | with a mode |
 | `/plan` | Toggle plan mode: read-only until a plan is approved. Shift+Tab cycles genie, ask, plan, omakase | yes |
 | `/omakase` | Toggle omakase: plan mode where the agent decides and approves its own plan ([modes.md](modes.md)) | yes |
 | `/fusion [config]` | Toggle model fusion, or configure the panel ([fusion.md](fusion.md)) | bare toggle |
 | `/ultra [config]` | Toggle mixture of agents, or configure the roster ([ultra.md](ultra.md)) | bare toggle |
 | `/provider` | Add, remove or switch providers; no argument opens the menu. `/providers` works too | no |
 | `/login [provider] [key] [model]` | Add a provider, same as `/provider add`. Bare `/login` opens the add list | no |
-| `/login xai [force]` | xAI OAuth sign-in. A live session is kept unless you pass `force`. ChatGPT, Claude and Cursor sign in from the shell with `wizard auth login <provider>` | no |
+| `/login xai [force]` | xAI OAuth sign-in. A live session is kept unless you pass `force`. Claude and Cursor sign in from the shell with `wizard auth login <provider>` | no |
+| `/login chatgpt [force]` | ChatGPT sign-in, the same way: the browser opens (the URL is printed too), then the provider is added and switched to. Esc stops the wait. An editor other than Wizard's own terminal is told to run `wizard --login chatgpt` | no |
 | `/server [status\|start\|stop]` | Manage a model server running on this machine | no |
 
 A provider, model or effort you pick becomes your default: it is written to
@@ -57,19 +57,19 @@ is for that session only ([acp.md](acp.md)).
 
 | Command | What it does | Agent |
 |---------|--------------|-------|
-| `/ui [name]` | List the looks, or switch to one: `wizard`, `codex`, `grok`, `opencode`, `pi`, `claude` ([usage.md](usage.md#the-interface)) | no |
+| `/ui [name]` | List looks or switch to an installed one. `/ui wizard` returns to the native TUI ([optional looks](ui-skins.md)) | no |
 | `/view [compact\|full]` | Keep a turn's latest commands and edits and fold its other tool calls into one line, or show them all; no argument flips it ([usage.md](usage.md#compact-view)) | no |
 | `/diff` | Toggle the git diff sidebar | yes |
 | `/todos` | Toggle the todo list above the composer | yes |
-| `/dashboard` | Toggle the session manager, the same view as `wizard agents` ([usage.md](usage.md#wizard-agents)) | yes |
+| `/dashboard` | Names `wizard agents`, which shows every running session ([usage.md](usage.md#wizard-agents)) | yes |
 | `/vim` | Toggle vim-style editing of the composer | yes |
-| `/settings` | Open the settings menu. `/setup` is the same | yes |
+| `/settings` | Says which command changes which setting; `wizard setup` in a shell asks about all of them | yes |
 
 ### Reports
 
 | Command | What it does | Agent |
 |---------|--------------|-------|
-| `/status` | Model, provider, mode, effort, session id, usage, todo progress, background tasks | yes |
+| `/status` | Model, provider, effort, session id, usage, todo progress, background tasks | yes |
 | `/cost` | Session tokens, priced when the provider has rates set ([usage.md](usage.md#token-usage-and-cost)) | yes |
 | `/usage` | Plan limits of every signed-in subscription, plus the session's tokens on an API-key provider ([usage.md](usage.md#subscription-limits)) | yes |
 | `/bashes` | Background tasks started by `execute` with `run_in_background` ([tasks.md](tasks.md)) | yes |
@@ -109,7 +109,7 @@ since nothing is finished to judge. The status line reads `◎ /goal active (3d 
 
 The agent may set a goal but cannot clear, resume or replace one while its loop runs. The critic
 loop runs in the TUI; over ACP and the gateway the goal is only saved or cleared. The same file
-drives sovereign and continuous runs ([modes.md](modes.md)).
+drives continuous runs ([modes.md](modes.md)).
 
 ## Claude Code names
 
@@ -126,7 +126,7 @@ These are other names for a Wizard command:
 | `/reset`, `/new` | `/clear` |
 | `/continue` | `/resume` |
 | `/undo`, `/checkpoint` | `/rewind` |
-| `/config` | `/settings` |
+| `/config`, `/setup` | `/settings` |
 | `/stats` | `/usage` |
 | `/checkup` | `/doctor` |
 | `/tasks` | `/bashes` |
@@ -173,8 +173,8 @@ surface.
 | `/artifacts [open\|delete\|pin <slug>\|serve]` | The local pages the Artifact tool wrote ([cloud-equivalents.md](cloud-equivalents.md)) | yes |
 | `/remote-control [on\|off]` | How to attach to this machine, and an HTTP trigger token. TUI | no |
 | `/remote-env` | Where triggers run on this machine | yes |
-| `/desktop [open]` | Open Wizard GUI | no |
-| `/mobile` | The Android app and how to connect it | yes |
+| `/desktop [open]` | Check for the [optional desktop app](https://github.com/teddytennant/wizard-clients); `open` launches it | no |
+| `/mobile` | How to connect the [Android app](https://github.com/teddytennant/wizard-clients) over SSH | yes |
 | `/ide` | How to use Wizard from an editor | yes |
 | `/terminal-setup` | Terminal and keyboard notes | no |
 | `/workflows [stop] [run id]` | List workflow runs, show one, stop one ([workflows.md](workflows.md)) | no |
@@ -210,15 +210,15 @@ The full looks (`/ui opencode` and the rest) have Wizard's commands plus a few o
 ## What the agent may run
 
 The agent runs commands with its `run_command` tool, passing the line as you would type it
-(`/effort high`, `/model claude-sonnet-5`, `/reload`). A command it queues runs when the current
-turn ends, so a model, mode or effort change applies from the next turn on. For context pressure
+(`/effort high`, `/model claude-sonnet-5-6`, `/reload`). A command it queues runs when the current
+turn ends, so a model or effort change applies from the next turn on. For context pressure
 the agent has the `compact` tool, which works mid-turn on every surface; a queued `/compact` waits
 for the turn to end ([usage.md](usage.md#agent-managed-context)).
 
 The Agent columns above are the whole list; everything else is refused, and the refusal is the
 tool's result, so the model reads why. In short, the agent cannot:
 
-- stop at a picker: `/model`, `/mode` and `/effort` need their argument, and `/fusion config`,
+- stop at a picker: `/model` and `/effort` need their argument, and `/fusion config`,
   `/ultra config` and `/agents` are refused;
 - end, clear, rewind or switch the session: `/quit`, `/clear`, `/rewind`, `/resume`, `/resume-claude`;
 - set up or change the tool: `/provider`, `/login`, `/publish`, `/evolve`, `/server`, `/plugins`;

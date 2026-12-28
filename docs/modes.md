@@ -1,64 +1,10 @@
-# Personality modes
+# Running Wizard
 
-Wizard ships with two coding personalities that share the same tools and model but differ in autonomy, interaction style, and sampling temperature, plus a chat mode that drops the coding tools altogether.
+Wizard uses Genie for both interactive and unattended work. `wizard` opens the terminal UI. `wizard --prompt "fix the tests"` opens it with a first message. Use `wizard -p "fix the tests"` to print the answer and exit, or `--continuous` to keep working.
 
-## Genie mode (default)
+The old `mode` setting is no longer needed. Remove it from `~/.wizard/config.toml`. If you used Chat, do that only if you want Wizard to have access to project files and shell commands. See [permissions](permissions.md) for controls on tool use.
 
-```bash
-wizard
-wizard --mode genie
-```
-
-Genie is the interactive, conversational mode. It's eager and creative ("your wish is my command", hence the name) and acts without asking: it bypasses permissions and executes file writes, shell commands, git commits, and evolutions directly, narrating briefly as it goes.
-
-### Behavior
-
-- Full Ratatui interface with chat history and tool output panels
-- Executes all tool calls directly; the y/n prompts of [permissions](permissions.md) are off unless you turn them on
-- Temperature: 0.8 (more creative responses)
-- Loop limit: none by default (`max_steps = 0`). A turn runs until the model stops calling tools; Esc interrupts it
-- Best for: collaboration, exploration, incremental changes
-
-### Flags
-
-| Flag | Effect |
-|------|--------|
-| `-p "task"` | Pre-fill the first message |
-| `--resume` | Continue the last session |
-
-### Example session
-
-```
-wizard
-> Review src/auth.rs for security issues
-
-[Wizard reads auth.rs, runs grep for hardcoded secrets, shows findings]
-
-> Fix the issues you found
-
-[Wizard applies patches directly → runs cargo test → reports results]
-```
-
-## Sovereign mode
-
-```bash
-wizard --mode sovereign -p "implement rate limiting on all API routes"
-```
-
-Sovereign mode is the autonomous, proactive agent. It runs headless for a single task with minimal human intervention and keeps working until that task is done or limits are hit. It does **not** keep going after "done"; that is continuous mode (below).
-
-### Behavior
-
-- Runs headless (no TUI). On a terminal, a busy spinner (same configurable verbs as the TUI's `[ui] spinner_verbs`) shows while the model thinks or a tool runs
-- Auto-approves all tool calls (no per-action y/n)
-- Temperature: 0.6 (tighter tool-call formatting)
-- Loop limit: none by default; a `max_steps` capped below 100 is raised to 100, since nobody is at the prompt to say "continue"
-- Circuit breakers: 6 consecutive *identical* tool failures (sovereign only) ends the turn, at 3 the model is nudged to change approach first, or 8 failures of one tool with nothing succeeding in between, counting only repeats: the same command again, or the same error from a different one. The first trip in a turn is a warning that asks the model to save its notes; the next one ends the turn. The counts start again with each turn, so a trip in one `--continuous` cycle does not end the next cycle on its first failure
-- Repeats: a call that keeps returning the same result (the same file read again and again, a failing command alternated with one that succeeds) is pointed out to the model at 5, 10, 20, ... repeats, and from the 11th each further one is held back, a second at first and a minute at most. It never ends the run, because waiting on a build or a deploy looks the same. A new edit or a new command that succeeds starts the counts again
-- Outages: a headless sovereign run, and any headless run given `--max-hours`, waits out a provider that is down or rate limiting, as a continuous run does, up to the deadline or 12 hours. A bad key, an unknown model and a bad request still fail at once. A plain `--print`, `--mode chat -p` and the TUI give up after six retries
-- `--max-hours` is enforced inside a model call, a retry wait, a command, a foreground subagent and a gate, not only between steps. The command in flight is killed with everything it started
-- Background work: a reply that finishes while a background command or subagent is still running is sent back once, since the run ends them when it ends. Start a service that has to outlive the run with `nohup <cmd> > log 2>&1 &`
-- Best for: long-running refactors, test suites, multi-file features, CI/scripted runs
+## Headless runs
 
 ### Flags
 
@@ -68,12 +14,12 @@ Sovereign mode is the autonomous, proactive agent. It runs headless for a single
 | `--loop 10` | Max outer loop iterations |
 | `--gate "cargo test"` | A command that must exit 0 before the run may finish. Repeatable. See [Quality gates](#quality-gates) |
 | `--completion-review` / `--no-completion-review` | Review the claim of done for this run. On by default headless. See [Completion review](#completion-review) |
-| `--continuous` | Run perpetually, never stopping at "done" (implies sovereign). See below |
+| `--continuous` | Run perpetually, never stopping at "done". See below |
 | `--cwd /path/to/repo` | Set project root |
 
 ### Control file
 
-During a long sovereign-mode run, write to `.wizard/loop-control` in the project:
+During an unattended run, write to `.wizard/loop-control` in the project:
 
 | Value | Effect |
 |-------|--------|
@@ -117,7 +63,7 @@ step, which is minutes of work and writes to the workspace after the run was ove
 ### Example
 
 ```bash
-wizard --mode sovereign \
+wizard \
   -p "add comprehensive tests for the payment module" \
   --max-hours 1 \
   --cwd ~/projects/myapp
@@ -126,7 +72,7 @@ wizard --mode sovereign \
 ### Quality gates
 
 ```bash
-wizard --mode sovereign --gate "cargo fmt --check" --gate "cargo test" -p "add rate limiting"
+wizard --gate "cargo fmt --check" --gate "cargo test" -p "add rate limiting"
 ```
 
 The circuit breakers and the step and time caps stop a *bad* run. Nothing there stops
@@ -137,14 +83,18 @@ see it coming.
 
 When the model reports the task complete, every gate runs in order, in the project
 root, through the same shell as `execute`. All pass, and the run finishes. One fails,
-and its output is fed back as another turn: fix the cause, not the gate. Gates apply
-to sovereign and continuous runs. **Genie mode ignores them entirely**: a human is
-there to judge the result, and running the suite behind their back at the end of every
-turn would be a surprise, not a safeguard.
+and its output is fed back as another turn: fix the cause, not the gate.
 
 Gates come from three places, merged in this order with blanks and duplicates dropped:
 the `gates` config key, the project's own `.wizard/gates.toml` (`gates = ["cargo test"]`),
 then `--gate` flags.
+
+Every headless run has them: `-p`, `--continuous`, and
+`--input-format stream-json`, where each message is checked and the exit code follows the
+last one. The terminal UI runs none. A continuous run takes the project's
+`gates.toml` as it finds it. Any other run takes it only from a project you
+[trust](hooks.md#project-trust) (or with `WIZARD_TRUST_PROJECT=1`), since a clone can
+carry one, and says on stderr when it leaves the file alone.
 
 **A failed gate is not re-run while the workspace is unchanged.** This is the detail
 that decides whether the feature helps or just burns the budget: a model that cannot
@@ -169,8 +119,10 @@ Reaching a limit is not success. The exit code says whether the work is verified
 | `6` | No gate was failing, but the [completion review](#completion-review) said `FAIL` and no later review passed |
 | `2` / `3` / `4` | The usual step-budget / breaker / time-limit codes, for runs that never reached a gate check |
 
-The failing gate is named on the last line of output (on stderr under
-`--output-format json`, whose stdout stays one summary object), so
+A run stopped by `.wizard/loop-control` before any check has nothing failing and exits 0.
+
+The failing gate is named on stderr as the run ends (`stream-json` carries it as a `notice`
+line too), so
 `wizard --gate "cargo test" -p "…" && deploy` refuses to deploy on a red suite. The
 `reason` field still reports why the *loop* stopped (`completed`, `time_limit`); whether
 the work is verified is the exit code's job.
@@ -180,7 +132,7 @@ they have their own bound, and they obey `--max-hours` like everything else.
 
 | Key (`~/.wizard/config.toml`) | Default | Effect |
 |-----|---------|--------|
-| `gates` | `[]` | Gate commands applied to every sovereign/continuous run |
+| `gates` | `[]` | Gate commands applied to every headless run |
 | `gate_max_attempts` | `3` | Consecutive failing gate checks before the run gives up and reports failure; `0` is unlimited |
 | `gate_timeout_secs` | `1800` | Wall clock for one gate, additionally clamped to what is left of `--max-hours` |
 
@@ -193,7 +145,7 @@ the request named, or the server that made the check pass was torn down right
 after. A gate cannot catch that, because nobody writes a gate command for "serve
 this repo over HTTP".
 
-So on every headless, sovereign, continuous and scheduled run, the claim of done
+So on every headless, continuous and scheduled run, the claim of done
 gets one review. A fresh subagent that never saw the run, and gets none of its
 reasoning or its summary, reads the request and the machine instead. Four things:
 restate the request and list what it names, check each named thing exists and is
@@ -234,7 +186,7 @@ Four things skip the review outright, so it never costs a call it cannot repay:
 A review that runs gets at most five minutes. One that runs out, waiting on a
 build queue say, gives no verdict and the claim stands unreviewed.
 
-**Genie mode (the TUI) does not review by default.** You are reading the claim as
+**The TUI does not review by default.** You are reading the claim as
 it arrives and can say "no you didn't" yourself, and an extra model call per turn
 is your time and your money. `completion_review = true` turns it on there, with
 the same rules: the verdict arrives as a notice, and a failed review queues one
@@ -258,7 +210,7 @@ run was. A rework turn costs whatever that turn costs, and only happens on a
 
 | Key (`~/.wizard/config.toml`) | Default | Effect |
 |-----|---------|--------|
-| `completion_review` | unset | Review the claim of done. Unset means on for headless, sovereign, continuous and scheduled runs, off in the TUI. `true` / `false` holds everywhere |
+| `completion_review` | unset | Review the claim of done. Unset means on for headless, continuous and scheduled runs, off in the TUI. `true` / `false` holds everywhere |
 
 | `self_check` | `false` | Where the completion review is off, send a turn that ran 25 seconds or more and changed something back to the agent once to check its work against the request |
 
@@ -268,13 +220,13 @@ run was. A rework turn costs whatever that turn costs, and only happens on a
 the same conversation, not a fresh reviewer, so it costs one short turn on a
 warm context. It replies `Verified, no changes.` or says what it fixed.
 
-## Continuous mode (perpetual sovereign)
+## Continuous mode
 
 ```bash
 wizard --continuous -p "keep hardening this codebase: tests, docs, performance"
 ```
 
-`--continuous` turns sovereign mode into a perpetual, self-directing agent. Given an
+`--continuous` keeps the agent running. Given an
 initial goal, it doesn't stop when a sub-task completes: it records the cycle,
 re-examines the project, and picks the next most valuable action. Once the mission is
 done, it moves on to high-value improvements (tests, docs, hardening) or extends its own
@@ -399,34 +351,11 @@ to `~/.wizard/evolution.jsonl`.
 
 > **Run it in a container or VM.** Continuous mode executes every tool call with no
 > human in the loop and can rewrite its own binary. Point it only at work you're willing
-> to let it touch unattended, and read [SECURITY.md](../SECURITY.md) first.
-
-## Chat mode
-
-```bash
-wizard --mode chat                      # the TUI, in chat mode
-wizard --mode chat -p "what's new in Rust this month?"   # one answer, then exit
-```
-
-Plain conversation, for when you want an answer rather than a change to a
-project. It is what a phone app talking to `wizard acp` uses.
-
-- **Tools:** `web_search` and `web_fetch`, plus `x_search` when the active provider
-  is xAI (signed in with `/login xai` or an xAI key). Nothing else: no file, shell,
-  edit, git, subagent, memory or computer tool, and the model is not told they exist.
-  Switching out of chat puts them back
-- **Prompt:** a short conversational one with today's date and the rule to cite
-  sources as links when an answer used search. None of the coding charter,
-  skills, project instructions or memory index
-- **Search:** whatever `[web] search_backend` says. The default, `auto`, is Grok's
-  own web search when you are signed in to xAI and DuckDuckGo otherwise. See
-  [web.md](web.md)
-- Temperature 0.7. `-p` runs headless and prints the answer; there is no completion
-  review and no gates, since nothing is written
+> to let it touch unattended, and read [SECURITY.md](SECURITY.md) first.
 
 ## Plan mode
 
-Plan mode is an overlay that works in every mode (genie, sovereign, continuous, gateway): the agent first investigates with read-only tools, presents a plan, and only executes once the plan is approved.
+With plan mode on, the agent first investigates with read-only tools, presents a plan, and only executes once the plan is approved.
 
 While plan mode is on:
 
@@ -447,7 +376,7 @@ Omakase is the chef's-choice flavor of plan mode: it goes beyond a simple review
 /omakase       # toggle omakase mode (implies plan mode)
 ```
 
-### TUI (genie)
+### TUI
 
 ```
 /plan          # toggle plan mode (Shift+Tab cycles genie → ask → plan → omakase)
@@ -456,17 +385,17 @@ Omakase is the chef's-choice flavor of plan mode: it goes beyond a simple review
 
 The status bar shows `PLAN` while plan mode is active, or `OMAKASE` in omakase mode. When the model presents a plan for review (non-omakase), a review modal opens: `y`/Enter approves, `n` opens a feedback line (type the reason, Enter sends the rejection, Esc goes back), ↑/↓ scroll the plan.
 
-### Headless (sovereign / continuous / gateway)
+### Headless and gateway
 
 ```bash
-wizard --mode sovereign --plan -p "refactor the config loader"
+wizard --plan -p "refactor the config loader"
 wizard --omakase -p "ship the smallest fix that passes the suite"
 ```
 
 | Knob | Effect |
 |------|--------|
 | `--plan` (flag) | This run starts in plan mode |
-| `--omakase` (flag) | Sets `omakase` + `plan_first` in config. Full chef's-choice prompting (no interview, self-justifying plan) is applied when the agent is built, on every surface: the TUI, the GUI, the gateway and headless/sovereign/continuous runs. All of them also auto-approve `exit_plan`, which is what makes it a single unattended plan-then-execute turn |
+| `--omakase` (flag) | Sets `omakase` + `plan_first` in config. Full chef's-choice prompting (no interview, self-justifying plan) is applied when the agent is built, on every surface: the TUI, the GUI, the gateway and headless runs. All of them also auto-approve `exit_plan`, which is what makes it a single unattended plan-then-execute turn |
 | `plan_first = true` (config) | Every session starts in plan mode |
 | `omakase = true` (config) | Implies `plan_first`, whether or not `--omakase` or `--plan` was passed. Applied as chef's choice when the agent is built, on every surface |
 | `plan_each_cycle = true` (config) | Continuous mode re-enters plan mode at the top of every cycle |
@@ -474,40 +403,3 @@ wizard --omakase -p "ship the smallest fix that passes the suite"
 With no human in the loop, `exit_plan` is auto-approved on the plain plan path: the plan is printed (or, on the gateway, included in the chat reply), approval is sent automatically, and the same turn proceeds to execute. Omakase makes the agent decide for itself on top of that (no interview, plan written to `.wizard/plan.md` and surfaced before execution). The gateway also accepts `/plan` and `/omakase` chat messages to toggle these modes for subsequent messages.
 
 The last presented plan is always available at `<project>/.wizard/plan.md`.
-
-## Switching modes in the TUI
-
-```
-/mode sovereign    # switch to autonomous behavior (still in TUI)
-/mode genie        # switch back to interactive (Ratatui TUI) mode
-/mode chat         # conversation with web search, no project tools
-/sovereign         # shorthand for /mode sovereign
-/genie             # shorthand for /mode genie
-/chat              # shorthand for /mode chat
-```
-
-Mode changes affect prompting, interaction style, the tool set (chat only), and, if `max_steps` is capped, the step budget. Switching writes the new mode to `~/.wizard/config.toml`, so it survives a restart. A saved sovereign mode brings plain `wizard` back to the TUI in sovereign mode; it runs headless only with `--mode sovereign`, `-p`, `--continuous` or no terminal.
-
-## System prompts
-
-Each mode injects a different system prompt:
-
-**Genie** emphasizes collaboration, explanation, and narrating actions as it goes.
-
-**Sovereign** emphasizes autonomy, completing the full task end-to-end, running tests, and committing when appropriate.
-
-**Chat** is short and conversational: answer directly, search for anything current, cite what was found.
-
-The genie and sovereign prompts include loaded skills from the `skills/` directory and your instruction files: `~/.wizard/WIZARD.md`, plus, for each directory from the project root outwards, the first of `WIZARD.md`, `AGENTS.md`, `CLAUDE.md` that exists there.
-
-## Choosing a mode
-
-| Situation | Recommended mode |
-|-----------|-----------------|
-| Exploring unfamiliar code | Genie |
-| Quick one-off fix | Genie |
-| Large multi-file refactor | Sovereign |
-| CI/automation/scripted runs | Sovereign |
-| Learning what the agent will do | Genie |
-| Overnight autonomous work | Continuous (`--continuous`) |
-| A question, not a code change | Chat |

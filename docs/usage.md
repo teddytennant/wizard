@@ -10,51 +10,22 @@ In a Rex terminal, run `wizard` as usual. With the optional [Rex plugin](../cont
 press Ctrl+Alt+D to open or refocus a read-only Git diff. Select a hunk with `[` or `]` and
 press Enter to insert its `path:line` into your draft without sending it.
 
-Wizard opens in its own TUI and can wear another coding agent's chrome. `/ui` lists the
-looks and `/ui <name>` switches:
+By default `wizard` opens [the Wizard TUI](#the-wizard-tui) (`wizard-tui`). If the client
+can't start, `wizard` uses its built-in terminal UI. `wizard agents` and the completion-review
+flags also use this in-process TUI.
 
-| Look | What it is |
-|------|------------|
-| `wizard` (default) | Wizard's own TUI (`wizard-tui`); see [the Wizard TUI](#the-wizard-tui) |
-| `codex` | OpenAI Codex's, as its own program (`wizard-ui-codex`): a `>_` banner, `›` for you and `•` for the agent, `Ran <cmd>` headers with a `└` output arm, no composer frame, and `Working (step 3 • 12s • esc to interrupt)` |
-| `grok` | Grok Build's, as its own program (`wizard-ui-grok`): a `┃` bar down the left of every block, colored by whose block it is, a boxed composer, and `Thinking… step 3 · 12s` |
-| `opencode` | OpenCode's layout, as its own program (`wizard-ui-opencode`) |
-| `pi` | Pi's layout (`wizard-ui-pi`) |
-| `claude` | Claude Code's layout (`wizard-ui-claude`): the three-line header, the prompt box held at the bottom with the mode line under it, folded tool rows and colored diffs |
+`wizard --prompt "task"` opens the Wizard TUI with that first message. `--resume`, `-c` and
+`--plan` reach the selected look.
 
-Every look is its own program next to `wizard` that talks to `wizard acp`; the installer puts all
-six there from the release tarball. `codex` is also drawn by `wizard` itself when its program is
-missing, and any look whose program cannot start falls back to `codex` with a line saying how to
-install it. A saved `jcode` (that look is gone) opens `wizard`. Inside a look, `/ui <name>` saves the choice and quitting the look starts
-the new one.
-
-`wizard --prompt "task"` opens the Wizard TUI with that first message, and `--resume`, `-c`, `--plan` and
-`--mode` reach whichever look starts. `wizard agents` and the completion-review flags open the
-in-process TUI.
-
-The `codex` full look runs full screen, as current Codex does: the chat takes the alternate screen
-and scrolls its own transcript (wheel, PgUp/PgDn, Esc back to the bottom; drag to select and copy).
-For the inline mode, which leaves the conversation in your terminal's scrollback, start it with
-`--no-alt-screen` or put `alternate_screen = "never"` in `~/.config/codexw/config.toml`.
-
-A look changes the screen and nothing else. The commands, onboarding, the provider and your keys
-stay Wizard's, and the status line still reports Wizard's state (mode, the `ULTRA ×N` multiplier,
-background subagents, the context meter). Each look names whose look it is on its home screen.
-The full looks add a few display commands of their own
-([ui-skins.md](ui-skins.md#slash-commands-in-the-full-looks)).
-
-`/ui` writes `[ui] skin` to `~/.wizard/config.toml`, so the choice survives a restart. The first
-run starts in the Wizard TUI without asking, and the Interface row in `/settings` cycles the two the TUI
-draws. At startup the look comes from `[ui] skin`, then `WIZARD_SKIN`, then `wizard`; a blank
-value counts as unset, and `rune`, the old name of `wizard`, still means `wizard`. Each
-look brings its own palette ([Color](#color)).
-
-Every look keeps two rules: no background colors (everything paints on the terminal's own
-background) and no meaning carried by hue alone (glyphs and brightness say it first, so the looks
-read under `NO_COLOR` and on a 16-color terminal). [ui-skins.md](ui-skins.md) covers what a look
-controls and where the borrowed ones come from.
+For a different layout, install one of the [five optional looks](https://github.com/teddytennant/wizard-clients/blob/main/docs/ui-skins.md)
+from [wizard-clients](https://github.com/teddytennant/wizard-clients). Use `/ui` to list looks,
+`/ui <name>` to switch and `/ui wizard` to return. Wizard [remembers the choice](ui-skins.md).
 
 ### Compact view
+
+This is the view of the in-process TUI (`wizard agents` and the completion-review flags open it).
+The Wizard TUI folds as [described below](#the-wizard-tui), and Ctrl-O or `/view` there opens the
+whole session.
 
 Compact view is the default. It shows your messages, the model's prose, and what was done to the
 machine: each command with the first lines of its output, and each edit as a line diff. Reads,
@@ -141,8 +112,10 @@ does not come back for dozens of turns (`~/.local/state/wizard-tui/feel.json` ke
 
 | Key | What it does |
 |-----|--------------|
-| Enter | Send, or queue while a turn runs. On an empty composer, send the next queued message now |
-| `↑` on an empty composer | Take the queued message back to edit |
+| Enter | Send, or queue while a turn runs. On an empty composer, send what is queued into the turn now |
+| Ctrl-Enter, Ctrl-X Ctrl-S | Send the draft and everything queued into the turn now |
+| Ctrl-B | Move the running command to the background |
+| `↑` on an empty composer | Take the newest queued message back to edit |
 | Esc | Stop the turn; the queue goes next |
 | Ctrl-C | Stop the turn and send nothing after; what was queued comes back to the composer. With no turn, clear the draft (`↑` brings it back), then quit |
 | Esc Esc | Pick an earlier message and go back to before it ([below](#going-back)) |
@@ -170,7 +143,7 @@ message in quotes, without the `@`. A pasted or dropped image path becomes `[ima
 and is sent as `@path`. Ctrl-V reads the clipboard of the machine the Wizard TUI runs on (with `wl-paste`,
 `xclip` or `pngpaste`); over SSH that is not your clipboard.
 
-`/provider` opens Wizard's providers as a list, and `/model`, `/effort` and `/mode` open lists. A
+`/provider` opens Wizard's providers as a list, and `/model` and `/effort` open lists. A
 pick is your default for new sessions ([commands.md](commands.md#model-effort-and-modes)). Picked
 during a turn, it applies when the turn ends, and the footer shows
 `grok-4.7 → grok-4.6 after this turn` until Wizard confirms it. Plan mode cannot change while a
@@ -219,8 +192,8 @@ Where the terminal is known to support it:
 
 - **Drag** across the transcript; the text is copied when you release. Double-click copies a word,
   triple-click a line. Wizard takes the mouse so the wheel scrolls, which replaces your terminal's
-  own drag selection; hold Shift while you drag to get the terminal's back. A click without a drag
-  opens a `▸` line or a tool card instead.
+  own drag selection; hold Shift while you drag to get the terminal's back. In the in-process TUI
+  a click without a drag opens a `▸` line or a tool card instead.
 - **`/copy`** (Ctrl-Y in the Wizard TUI) copies the last reply, whole. Use it for an answer: a drag copies only what is on
   screen, and there is nothing to drag with on a serial console or a terminal that eats mouse
   events.
@@ -246,19 +219,8 @@ run.
 
 ## Color
 
-The TUI paints from named tokens (`accent`, `muted`, `error`, `tool.running`, `diff.add`, ...) and
-a palette file says what each looks like. Each look brings its palette, and there is no separate
-setting:
-
-| Palette | Looks | What it is |
-|---------|-------|------------|
-| `minimal` | `opencode`, `pi`, `claude`, `wizard` | Monochrome, all ANSI-16 names, so it renders the same over SSH and on a serial console |
-| `codex` | `codex` | Near-monochrome with one cyan |
-| `grok` | `grok` | Violet and steel on neutral gray |
-
-A palette that does not load leaves you on `minimal` with a one-line warning. In a palette file a
-value is a color name, an `#rrggbb` string, or an index 0 to 255, and an unknown key is an error.
-`assets/themes/minimal.toml` lists every key.
+The built-in TUI uses named tokens (`accent`, `muted`, `error`, `tool.running`, `diff.add`, ...).
+See `assets/themes/minimal.toml` for the palette.
 
 ### Color depth
 
@@ -287,10 +249,13 @@ glyphs (`✓`, `✗`) and layout. `WIZARD_COLOR=mono` captures TUI output withou
 
 ## Queued user messages
 
-While a turn runs you can keep typing and press Enter. The message goes into the transcript at
-once with `queued: will send after this turn (#1)`, and sends when the turn ends, after any
-commands the agent queued. Messages queue in order, and the status bar shows `queued N`. At 32 the
-queue is full and your text stays in the composer. `/clear` and Ctrl-C drop the queue.
+While a turn runs you can keep typing and press Enter. The message waits above the composer
+(`↳ fix the tests too`) and is sent when the turn ends. To have the running turn read it sooner,
+press Enter again on the empty composer, or Ctrl-Enter: the agent reads it at its next step, a
+reply it is still writing is stopped for it, and a running command moves to the background. `↑`
+takes the newest one back to edit. Esc stops the turn and the queue goes next. Ctrl-C stops the
+turn and puts what was queued back in the composer. A command that cannot run during a turn, such
+as `/clear`, waits in the same queue.
 
 ## `/btw`, `/fork` and `spawn_subagent`
 
@@ -308,13 +273,13 @@ the model sees on its next turn, or right away if you are between turns. It show
 
 ## `wizard agents`
 
-`wizard agents` from the shell, or `/dashboard` in a session, lists every running Wizard session
+`wizard agents` from the shell lists every running Wizard session
 on the machine (each one writes a heartbeat to `~/.wizard/running/`). They are grouped under
 **Needs input**, **Working**, **Idle** and **Completed**; a failed session sorts under Completed,
 so read the row to tell a clean finish from a crash. ↑ and ↓ move, and on a terminal 80 columns or
 wider a panel beside the list shows the selected session's recent transcript.
 
-- Type a prompt and press Enter to start a background session: a detached headless sovereign run
+- Type a prompt and press Enter to start a background session: a detached headless run
   (`wizard --bg`) that shows in the same list and outlives your session.
 - Ctrl-X stops the selected background session. `wizard stop <id>` does the same from the shell,
   keeping the conversation, and `wizard rm <id>` forgets a finished one.
@@ -323,10 +288,18 @@ wider a panel beside the list shows the selected session's recent transcript.
 
 Inside a session the agent hands work to subagents with `spawn_subagent`. Whether one runs in the
 background is the model's choice; when it does, the turn returns at once and the report lands in
-context when it finishes. The status bar shows `N bg subagent(s)` while detached subagents run and
-`N bg task(s)` while background `execute` tasks run (`/bashes` lists those).
+context when it finishes. The Wizard TUI draws a row for each run above the composer, and its
+footer shows `1 shell` while a background `execute` task runs (`/tasks` lists those).
 
 ## The subagent rail
+
+The Wizard TUI draws up to three rows above the composer, one for each run: its name, what it is
+doing and for how long, then how it ended (`done in 1:31`, `stopped after 0:06`). The rows cannot
+be selected or opened. What a run returned is under its `spawn subagent` row, and Ctrl-O shows its
+steps.
+
+The rail below, with a pane for each run, is the in-process TUI's (`wizard agents` and the
+completion-review flags).
 
 Every subagent run, foreground or background, gets a row on the rail between the composer and the
 status bar. It takes no space until something has been delegated.
@@ -372,8 +345,8 @@ calls print inline as `<name> ▸ <tool>` ([headless.md](headless.md)).
 
 ## Resuming
 
-- `wizard --resume` (`-r`), or `wizard resume`, reopens the most recent session in this project.
-  `wizard -c` continues the most recent conversation in this directory.
+- `wizard --resume` (`-r`), or `wizard resume`, reopens the session in this project that was written to last.
+  `wizard -c` continues the same one.
 - `/resume` in a session opens a picker of past sessions; `/resume <id>` takes one directly.
 - Sessions live in `~/.wizard/sessions/<id>.jsonl`.
 
@@ -388,9 +361,8 @@ wizard resume --claude --session 0f2a  # that session id (a unique prefix is eno
 wizard resume --claude --leaf <uuid>   # walk back from another branch of the session
 ```
 
-`/resume-claude` in the TUI opens the same list in the `/resume` picker. Picking one converts its
-history into a new session under `~/.wizard/sessions/` and continues it. `~/.claude` is only read,
-never written.
+Picking one converts its history into a new session under `~/.wizard/sessions/` and continues it.
+`~/.claude` is only read, never written.
 
 A Claude Code session file is a tree: editing or rewinding a prompt adds a second branch under the
 same parent. The import walks back from the tip Claude Code would resume from, so `--list` reports
@@ -411,21 +383,25 @@ as a success.
 
 ## Token usage and cost
 
-- **Status bar:** how many tokens the next call will put in context (`12.3k tok`): the last
-  reported prompt size, or an estimate of the remaining history after `/clear` or `/compact`.
-  It is not a session total.
-- **`/cost`:** the session's prompt and completion totals. With `usd_per_mtok_in` and
-  `usd_per_mtok_out` set on the active provider it prices them; otherwise it says how to set them.
+- **Footer:** how full the context is: a bar and a percentage when the model's window is known,
+  else the tokens the next call will put in it (`12.3k ctx`). It is the last reported prompt size,
+  or an estimate of the remaining history after `/clear` or `/compact`, not a session total.
+- **`/cost`:** the session's prompt and completion totals, and what they cost. The price comes
+  from `usd_per_mtok_in` and `usd_per_mtok_out` on the active provider, or from the list price when
+  neither is set; a model with no list price, or one you host, gets a line saying how to set the
+  rates instead. Calls made on another model are priced as that model's.
   When the session reasoned it names that too: `2100 completion tokens (2000 of them reasoning)`.
 - **Headless:** the last line on stderr has the run's prompt and completion tokens
   ([headless.md](headless.md)).
-- **Log:** every turn appends a line to `~/.wizard/usage.jsonl`:
+- **Log:** every turn appends a line to `~/.wizard/usage.jsonl`. The completion review, and a
+  subagent on another model or provider, get lines of their own under the model that was used:
 
   ```json
-  {"ts":1760000000,"project":"/home/u/proj","model":"claude-fable-5","provider":"claude","prompt_tokens":100000,"completion_tokens":1000,"cache_read_tokens":90000,"cache_write_tokens":0,"reasoning_tokens":700,"cost_usd":0.1263,"price_source":"table","mode":"genie"}
+  {"ts":1760000000,"project":"/home/u/proj","model":"claude-fable-5","provider":"claude","prompt_tokens":100000,"completion_tokens":1000,"cache_read_tokens":90000,"cache_write_tokens":0,"cache_write_1h_tokens":0,"reasoning_tokens":700,"cost_usd":0.1263,"price_source":"table","mode":"genie"}
   ```
 
-  `cache_read_tokens` and `cache_write_tokens` are part of `prompt_tokens`, and
+  `cache_read_tokens` and `cache_write_tokens` are part of `prompt_tokens`,
+  `cache_write_1h_tokens` is the part of the writes kept for an hour, and
   `reasoning_tokens` is part of `completion_tokens`, whatever form the provider reported them in.
   Anthropic reports no separate reasoning count, so its records carry `0`. Records written before
   Wizard read the reasoning count have none, which undercounts turns that reasoned on xAI.
@@ -448,7 +424,7 @@ match wins:
 | `fallback` | A metered model the table does not know, priced at $10 in and $50 out per million tokens and marked `*` |
 
 Cached input is priced at the vendor's published cached rate, and as fresh input where none is
-published. Anthropic's cache writes cost 1.25x input; elsewhere a cache write costs what input
+published. Anthropic's cache writes cost 1.25x input, or 2x when kept for an hour; elsewhere a cache write costs what input
 does. The table covers the models Wizard's pickers offer from Anthropic, OpenAI, xAI, Google
 Gemini, DeepSeek and Moonshot, and most of the Mistral and Groq presets. OpenRouter, Cloudflare
 Workers AI, Z.AI and MiniMax fall back. Open-weight models such as `gpt-oss-120b` are priced by the
@@ -586,8 +562,8 @@ The agent keeps a todo list with the `todo` tool: `write` replaces the list of `
 items, `read` returns it, and a status is `pending`, `in_progress` or `completed`. It works in plan
 mode.
 
-- **TUI:** a band above the composer shows the list. It appears on the first update and `/todos`
-  toggles it. It takes its own rows, so it never covers the conversation.
+- **TUI:** the Wizard TUI shows the list above the composer while the turn that wrote it runs
+  and something on it is left to do. `/todos` prints it.
 - **Headless:** each update prints `≡ todo: 2/5 done`, followed by the item in progress if there is
   one.
 - **Subagents** have the tool too, with a list of their own.

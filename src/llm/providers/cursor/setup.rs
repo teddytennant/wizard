@@ -13,11 +13,11 @@ use crate::config::Config;
 /// not something to run on a yes typed into a prompt.
 pub fn ensure_ready() -> Result<bool> {
     let Some(cli) = Cli::find() else {
-        println!("Cursor is not installed. Install it with:\n\n    {INSTALL_COMMAND}");
+        eprintln!("Cursor is not installed. Install it with:\n\n    {INSTALL_COMMAND}");
         return Ok(false);
     };
     if !cli.signed_in()? {
-        println!("Cursor is not signed in. Starting `{LOGIN_COMMAND}`.");
+        eprintln!("Cursor is not signed in. Starting `{LOGIN_COMMAND}`.");
         cli.login()?;
         if !cli.signed_in()? {
             bail!("Cursor is still not signed in. Run: {LOGIN_COMMAND}");

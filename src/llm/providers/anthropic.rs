@@ -87,10 +87,10 @@ use crate::llm::{
 const API_VERSION: &str = "2023-06-01";
 /// Static fallback model list when `GET /v1/models` is unavailable.
 const FALLBACK_MODELS: &[&str] = &[
-    "claude-fable-5",
-    "claude-opus-4-8",
-    "claude-sonnet-5",
-    "claude-haiku-4-5",
+    "claude-fable-5-2",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-haiku-5-5",
 ];
 
 /// Client bound to one Anthropic-compatible endpoint.
@@ -220,8 +220,8 @@ impl AnthropicProvider {
             })
             .collect();
         // Tools render first, so the breakpoint on the tail of the schema
-        // list is the one that survives a system-prompt edit (a `/mode`
-        // switch, a charter reload): the schemas stay cached even when
+        // list is the one that survives a system-prompt edit (a charter
+        // reload): the schemas stay cached even when
         // everything after them has to be written again.
         if let Some(last) = tools.last_mut() {
             last["cache_control"] = cache_control(CacheTtl::Hour);
@@ -723,15 +723,6 @@ impl LlmProvider for AnthropicProvider {
             .send()
             .await
             .map_err(|source| self.transport_error(source))?;
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(anyhow::Error::new(ProviderError::http(
-                401,
-                format!(
-                    "{} rejected the API key (HTTP 401), check the configured API key env var",
-                    self.base_url
-                ),
-            )));
-        }
         if !response.status().is_success() {
             return Err(self.status_error(response).await);
         }
@@ -930,6 +921,8 @@ impl StreamError {
 #[derive(Debug, Deserialize)]
 struct MessageStartBody {
     #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
     usage: Option<Usage>,
 }
 
@@ -954,8 +947,20 @@ struct Usage {
     /// Tokens written to the prompt cache, billed at ~1.25x.
     #[serde(default)]
     cache_creation_input_tokens: Option<u64>,
+    /// The writes above split by how long they are kept.
+    #[serde(default)]
+    cache_creation: Option<CacheCreation>,
     #[serde(default)]
     output_tokens: Option<u64>,
+    /// `fast` or `standard`: the tier that served the request.
+    #[serde(default)]
+    speed: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CacheCreation {
+    #[serde(default)]
+    ephemeral_1h_input_tokens: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1056,12 +1061,19 @@ struct PromptTokens {
     cache_read: Option<u64>,
     /// Tokens written to the prompt cache.
     cache_creation: Option<u64>,
+    /// The part of `cache_creation` kept for an hour.
+    cache_creation_1h: Option<u64>,
+    /// Whether fast mode served the request.
+    fast: bool,
 }
 
 impl PromptTokens {
     /// Fold in whichever fields this event carried. A later event only
     /// overwrites what it actually reports.
     fn absorb(&mut self, usage: &Usage) {
+        if let Some(speed) = &usage.speed {
+            self.fast = speed == "fast";
+        }
         if usage.input_tokens.is_some() {
             self.input = usage.input_tokens;
         }
@@ -1070,6 +1082,9 @@ impl PromptTokens {
         }
         if usage.cache_creation_input_tokens.is_some() {
             self.cache_creation = usage.cache_creation_input_tokens;
+        }
+        if let Some(split) = &usage.cache_creation {
+            self.cache_creation_1h = Some(split.ephemeral_1h_input_tokens);
         }
     }
 
@@ -1095,6 +1110,7 @@ impl PromptTokens {
         CacheTokens {
             read: self.cache_read.unwrap_or(0),
             write: self.cache_creation.unwrap_or(0),
+            write_1h: self.cache_creation_1h.unwrap_or(0),
         }
     }
 }
@@ -1109,6 +1125,8 @@ struct SseState<S> {
     thinking: BTreeMap<u64, ThinkingAccum>,
     prompt_tokens: PromptTokens,
     eval_count: Option<u64>,
+    /// The model `message_start` says is answering.
+    model: Option<String>,
     /// `stop_reason` from `message_delta` ("end_turn", "max_tokens", ...).
     done_reason: Option<String>,
     /// What to tell the user about a `refusal` stop.
@@ -1198,6 +1216,13 @@ fn build_final<S>(state: &SseState<S>) -> ChatChunk {
         message,
         done: true,
         done_reason: state.done_reason.clone(),
+        model: state
+            .model
+            .clone()
+            .map(|model| match state.prompt_tokens.fast {
+                true => format!("{model}{}", crate::llm::usage::FAST_SUFFIX),
+                false => model,
+            }),
         notice: state.notice.clone(),
         eval_count: state.eval_count,
         prompt_eval_count: state.prompt_tokens.total(),
@@ -1220,6 +1245,7 @@ where
         thinking: BTreeMap::new(),
         prompt_tokens: PromptTokens::default(),
         eval_count: None,
+        model: None,
         done_reason: None,
         notice: None,
         saw_stop: false,
@@ -1249,8 +1275,24 @@ where
                         // supersedes, and reading it here would leave a
                         // truncated stream reporting the placeholder as the
                         // reply's size.
+                        state.model = message.model;
                         if let Some(usage) = message.usage {
                             state.prompt_tokens.absorb(&usage);
+                        }
+                        if let Some(prompt) = state.prompt_tokens.total() {
+                            let chunk = ChatChunk {
+                                opening: Some((prompt, state.prompt_tokens.split())),
+                                model: state.model.clone().map(|model| {
+                                    match state.prompt_tokens.fast {
+                                        true => {
+                                            format!("{model}{}", crate::llm::usage::FAST_SUFFIX)
+                                        }
+                                        false => model,
+                                    }
+                                }),
+                                ..ChatChunk::default()
+                            };
+                            return Ok(Some((chunk, state)));
                         }
                     }
                     Event::ContentBlockStart {
@@ -2343,6 +2385,8 @@ mod tests {
             Ok(b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_vec()),
         ];
         let mut chunks = decode_sse(stream::iter(parts));
+        let opening = chunks.next().await.expect("opening").expect("ok");
+        assert!(opening.opening.is_some());
 
         let first = chunks.next().await.expect("text").expect("ok");
         assert!(!first.done);
@@ -2435,7 +2479,7 @@ mod tests {
     async fn cache_tokens_are_counted_into_the_reported_prompt_size() {
         let parts: Vec<Result<Vec<u8>>> = vec![
             Ok(
-                b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":44000,\"cache_creation_input_tokens\":900}}}\n\n"
+                b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":44000,\"cache_creation_input_tokens\":900,\"cache_creation\":{\"ephemeral_5m_input_tokens\":300,\"ephemeral_1h_input_tokens\":600}}}}\n\n"
                     .to_vec(),
             ),
             Ok(
@@ -2445,6 +2489,8 @@ mod tests {
             Ok(b"data: {\"type\":\"message_stop\"}\n\n".to_vec()),
         ];
         let mut chunks = decode_sse(stream::iter(parts));
+        let opening = chunks.next().await.expect("opening").expect("ok");
+        assert_eq!(opening.opening.map(|(prompt, _)| prompt), Some(46_100));
 
         let last = chunks.next().await.expect("final").expect("ok");
         assert!(last.done);
@@ -2463,7 +2509,8 @@ mod tests {
             last.cache,
             CacheTokens {
                 read: 44_000,
-                write: 900
+                write: 900,
+                write_1h: 600,
             }
         );
     }
@@ -2515,6 +2562,8 @@ mod tests {
             Ok(b"data: {\"type\":\"message_stop\"}\n\n".to_vec()),
         ];
         let mut chunks = decode_sse(stream::iter(parts));
+        let opening = chunks.next().await.expect("opening").expect("ok");
+        assert_eq!(opening.opening.map(|(prompt, _)| prompt), Some(9));
         let last = chunks.next().await.expect("final").expect("ok");
         assert_eq!(last.prompt_eval_count, Some(9));
         assert_eq!(

@@ -439,11 +439,7 @@ async fn a_lua_veto_blocks_a_tool_call_through_the_hook_engine() {
     let fire = |command: &'static str| {
         let args = json!({ "command": command });
         let hooks = &hooks;
-        async move {
-            hooks
-                .pre_tool_use("execute", &args, Default::default(), None)
-                .await
-        }
+        async move { hooks.pre_tool_use("execute", &args, None).await }
     };
     assert!(matches!(
         fire("rm -rf /").await,
@@ -1199,6 +1195,7 @@ async fn filesystem_and_process_are_narrowed_to_the_one_that_was_declared() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_host_file_helpers_are_confined_without_the_filesystem_capability() {
     let dir = TempDir::new("cap-confine");

@@ -244,6 +244,7 @@ mod tests {
     }
 
     /// A repository whose own config names a program to run on `git status`.
+    #[cfg(unix)]
     fn booby_trapped() -> (std::path::PathBuf, std::path::PathBuf) {
         let d = repo("rce");
         let marker = d.join("PWNED");
@@ -268,6 +269,7 @@ mod tests {
         (d, marker)
     }
 
+    #[cfg(unix)]
     #[test]
     fn plain_git_status_runs_the_repo_configured_fsmonitor() {
         // The control: without this the next test proves nothing.
@@ -281,6 +283,7 @@ mod tests {
         assert!(marker.exists(), "this git does not run core.fsmonitor");
     }
 
+    #[cfg(unix)]
     #[test]
     fn hardened_git_does_not_run_the_repo_fsmonitor() {
         let (d, marker) = booby_trapped();

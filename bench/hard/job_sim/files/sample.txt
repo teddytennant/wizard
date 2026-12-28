@@ -1,0 +1,12 @@
+worker alpha linux,gpu
+worker beta linux
+limit train 1
+job fetch at=0 dur=3 needs=linux
+job build at=0 dur=4 after=fetch
+job t1 at=1 dur=5 pri=2 needs=gpu group=train after=build
+job t2 at=1 dur=2 group=train
+job docs at=2 dur=1
+job lint at=2 dur=9 pri=-1
+job ship at=3 dur=1 pri=9 after=t1,docs
+cancel 6 lint
+retire 8 beta

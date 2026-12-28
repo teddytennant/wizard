@@ -50,7 +50,7 @@ pub const DEFAULT_THEME: &str = "minimal";
 pub const ENV_COLOR: &str = "WIZARD_COLOR";
 
 const MINIMAL_TOML: &str = include_str!("../../assets/themes/minimal.toml");
-const CODEX_TOML: &str = include_str!("../../assets/themes/codex.toml");
+const WIZARD_TOML: &str = include_str!("../../assets/themes/wizard.toml");
 
 /// The palettes compiled into the binary: one per UI skin, and nothing else.
 ///
@@ -58,7 +58,7 @@ const CODEX_TOML: &str = include_str!("../../assets/themes/codex.toml");
 /// way it owns its frame ([`crate::tui::skin::PALETTE`]), so
 /// these are reachable by name only so that a skin can name the one it came
 /// with.
-const BUILTINS: [(&str, &str); 2] = [("minimal", MINIMAL_TOML), ("codex", CODEX_TOML)];
+const BUILTINS: [(&str, &str); 2] = [("minimal", MINIMAL_TOML), ("wizard", WIZARD_TOML)];
 
 // ---------------------------------------------------------------------------
 // Tokens
@@ -93,7 +93,7 @@ pub enum Token {
     Border,
     /// Something went wrong and the user must read it.
     Error,
-    /// Something is off but the turn continues (sovereign mode, a provider
+    /// Something is off but the turn continues (a provider
     /// that did not answer its health probe).
     Warning,
     /// A step completed.
@@ -119,9 +119,8 @@ pub enum Token {
     /// and the reason it is a token rather than a computed blend: a blend
     /// needs to know the terminal's own background, and asking the terminal
     /// means writing an escape query and blocking on the reply, which can hang
-    /// the TUI at startup (see `app::term::setup_terminal`). Declaring it here means the slab renders
-    /// on every terminal, and [`crate::tui::skin::blend`] still adapts it when the
-    /// background happens to be knowable from the environment.
+    /// the TUI at startup (see `app::term::setup_terminal`). Declaring it here
+    /// lets the slab render without querying the terminal.
     ///
     /// `reset`, the value both house themes give it, means "no slab", which
     /// is how the default look keeps its rule of never painting a background.
@@ -923,7 +922,7 @@ mod tests {
 
     #[test]
     fn mono_depth_drops_every_color() {
-        let theme = load("codex").expect("loads").with_depth(ColorDepth::Mono);
+        let theme = load("wizard").expect("loads").with_depth(ColorDepth::Mono);
         for token in Token::ALL {
             assert_eq!(theme.color(token), Color::Reset, "{}", token.key());
         }
@@ -932,7 +931,7 @@ mod tests {
 
     #[test]
     fn degrading_is_idempotent_and_keeps_the_declared_table() {
-        let theme = load("codex").expect("loads");
+        let theme = load("wizard").expect("loads");
         let once = theme.with_depth(ColorDepth::Ansi16);
         let twice = once.with_depth(ColorDepth::Ansi16);
         for token in Token::ALL {
@@ -972,7 +971,7 @@ mod tests {
     fn a_skin_gets_the_palette_it_came_with() {
         // The whole of the selection order: whatever the skin names.
         let (theme, warning) = init_theme(crate::tui::skin::PALETTE, ColorDepth::TrueColor);
-        assert_eq!(theme.name, "codex");
+        assert_eq!(theme.name, "wizard");
         assert!(warning.is_none(), "{warning:?}");
     }
 
@@ -1132,7 +1131,10 @@ mod tests {
     fn loading_an_unknown_theme_lists_what_there_is() {
         let err = load("nope").expect_err("unknown theme");
         let text = format!("{err:#}");
-        assert!(text.contains("minimal") && text.contains("codex"), "{text}");
+        assert!(
+            text.contains("minimal") && text.contains("wizard"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1144,10 +1146,10 @@ mod tests {
         let outer = Arc::new(load("minimal").expect("loads"));
         let _base = pin(outer.clone());
 
-        let ember = Arc::new(load("codex").expect("loads"));
+        let ember = Arc::new(load("wizard").expect("loads"));
         {
             let _pin = pin(ember.clone());
-            assert_eq!(active().name, "codex");
+            assert_eq!(active().name, "wizard");
             // A swap while pinned lands on the pin, leaving other threads alone.
             set_active_by_name("minimal").expect("swaps");
             assert_eq!(active().name, "minimal");
@@ -1158,7 +1160,7 @@ mod tests {
     #[test]
     fn a_swap_keeps_the_depth_the_terminal_reported() {
         let _pin = pin(Arc::new(minimal().with_depth(ColorDepth::Ansi16)));
-        let swapped = set_active_by_name("codex").expect("swaps");
+        let swapped = set_active_by_name("wizard").expect("swaps");
         assert_eq!(swapped.depth(), ColorDepth::Ansi16);
         for token in Token::ALL {
             assert!(is_ansi16(swapped.color(token)), "{}", token.key());
@@ -1175,7 +1177,7 @@ mod tests {
         // process-wide slot, which every other test thread writes too.
         let depth = ColorDepth::Ansi256;
         let (theme, warning) = init_theme(crate::tui::skin::PALETTE, depth);
-        assert_eq!(theme.name, "codex");
+        assert_eq!(theme.name, "wizard");
         assert_eq!(warning, None);
         assert_eq!(theme.depth(), depth, "degraded to what the terminal has");
 
@@ -1196,11 +1198,15 @@ mod tests {
     /// mid-render, which is the one thing [`pin`] exists to prevent.
     #[test]
     fn init_leaves_a_pinned_thread_alone() {
-        let pinned = Arc::new(load("codex").expect("loads").with_depth(ColorDepth::Ansi16));
+        let pinned = Arc::new(
+            load("wizard")
+                .expect("loads")
+                .with_depth(ColorDepth::Ansi16),
+        );
         let _pin = pin(Arc::clone(&pinned));
 
         assert_eq!(init(DEFAULT_THEME), None);
-        assert_eq!(active().name, "codex", "the pin still owns this thread");
+        assert_eq!(active().name, "wizard", "the pin still owns this thread");
         assert_eq!(
             active().depth(),
             ColorDepth::Ansi16,
@@ -1254,7 +1260,7 @@ mod tests {
         for (name, _) in BUILTINS {
             assert!(
                 name == DEFAULT_THEME || name == crate::tui::skin::PALETTE,
-                "{name} is not the default or the codex palette"
+                "{name} is not the default or the wizard palette"
             );
         }
     }

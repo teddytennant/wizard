@@ -294,7 +294,13 @@ impl TranscriptView {
             .filter(|(_, tool)| !matches!(kind(&tool.name), Work::Read | Work::Other))
             .map(|(index, _)| index)
             .collect();
-        let cards = loud[loud.len().saturating_sub(RECENT_CARDS)..].to_vec();
+        let mut cards = loud[loud.len().saturating_sub(RECENT_CARDS)..].to_vec();
+        cards.extend(
+            tools()
+                .filter(|(index, tool)| moved(tool) && !cards.contains(index))
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>(),
+        );
         let mut activity = Activity::default();
         let mut first_folded = None;
         for (index, tool) in tools().filter(|(index, _)| !cards.contains(index)) {
@@ -668,6 +674,14 @@ const RECENT_CARDS: usize = 5;
 /// full view, so 300 steps are not 300 rows.
 const FOLD_RUN: usize = 5;
 
+/// A command whose call returned while it goes on. Its row says so, so it is never folded.
+fn moved(tool: &ToolItem) -> bool {
+    tool.name == "execute"
+        && tool.output.as_ref().is_some_and(|output| {
+            crate::tools::shell::moved_to_background(&output.content).is_some()
+        })
+}
+
 /// A tool call that finished cleanly and ran a command or read something: the
 /// kind a long run of is worth one line for.
 fn quiet(item: &TranscriptItem) -> bool {
@@ -678,6 +692,7 @@ fn quiet(item: &TranscriptItem) -> bool {
         .as_ref()
         .is_some_and(|output| !output.is_error && output.denial().is_none())
         && matches!(kind(&tool.name), Work::Command | Work::Read)
+        && !moved(tool)
 }
 
 /// One turn's tool calls, as compact view splits them.

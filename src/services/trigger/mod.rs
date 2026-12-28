@@ -124,7 +124,7 @@ impl Runner {
         {
             command = std::process::Command::new(&self.program);
             command.args(schedule::child_args(entry));
-            let _ = exit_file;
+            crate::platform::process::ProcessGroupExt::own_process_group(&mut command);
         }
         let mut child = command
             .current_dir(&entry.cwd)
@@ -133,8 +133,17 @@ impl Runner {
             .stderr(err)
             .spawn()?;
         let pid = child.id();
+        // No shell stands between them on Windows to write the exit code down.
+        #[cfg(not(unix))]
+        let exit_file = exit_file.to_path_buf();
         std::thread::spawn(move || {
-            let _ = child.wait();
+            let ended = child.wait();
+            #[cfg(not(unix))]
+            if let Some(code) = ended.ok().and_then(|status| status.code()) {
+                let _ = std::fs::write(exit_file, code.to_string());
+            }
+            #[cfg(unix)]
+            drop(ended);
         });
         Ok(pid)
     }
@@ -373,8 +382,8 @@ impl Triggers {
             trigger.cwd = default_cwd.to_path_buf();
         }
         if let Some(mode) = body.get("mode").and_then(Value::as_str) {
-            if !matches!(mode, "sovereign" | "continuous") {
-                return Err(ApiError::new(400, "mode must be sovereign or continuous"));
+            if !matches!(mode, "single" | "sovereign" | "continuous") {
+                return Err(ApiError::new(400, "mode must be single or continuous"));
             }
             trigger.mode = mode.to_string();
         }
@@ -454,7 +463,7 @@ impl Triggers {
             cron_expression: None,
             run_once_at: None,
             enabled: true,
-            mode: "sovereign".into(),
+            mode: "single".into(),
             max_hours: Some(DEFAULT_MAX_HOURS),
             webhook_token: None,
             created_at: Utc::now(),
@@ -706,8 +715,8 @@ fn pid_alive(pid: u32) -> bool {
 }
 
 #[cfg(not(unix))]
-fn pid_alive(_pid: u32) -> bool {
-    false
+fn pid_alive(pid: u32) -> bool {
+    crate::platform::process::alive(pid)
 }
 
 /// `RemoteTrigger`'s summary line for a created or updated trigger.
@@ -733,7 +742,8 @@ pub fn summary(trigger: &Trigger, scheduler_running: bool) -> String {
         ));
     }
     lines.push(format!(
-        "→ Local: stored in ~/.wizard/triggers/triggers.json and runs on this machine.{}",
+        "→ Local: stored in {} and runs on this machine.{}",
+        crate::platform::paths::shown("triggers/triggers.json"),
         if (trigger.cron_expression.is_some() || trigger.run_once_at.is_some()) && !scheduler_running {
             " The scheduler is not running, so nothing fires until `wizard schedule daemon` is started (`wizard schedule service install` keeps it running)."
         } else {

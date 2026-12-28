@@ -130,12 +130,16 @@ pub(super) fn apply_edit(
         EditMode::Replace => {
             let cell = &mut cells[index];
             cell["source"] = json!(new_source);
+            if let Some(kind) = cell_type {
+                cell["cell_type"] = json!(kind);
+            }
+            // nbformat requires these on a code cell and rejects them elsewhere.
             if str_arg(cell, "cell_type") == Some("code") {
                 cell["execution_count"] = Value::Null;
                 cell["outputs"] = json!([]);
-            }
-            if let Some(kind) = cell_type {
-                cell["cell_type"] = json!(kind);
+            } else if let Some(fields) = cell.as_object_mut() {
+                fields.remove("execution_count");
+                fields.remove("outputs");
             }
             Ok(Applied {
                 cell_id: Some(cell_id.to_string()),
@@ -412,6 +416,27 @@ mod tests {
             "nbformat": 4,
             "nbformat_minor": 5
         })
+    }
+
+    #[test]
+    fn changing_the_cell_type_keeps_the_notebook_valid() {
+        let mut nb = sample();
+        for (id, kind) in [("c1", "markdown"), ("c2", "code")] {
+            apply_edit(
+                &mut nb,
+                Some(id),
+                "x",
+                Some(kind),
+                EditMode::Replace,
+                fresh_cell_id,
+            )
+            .unwrap();
+        }
+        assert!(nb["cells"][0].get("outputs").is_none());
+        assert!(nb["cells"][0].get("execution_count").is_none());
+        assert_eq!(nb["cells"][1]["outputs"], json!([]));
+        assert!(nb["cells"][1]["execution_count"].is_null());
+        assert!(nb["cells"][1].get("execution_count").is_some());
     }
 
     #[test]

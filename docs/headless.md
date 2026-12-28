@@ -1,30 +1,30 @@
 # Headless output formats and exit codes
 
-A sovereign run (`wizard --mode sovereign -p "task"`, or any `-p` run without a terminal) reports on stdout and stderr. `--output-format` selects how:
+`wizard -p "task"` reports on stdout and stderr. `--output-format` selects how:
 
 ## `text` (default)
 
-stdout is the model's answer, written once when the run ends, and nothing else: `answer=$(wizard -p "...")` and `wizard -p "..." > out.txt` hold what `claude -p` would hold. The answer is the text of the last model reply. Text the model said before a tool call is progress, not the answer.
+stdout is the model's answer, written once when the run ends, and nothing else: `answer=$(wizard -p "...")` and `wizard -p "..." > out.txt` hold what `claude -p` would hold. The answer is the text of the last model reply. Text the model said before a tool call is progress, not the answer, and so is a reply the run asked past: one that ended over a background command still running, one a `Stop` hook sent back, one that was cut off. Under `json`, `result` is that last reply and `text` is every reply, a blank line between them.
 
-A plain `wizard -p` writes nothing else to stderr unless something went wrong: errors, warnings and notices still show, as with `claude -p` and `pi -p`. Progress goes to stderr as it happens when you pass `--verbose`, and in a run nobody is watching (`--mode sovereign`, `--continuous`, `--loop`, `--max-hours`), so a log that captures both streams (`2>&1`, a service's journal) still shows a long run live:
+A plain `wizard -p` writes nothing else to stderr unless something went wrong: errors, warnings and notices still show, as with `claude -p` and `pi -p`. Progress goes to stderr as it happens when you pass `--verbose`, and in a run nobody is watching (`--continuous`, `--loop`, `--max-hours`), so a log that captures both streams (`2>&1`, a service's journal) still shows a long run live:
 
 ```
-wizard sovereign — model grok-4.7 @ https://api.x.ai/v1 — task: fix the build
+wizard — model grok-4.7 @ https://api.x.ai/v1 — task: fix the build
 Let me look at the failing test.
 → execute {"command":"cargo test"}
 ← execute [ok]
-[turn done: Completed]
-~ review: pass
-[run finished: Completed — 1200 prompt + 240 completion tokens]
+~ review: PASS — the review found the request satisfied
+All tests pass.
+[finished: 1200 prompt + 240 completion tokens]
 ```
 
-That is the banner, the model's text before each tool call, dimmed reasoning, `→ tool {args}` / `← tool [ok]` one-liners (`[error]` on a failure, `[denied]` when a permission rule or hook refused the call), notices such as the completion review's verdict, retries, a `[turn done: Completed]` line per turn, the trailer above, a busy spinner on terminals, and warnings such as project hooks or MCP servers that were skipped because the project is not trusted. ANSI codes appear only when stderr is a terminal and `NO_COLOR` is unset.
+That is the banner, the model's text before each tool call, dimmed reasoning, `→ tool {args}` / `← tool [ok]` one-liners (`[error]` on a failure, `[denied]` when a permission rule or hook refused the call), notices such as the completion review's verdict, retries, a `[finished]` line for each turn that another one follows, the trailer above, a busy spinner on terminals, and warnings such as project hooks or MCP servers that were skipped because the project is not trusted. ANSI codes appear only when stderr is a terminal and `NO_COLOR` is unset.
 
-When a run produces no answer (a failed call, a run stopped at a step limit after a tool call), stdout is empty and the exit code says why. A reply that a retry throws away is dropped, never printed. A reply cut short by a stop or a limit is still written, as far as it got. A run that ends in a hard error writes the reply it was holding to stderr instead. A closed stdout (`| head -1`) does not stop the run or change its exit code.
+When a run produces no answer (a failed call, a run stopped at a step limit after a tool call), stdout is empty and the exit code says why. A reply that a retry throws away is dropped, never printed. A reply cut short by a stop or a limit is still written, as far as it got. A run that ends in a hard error writes the reply it was holding to stderr instead. A closed stdout (`| head -1`) does not stop the run or change its exit code. Any other failure to write it (a full disk) is said on stderr and the exit code is 2.
 
 With `--loop` or `--continuous` the same rule holds: each turn's closing text is held until something else happens. A later turn (a rework after a review, the next cycle) moves it to stderr as progress, so stdout carries only the final turn's answer, at the end of the run.
 
-The reason in the trailer is the Rust variant name (`Completed`, `MaxSteps`, `TimeLimit`, `Stopped`, `CircuitBreaker`), not the snake_case spelling the structured formats use, and the token clause is dropped when both counters are zero.
+The trailer says in words how the run ended: `finished`, `stopped at the step limit (--max-turns)`, `stopped at the time limit (--max-hours)`, `stopped` or `gave up after repeated failures`. The structured formats spell the same things `completed`, `max_steps`, `time_limit`, `stopped` and `circuit_breaker`. The token clause is dropped when both counts are zero, and a run without `--verbose`, a loop or a deadline prints no trailer when it finishes.
 
 A subagent's tool calls print inline on stderr under the subagent's name (`→ researcher ▸ web_fetch {…}` / `← researcher ▸ web_fetch [ok]`); the TUI puts them on its [subagent rail](usage.md#the-subagent-rail) instead. The structured formats below label them the same way in their `name` fields.
 
@@ -34,7 +34,7 @@ Both structured formats follow Claude Code's headless shapes (captured from 2.1.
 
 ## `json`
 
-Silent until the run ends, then exactly one JSON object on stdout. It carries Claude Code's `result` keys (`type`, `subtype`, `is_error`, `num_turns`, `result`, `session_id`, `total_cost_usd`, `duration_ms`, `usage`, `modelUsage`, `permission_denials`, `terminal_reason`, `errors`) and these of Wizard's:
+Silent until the run ends, then exactly one JSON object on stdout. It carries Claude Code's `result` keys (`type`, `subtype`, `is_error`, `num_turns`, `result`, `session_id`, `total_cost_usd`, `duration_ms`, `usage`, `modelUsage`, `permission_denials`, `terminal_reason`, `errors`) and these of Wizard's. `modelUsage` has an entry for each model the run called, such as the small one the completion review runs on, and each is priced at its own rate:
 
 ```json
 {
@@ -78,9 +78,9 @@ Lines Claude Code has no message for are still written, each with its own `type`
 
 `--input-format stream-json` turns stdin into a conversation: one turn per `{"type":"user"}` line, each answered with its own `init` and `result`, until stdin closes. `control_request` lines get a `control_response` (`initialize`, `interrupt`, `set_model`; others are refused by name).
 
-A hard error (config, provider unreachable) ends the process before the sink writes its summary, so a run that exits 1 emits **no** `result` line, no `json` object, and no text trailer. Read the exit code, not the last line. A run that ends on a limit still writes its `result`: `--max-budget-usd` gives `error_max_budget_usd` (exit 1), `--json-schema` that never validates gives `error_max_structured_output_retries` (exit 1).
+A hard error (a bad config, a provider that refuses the key or cannot be reached) still ends a structured run with its `result`: `subtype` is `error_during_execution`, `is_error` is true, `result` says what went wrong, and the exit code is 1. When it happens before the session starts, that line is all stdout holds: no `init`, and `session_id` is empty. An argument Wizard cannot parse gets only the usage error on stderr. A run that ends on a limit writes its `result` too: `--max-budget-usd` gives `error_max_budget_usd` (exit 1), `--json-schema` that never validates gives `error_max_structured_output_retries` (exit 1). A run that answered but whose [gate](modes.md#quality-gates) or [completion review](#the-claim-of-done-is-reviewed) still fails (exit 5 or 6) keeps its answer in `result`, with `subtype` `error_during_execution`, `is_error` true and the failure in `errors`.
 
-In both structured formats the spinner and decorative headers are suppressed and stdout is pure JSON. Failures a run survives arrive in-band (the `errors` array in the `result`, `{"type":"error"}` lines in `stream-json`), and tracing diagnostics go to the log file under `~/.wizard/logs/` (see [logging.md](logging.md)). Stderr carries two things, both worth keeping: the `error: …` line a hard failure prints on its way to exit 1, and, when a quality gate is failing at the end of a run, the line naming it (the `json` summary object has no room for it and stdout stays pure JSON). Do not discard them with `2>/dev/null`.
+In both structured formats the spinner and decorative headers are suppressed and stdout is pure JSON. Failures a run survives arrive in-band (the `errors` array in the `result`, `{"type":"error"}` lines in `stream-json`), and tracing diagnostics go to the log file under `~/.wizard/logs/` (see [logging.md](logging.md)). Stderr carries the `error: …` line a hard failure prints on its way to exit 1 and, when a gate or the review still fails at the end of a run, the line saying which. Do not discard it with `2>/dev/null`.
 
 ## The claim of done is reviewed
 
@@ -119,14 +119,14 @@ The process exit code encodes why the run ended:
 |------|---------|
 | 0 | completed (or gracefully stopped via `.wizard/loop-control`) |
 | 1 | hard error (config, provider unreachable, ...) |
-| 2 | step budget exhausted: only when a positive `max_steps` caps the turn |
+| 2 | step budget exhausted (only when a positive `max_steps` caps the turn), stdout could not be written, or the command line cannot be run as written (a refused value, no prompt, an unknown subcommand) |
 | 3 | circuit breaker |
 | 4 | `--max-hours` time limit |
 | 5 | a quality gate (`--gate`) was still failing when the run ended, whatever ended it (see [modes.md](modes.md#quality-gates)) |
 | 6 | the completion review said `FAIL` and no later review passed (one-shot runs) |
 | 130 / 143 | a one-shot run stopped by SIGINT / SIGTERM (`128 + signal`; SIGHUP is 129) |
 
-Exit 3 covers three breakers: a sovereign run's same call *faulting* identically 6 times in a row, any one tool failing 8 times in a row by repeating a command or an error, and the provider breaker opening after 8 consecutive transient model-call failures. Only a fault, a tool that could not be run at all, reaches the first one; a tool that ran and reported a non-zero exit or a missing file is diagnostic signal and never trips it, and 3 identical repeats are the nudge to change approach rather than the trip. A failure with a new command and a new error is an attempt, not a repeat, so a compile-and-fix or proof loop is not cut off. The first trip in a turn only warns the model and asks it to save its notes; the next one ends the run. Exit 0 also covers a signal that stops a `--continuous` run, not only `.wizard/loop-control`.
+Exit 3 covers three breakers: an unattended run's same call *faulting* identically 6 times in a row, any one tool failing 8 times in a row by repeating a command or an error, and the provider breaker opening after 8 consecutive transient model-call failures. Only a fault, a tool that could not be run at all, reaches the first one; a tool that ran and reported a non-zero exit or a missing file is diagnostic signal and never trips it, and 3 identical repeats are the nudge to change approach rather than the trip. A failure with a new command and a new error is an attempt, not a repeat, so a compile-and-fix or proof loop is not cut off. The first trip in a turn only warns the model and asks it to save its notes; the next one ends the run. Exit 0 also covers a signal that stops a `--continuous` run, not only `.wizard/loop-control`.
 
 A model that returns nothing at all, four times in a row, is a hard error (exit 1), not a finished run.
 
@@ -134,12 +134,14 @@ A model that returns nothing at all, four times in a row, is a hard error (exit 
 
 SIGINT, SIGTERM and SIGHUP stop a headless run within a few seconds, whatever it is doing: waiting on the provider, sleeping between retries, running a command, a subagent or a gate. The command in flight is killed with everything it started, its call is saved with a result saying it was interrupted, and the session can be resumed. Background tasks the run started are killed too. A service started with `nohup <cmd> > log 2>&1 &` is left running. A second signal exits at once.
 
+In the structured formats a stopped run, whether by a signal or by `.wizard/loop-control`, is not a success: its `result` has `subtype` `error_during_execution`, `is_error` true and `terminal_reason` `aborted_streaming`.
+
 A one-shot run exits `128 + signal`. A `--continuous` run stops the same way and exits 0, with `mission.toml` stamped, so a service manager stopping a mission does not read it as a failure.
 
 So a CI invocation can distinguish "the agent finished" from "the agent gave up":
 
 ```sh
-wizard --mode sovereign -p "make the tests pass" --output-format json > result.json
+wizard -p "make the tests pass" --output-format json > result.json
 case $? in
   0) echo ok ;;
   2) echo "ran out of steps" ;;
@@ -147,4 +149,4 @@ case $? in
 esac
 ```
 
-A real TUI session and the gateway are unaffected by `--output-format`; they exit 0 on a clean quit. Note that `wizard -p "task"` with no terminal on stdin/stdout falls through to the headless runner, which does honor `--output-format` and these exit codes; that is what makes the format usable from a pipe or a CI job without `--mode sovereign`.
+A real TUI session and the gateway are unaffected by `--output-format`; they exit 0 on a clean quit.

@@ -12,6 +12,8 @@
 //! Only worktrees this tool made can be removed by it. One entered by `path`
 //! can be left with `keep` and never deleted.
 
+#[cfg(test)]
+use crate::platform::paths::Resolve as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -68,6 +70,19 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
             stderr.to_string()
         })
     }
+}
+
+/// Uncommitted files and commits past `base` in the worktree at `path`. An
+/// error means git could not say, which is not the same as nothing to lose.
+async fn unsaved_work(path: &Path, base: Option<&str>) -> Result<(usize, usize), String> {
+    let dirty = git(path, &["status", "--porcelain"]).await?.lines().count();
+    let base = base.ok_or("its starting commit is unknown")?;
+    let ahead = git(path, &["rev-list", "--count", &format!("{base}..HEAD")]).await?;
+    let ahead = ahead
+        .trim()
+        .parse()
+        .map_err(|_| format!("git counted {ahead:?}"))?;
+    Ok((dirty, ahead))
 }
 
 /// Check a worktree name the way Claude Code does: `/`-separated segments of
@@ -168,7 +183,7 @@ impl Tool for EnterWorktreeTool {
         // repositories; the wording is the real tool's.
         if let Some(path) = path {
             let wanted = crate::tools::resolve_path(ctx, path);
-            if let Err(err) = std::fs::canonicalize(&wanted) {
+            if let Err(err) = crate::platform::paths::canonicalize(&wanted) {
                 let reason = if err.kind() == std::io::ErrorKind::NotFound {
                     format!("ENOENT: no such file or directory, realpath '{path}'")
                 } else {
@@ -243,7 +258,7 @@ impl EnterWorktreeTool {
         path: &str,
     ) -> Result<ToolOutput, ToolError> {
         let wanted = crate::tools::resolve_path(ctx, path);
-        let target = match std::fs::canonicalize(&wanted) {
+        let target = match crate::platform::paths::canonicalize(&wanted) {
             Ok(target) => target,
             Err(err) => {
                 return Ok(ToolOutput::error(format!(
@@ -258,7 +273,7 @@ impl EnterWorktreeTool {
         let known = listed
             .lines()
             .filter_map(|line| line.strip_prefix("worktree "))
-            .any(|p| std::fs::canonicalize(p).is_ok_and(|p| p == target));
+            .any(|p| crate::platform::paths::canonicalize(p).is_ok_and(|p| p == target));
         if !known {
             return Ok(ToolOutput::error(format!(
                 "Cannot enter worktree: {} is not in `git worktree list` for this repository.",
@@ -343,6 +358,7 @@ impl Tool for ExitWorktreeTool {
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
+        let mut kept_branch = None;
         if action == Some("remove") {
             if !session.created {
                 return Ok(invalid(
@@ -351,28 +367,27 @@ impl Tool for ExitWorktreeTool {
                      is not removed here. Use action keep.",
                 ));
             }
-            let dirty = git(&session.path, &["status", "--porcelain"])
-                .await
-                .map(|out| out.lines().count())
-                .unwrap_or(0);
-            let ahead = match &session.base_commit {
-                Some(base) => git(
-                    &session.path,
-                    &["rev-list", "--count", &format!("{base}..HEAD")],
-                )
-                .await
-                .ok()
-                .and_then(|n| n.trim().parse::<usize>().ok())
-                .unwrap_or(0),
-                None => 0,
-            };
-            if (dirty > 0 || ahead > 0) && !discard {
-                return Ok(ToolOutput::error(format!(
-                    "Worktree {} has {dirty} uncommitted file(s) and {ahead} commit(s) not on \
-                     the original branch. Removing it would lose them. Confirm with the user, \
-                     then call again with discard_changes: true, or use action keep.",
-                    session.path.display()
-                )));
+            if !discard {
+                match unsaved_work(&session.path, session.base_commit.as_deref()).await {
+                    Ok((0, 0)) => {}
+                    Ok((dirty, ahead)) => {
+                        return Ok(ToolOutput::error(format!(
+                            "Worktree {} has {dirty} uncommitted file(s) and {ahead} commit(s) \
+                             not on the original branch. Removing it would lose them. Confirm \
+                             with the user, then call again with discard_changes: true, or use \
+                             action keep.",
+                            session.path.display()
+                        )));
+                    }
+                    Err(why) => {
+                        return Ok(ToolOutput::error(format!(
+                            "Could not check worktree {} for unsaved work: {why}. Confirm with \
+                             the user, then call again with discard_changes: true, or use action \
+                             keep.",
+                            session.path.display()
+                        )));
+                    }
+                }
             }
             let path = session.path.display().to_string();
             if let Err(err) = git(
@@ -385,16 +400,22 @@ impl Tool for ExitWorktreeTool {
                     "Could not remove the worktree: {err}"
                 )));
             }
-            if let Some(branch) = &session.branch {
-                let _ = git(&session.repo_root, &["branch", "-D", branch]).await;
+            if let Some(branch) = &session.branch
+                && let Err(err) = git(&session.repo_root, &["branch", "-D", branch]).await
+            {
+                kept_branch = Some(format!("{branch} ({err})"));
             }
         }
 
         *ctx.worktree.lock().expect("worktree lock poisoned") = None;
         Ok(ToolOutput::ok(match action {
             Some("remove") => format!(
-                "Removed worktree {} and its branch. The session is back in {}.",
+                "Removed worktree {}{}. The session is back in {}.",
                 session.path.display(),
+                match &kept_branch {
+                    Some(why) => format!(" but kept its branch {why}"),
+                    None => " and its branch".to_string(),
+                },
                 session.original_cwd.display()
             ),
             _ => format!(
@@ -483,7 +504,7 @@ mod tests {
         // symlink (/var -> /private/var).
         let wt = dir
             .path()
-            .canonicalize()
+            .resolved()
             .unwrap()
             .join(".wizard/worktrees/probe");
         assert!(wt.join("a.txt").exists());
@@ -524,11 +545,7 @@ mod tests {
             .execute(json!({ "name": "w" }), &ctx)
             .await
             .unwrap();
-        let wt = dir
-            .path()
-            .canonicalize()
-            .unwrap()
-            .join(".wizard/worktrees/w");
+        let wt = dir.path().resolved().unwrap().join(".wizard/worktrees/w");
         std::fs::write(wt.join("new.txt"), "x").unwrap();
 
         let refused = ExitWorktreeTool
@@ -551,6 +568,29 @@ mod tests {
         assert!(!kept.is_error);
         assert!(wt.exists());
         assert_eq!(ctx.in_session_worktree().cwd, dir.path());
+    }
+
+    #[tokio::test]
+    async fn remove_keeps_a_worktree_git_cannot_read() {
+        if !have_git() {
+            return;
+        }
+        let dir = repo();
+        let ctx = ToolContext::new(dir.path());
+        EnterWorktreeTool
+            .execute(json!({ "name": "w" }), &ctx)
+            .await
+            .unwrap();
+        let wt = dir.path().join(".wizard/worktrees/w");
+        std::fs::write(wt.join("new.txt"), "x").unwrap();
+        std::fs::write(dir.path().join(".git/worktrees/w/index"), "garbage").unwrap();
+
+        let out = ExitWorktreeTool
+            .execute(json!({ "action": "remove" }), &ctx)
+            .await
+            .unwrap();
+        assert!(out.is_error, "{}", out.content);
+        assert!(wt.join("new.txt").exists());
     }
 
     #[tokio::test]

@@ -77,6 +77,7 @@ impl Request {
             session,
             leaf,
             list,
+            ..
         }) = &cli.command
         else {
             return None;

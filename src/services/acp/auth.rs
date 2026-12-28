@@ -87,7 +87,7 @@ pub async fn authenticate(
     let meta = args.meta.clone().unwrap_or_default();
     let provider = match args.method_id.0.as_ref() {
         XAI_OAUTH => xai(&meta, connection, cancel).await?,
-        CHATGPT_OAUTH => chatgpt(connection, cancel).await?,
+        CHATGPT_OAUTH => chatgpt(&meta, connection, cancel).await?,
         API_KEY => api_key(&meta)?,
         other => {
             return Err(acp::Error::invalid_params().data(format!("unknown auth method {other}")));
@@ -116,16 +116,22 @@ async fn xai(
     Ok(xai_oauth::provider_config())
 }
 
+/// Always signs in again, unless the client says `"force": false` and there
+/// is a session to use.
 async fn chatgpt(
+    meta: &serde_json::Map<String, Value>,
     connection: &ConnectionTo<Client>,
     cancel: Cancel,
 ) -> Result<ProviderConfig, acp::Error> {
     use crate::llm::providers::chatgpt::oauth;
-    let pending = oauth::begin_login().map_err(internal)?;
-    announce(connection, CHATGPT_OAUTH, &pending.authorize_url)?;
-    oauth::wait_and_complete(pending, cancel)
-        .await
-        .map_err(internal)?;
+    let force = meta.get("force").and_then(Value::as_bool).unwrap_or(true);
+    if force || !crate::config::providers::chatgpt_signed_in() {
+        let pending = oauth::begin_login().map_err(internal)?;
+        announce(connection, CHATGPT_OAUTH, &pending.authorize_url)?;
+        oauth::wait_and_complete(pending, cancel)
+            .await
+            .map_err(internal)?;
+    }
     Ok(oauth::provider_config())
 }
 

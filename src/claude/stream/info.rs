@@ -1,5 +1,6 @@
 //! What the `system` init line lists, read off the live agent and config.
 
+use crate::agent::permissions::PermissionMode;
 use std::path::Path;
 
 use serde_json::json;
@@ -30,6 +31,17 @@ impl StreamFlags {
                 .iter()
                 .map(|dir| dir.display().to_string())
                 .collect(),
+        }
+    }
+}
+
+impl RunInfo {
+    /// Name the mode the run's policy is in, settings files and rules
+    /// included. Plan mode is Wizard's own loop, not the policy's, so it
+    /// stays as the flags said it.
+    pub fn name_mode(&mut self, policy: &crate::agent::permissions::Policy) {
+        if self.permission_mode != PermissionMode::Plan.as_str() {
+            self.permission_mode = policy.reported_mode().as_str().to_string();
         }
     }
 }
@@ -92,6 +104,7 @@ pub fn describe(
         .mode
         .or(config.permissions.mode)
         .unwrap_or_default();
+    let (usd_per_mtok_in, usd_per_mtok_out) = active.list_rates();
     RunInfo {
         session_id: session_id.to_string(),
         cwd: project_root.display().to_string(),
@@ -114,8 +127,8 @@ pub fn describe(
         mcp_servers,
         price: Price {
             endpoint: active.base_url.clone(),
-            usd_per_mtok_in: active.usd_per_mtok_in,
-            usd_per_mtok_out: active.usd_per_mtok_out,
+            usd_per_mtok_in,
+            usd_per_mtok_out,
             self_hosted: crate::llm::usage::self_hosted(&active.kind),
         },
         partial: flags.partial,

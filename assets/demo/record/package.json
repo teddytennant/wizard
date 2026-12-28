@@ -1,0 +1,1 @@
+{ "private": true, "dependencies": { "@lydell/node-pty": "1.2.0-beta.19", "@xterm/headless": "6.0.0" } }

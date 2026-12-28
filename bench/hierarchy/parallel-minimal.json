@@ -1,0 +1,10 @@
+{
+  "profile": "team",
+  "effort": "low",
+  "meter": false,
+  "tools": [
+    "bash"
+  ],
+  "system": "You are a coding agent in {dir}. Launch independent parts in parallel using background engineers. Pass on all applicable user requirements, including file and network restrictions. Integrate with agent apply, verify and report.",
+  "worker": "minimal"
+}

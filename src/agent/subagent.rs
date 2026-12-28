@@ -59,7 +59,9 @@ use serde_json::{Value, json};
 use crate::agent::dispatch::{DispatchOutcome, Dispatcher};
 use crate::config::{Config, ProviderConfig, StepBudget};
 use crate::ext::hooks::HookEngine;
+use crate::llm::CacheTokens;
 use crate::llm::provider::LlmProvider;
+use crate::llm::usage::Billing;
 use crate::llm::{ChatMessage, Role, ToolCall, ToolSpec};
 use crate::tools::subagent_tasks::{CheckIn, SubagentRunResult};
 use crate::tools::{
@@ -447,6 +449,11 @@ pub struct SpawnOptions {
     /// `None` removes the cap, which only a caller enforcing its own should
     /// do.
     pub deadline: Option<Duration>,
+    /// Backoff one model call of the run may spend before giving up. `None`
+    /// is the whole retry ladder.
+    pub patience: Option<Duration>,
+    /// Say the run's errors and retries on the event channel.
+    pub heard: bool,
     /// Circuit breaker over the endpoint this run will dial.
     ///
     /// Not `Option`, unlike everything above it: a run without a breaker is
@@ -462,6 +469,11 @@ pub struct SpawnOptions {
     /// Step check-ins to the parent's inbox. Set for a background run; a
     /// foreground run holds the parent's turn, so nobody could read them.
     pub check_in: Option<CheckIn>,
+    /// The provider the run was given, when it is not the parent's.
+    pub provider: Option<Arc<ProviderConfig>>,
+    /// Log the run's calls on lines of their own even when they are billed as
+    /// the parent's are: a review runs after the turn's line is written.
+    pub apart: bool,
 }
 
 impl Default for SpawnOptions {
@@ -479,6 +491,10 @@ impl Default for SpawnOptions {
             breaker: breaker::LlmBreaker::new(),
             inbox: None,
             check_in: None,
+            provider: None,
+            patience: None,
+            heard: false,
+            apart: false,
         }
     }
 }
@@ -683,21 +699,59 @@ pub async fn spawn(
     // own terminal event. Close the pane out here or it sits at "running" for
     // the rest of the session. The count is in `steps`, which outlived the drop.
     close_pane(&ctx.events, run, stop.steps_used(), &stop.to_string()).await;
-    let said = said.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if said.trim().is_empty() {
-        return Err(anyhow::Error::new(stop));
-    }
     // The stop stays the error's own type, which callers downcast to; the
     // partial report rides behind it as the cause.
-    let tail = said.len().saturating_sub(PARTIAL_REPORT_BYTES);
-    let tail = (tail..=said.len())
-        .find(|at| said.is_char_boundary(*at))
-        .unwrap_or(said.len());
-    Err(anyhow::anyhow!("the last thing it reported was:\n{}", &said[tail..]).context(stop))
+    match partial_report(&said) {
+        Some(partial) => Err(anyhow::anyhow!(partial).context(stop)),
+        None => Err(anyhow::Error::new(stop)),
+    }
 }
 
 /// How much of a stopped run's last message goes back to its parent.
 const PARTIAL_REPORT_BYTES: usize = 2_000;
+
+/// The end of what a run that did not finish last said, if it said anything.
+fn partial_report(said: &std::sync::Mutex<String>) -> Option<String> {
+    let said = said.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if said.trim().is_empty() {
+        return None;
+    }
+    let tail = said.len().saturating_sub(PARTIAL_REPORT_BYTES);
+    let tail = (tail..=said.len())
+        .find(|at| said.is_char_boundary(*at))
+        .unwrap_or(said.len());
+    Some(format!(
+        "the last thing it reported was:\n{}",
+        &said[tail..]
+    ))
+}
+
+/// Context on the error of a run its own loop failed, so the caller still knows
+/// how far it got. The cause stays downcastable underneath.
+#[derive(Debug)]
+struct RunFailed {
+    name: String,
+    steps_used: u32,
+    partial: Option<String>,
+}
+
+impl std::fmt::Display for RunFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "subagent '{}' chat failed", self.name)
+    }
+}
+
+/// A failed run's error as its parent reads it: the causes, then whatever the
+/// run had found.
+fn failure_text(err: &anyhow::Error) -> String {
+    match err
+        .downcast_ref::<RunFailed>()
+        .and_then(|failed| failed.partial.as_deref())
+    {
+        Some(partial) => format!("{err:#}\n{partial}"),
+        None => format!("{err:#}"),
+    }
+}
 
 /// Emit the terminal `SubagentRunDone` for a run that ended badly.
 ///
@@ -780,9 +834,53 @@ struct SubRun<'a> {
     /// Set for a background run: who to tell, every [`CHECK_IN_EVERY`](crate::tools::subagent_tasks::CHECK_IN_EVERY)
     /// steps, that it is still going.
     check_in: Option<CheckIn>,
+    /// See [`SpawnOptions::provider`] and [`SpawnOptions::apart`].
+    provider: Option<Arc<ProviderConfig>>,
+    apart: bool,
 }
 
 impl SubRun<'_> {
+    /// Put one call on the parent's account and report it. A call billed as
+    /// the parent's own goes in the turn's line of the usage log; any other
+    /// waits for a line of its own.
+    async fn bill(
+        &self,
+        tokens: crate::llm::usage::TurnTokens,
+        cache: CacheTokens,
+        billed_ticks: Option<u64>,
+        reply: Option<&str>,
+        api_ms: u64,
+        sink: &Sink,
+    ) {
+        let parent = self.ctx.billing.as_deref();
+        let billing = match &self.provider {
+            Some(provider) => Some(Billing::new(provider, &self.model)),
+            None => parent.map(|parent| parent.with_model(&self.model)),
+        };
+        let apart = self.apart || billing.as_ref().is_some_and(|b| parent != Some(b));
+        let billing = billing.map(|billing| billing.answered(reply));
+        let apart = apart
+            || billing
+                .as_ref()
+                .is_some_and(|b| crate::llm::usage::fast_of(&b.model).is_some());
+        if let Some(tracker) = &self.ctx.usage {
+            match &billing {
+                Some(billing) if apart => {
+                    tracker.record_apart(billing.clone(), tokens, billed_ticks);
+                }
+                _ => {
+                    tracker.record_delegated(tokens.prompt, tokens.completion);
+                    tracker.record_cache(cache);
+                    tracker.record_reasoning(tokens.reasoning);
+                    if let Some(ticks) = billed_ticks {
+                        tracker.record_billed(ticks);
+                    }
+                }
+            }
+        }
+        sink.usage(tokens, billing, api_ms).await;
+    }
+
     /// Read the reading, tolerating a poisoned lock: a number describing how
     /// full a prompt was is not worth failing a run over.
     fn reading(&self) -> std::sync::MutexGuard<'_, Option<u64>> {
@@ -841,7 +939,6 @@ impl Host for SubRun<'_> {
                 &self.run_id,
                 last_text,
                 stop_hook_active,
-                crate::config::Mode::default(),
                 None,
             )
             .await
@@ -875,24 +972,22 @@ impl Host for SubRun<'_> {
     /// recorded as *delegated*: they belong on the totals and must never
     /// become the parent's `last_prompt`, which is what decides when the
     /// parent compacts. This run's own reading is kept here instead.
-    async fn record_usage(&self, usage: &StepUsage, sink: &Sink) {
+    async fn record_usage(&self, usage: &StepUsage, model: Option<String>, sink: &Sink) {
         if !usage.reported() {
             return;
-        }
-        let prompt = usage.prompt.unwrap_or(0);
-        let completion = usage.completion.unwrap_or(0);
-        if let Some(tracker) = &self.ctx.usage {
-            tracker.record_delegated(prompt, completion);
-            tracker.record_cache(usage.cache.read, usage.cache.write);
-            tracker.record_reasoning(usage.reasoning.unwrap_or(0));
-            if let Some(ticks) = usage.billed_ticks {
-                tracker.record_billed(ticks);
-            }
         }
         if usage.prompt.is_some() {
             *self.reading() = usage.prompt;
         }
-        sink.usage(usage.tokens()).await;
+        self.bill(
+            usage.tokens(),
+            usage.cache,
+            usage.billed_ticks,
+            model.as_deref(),
+            usage.waited_ms,
+            sink,
+        )
+        .await;
     }
 
     /// The same cut a turn makes, under [`context::Anchor::SubLoop`], a
@@ -920,6 +1015,7 @@ impl Host for SubRun<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let began = std::time::Instant::now();
         let compacted = context::compact(
             &mut self.history,
             context::Pass {
@@ -931,6 +1027,7 @@ impl Host for SubRun<'_> {
                 pinned: None,
                 todos: (!todos.is_empty()).then(|| crate::tools::todo::render(&todos)),
                 refused,
+                cancel: self.ctx.cancel.as_ref(),
                 report: &|_, _| {},
             },
         )
@@ -941,24 +1038,21 @@ impl Host for SubRun<'_> {
         // own, so this rides the parent turn's record rather than writing a
         // line the way `Agent::compact_now` does.
         if compacted.usage.reported() {
-            if let Some(tracker) = &self.ctx.usage {
-                tracker.record_delegated(compacted.usage.prompt, compacted.usage.completion);
-                tracker.record_cache(compacted.usage.cache_read, compacted.usage.cache_write);
-                tracker.record_reasoning(compacted.usage.reasoning);
-                if let Some(ticks) = compacted.usage.billed_ticks() {
-                    tracker.record_billed(ticks);
-                }
-            }
-            sink.usage(crate::llm::usage::TurnTokens {
-                prompt: compacted.usage.prompt,
-                completion: compacted.usage.completion,
-                cache_read: compacted.usage.cache_read,
-                cache_write: compacted.usage.cache_write,
-                reasoning: compacted.usage.reasoning,
-            })
+            let usage = &compacted.usage;
+            self.bill(
+                usage.tokens(),
+                usage.cache(),
+                usage.billed_ticks(),
+                None,
+                u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+                sink,
+            )
             .await;
         }
-        if compacted.outcome == context::CompactOutcome::Nothing {
+        if matches!(
+            compacted.outcome,
+            context::CompactOutcome::Nothing | context::CompactOutcome::Cancelled
+        ) {
             return;
         }
         // The history just shrank: the last reported prompt size describes a
@@ -978,6 +1072,28 @@ impl Host for SubRun<'_> {
     async fn intercept(&mut self, _call: &ToolCall, _sink: &Sink) -> Option<CallOutcome> {
         None
     }
+}
+
+/// Put `scoped` where `parent`'s tool protocol stands in an inherited system
+/// message. Two lists would disagree about what can be called. A message that
+/// does not hold exactly that list gets `scoped` appended instead.
+fn rescope_tool_protocol(system: &mut ChatMessage, parent: &str, scoped: &str) {
+    for block in &mut system.content {
+        let crate::llm::ContentBlock::Text(block) = block else {
+            continue;
+        };
+        let found = block.text.find(parent).filter(|at| {
+            // More entries behind it mean this is not the whole list.
+            !block.text[at + parent.len()..].starts_with("\n- `")
+        });
+        if let Some(at) = found {
+            block.text.replace_range(at..at + parent.len(), scoped);
+            return;
+        }
+    }
+    system
+        .content
+        .push(crate::llm::ContentBlock::text(format!("\n\n{scoped}")));
 }
 
 /// The sub-loop proper: everything [`spawn`] does once it is running, minus
@@ -1028,17 +1144,18 @@ async fn run_loop(
         // notes) stay at the front; we only add the fork instruction + task.
         Some(parent_history) => {
             let mut history = parent_history.clone();
-            // When the parent is on the JSON tool protocol, refresh the tool
-            // list against *this* run's scoped registry so the fork doesn't
-            // advertise tools we stripped (spawn_subagent, exit_plan, …).
+            // When the parent is on the JSON tool protocol, its tool list
+            // becomes this run's, so the fork doesn't advertise tools we
+            // stripped (spawn_subagent, exit_plan, …).
             if !native_tools
                 && let Some(system) = history.first_mut()
                 && system.role == Role::System
             {
-                let protocol = prompts::render_tool_protocol(&scoped.specs());
-                system
-                    .content
-                    .push(crate::llm::ContentBlock::text(format!("\n\n{protocol}")));
+                rescope_tool_protocol(
+                    system,
+                    &prompts::render_tool_protocol(&registry.advertised_specs()),
+                    &prompts::render_tool_protocol(&scoped.specs()),
+                );
             }
             history.push(ChatMessage::user(format!("{FORK_BRIEF}\n\n{task}")));
             history
@@ -1116,8 +1233,9 @@ async fn run_loop(
         run,
         name: config.name.clone(),
         events: progress.clone(),
+        heard: options.heard,
     };
-    let policy = Policy::sub_run(
+    let mut policy = Policy::sub_run(
         config.max_steps.last_step(),
         model.clone(),
         native_tools,
@@ -1133,11 +1251,9 @@ async fn run_loop(
         loaded.max_context_tokens,
         loaded.prune_after_tokens,
     );
+    policy.retry_patience = options.patience;
     let run_id = format!("agent-{run}");
-    if let Some(extra) = hooks
-        .subagent_start(&config.name, &run_id, crate::config::Mode::default(), None)
-        .await
-    {
+    if let Some(extra) = hooks.subagent_start(&config.name, &run_id, None).await {
         history.push(ChatMessage::user(format!("[subagent_start hook]\n{extra}")));
     }
     let mut host = SubRun {
@@ -1145,7 +1261,7 @@ async fn run_loop(
         dispatcher: Dispatcher::sub_run(scoped, Arc::clone(hooks)),
         ctx,
         steps: Arc::clone(&steps),
-        said,
+        said: Arc::clone(&said),
         history,
         model,
         agent_name: config.name.clone(),
@@ -1156,21 +1272,22 @@ async fn run_loop(
         backoff: (loaded.retry_base_secs, loaded.retry_max_secs),
         last_prompt: std::sync::Mutex::new(None),
         check_in: options.check_in.clone(),
+        provider: options.provider.clone(),
+        apart: options.apart,
     };
 
     let ran = match turn::run(&mut host, &policy, &sink).await {
         Ok(ran) => ran,
         Err(err) => {
-            let err = err.context(format!("subagent '{}' chat failed", config.name));
-            // Close the pane out, or it sits at "running" forever. The count
-            // is the one the loop published as it entered each step.
-            close_pane(
-                &progress,
-                run,
-                steps.load(Ordering::Relaxed),
-                &format!("{err:#}"),
-            )
-            .await;
+            // The count is the one the loop published as it entered each step.
+            let steps_used = steps.load(Ordering::Relaxed);
+            let err = err.context(RunFailed {
+                name: config.name.clone(),
+                steps_used,
+                partial: partial_report(&said),
+            });
+            // Close the pane out, or it sits at "running" forever.
+            close_pane(&progress, run, steps_used, &format!("{err:#}")).await;
             return Err(err);
         }
     };
@@ -1452,22 +1569,29 @@ impl SpawnSubagentTool {
     }
 
     /// The client and model a run asked for with `model`, or the parent's
-    /// own when it did not ask. The flag says whether the run left
-    /// the parent's provider, in which case it must not share its breaker.
+    /// own when it did not ask. The provider comes back when the
+    /// run leaves the parent's, in which case it must not share its breaker.
     async fn client_for(
         &self,
         spec: Option<&str>,
-    ) -> Result<(Arc<dyn LlmProvider>, Option<String>, bool), ToolError> {
+    ) -> Result<
+        (
+            Arc<dyn LlmProvider>,
+            Option<String>,
+            Option<Arc<ProviderConfig>>,
+        ),
+        ToolError,
+    > {
         let fail = |message: String| ToolError::InvalidArgs {
             tool: SPAWN_SUBAGENT_TOOL_NAME.to_string(),
             message,
         };
         let Some(spec) = spec.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Ok((Arc::clone(&self.client), self.active_model(), false));
+            return Ok((Arc::clone(&self.client), self.active_model(), None));
         };
         let loaded = Config::load().unwrap_or_default();
         match resolve_model_spec(spec, &loaded.providers) {
-            ModelTarget::Tag(tag) => Ok((Arc::clone(&self.client), Some(tag), false)),
+            ModelTarget::Tag(tag) => Ok((Arc::clone(&self.client), Some(tag), None)),
             ModelTarget::Provider(idx, tag) => {
                 let provider = &loaded.providers[idx];
                 if tag.is_empty() {
@@ -1483,7 +1607,7 @@ impl SpawnSubagentTool {
                 let client = provider
                     .build()
                     .map_err(|err| fail(format!("provider '{}': {err:#}", provider.name)))?;
-                Ok((client, Some(tag), true))
+                Ok((client, Some(tag), Some(Arc::new(provider.clone()))))
             }
         }
     }
@@ -1562,7 +1686,7 @@ impl Tool for SpawnSubagentTool {
         // through the subagent registry instead. Deciding here rather than in
         // `spawn` is what keeps that distinction visible at the place it is
         // actually made.
-        let (client, model, own_endpoint) = self.client_for(args.model.as_deref()).await?;
+        let (client, model, provider) = self.client_for(args.model.as_deref()).await?;
         let options = SpawnOptions {
             model: model.clone(),
             scope: if args.plan_mode {
@@ -1580,11 +1704,12 @@ impl Tool for SpawnSubagentTool {
             // from the endpoint, and an outage is an outage whoever noticed.
             // A run on another provider gets its own: that endpoint's outage
             // is not the parent's.
-            breaker: if own_endpoint {
+            breaker: if provider.is_some() {
                 Default::default()
             } else {
                 self.binding.breaker().unwrap_or_default()
             },
+            provider,
             ..Default::default()
         };
 
@@ -1715,17 +1840,31 @@ impl Tool for SpawnSubagentTool {
                         None => SubagentRunResult::killed(),
                     }
                 });
+                let moved = if ctx.inbox.urged() {
+                    format!(
+                        "The user sent a message, so subagent '{}' was moved to the background as \
+                         #{id} for you to read it now.",
+                        config.name
+                    )
+                } else {
+                    format!(
+                        "The user moved subagent '{}' to the background (ctrl+b) as #{id}.",
+                        config.name
+                    )
+                };
                 return Ok(ToolOutput::ok(format!(
-                    "The user moved subagent '{}' to the background (ctrl+b) as #{id}. Its report \
-                     is added to your context when it finishes. To wait for it, call \
-                     subagent_status with id {id} and wait: true.",
-                    config.name
+                    "{moved} Its report is added to your context when it finishes. To wait for \
+                     it, call subagent_status with id {id} and wait: true."
                 )));
             }
         };
         let result = ended
             .map_err(anyhow::Error::from)
             .and_then(|ran| ran)
+            .map_err(|err| match err.downcast_ref::<RunFailed>() {
+                Some(failed) if failed.partial.is_some() => anyhow::anyhow!(failure_text(&err)),
+                _ => err,
+            })
             .map_err(|err| ToolError::Execution {
                 tool: SPAWN_SUBAGENT_TOOL_NAME.to_string(),
                 source: err,
@@ -1781,12 +1920,14 @@ fn as_run_result(ended: Result<SubagentResult>) -> SubagentRunResult {
             let steps_used = err
                 .downcast_ref::<SubagentStop>()
                 .map(|stop| stop.steps_used())
+                .or_else(|| err.downcast_ref::<RunFailed>().map(|run| run.steps_used))
                 .unwrap_or(0);
+            let why = failure_text(&err);
             SubagentRunResult {
                 completed: false,
-                output: format!("subagent failed: {err:#}"),
+                output: format!("subagent failed: {why}"),
                 steps_used,
-                error: Some(format!("{err:#}")),
+                error: Some(why),
             }
         }
     }
@@ -1976,12 +2117,15 @@ mod tests {
                     ));
                 }
             }
-            let chunks = self
-                .responses
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("scripted response available");
+            let next = self.responses.lock().unwrap().pop_front();
+            let Some(chunks) = next else {
+                assert_ne!(self.fail_status, 0, "scripted response available");
+                return Err(crate::llm::http_error_with_retry_after(
+                    self.fail_status,
+                    "scripted failure",
+                    None,
+                ));
+            };
             Ok(futures_util::StreamExt::boxed(stream::iter(
                 chunks.into_iter().map(Ok),
             )))
@@ -2527,7 +2671,11 @@ mod tests {
                     vec![ToolCall::new("probe".to_string(), json!({}))],
                 )),
                 prompt_eval_count: Some(100),
-                cache: CacheTokens { read: 0, write: 80 },
+                cache: CacheTokens {
+                    read: 0,
+                    write: 80,
+                    write_1h: 0,
+                },
                 eval_count: Some(20),
                 ..chunk("", false, true)
             }],
@@ -2536,6 +2684,7 @@ mod tests {
                 cache: CacheTokens {
                     read: 240,
                     write: 0,
+                    write_1h: 0,
                 },
                 eval_count: Some(40),
                 ..chunk("the report", false, true)
@@ -2586,7 +2735,11 @@ mod tests {
         );
         assert_eq!(
             usage.session_cache_totals(),
-            (240, 80),
+            CacheTokens {
+                read: 240,
+                write: 80,
+                write_1h: 0
+            },
             "the cache split is delegated the same way the counts are: it lands on the parent's \
              record, which is where the turn is priced. Without it the 240 cached tokens bill at \
              the full input rate and the saving disappears from the cost column"
@@ -2595,7 +2748,11 @@ mod tests {
         // What that is worth. The second figure is the same turn with the
         // split dropped, which is what this priced before the threading.
         let (prompt, completion) = usage.session_totals();
-        let (cache_read, cache_write) = usage.session_cache_totals();
+        let CacheTokens {
+            read: cache_read,
+            write: cache_write,
+            ..
+        } = usage.session_cache_totals();
         let inputs = crate::llm::usage::PriceInputs {
             model: "claude-opus-5",
             endpoint: "https://api.anthropic.com",
@@ -2610,6 +2767,7 @@ mod tests {
                 cache_read,
                 cache_write,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
             &inputs,
         );
@@ -2620,6 +2778,7 @@ mod tests {
                 cache_read: 0,
                 cache_write: 0,
                 reasoning: 0,
+                cache_write_1h: 0,
             },
             &inputs,
         );
@@ -3171,6 +3330,91 @@ mod tests {
             "the write tool does not exist inside the run: {}",
             feedback.text()
         );
+    }
+
+    #[tokio::test]
+    async fn a_run_a_provider_error_ends_keeps_its_steps_and_what_it_said() {
+        let tmp = TempDir::new();
+        let mut call = chunk("found the bug in parser.rs", false, true);
+        if let Some(message) = &mut call.message {
+            message.push_tool_call(crate::llm::ToolCall::new("probe", json!({})));
+        }
+        // One scripted step, then a 400 on the next call.
+        let provider = ScriptedProvider::build(vec![vec![call]], 0, 400, true);
+        let client: Arc<dyn LlmProvider> = provider.clone();
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(FakeTool {
+            name: "probe",
+            access: ToolAccess::ReadOnly,
+        }));
+
+        let ended = spawn(
+            next_run_id(),
+            &worker(),
+            "look around",
+            &SpawnOptions::default(),
+            &client,
+            &registry,
+            &test_hooks(&tmp),
+            &ToolContext::new(&tmp.0),
+        )
+        .await;
+        assert!(
+            ended
+                .as_ref()
+                .is_err_and(|err| err.downcast_ref::<crate::llm::ProviderError>().is_some()),
+            "the cause is still typed"
+        );
+
+        // What a background run files in the registry.
+        let result = as_run_result(ended);
+        assert_eq!(result.steps_used, 2);
+        for text in [result.output, result.error.unwrap_or_default()] {
+            assert!(text.contains("chat failed"), "{text}");
+            assert!(text.contains("found the bug in parser.rs"), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fork_replaces_the_parents_tool_list_with_its_own() {
+        let tmp = TempDir::new();
+        let provider = ScriptedProvider::without_native_tools(vec![vec![chunk("ok", false, true)]]);
+        let client: Arc<dyn LlmProvider> = provider.clone();
+        let mut registry = ToolRegistry::new();
+        for name in ["probe", "stripped"] {
+            registry.register(Arc::new(FakeTool {
+                name,
+                access: ToolAccess::ReadOnly,
+            }));
+        }
+        let parent = format!(
+            "you are wizard\n\n{}\n\nstay terse",
+            prompts::render_tool_protocol(&registry.advertised_specs())
+        );
+        let mut config = worker();
+        config.tool_scope = Some(vec!["probe".to_string()]);
+
+        spawn(
+            next_run_id(),
+            &config,
+            "look around",
+            &SpawnOptions {
+                inherited_history: Some(vec![ChatMessage::system(parent.clone())]),
+                ..Default::default()
+            },
+            &client,
+            &registry,
+            &test_hooks(&tmp),
+            &ToolContext::new(&tmp.0),
+        )
+        .await
+        .expect("spawn ok");
+
+        let system = provider.requests.lock().unwrap()[0].messages[0].text();
+        assert_eq!(system.matches("## Available tools").count(), 1, "{system}");
+        assert!(!system.contains("`stripped`"), "{system}");
+        assert!(system.contains("`probe`"), "{system}");
+        assert!(system.ends_with("stay terse"), "the rest stays: {system}");
     }
 
     #[tokio::test]
@@ -3773,6 +4017,7 @@ mod tests {
     /// once the child has reported. With no time limit on background tasks,
     /// a reviewer's queued build would otherwise run on for the rest of the
     /// session.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_child_stops_its_background_commands_when_it_ends() {
         let tmp = TempDir::new();

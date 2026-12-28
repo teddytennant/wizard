@@ -18,7 +18,12 @@ mod persist;
 mod prompt;
 mod rule;
 mod shell;
+mod split;
+// What they read is written for `sh`.
+#[cfg(all(test, unix))]
+mod split_tests;
 
+use crate::platform::paths::Resolve as _;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -95,6 +100,18 @@ impl Policy {
         self.claude_defaults && self.mode == PermissionMode::Default
     }
 
+    /// The mode to name to anyone reading: it says what happens to a call no
+    /// rule matches. Wizard's own `default`, where no mode was named, asks
+    /// about nothing, which is what `bypassPermissions` says; `default` there
+    /// would promise a prompt that never comes.
+    pub fn reported_mode(&self) -> PermissionMode {
+        if self.mode == PermissionMode::Default && !self.claude_defaults {
+            PermissionMode::BypassPermissions
+        } else {
+            self.mode
+        }
+    }
+
     /// Decide one call. `access` is the tool's own claim about what it
     /// touches ([`ToolAccess`]).
     pub fn check(&self, tool: &str, access: ToolAccess, args: &Value) -> Decision {
@@ -108,11 +125,15 @@ impl Policy {
                 None => format!("Permission to use {name}{what} has been denied."),
             });
         }
-        if self
-            .ask
-            .iter()
-            .any(|rule| rule.matches_call(tool, args, &self.cwd, true))
-        {
+        if let Some(rule) = self.cannot_tell(&self.deny, tool, args) {
+            return Decision::Deny(format!(
+                "Permission to use {name}{what} has been denied: it cannot be read to the end (is a \
+                 quote, a substitution or a here-document left open?), so there is no telling \
+                 whether the deny rule {} applies. Write it more simply.",
+                rule.raw
+            ));
+        }
+        if self.ask_rule_matches(tool, args) {
             return Decision::Ask(if workflow {
                 REVIEW_WORKFLOW.to_string()
             } else {
@@ -211,7 +232,7 @@ impl Policy {
     /// A deny rule applies to the call, directly or through `Read`: a `Read`
     /// deny on a path also stops edits to it.
     fn denies(&self, rule: &Rule, tool: &str, args: &Value) -> bool {
-        if rule.matches_call(tool, args, &self.cwd, true) {
+        if rule.matches_call(tool, args, &self.cwd, true) || self.redirects_into(rule, tool, args) {
             return true;
         }
         rule.tool == "Read"
@@ -231,13 +252,81 @@ impl Policy {
             })
     }
 
+    /// A path rule for editing (or reading) names a file this shell command
+    /// redirects into. Not under `bypassPermissions`, which reads commands
+    /// only as commands.
+    fn redirects_into(&self, rule: &Rule, tool: &str, args: &Value) -> bool {
+        if self.mode == PermissionMode::BypassPermissions
+            || toolmap::class(tool) != ToolClass::Shell
+            || rule.spec.is_none()
+            || !matches!(rule.tool.as_str(), "Edit" | "Write" | "Read")
+        {
+            return false;
+        }
+        let Some(command) = args.get("command").and_then(Value::as_str) else {
+            return false;
+        };
+        let rule = Rule {
+            tool: match rule.tool.as_str() {
+                "Read" => "Edit".to_string(),
+                other => other.to_string(),
+            },
+            ..rule.clone()
+        };
+        shell::split(command)
+            .writes
+            .iter()
+            .filter_map(|(_, target)| target.as_deref())
+            .any(|path| {
+                let args = serde_json::json!({ "path": path });
+                rule.matches_call("write_file", &args, &self.cwd, true)
+            })
+    }
+
+    /// A redirection into `target` may run unasked: an edit of that file
+    /// would. `.git` takes an `Edit` rule of its own, since what is written
+    /// there can run later.
+    fn may_redirect_to(&self, target: Option<&str>, after_cd: bool) -> bool {
+        let Some(path) = target else {
+            return false;
+        };
+        if after_cd && !std::path::Path::new(path).is_absolute() {
+            return false;
+        }
+        let args = serde_json::json!({ "path": path });
+        if shell::in_git_dir(&self.cwd, path)
+            && !self
+                .allow
+                .iter()
+                .any(|rule| rule.matches_call("write_file", &args, &self.cwd, false))
+        {
+            return false;
+        }
+        self.check("write_file", ToolAccess::Edit, &args) == Decision::Allow
+    }
+
     /// An `ask` rule names this call. A prompt the mode raised (Claude's
     /// `default` asking about a write) can be answered by a hook's `allow`;
     /// one an `ask` rule raised cannot.
     pub fn ask_rule_matches(&self, tool: &str, args: &Value) -> bool {
-        self.ask
+        self.cannot_tell(&self.ask, tool, args).is_some()
+            || self.ask.iter().any(|rule| {
+                rule.matches_call(tool, args, &self.cwd, true)
+                    || self.redirects_into(rule, tool, args)
+            })
+    }
+
+    /// The first of `rules` about some shell commands, when this is one that
+    /// cannot be read well enough to say whether it is among them.
+    fn cannot_tell<'a>(&self, rules: &'a [Rule], tool: &str, args: &Value) -> Option<&'a Rule> {
+        if toolmap::class(tool) != ToolClass::Shell {
+            return None;
+        }
+        let rule = rules
             .iter()
-            .any(|rule| rule.matches_call(tool, args, &self.cwd, true))
+            .find(|rule| rule.names(tool) && !rule.is_whole_tool())?;
+        let command = args.get("command").and_then(Value::as_str)?;
+        shell::unreadable(command).then_some(rule)
     }
 
     /// An allow rule covers this one shell subcommand.
@@ -253,6 +342,13 @@ impl Policy {
             Ok(rule) => self.allow.push(rule.from_source(source)),
             Err(why) => tracing::warn!("{source}: {why}"),
         }
+    }
+
+    /// The allow rules that cover this one shell subcommand.
+    fn covering<'a>(&'a self, tool: &'a str, sub: &'a str) -> impl Iterator<Item = &'a Rule> {
+        self.allow
+            .iter()
+            .filter(move |rule| rule.names(tool) && rule.matches_command(sub, false))
     }
 
     /// Some allow rule covers the whole call. For a compound shell command
@@ -279,13 +375,20 @@ impl Policy {
         if parts.unparseable || parts.commands.is_empty() {
             return false;
         }
-        parts.commands.iter().all(|sub| {
-            shell::is_read_only(sub)
-                || self
-                    .allow
-                    .iter()
-                    .any(|rule| rule.names(tool) && rule.matches_command(sub, false))
-        })
+        parts
+            .commands
+            .iter()
+            .all(|sub| shell::is_read_only(sub) || self.covering(tool, sub).next().is_some())
+            && parts.writes.iter().all(|(sub, target)| {
+                let named = self
+                    .covering(tool, sub)
+                    .any(|rule| rule.spec.as_deref().is_some_and(|spec| spec.contains('>')));
+                named
+                    || self.may_redirect_to(
+                        target.as_deref(),
+                        shell::changes_directory(&parts.commands),
+                    )
+            })
     }
 
     /// Rules grouped for `/permissions`.
@@ -341,6 +444,139 @@ fn describe(tool: &str, args: &Value) -> String {
 mod tests;
 #[cfg(test)]
 mod workflow_tests;
+
+use crate::claude::settings_problems::{self, Problem};
+
+/// What this run's settings files and `[permissions]` in `config.toml` say that
+/// could not be read or understood.
+pub fn problems(config: &crate::config::Config, root: &std::path::Path) -> Vec<Problem> {
+    use crate::claude::settings;
+    let settings = settings::load(root, settings::Trust::Refused);
+    let mut problems = settings.problems.clone();
+    // A rule lost from a file whose rules have no effect anyway costs nothing.
+    // A file that does not parse at all never gets this far: its hooks would
+    // have run.
+    if !opted_in(config, &settings) {
+        for problem in &mut problems {
+            if settings
+                .unasked
+                .iter()
+                .any(|(path, _)| *path == problem.path)
+            {
+                problem.loses_rules = false;
+            }
+        }
+    }
+    let own = &config.permissions;
+    for (key, list) in [
+        ("deny", &own.deny),
+        ("ask", &own.ask),
+        ("allow", &own.allow),
+    ] {
+        for why in list.iter().filter_map(|raw| Rule::parse(raw, root).err()) {
+            problems.push(Problem {
+                path: crate::config::Config::path().unwrap_or_else(|_| "config.toml".into()),
+                scope: settings_problems::Scope::User,
+                at: None,
+                what: format!("permissions.{key}: {why}; the rule is not in force"),
+                loses_rules: key != "allow",
+            });
+        }
+    }
+    problems
+}
+
+/// That Claude Code's settings files have `deny` or `ask` rules which are not
+/// in force here, and how to turn them on. `None` when there is nothing of the
+/// kind.
+pub fn dormant_rules(config: &crate::config::Config, root: &std::path::Path) -> Option<String> {
+    dormant(config, root).map(|(_, message)| message)
+}
+
+/// [`dormant_rules`] for the start of a run: said once for each file, and
+/// remembered in the state directory. Headless runs and sessions keep their
+/// own count, since a script's stderr is often read by nobody.
+pub fn dormant_rules_once(
+    config: &crate::config::Config,
+    root: &std::path::Path,
+    surface: &str,
+) -> Option<String> {
+    let (files, message) = dormant(config, root)?;
+    let record = crate::config::Config::wizard_dir()
+        .ok()?
+        .join("told-dormant-rules");
+    let mut told = std::fs::read_to_string(&record).unwrap_or_default();
+    let new: Vec<String> = files
+        .iter()
+        .map(|file| format!("{surface} {}", file.display()))
+        .filter(|line| !told.lines().any(|have| have == line))
+        .collect();
+    if new.is_empty() {
+        return None;
+    }
+    for line in new {
+        told.push_str(&line);
+        told.push('\n');
+    }
+    // Not being able to remember it only means saying it again.
+    if let Some(dir) = record.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&record, told);
+    Some(message)
+}
+
+fn dormant(
+    config: &crate::config::Config,
+    root: &std::path::Path,
+) -> Option<(Vec<PathBuf>, String)> {
+    use crate::claude::settings;
+    let settings = settings::load(root, settings::Trust::Refused);
+    if opted_in(config, &settings) {
+        return None;
+    }
+    let files: Vec<PathBuf> = settings
+        .unasked
+        .iter()
+        .filter(|(_, narrows)| *narrows)
+        .map(|(path, _)| path.clone())
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+    let own = crate::config::Config::wizard_dir()
+        .map(|dir| dir.join("settings.json").display().to_string())
+        .unwrap_or_else(|_| "~/.wizard/settings.json".to_string());
+    let message = format!(
+        "the deny and ask rules in {} are not in force. To turn them on, add \"permissions\": {{}} \
+         to {own} (see docs/permissions.md)",
+        names.join(" and ")
+    );
+    Some((files, message))
+}
+
+/// Before a run with nobody watching: refuse when the user's or an
+/// administrator's rules cannot be read, and hand back what else to say.
+pub fn check_unattended(
+    config: &crate::config::Config,
+    root: &std::path::Path,
+) -> anyhow::Result<Vec<String>> {
+    let (fatal, other): (Vec<_>, Vec<_>) = problems(config, root)
+        .into_iter()
+        .partition(Problem::stops_a_headless_run);
+    if !fatal.is_empty() {
+        let list: Vec<String> = fatal.iter().map(|p| format!("  {p}")).collect();
+        anyhow::bail!(
+            "not running, because these permission settings cannot be read:\n{}\nFix them and \
+             run again; `wizard doctor` checks them.",
+            list.join("\n")
+        );
+    }
+    let mut said: Vec<String> = other.iter().map(Problem::to_string).collect();
+    said.extend(dormant_rules_once(config, root, "headless"));
+    Ok(said)
+}
 
 /// The policy for a session: every settings layer, `[permissions]` in
 /// `config.toml`, and this run's flags. Deny wins whichever list it came
@@ -477,7 +713,7 @@ fn scope_dirs(
     settings: &crate::claude::settings::ClaudeSettings,
     cwd: &std::path::Path,
 ) -> Vec<PathBuf> {
-    let home = dirs::home_dir().unwrap_or_default();
+    let home = crate::platform::paths::home_dir().unwrap_or_default();
     let from_settings = settings
         .policy
         .extra_dirs
@@ -488,6 +724,6 @@ fn scope_dirs(
         });
     from_settings
         .chain(config.run_add_dirs.iter().cloned())
-        .map(|dir| dir.canonicalize().unwrap_or(dir))
+        .map(|dir| dir.resolved().unwrap_or(dir))
         .collect()
 }

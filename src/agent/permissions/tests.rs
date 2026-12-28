@@ -104,6 +104,18 @@ fn deny_beats_allow() {
 }
 
 #[test]
+fn a_rule_names_the_subagent_it_is_about() {
+    for rule in ["Agent(worker)", "Task(worker)"] {
+        let policy = policy(PermissionMode::Default, &[], &[], &[rule]);
+        for (name, denied) in [("worker", true), ("scout", false)] {
+            let args = json!({"subagent": name, "task": "dig"});
+            let decision = policy.check("spawn_subagent", ToolAccess::Execute, &args);
+            assert_eq!(is_deny(&decision), denied, "{rule} {name}: {decision:?}");
+        }
+    }
+}
+
+#[test]
 fn deny_beats_ask_and_ask_beats_allow() {
     // oracle: p_deny_beats_ask, p_ask_beats_allow
     let p = policy(PermissionMode::Default, &["Bash"], &["Bash(touch:*)"], &[]);
@@ -315,6 +327,7 @@ fn summary_lists_rules_with_their_source() {
     assert!(text.contains("allow:\n  Bash(ls:*)  (test)"));
 }
 
+#[cfg(unix)]
 #[test]
 fn accept_edits_runs_file_commands_inside_the_project() {
     // oracle: acceptEdits ran touch, mkdir, mv, cp, rm and sed -i in the
@@ -343,6 +356,7 @@ fn accept_edits_runs_file_commands_inside_the_project() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn accept_edits_asks_when_a_file_command_could_run_or_write_elsewhere() {
     let p = policy(PermissionMode::AcceptEdits, &[], &[], &[]);
@@ -491,6 +505,7 @@ fn the_alias_names_are_checked_like_wizards() {
     )));
 }
 
+#[cfg(unix)]
 #[test]
 fn refusals_use_the_reference_words() {
     // oracle: the tool_result text of each refusal under --permission-mode default
@@ -517,6 +532,7 @@ fn refusals_use_the_reference_words() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn the_offer_names_a_rule_that_covers_what_was_asked() {
     let cwd = Path::new("/proj");
@@ -535,6 +551,43 @@ fn the_offer_names_a_rule_that_covers_what_was_asked() {
         ["Bash(mkdir:*)", "Bash(git add:*)"]
     );
     assert!(bash("echo 'oops").is_none());
+    for exact in [
+        "rm q",
+        "/bin/rm q",
+        "sudo rm zz",
+        "sudo ls /root",
+        "bash -c ls",
+        "sh build.sh",
+        "eval ls",
+        "python -c 'import os'",
+        "node -e 1",
+        "ssh host uptime",
+        "timeout 5 cargo test",
+        "env FOO=1 make",
+        "find . -exec touch {} ;",
+    ] {
+        let parts = if exact.ends_with(';') {
+            "find . -exec touch {} \\;"
+        } else {
+            exact
+        };
+        let offered = bash(parts).unwrap_or_else(|| panic!("no offer for {exact}"));
+        assert_eq!(offered.rules, [format!("Bash({parts})")], "{exact}");
+    }
+    assert!(
+        bash("sudo rm *").is_none(),
+        "a star would read as a pattern"
+    );
+    assert_eq!(bash("rm q").unwrap().scope, Scope::Session);
+    let kept = bash("cargo test").unwrap();
+    assert_eq!(kept.scope, Scope::Project);
+    assert!(
+        kept.label
+            .ends_with("(saved in .claude/settings.local.json)"),
+        "{}",
+        kept.label
+    );
+
     let fetch = offer("web_fetch", &json!({"url": "https://example.com/a?b"}), cwd).unwrap();
     assert_eq!(fetch.rules, ["WebFetch(domain:example.com)"]);
     let edit = offer("edit_file", &json!({"path": "a"}), cwd).unwrap();
@@ -546,6 +599,30 @@ fn the_offer_names_a_rule_that_covers_what_was_asked() {
             .rules,
         ["mcp__github__create_issue"]
     );
+}
+
+/// Git's own options before the subcommand are no reason to offer all of git.
+#[test]
+fn an_offer_finds_the_subcommand_behind_git_options() {
+    for (command, rule) in [
+        ("git -C sub commit -m x", "Bash(git -C sub commit:*)"),
+        (
+            "git --no-pager -c user.name=a commit -m x",
+            "Bash(git --no-pager -c user.name=a commit:*)",
+        ),
+        (
+            "git --exec-path=/x commit -m x",
+            "Bash(git --exec-path=/x commit -m x)",
+        ),
+        ("docker -H host run img", "Bash(docker -H host run img)"),
+    ] {
+        let mut p = named_default(&[]);
+        let offered = offer("execute", &json!({ "command": command }), &p.cwd).unwrap();
+        assert_eq!(offered.rules, [rule]);
+        p.allow_rule(&offered.rules[0], "prompt");
+        assert_eq!(run(&p, command), Decision::Allow, "{command}");
+        assert!(is_ask(&run(&p, "git -C sub push")), "{command}");
+    }
 }
 
 #[test]
@@ -843,4 +920,159 @@ fn naming_auto_turns_on_the_policy_and_claude_s_refusal_text() {
         root,
     );
     assert!(unnamed.is_inert(), "without the opt-in nothing is checked");
+}
+
+#[test]
+fn the_named_mode_says_what_an_unmatched_call_gets() {
+    let mut rules = Policy::new(PathBuf::from("/p"));
+    assert_eq!(rules.reported_mode(), PermissionMode::BypassPermissions);
+    rules.allow_rule("Bash(ls)", "test");
+    assert_eq!(rules.reported_mode(), PermissionMode::BypassPermissions);
+    rules.claude_defaults = true;
+    assert_eq!(rules.reported_mode(), PermissionMode::Default);
+    assert!(rules.asks_first());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_deny_rule_sees_what_find_a_function_and_a_fed_shell_run() {
+    let p = policy(PermissionMode::BypassPermissions, &[], &[], &["Bash(rm:*)"]);
+    let denied = |command: &str| matches!(run(&p, command), Decision::Deny(_));
+    for command in [
+        "find . -name x -exec rm {} +",
+        "find . -exec rm -f {} \\;",
+        "find . -execdir rm {} +",
+        "find . -ok rm {} \\;",
+        "find . -okdir /bin/rm {} \\;",
+        "find . -exec echo {} \\; -exec rm {} \\;",
+        "find . -exec sh -c 'rm \"$1\"' _ {} \\;",
+        "f(){ rm x; }; f",
+        "f () { rm x; }; f",
+        "f(){rm x;}; f",
+        "function f { rm x; }; f",
+        "bash <<< 'rm x'",
+        "sh<<<\"rm x\"",
+        "bash -s <<< 'echo a; rm x'",
+        "bash <<EOF\nrm x\nEOF",
+        "bash <<-'EOF'\n\trm x\nEOF",
+        "bash<<EOF\nrm x\nEOF",
+    ] {
+        assert!(denied(command), "{command}");
+    }
+    for command in [
+        "echo \"find -exec rm\"",
+        "find . -name rm",
+        "find . -exec echo rm {} +",
+        "grep -e '-exec' rm",
+        "cat <<< 'rm x'",
+        "echo 'f(){ rm x; }'",
+    ] {
+        assert!(!denied(command), "{command}");
+    }
+    let asks = policy(PermissionMode::BypassPermissions, &[], &["Bash(rm:*)"], &[]);
+    for command in ["find . -exec rm {} +", "f(){ rm x; }; f", "bash <<< 'rm x'"] {
+        assert!(matches!(run(&asks, command), Decision::Ask(_)), "{command}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_redirection_is_held_to_the_rules_for_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = Policy::new(dir.path().join("project"));
+    std::fs::create_dir(&policy.cwd).unwrap();
+    policy.mode = PermissionMode::AcceptEdits;
+    policy.allow_rule("Bash(echo:*)", "test");
+    let run = |policy: &Policy, command: &str| {
+        policy.check(
+            "execute",
+            ToolAccess::Execute,
+            &serde_json::json!({ "command": command }),
+        )
+    };
+    for runs in [
+        "echo hi",
+        "echo hi > out.txt",
+        "echo hi >> 'a b.txt' 2>&1",
+        "echo hi >| out.txt",
+        "echo hi &> out.txt",
+        "echo hi > /dev/null 2>/dev/stderr",
+        "echo '> ../x' \\> ../x",
+        "echo hi < ../in.txt",
+    ] {
+        assert_eq!(run(&policy, runs), Decision::Allow, "{runs}");
+    }
+    for asks in [
+        "echo hi > ../out.txt",
+        "echo hi >> .git/hooks/post-commit",
+        "echo hi >| ../x",
+        "echo hi &>> ../x",
+        "echo hi >& ../x",
+        "echo hi 2> ../x",
+        "echo hi <> ../x",
+        "echo hi > $OUT",
+        "echo \"$(echo '\"')\" > ../x",
+        "echo $(echo a > ../x)",
+        "cd .. && echo hi > x",
+        "> x",
+    ] {
+        assert!(matches!(run(&policy, asks), Decision::Ask(_)), "{asks}");
+    }
+    policy
+        .deny
+        .push(Rule::parse("Edit(secret)", &policy.cwd).unwrap());
+    assert!(matches!(run(&policy, "echo a > secret"), Decision::Deny(_)));
+
+    // A hook's `allow` may answer what the mode asks, not what an ask rule does.
+    let mut held = policy.clone();
+    held.mode = PermissionMode::Default;
+    held.ask
+        .push(Rule::parse("Edit(held)", &policy.cwd).unwrap());
+    let names = |file: &str| {
+        let command = format!("echo a > {file}");
+        held.ask_rule_matches("execute", &serde_json::json!({ "command": command }))
+    };
+    assert!(names("held"));
+    assert!(!names("other"));
+
+    for rule in ["Bash", "Bash(echo hi > ../*)"] {
+        let mut wide = policy.clone();
+        wide.allow_rule(rule, "test");
+        assert_eq!(
+            run(&wide, "echo hi > ../out.txt"),
+            Decision::Allow,
+            "{rule}"
+        );
+    }
+}
+
+#[test]
+fn a_deny_sees_through_flock_chrt_and_trap() {
+    let policy_rule = Rule::parse("Bash(rm:*)", std::path::Path::new("/p")).unwrap();
+    for command in [
+        "flock f rm x",
+        "flock -w 5 f rm x",
+        "flock f -c 'rm x'",
+        "chrt -o 0 rm x",
+        "trap \"rm x\" EXIT",
+        "trap -- 'cd /; rm x' INT",
+    ] {
+        assert!(policy_rule.matches_command(command, true), "{command}");
+    }
+}
+
+#[test]
+fn test_with_a_variable_to_look_up_is_not_read_only() {
+    for reads in ["test -f x", "test 'a b' = c && echo yes"] {
+        for part in shell::split(reads).commands {
+            assert!(shell::is_read_only(&part), "{part}");
+        }
+    }
+    for runs in [
+        "test -v 'a[$(rm x)]'",
+        "test -R x",
+        "test $FLAG 'a[$(rm x)]'",
+    ] {
+        assert!(!shell::is_read_only(runs), "{runs}");
+    }
 }

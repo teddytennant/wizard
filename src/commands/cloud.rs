@@ -104,7 +104,11 @@ async fn voice<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S) {
     }
     let config = crate::tui::voice::VoiceConfig::load();
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let found = crate::tui::voice::detect(&config, &path, dirs::home_dir().as_deref());
+    let found = crate::tui::voice::detect(
+        &config,
+        &path,
+        crate::platform::paths::home_dir().as_deref(),
+    );
     if args == "status" || args == "setup" {
         let mut text = format!("voice dictation\n{}", found.report());
         text.push_str(&match found.missing() {
@@ -178,12 +182,14 @@ async fn teleport<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S
                  \x20 /teleport user@host            the newest session on that machine (over ssh)\n\
                  \x20 /teleport user@host:<id>       a named one\n\
                  \x20 /teleport <file or https url>  an envelope made by `/teleport pack`\n\
-                 Send this one away: /teleport pack [id] writes ~/.wizard/teleport/<id>.gz.\n\
+                 Send this one away: /teleport pack [id] writes {}/<id>.gz.\n\
                  \n\
                  To set up: Wizard 3.12 or later on both machines with `wizard` on the PATH of a non-interactive \
                  ssh login, and key-based ssh from this machine to the other (ssh-copy-id). `wizard sync` moves \
                  config only, so it carries no session. The envelope is \
-                 not signed: pull only from machines you trust. {count} sessions are stored here."
+                 not signed: pull only from machines you trust. {count} sessions are stored here.",
+                // where the packed sessions go
+                crate::platform::paths::shown("teleport")
             ));
         }
         Some("pack") => {
@@ -318,7 +324,7 @@ fn remote_control(store: &Triggers, args: &str) -> Result<String, String> {
     match existing {
         Some(t) => {
             out.push_str(&format!(
-                "\nHTTP trigger (on, runs a headless sovereign session in {}):\n  \
+                "\nHTTP trigger (on, runs a headless session in {}):\n  \
                  start it: wizard schedule trigger serve   (listens on 127.0.0.1:{}; tunnel it with ssh -L, or --bind a private interface)\n  \
                  call it:  curl -X POST -H 'Authorization: Bearer {}' -d 'what to do' http://{host}:{}{}\n\
                  Anyone with that token can make this machine run the agent in that directory. /remote-control off revokes it.",
@@ -388,8 +394,8 @@ fn desktop(args: &str, root: &Path) -> Result<String, String> {
             root.display()
         )),
         (_, false) => Ok(format!(
-            "This wizard was built without Wizard GUI, the desktop app, and no installed copy was found. \
-             A release binary carries it; or get the app from {}. It is not a handoff of this session: \
+            "Wizard GUI is not installed. \
+             Get the app from {}. It is not a handoff of this session: \
              it starts its own, and /resume there continues this one.",
             crate::platform::desktop_app::RELEASES
         )),
@@ -400,7 +406,7 @@ fn desktop(args: &str, root: &Path) -> Result<String, String> {
 fn mobile() -> String {
     format!(
         "There is no Anthropic mobile app link. The Android app is Wizard's own: it connects to your machines over ssh and \
-         drives `wizard acp` there, with no server in between. Install https://github.com/teddytennant/wizard/releases/latest/download/wizard-android.apk, \
+         drives `wizard acp` there, with no server in between. Install https://github.com/teddytennant/wizard-clients/releases/latest/download/wizard-android.apk, \
          add this machine as ssh {}@{}, and start a chat. `/remote-control` prints the same details plus the options that \
          need no app.",
         std::env::var("USER").unwrap_or_else(|_| "user".into()),
@@ -473,6 +479,7 @@ const HOW_TO_USE: &str = "It applies to the Claude Code provider: `wizard --prov
      credential store. No keys are written to disk.";
 
 fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
+    let settings = crate::platform::paths::shown("settings.json");
     if args == "off" {
         let path =
             crate::config::usersettings::merge_env_at(file.to_path_buf(), &[], BEDROCK_NAMES)?;
@@ -501,7 +508,7 @@ fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
              \x20 now: {}\n\
              \n\
              Run /setup-bedrock <region> [profile=<name>] [model=<inference profile or model id>] to save the route to \
-             ~/.wizard/settings.json, and /setup-bedrock off to remove it. Enable the Claude models in the Bedrock console \
+             {settings}, and /setup-bedrock off to remove it. Enable the Claude models in the Bedrock console \
              first, and sign in the usual way (`aws sso login`, a profile, or AWS_BEARER_TOKEN_BEDROCK in your shell). \
              {HOW_TO_USE}",
             if aws { "found" } else { "not found (optional)" },
@@ -509,7 +516,7 @@ fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
                 .or_else(|| have("AWS_DEFAULT_REGION"))
                 .unwrap_or_else(|| "not set".into()),
             have("AWS_PROFILE").unwrap_or_else(|| "not set".into()),
-            if dirs::home_dir().is_some_and(|h| h.join(".aws").is_dir()) {
+            if crate::platform::paths::home_dir().is_some_and(|h| h.join(".aws").is_dir()) {
                 "present"
             } else {
                 "absent"
@@ -541,6 +548,7 @@ fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
 }
 
 fn setup_vertex(file: &Path, args: &str) -> Result<String, String> {
+    let settings = crate::platform::paths::shown("settings.json");
     if args == "off" {
         let path =
             crate::config::usersettings::merge_env_at(file.to_path_buf(), &[], VERTEX_NAMES)?;
@@ -557,7 +565,7 @@ fn setup_vertex(file: &Path, args: &str) -> Result<String, String> {
         .or_else(|| bare.first().cloned());
     let Some(project) = project else {
         let have = |n: &str| std::env::var(n).ok().filter(|v| !v.is_empty());
-        let adc = dirs::home_dir().is_some_and(|h| {
+        let adc = crate::platform::paths::home_dir().is_some_and(|h| {
             h.join(".config/gcloud/application_default_credentials.json")
                 .is_file()
         });
@@ -572,7 +580,7 @@ fn setup_vertex(file: &Path, args: &str) -> Result<String, String> {
              \x20 now: {}\n\
              \n\
              Run /setup-vertex <project-id> [region=<region>] [model=<model id>] to save the route to \
-             ~/.wizard/settings.json (region defaults to global), and /setup-vertex off to remove it. Enable the Claude \
+             {settings} (region defaults to global), and /setup-vertex off to remove it. Enable the Claude \
              models in Vertex Model Garden first, and sign in with `gcloud auth application-default login`. {HOW_TO_USE}",
             if gcloud {
                 "found"

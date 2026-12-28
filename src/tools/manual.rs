@@ -152,7 +152,6 @@ mod tests {
     use crate::agent::prompts::{
         CONTEXT_PROMPT, PromptSection, TODO_PROMPT, system_prompt_sections,
     };
-    use crate::config::Mode;
     use crate::tools::registry::ToolRegistry;
 
     /// The charter as it sits on disk, read independently of
@@ -178,17 +177,12 @@ mod tests {
     /// replace it on the machine running the tests, and a developer's override
     /// must not be able to fail (or to pass) an assertion about what *this*
     /// tree promises the model.
-    fn compiled_prompt_sections(mode: Mode) -> Vec<PromptSection> {
-        let mut sections: Vec<PromptSection> = system_prompt_sections(
-            mode,
-            &[],
-            None,
-            None,
-            crate::agent::prompts::DEFAULT_UI_THEME,
-        )
-        .into_iter()
-        .filter(|section| section.name != "personality")
-        .collect();
+    fn compiled_prompt_sections() -> Vec<PromptSection> {
+        let mut sections: Vec<PromptSection> =
+            system_prompt_sections(&[], None, None, crate::agent::prompts::DEFAULT_UI_THEME)
+                .into_iter()
+                .filter(|section| section.name != "personality")
+                .collect();
         // Appended by the agent loop on every ordinary run, so they are part of
         // what the model is told even though they are not prompt *sections*.
         for (name, text) in [("todo", TODO_PROMPT), ("context", CONTEXT_PROMPT)] {
@@ -252,36 +246,34 @@ mod tests {
     #[tokio::test]
     async fn the_manual_resolves_every_topic_the_system_prompt_names() {
         crate::config::use_full_prompt();
-        for mode in [Mode::Genie, Mode::Sovereign] {
-            let mut named: Vec<String> = Vec::new();
-            for section in compiled_prompt_sections(mode) {
-                named.extend(advertised_topics(&section.text));
-                named.extend(referenced_topics(&section.text));
-            }
-            assert!(
-                named.len() >= manual_pages().len(),
-                "the {mode} prompt advertises {} topics for {} pages; the digest's index \
+        let mut named: Vec<String> = Vec::new();
+        for section in compiled_prompt_sections() {
+            named.extend(advertised_topics(&section.text));
+            named.extend(referenced_topics(&section.text));
+        }
+        assert!(
+            named.len() >= manual_pages().len(),
+            "the prompt advertises {} topics for {} pages; the digest's index \
                  stopped listing them",
-                named.len(),
-                manual_pages().len()
+            named.len(),
+            manual_pages().len()
+        );
+        assert!(
+            named.iter().any(|topic| topic == "memory"),
+            "the memory section must still point at the rules it no longer carries"
+        );
+        for topic in named {
+            let out = read(&topic).await;
+            assert!(
+                !out.is_error,
+                "the system prompt tells the model to read `manual` topic \
+                     {topic:?}, and the tool does not serve it:\n{}",
+                out.content
             );
             assert!(
-                named.iter().any(|topic| topic == "memory"),
-                "the memory section must still point at the rules it no longer carries"
+                out.content.lines().count() > 1,
+                "topic {topic:?} resolved to an empty page"
             );
-            for topic in named {
-                let out = read(&topic).await;
-                assert!(
-                    !out.is_error,
-                    "the {mode} system prompt tells the model to read `manual` topic \
-                     {topic:?}, and the tool does not serve it:\n{}",
-                    out.content
-                );
-                assert!(
-                    out.content.lines().count() > 1,
-                    "topic {topic:?} resolved to an empty page"
-                );
-            }
         }
     }
 
@@ -308,22 +300,20 @@ mod tests {
             "the description has to say the lookup is cheap, or the model rations it"
         );
 
-        for mode in [Mode::Genie, Mode::Sovereign] {
-            let mut named = Vec::new();
-            for section in compiled_prompt_sections(mode) {
-                named.extend(tools_named_in(&section.text));
-            }
+        let mut named = Vec::new();
+        for section in compiled_prompt_sections() {
+            named.extend(tools_named_in(&section.text));
+        }
+        assert!(
+            named.iter().any(|name| name == MANUAL_TOOL_NAME),
+            "the prompt must tell the model the manual exists: {named:?}"
+        );
+        for name in named {
             assert!(
-                named.iter().any(|name| name == MANUAL_TOOL_NAME),
-                "the {mode} prompt must tell the model the manual exists: {named:?}"
-            );
-            for name in named {
-                assert!(
-                    registry.get(&name).is_some(),
-                    "the {mode} system prompt tells the model to call the `{name}` tool, \
+                registry.get(&name).is_some(),
+                "the system prompt tells the model to call the `{name}` tool, \
                      which is registered nowhere"
-                );
-            }
+            );
         }
     }
 

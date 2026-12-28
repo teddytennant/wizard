@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# job queue; see SPOOL.md
+#
+# Every state change happens under $S/lock. Each job is a directory holding a
+# one-line state file that is replaced by rename: "state attempts max seq".
+# A running attempt holds run.lock, which the handler inherits, so the lock is
+# free exactly when both the worker and the handler's processes are gone.
+set -u
+S=${SPOOL_DIR:?set SPOOL_DIR}
+
+die() { echo "spool: $2" >&2; exit "$1"; }
+lock() { exec 9>>"$S/lock"; flock 9; }
+unlock() { exec 9>&-; }
+
+get() { read -r state tries max seq <"$S/jobs/$1/state"; }
+put() {
+    echo "$2 $3 $4 $5" >"$S/jobs/$1/state.new"
+    mv -f "$S/jobs/$1/state.new" "$S/jobs/$1/state"
+}
+
+# Under the lock: bring every job up to date and list them in submit order.
+settle() {
+    local d id dep free state tries max seq
+    ids=()
+    while read -r seq id; do
+        [ -n "$id" ] && ids+=("$id")
+    done < <(for d in "$S"/jobs/*; do
+        [ -e "$d/state" ] || continue
+        read -r state tries max seq <"$d/state"
+        echo "$seq ${d##*/}"
+    done | sort -n)
+    for id in "${ids[@]}"; do
+        get "$id"
+        if [ "$state" = running ]; then
+            exec 8>>"$S/jobs/$id/run.lock"
+            if flock -n 8; then
+                if [ "$tries" -lt "$max" ]; then state=ready; else state=failed; fi
+                put "$id" "$state" "$tries" "$max" "$seq"
+            fi
+            exec 8>&-
+        fi
+        # a dependency was always submitted earlier, so it is already settled
+        if [ "$state" = waiting ]; then
+            read -r dep <"$S/jobs/$id/dep"
+            read -r free _ <"$S/jobs/$dep/state"
+            case $free in
+                done) put "$id" ready "$tries" "$max" "$seq" ;;
+                failed | cancelled) put "$id" cancelled "$tries" "$max" "$seq" ;;
+            esac
+        fi
+    done
+}
+
+check_id() { [[ $1 =~ ^[A-Za-z0-9_-]+$ ]] || die 2 "bad id $1"; }
+known() { check_id "$1"; [ -e "$S/jobs/$1/state" ] || die 4 "no job $1"; }
+
+cmd_init() { mkdir -p "$S/jobs" "$S/tmp"; }
+
+cmd_submit() {
+    local id=$1 dep= max=3 new n=0
+    shift
+    check_id "$id"
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --after) dep=$2; shift 2 ;;
+            --max-attempts) max=$2; shift 2 ;;
+            *) die 2 "unknown option $1" ;;
+        esac
+    done
+    new=$(mktemp -d "$S/tmp/XXXXXX")
+    cat >"$new/payload"
+    lock
+    [ -e "$S/jobs/$id" ] && { rm -rf "$new"; die 3 "$id exists"; }
+    if [ -n "$dep" ]; then
+        [ -e "$S/jobs/$dep" ] || { rm -rf "$new"; die 4 "no job $dep"; }
+        echo "$dep" >"$new/dep"
+    fi
+    [ -e "$S/seq" ] && read -r n <"$S/seq"
+    echo $((n + 1)) >"$S/seq.new"
+    mv -f "$S/seq.new" "$S/seq"
+    echo "$([ -n "$dep" ] && echo waiting || echo ready) 0 $max $((n + 1))" >"$new/state"
+    mv -T "$new" "$S/jobs/$id"
+    settle
+}
+
+cmd_work() {
+    local once=${1:-} id pick busy state tries max seq status
+    while true; do
+        lock
+        settle
+        pick= busy=
+        for id in "${ids[@]}"; do
+            get "$id"
+            [ "$state" = running ] && busy=1
+            [ "$state" = ready ] && { pick=$id; break; }
+        done
+        if [ -z "$pick" ]; then
+            unlock
+            [ "$once" = --once ] && exit 5
+            [ -z "$busy" ] && exit 0
+            sleep 0.05
+            continue
+        fi
+        exec 7>>"$S/jobs/$pick/run.lock"
+        flock 7
+        tries=$((tries + 1))
+        rm -f "$S/jobs/$pick/pgid"
+        put "$pick" running "$tries" "$max" "$seq"
+        unlock
+        # The handler gets its own process group and records it before it starts.
+        setsid -w bash -c 'echo $$ >"$1.new" && mv -f "$1.new" "$1" || exit 1
+            read -r s _ <"$2"; [ "$s" = running ] && exec "$3"' _ \
+            "$S/jobs/$pick/pgid" "$S/jobs/$pick/state" "$SPOOL_HANDLER" \
+            <"$S/jobs/$pick/payload" >"$S/jobs/$pick/output" &
+        wait $!
+        status=$?
+        lock
+        get "$pick"
+        if [ "$state" = running ]; then
+            if [ $status -eq 0 ]; then
+                mv -f "$S/jobs/$pick/output" "$S/jobs/$pick/result"
+                state=done
+            elif [ "$tries" -lt "$max" ]; then
+                state=ready
+            else
+                state=failed
+            fi
+            put "$pick" "$state" "$tries" "$max" "$seq"
+        fi
+        exec 7>&-
+        settle
+        unlock
+        [ "$once" = --once ] && exit 0
+    done
+}
+
+cmd_status() {
+    known "$1"
+    lock
+    settle
+    get "$1"
+    echo "$state"
+}
+
+cmd_counts() {
+    lock
+    settle
+    local id state tries max seq
+    local -A n=([waiting]=0 [ready]=0 [running]=0 [done]=0 [failed]=0 [cancelled]=0)
+    for id in "${ids[@]}"; do
+        get "$id"
+        n[$state]=$((n[$state] + 1))
+    done
+    echo "waiting=${n[waiting]} ready=${n[ready]} running=${n[running]} done=${n[done]} failed=${n[failed]} cancelled=${n[cancelled]}"
+}
+
+cmd_result() {
+    known "$1"
+    local state tries max seq
+    get "$1"
+    [ "$state" = done ] || exit 1
+    cat "$S/jobs/$1/result"
+}
+
+# Kill whatever still holds a cancelled job's run.lock and wait for it to go.
+reap() {
+    local pgid
+    exec 8>>"$S/jobs/$1/run.lock"
+    until flock -n 8; do
+        [ -e "$S/jobs/$1/pgid" ] && read -r pgid <"$S/jobs/$1/pgid" && kill -KILL -- "-$pgid" 2>/dev/null
+        # a live worker with nothing left to kill is only finishing up
+        sleep 0.01
+    done
+    exec 8>&-
+}
+
+cmd_cancel() {
+    known "$1"
+    lock
+    settle
+    local state tries max seq was
+    get "$1"
+    was=$state
+    case $state in
+        done | failed) exit 1 ;;
+        cancelled)
+            # finish the job of a cancel that was killed half way
+            unlock
+            reap "$1"
+            exit 1
+            ;;
+    esac
+    put "$1" cancelled "$tries" "$max" "$seq"
+    settle
+    unlock
+    [ "$was" != running ] || reap "$1"
+}
+
+cmd=${1:-}
+shift || true
+case $cmd in
+    init | submit | work | status | counts | result | cancel) "cmd_$cmd" "$@" ;;
+    *) die 2 "usage: spool init|submit|work|status|counts|result|cancel" ;;
+esac

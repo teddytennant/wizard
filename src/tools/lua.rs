@@ -29,6 +29,7 @@
 //! See [`Stdlib`] for what each profile actually opens, and why "safe" in
 //! mlua's `StdLib::ALL_SAFE` never meant "cannot run commands".
 
+use crate::platform::paths::Resolve as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -983,10 +984,10 @@ fn confine_to(root: &Path, path: &str) -> Result<PathBuf, String> {
     // is a symlink. Canonicalize the deepest ancestor that exists (the target
     // itself for a read, its parent chain for a write into a new file) and
     // require it to still sit under the canonical root.
-    let root_real = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root_real = root.resolved().unwrap_or_else(|_| root.to_path_buf());
     let mut probe = joined.as_path();
     let resolved = loop {
-        match probe.canonicalize() {
+        match probe.resolved() {
             Ok(real) => break real,
             Err(_) => match probe.parent() {
                 Some(parent) => probe = parent,
@@ -1381,13 +1382,14 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
     /// sandboxed registry tool writes to `payload`, and the *global* hooks file
     /// which SECURITY.md documents as ungated, runs whatever it wants at the
     /// next session start.
+    #[cfg(unix)]
     #[test]
     fn a_dangling_symlink_cannot_be_written_through() {
         let tmp = TempDir::new("dangling");
         let outside = tmp.0.parent().expect("a parent").join("escaped.txt");
         let _ = std::fs::remove_file(&outside);
 
-        std::os::unix::fs::symlink("../escaped.txt", tmp.0.join("payload"))
+        crate::platform::paths::symlink("../escaped.txt".as_ref(), &tmp.0.join("payload"))
             .expect("create the dangling symlink");
 
         let err = run(
@@ -1516,6 +1518,7 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
         assert!(out.content.contains("20000100000"), "{}", out.content);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_sandboxed_script_cannot_run_a_command() {
         let tmp = TempDir::new("exec");
@@ -1539,6 +1542,7 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_full_profile_is_not_a_sandbox_and_never_claimed_to_be() {
         // This is the honest half of the answer written down as a test: mlua's
@@ -1604,7 +1608,7 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
         assert!(!escape.exists());
 
         // The full profile is unchanged: absolute paths still work.
-        let script = format!("return wizard.read_file(\"{}\")", outside.display());
+        let script = format!("return wizard.read_file([[{}]])", outside.display());
         let out = run(&script, &project, Stdlib::Full).expect("full profile reads anywhere");
         assert!(out.content.contains("secret"), "{}", out.content);
     }

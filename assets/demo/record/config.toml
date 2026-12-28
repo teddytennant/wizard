@@ -1,0 +1,13 @@
+active_provider = "chatgpt"
+reasoning_effort = "low"
+
+[[providers]]
+name = "chatgpt"
+kind = "chatgptoauth"
+model = "gpt-6.3-astra"
+base_url = "https://chatgpt.com/backend-api/codex"
+model_pinned = true
+
+[update]
+notify = false
+auto = false

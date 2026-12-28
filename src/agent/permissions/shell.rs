@@ -1,177 +1,20 @@
-//! Shell command text, split far enough for permission rules.
+//! What the commands [`split`] finds are, as far as permission rules go.
 //!
 //! Rules match command text, not a parsed program, and a rule is only as good
-//! as the text it can see. So the splitter is conservative in the direction
+//! as the text it can see. So this is conservative in the direction
 //! that matters: a deny or ask rule gets to look at every piece it can find
 //! (each subcommand, and whatever sits inside `$(...)`, `<(...)`, `>(...)`
 //! and backticks), and an allow rule must cover every piece or it does not
 //! apply at all.
 
-/// Operators that end one command and start another.
-const SEPARATORS: [&str; 7] = ["&&", "||", "|&", ";", "|", "&", "\n"];
+pub use super::split::split;
+use super::split::{flat, is_inside, reads_differently};
+use crate::platform::paths::Resolve as _;
+use crate::platform::shell::Language;
 
-/// A command line broken into the commands it runs.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Parts {
-    /// Each subcommand, trimmed, in order. Includes commands found inside
-    /// substitutions.
-    pub commands: Vec<String>,
-    /// True when the text could not be split with confidence (an unclosed
-    /// quote or substitution, a dangling `&&` or `||`). An allow rule must
-    /// not approve such a command.
-    pub unparseable: bool,
-}
-
-/// Split `line` on shell separators outside quotes, and descend into command
-/// substitutions.
-pub fn split(line: &str) -> Parts {
-    let mut parts = Parts {
-        commands: Vec::new(),
-        unparseable: false,
-    };
-    split_into(line, &mut parts, 0);
-    parts
-}
-
-fn split_into(line: &str, parts: &mut Parts, depth: usize) {
-    if depth > 8 {
-        parts.unparseable = true;
-        return;
-    }
-    let chars: Vec<char> = line.chars().collect();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut dangling = false;
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        match quote {
-            Some(q) => {
-                if c == '\\' && q == '"' && i + 1 < chars.len() {
-                    current.push(c);
-                    current.push(chars[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                if q == '"' && c == '$' && chars.get(i + 1) == Some(&'(') {
-                    i = take_substitution(&chars, i, &mut current, parts, depth);
-                    continue;
-                }
-                if q == '"' && c == '`' {
-                    i = take_backticks(&chars, i, &mut current, parts, depth);
-                    continue;
-                }
-                if c == q {
-                    quote = None;
-                }
-                current.push(c);
-            }
-            None => {
-                if c == '\\' && i + 1 < chars.len() {
-                    current.push(c);
-                    current.push(chars[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                if c == '\'' || c == '"' {
-                    quote = Some(c);
-                    current.push(c);
-                } else if matches!(c, '$' | '<' | '>') && chars.get(i + 1) == Some(&'(') {
-                    i = take_substitution(&chars, i, &mut current, parts, depth);
-                    continue;
-                } else if c == '`' {
-                    i = take_backticks(&chars, i, &mut current, parts, depth);
-                    continue;
-                } else if let Some(op) = operator_at(&chars, i) {
-                    flush(&mut current, parts);
-                    dangling = op == "&&" || op == "||";
-                    i += op.chars().count();
-                    continue;
-                } else {
-                    current.push(c);
-                }
-            }
-        }
-        if !c.is_whitespace() {
-            dangling = false;
-        }
-        i += 1;
-    }
-    if quote.is_some() || dangling {
-        parts.unparseable = true;
-    }
-    flush(&mut current, parts);
-}
-
-fn operator_at(chars: &[char], i: usize) -> Option<&'static str> {
-    SEPARATORS.iter().copied().find(|op| {
-        op.chars()
-            .enumerate()
-            .all(|(k, oc)| chars.get(i + k) == Some(&oc))
-    })
-}
-
-fn flush(current: &mut String, parts: &mut Parts) {
-    let trimmed = current.trim();
-    if !trimmed.is_empty() {
-        parts.commands.push(trimmed.to_string());
-    }
-    current.clear();
-}
-
-/// Consume `$( ... )`, `<( ... )` or `>( ... )` starting at `chars[start]`;
-/// the inner text is split as its own command line. Returns the index after the closing paren.
-fn take_substitution(
-    chars: &[char],
-    start: usize,
-    current: &mut String,
-    parts: &mut Parts,
-    depth: usize,
-) -> usize {
-    let mut level = 0usize;
-    let mut i = start + 1;
-    while i < chars.len() {
-        match chars[i] {
-            '(' => level += 1,
-            ')' => {
-                level -= 1;
-                if level == 0 {
-                    let inner: String = chars[start + 2..i].iter().collect();
-                    split_into(&inner, parts, depth + 1);
-                    current.extend(&chars[start..=i]);
-                    return i + 1;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    parts.unparseable = true;
-    current.extend(&chars[start..]);
-    chars.len()
-}
-
-fn take_backticks(
-    chars: &[char],
-    start: usize,
-    current: &mut String,
-    parts: &mut Parts,
-    depth: usize,
-) -> usize {
-    match chars[start + 1..].iter().position(|c| *c == '`') {
-        Some(offset) => {
-            let end = start + 1 + offset;
-            let inner: String = chars[start + 1..end].iter().collect();
-            split_into(&inner, parts, depth + 1);
-            current.extend(&chars[start..=end]);
-            end + 1
-        }
-        None => {
-            parts.unparseable = true;
-            current.extend(&chars[start..]);
-            chars.len()
-        }
-    }
+/// Whether writing `path` lands in a repository's `.git`, links followed.
+pub fn in_git_dir(cwd: &std::path::Path, path: &str) -> bool {
+    walked(&cwd.join(path)).is_none_or(|real| real.components().any(|c| c.as_os_str() == ".git"))
 }
 
 /// A bare number, or one with a `timeout` unit suffix (`5s`, `2m`, `1h`, `1d`).
@@ -188,7 +31,8 @@ const WRAPPERS: [&str; 5] = ["time", "nohup", "nice", "timeout", "command"];
 pub fn strip_prefixes(cmd: &str) -> String {
     let mut words: Vec<&str> = cmd.split_whitespace().collect();
     while let Some(first) = words.first().copied() {
-        if is_assignment(first) {
+        // An allow rule goes by this too, and bash runs what is in the subscript of `a[…]=x`.
+        if is_assignment(first) && !first.contains('[') {
             words.remove(0);
         } else if WRAPPERS.contains(&first) {
             words.remove(0);
@@ -204,6 +48,494 @@ pub fn strip_prefixes(cmd: &str) -> String {
         }
     }
     words.join(" ")
+}
+
+/// The command a deny or ask rule should also see: the program and its
+/// arguments as the shell hands them over, with what only runs it taken off
+/// the front. Only for rules that stop a command, since it throws away options
+/// (`env -C dir`) that an allow rule must not ignore.
+pub fn unwrapped(cmd: &str) -> String {
+    program_words(cmd).join(" ")
+}
+
+/// What else a command runs, for the rules that stop a command.
+#[derive(Default)]
+pub struct Also {
+    /// The program without its directory, what `eval`, a shell's `-c` or a
+    /// here-string is handed, and what `find` is told to run.
+    pub commands: Vec<String>,
+    /// Some of it was [`unparseable`](super::split::Parts::unparseable).
+    pub unparseable: bool,
+}
+
+pub fn also_runs(cmd: &str) -> Also {
+    let mut found = Also::default();
+    find_also_run(cmd, 0, &mut found);
+    found
+}
+
+/// Whether some of `command`, or of what it hands to a shell, cannot be read,
+/// so that no rule can say what it runs.
+pub fn unreadable(command: &str) -> bool {
+    let parts = split(command);
+    parts.unparseable || parts.commands.iter().any(|sub| also_runs(sub).unparseable)
+}
+
+fn find_also_run(cmd: &str, depth: u8, found: &mut Also) {
+    run_by(program_words(cmd), cmd, depth, found);
+}
+
+/// `words` is a command, unwrapped, and `text` is it as typed.
+fn run_by(mut words: Vec<String>, text: &str, depth: u8, found: &mut Also) {
+    let Some(first) = words.first().cloned() else {
+        return;
+    };
+    let plain = plain_name(&first, crate::platform::shell::language());
+    if let Some(plain) = &plain {
+        words[0] = plain.clone();
+        found.commands.push(words.join(" "));
+    }
+    let first = plain.unwrap_or(first);
+    let name = program_name(&first);
+    if name != first {
+        words[0] = name.to_string();
+        found.commands.push(words.join(" "));
+    }
+    // `$SUDO rm x` and `$()rm x`: what an expansion with nothing in it leaves
+    let without = without_expansions(name);
+    if without != name && depth < 4 {
+        let mut rest = words[1..].to_vec();
+        if !without.is_empty() {
+            rest.insert(0, without);
+        }
+        let rest = without_wrappers(rest);
+        found.commands.push(rest.join(" "));
+        run_by(rest, "", depth + 1, found);
+    }
+    let rest = &words[1..];
+    // a few levels is more than anyone writes by hand
+    if depth >= 4 {
+        return;
+    }
+    if name == "find" {
+        let mut args = rest.iter();
+        while args.any(|w| matches!(w.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")) {
+            let run: Vec<String> = args
+                .by_ref()
+                .take_while(|w| !matches!(w.as_str(), ";" | "+"))
+                .cloned()
+                .collect();
+            found.commands.push(run.join(" "));
+            let inner = without_wrappers(run);
+            found.commands.push(inner.join(" "));
+            run_by(inner, "", depth + 1, found);
+        }
+    }
+    let script = match name {
+        // `flock file -c script`: the file is already off the front
+        "eval" | "-c" | "--command" => Some(rest.join(" ")),
+        "pwsh" | "powershell" => rest
+            .iter()
+            .position(|w| {
+                let flag = w.to_ascii_lowercase();
+                flag.len() > 1 && "-command".starts_with(&flag)
+            })
+            .map(|at| rest[at + 1..].join(" "))
+            .or_else(|| {
+                rest.first()
+                    .filter(|w| !w.starts_with('-'))
+                    .map(|_| rest.join(" "))
+            }),
+        "cmd" => rest
+            .iter()
+            .position(|w| w.eq_ignore_ascii_case("/c") || w.eq_ignore_ascii_case("/k"))
+            .map(|at| rest[at + 1..].join(" ")),
+        "trap" => rest.iter().find(|w| !w.starts_with('-')).cloned(),
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => {
+            let takes_script =
+                |w: &String| w.starts_with('-') && !w.starts_with("--") && w.contains('c');
+            match rest.iter().position(takes_script) {
+                Some(at) => rest[at + 1..].iter().find(|w| !w.starts_with('-')).cloned(),
+                // with no script file named, what it is fed is the script
+                None if rest.iter().all(|w| w.starts_with('-')) => here_string(text),
+                None => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some(script) = script {
+        let parts = split(&script);
+        found.unparseable |= parts.unparseable;
+        for sub in parts.commands {
+            found.commands.push(unwrapped(&sub));
+            find_also_run(&sub, depth + 1, found);
+            found.commands.push(sub);
+        }
+    }
+}
+
+/// `word` with every `$name`, `${…}` and `$(…)` taken out.
+fn without_expansions(word: &str) -> String {
+    let mut left = String::new();
+    let word = flat(word).text.replace(is_inside, "");
+    let mut rest = word.as_str();
+    while let Some((before, after)) = rest.split_once('$') {
+        left.push_str(before);
+        rest = match after.chars().next() {
+            Some('{') => after.split_once('}').map_or("", |(_, rest)| rest),
+            Some(c) if c.is_alphabetic() || c == '_' => {
+                after.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+            }
+            Some(c) => &after[c.len_utf8()..],
+            None => "",
+        };
+    }
+    left + rest
+}
+
+/// What rules call `program`, when the shell or Windows takes another spelling
+/// of it: any case, an `.exe`, a `\` path, a cmdlet's own name for `rm`.
+/// `None` when it is spelled that way already.
+fn plain_name(program: &str, language: Language) -> Option<String> {
+    if language == Language::Posix {
+        return None;
+    }
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = name.to_ascii_lowercase();
+    let name = [".exe", ".cmd", ".bat", ".com", ".ps1"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(&name);
+    let name = match name {
+        "remove-item" | "ri" | "del" | "erase" | "rd" | "rmdir" => "rm",
+        "move-item" | "mi" | "move" | "ren" | "rni" | "rename-item" => "mv",
+        "copy-item" | "cpi" | "copy" => "cp",
+        "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" => "curl",
+        name => name,
+    };
+    (name != program).then(|| name.to_string())
+}
+
+/// The word after an unquoted `<<<`.
+fn here_string(cmd: &str) -> Option<String> {
+    let mut quote = None;
+    let mut escaped = false;
+    for (at, c) in cmd.char_indices() {
+        match (quote, c) {
+            _ if escaped => escaped = false,
+            (Some('\'' | '$'), '\'') | (Some('"'), '"') => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => escaped = true,
+            (Some(_), _) => {}
+            (None, '$') if cmd[at + 1..].starts_with('\'') => {
+                quote = Some('$');
+                // the quote itself is part of the `$'`
+                escaped = true;
+            }
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '<') if cmd[at..].starts_with("<<<") => {
+                return bare_words(&cmd[at + 3..]).into_iter().next();
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// What follows the `name()` that defines a function, else all of `cmd`.
+fn function_body(cmd: &str) -> &str {
+    let Some((name, after)) = cmd.split_once('(') else {
+        return cmd;
+    };
+    let is_name = !name.trim().is_empty()
+        && name
+            .trim()
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_-:.".contains(c));
+    match after.trim_start().strip_prefix(')') {
+        Some(body) if is_name => body,
+        _ => cmd,
+    }
+}
+
+/// [`unwrapped`] as words.
+pub(super) fn program_words(cmd: &str) -> Vec<String> {
+    let cmd = function_body(cmd)
+        .trim_start_matches(['(', '{', ' ', '\t', '\n'])
+        .trim_end_matches([')', '}', ' ', '\t']);
+    let flat = flat(cmd);
+    without_wrappers(bare_words(&flat.text))
+        .iter()
+        .map(|word| flat.restore(word))
+        .collect()
+}
+
+/// The value of `flag` is the word after it. `takes` lists the options that have one, and in
+/// `-nu root` the last letter is such an option, while `-uroot` holds its value itself.
+fn value_is_next(flag: &str, takes: &[&str]) -> bool {
+    if flag.starts_with("--") {
+        return takes.contains(&flag);
+    }
+    let takes = |c: char| takes.iter().any(|t| t.len() == 2 && t.ends_with(c));
+    let letters = flag.strip_prefix('-').unwrap_or_default();
+    letters
+        .find(takes)
+        .is_some_and(|at| at + 1 == letters.len())
+}
+
+/// The command line `env -S 'rm x' y` makes of its string and what comes after it.
+fn split_string(flag: &str, tail: &[String]) -> Option<Vec<String>> {
+    let (string, tail) = match flag.strip_prefix("--split-string") {
+        Some("") => tail
+            .split_first()
+            .map(|(next, tail)| (next.as_str(), tail))?,
+        Some(value) => (value.strip_prefix('=')?, tail),
+        None => {
+            let (before, value) = flag.strip_prefix('-')?.split_once('S')?;
+            if !before.chars().all(|c| "i0v".contains(c)) {
+                return None;
+            }
+            match value {
+                "" => tail
+                    .split_first()
+                    .map(|(next, tail)| (next.as_str(), tail))?,
+                value => (value, tail),
+            }
+        }
+    };
+    let mut words = vec!["env".to_string()];
+    words.extend(bare_words(string));
+    words.extend_from_slice(tail);
+    Some(words)
+}
+
+/// `words` with what only runs the program taken off the front.
+fn without_wrappers(words: Vec<String>) -> Vec<String> {
+    let mut rest = words.as_slice();
+    while let Some((first, mut after)) = rest.split_first() {
+        let first = first.trim_start_matches(['(', '{']);
+        // the options of a wrapper whose value is the next word
+        let name = program_name(first);
+        let takes: &[&str] = match name {
+            "" | "!" | "if" | "then" | "else" | "elif" | "while" | "until" | "do" | "builtin"
+            | "coproc" | "nohup" | "command" | "setsid" => &[],
+            "time" => &["-f", "-o", "--format", "--output"],
+            "env" => &["-a", "-u", "-C", "--unset", "--chdir"],
+            "exec" => &["-a"],
+            "nice" => &["-n", "--adjustment"],
+            "flock" => &["-w", "-E", "--timeout", "--wait", "--conflict-exit-code"],
+            "chrt" => &["-T", "-P", "-D"],
+            "timeout" => &["-s", "-k", "--signal", "--kill-after"],
+            "stdbuf" => &["-i", "-o", "-e", "--input", "--output", "--error"],
+            "ionice" => &["-c", "-n", "-p", "--class", "--classdata", "--pid"],
+            "xargs" => &[
+                "-a",
+                "-d",
+                "-E",
+                "-I",
+                "-L",
+                "-n",
+                "-P",
+                "-s",
+                "--arg-file",
+                "--delimiter",
+                "--max-args",
+                "--max-procs",
+            ],
+            "sudo" | "doas" => &[
+                "-u",
+                "-g",
+                "-C",
+                "-D",
+                "-h",
+                "-p",
+                "-r",
+                "-t",
+                "-R",
+                "-T",
+                "-U",
+                "--user",
+                "--group",
+                "--close-from",
+                "--chdir",
+                "--host",
+                "--prompt",
+                "--role",
+                "--type",
+                "--chroot",
+                "--command-timeout",
+                "--other-user",
+            ],
+            // `function name`, then the body
+            "function" => {
+                rest = after.get(1..).unwrap_or_default();
+                continue;
+            }
+            // `case word in pattern)`, then the branch's first command
+            "case" => {
+                let pattern = after.iter().position(|w| w == "in").map_or(0, |at| at + 1);
+                rest = &after[pattern..];
+                continue;
+            }
+            // a `case` pattern, or the `name()` of a function
+            _ if first.ends_with(')') => &[],
+            _ if is_assignment(first) => &[],
+            _ => break,
+        };
+        while let Some((flag, tail)) = after
+            .split_first()
+            .filter(|(w, _)| w.starts_with('-') || is_assignment(w))
+        {
+            if name == "env"
+                && let Some(split) = split_string(flag, tail)
+            {
+                return without_wrappers(split);
+            }
+            after = match value_is_next(flag, takes) {
+                true => tail.get(1..).unwrap_or_default(),
+                false => tail,
+            };
+        }
+        // the duration, the lock file, the priority
+        let operand = match name {
+            "timeout" | "chrt" => after.first().is_some_and(|w| is_duration(w)),
+            "flock" => !after.is_empty(),
+            _ => false,
+        };
+        if operand {
+            after = &after[1..];
+        }
+        rest = after;
+    }
+    let mut words = rest.to_vec();
+    if let Some(first) = words.first_mut() {
+        *first = first.trim_start_matches(['(', '{']).to_string();
+    }
+    words
+}
+
+/// The text of the `$'…'` whose opening quote `chars` follows, and how many
+/// of them it takes, the closing quote included.
+fn ansi_quoted(chars: &[char]) -> (String, usize) {
+    let mut text = String::new();
+    let mut i = 0;
+    while let Some(&c) = chars.get(i) {
+        i += 1;
+        match c {
+            '\'' => break,
+            '\\' => {}
+            c => {
+                text.push(c);
+                continue;
+            }
+        }
+        let Some(&escaped) = chars.get(i) else {
+            break;
+        };
+        i += 1;
+        // `\xHH` and `\NNN` name a byte
+        let (radix, from, most) = match escaped {
+            'x' => (16, i, 2),
+            '0'..='7' => (8, i - 1, 3),
+            _ => (0, i, 0),
+        };
+        let digits: String = chars[from..]
+            .iter()
+            .take(most)
+            .take_while(|d| d.is_digit(radix))
+            .collect();
+        if radix > 0
+            && let Ok(byte) = u8::from_str_radix(&digits, radix)
+        {
+            text.push(char::from(byte));
+            i = from + digits.len();
+            continue;
+        }
+        match escaped {
+            'a' => text.push('\x07'),
+            'b' => text.push('\x08'),
+            'e' | 'E' => text.push('\x1b'),
+            'f' => text.push('\x0c'),
+            'n' => text.push('\n'),
+            'r' => text.push('\r'),
+            't' => text.push('\t'),
+            'v' => text.push('\x0b'),
+            '\\' | '\'' | '"' | '?' => text.push(escaped),
+            other => text.extend(['\\', other]),
+        }
+    }
+    (text, i)
+}
+
+/// The words of `cmd` with quotes and backslashes removed and redirections,
+/// with the files they name, left out. Nothing is expanded.
+pub(super) fn bare_words(cmd: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    // the next word is what a redirection names
+    let mut target = false;
+    let mut chars = cmd.chars().peekable();
+    let mut end = |word: &mut Option<String>, target: &mut bool| {
+        if let Some(word) = word.take()
+            && !std::mem::take(target)
+        {
+            words.push(word);
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' | '\n' => end(&mut word, &mut target),
+            '$' if chars.peek() == Some(&'$') => {
+                chars.next();
+                word.get_or_insert_default().push_str("$$");
+            }
+            // `$"…"` is `"…"` to all but a translator
+            '$' if chars.peek() == Some(&'"') => {}
+            '$' if chars.peek() == Some(&'\'') => {
+                let rest: Vec<char> = chars.clone().skip(1).collect();
+                let (text, len) = ansi_quoted(&rest);
+                word.get_or_insert_default().push_str(&text);
+                chars.nth(len);
+            }
+            '\'' => word
+                .get_or_insert_default()
+                .extend(chars.by_ref().take_while(|&c| c != '\'')),
+            '"' => {
+                let word = word.get_or_insert_default();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => match chars.next() {
+                            Some('\n') | None => {}
+                            Some(c @ ('$' | '`' | '"' | '\\')) => word.push(c),
+                            Some(c) => word.extend(['\\', c]),
+                        },
+                        c => word.push(c),
+                    }
+                }
+            }
+            '\\' => word
+                .get_or_insert_default()
+                .extend(chars.next().filter(|&c| c != '\n')),
+            // `&>`
+            '&' if chars.peek() == Some(&'>') => end(&mut word, &mut target),
+            '<' | '>' => {
+                // `2>` names a descriptor, not an argument
+                if word
+                    .as_ref()
+                    .is_some_and(|w| w.chars().all(|c| c.is_ascii_digit()))
+                {
+                    word = None;
+                }
+                end(&mut word, &mut target);
+                while chars.next_if(|c| "<>&|-".contains(*c)).is_some() {}
+                target = true;
+            }
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    end(&mut word, &mut target);
+    words
 }
 
 /// The flags a read-only program may get. Any other flag, including a
@@ -1143,9 +1475,17 @@ pub fn is_read_only(cmd: &str) -> bool {
     if program.kind != Kind::Exact {
         return false;
     }
+    let language = crate::platform::shell::language();
+    if language == Language::PowerShell && reads_only_cmdlet(&program.text) {
+        return true;
+    }
     match program.text.as_str() {
         // Nothing they are given can make them write or run anything.
-        "echo" | "true" | "false" | "test" => true,
+        "echo" | "true" | "false" => true,
+        // `test -v 'a[$(rm x)]'` runs `rm`: bash evaluates the subscript.
+        "test" => args
+            .iter()
+            .all(|w| w.kind == Kind::Exact && !matches!(w.text.as_str(), "-v" | "-R")),
         "git" => git_reads(args),
         "find" => args.iter().all(|w| match w.kind {
             Kind::Unknown | Kind::LongFlag => false,
@@ -1173,6 +1513,41 @@ pub fn is_read_only(cmd: &str) -> bool {
             }
         }
     }
+}
+
+/// Cmdlets that change nothing whatever they are given. What they could be
+/// given that runs, a block or an expression, makes a line unparseable.
+fn reads_only_cmdlet(name: &str) -> bool {
+    [
+        "compare-object",
+        "convertfrom-json",
+        "convertto-json",
+        "format-list",
+        "format-table",
+        "get-childitem",
+        "get-command",
+        "get-content",
+        "get-date",
+        "get-filehash",
+        "get-item",
+        "get-itemproperty",
+        "get-location",
+        "get-process",
+        "measure-object",
+        "out-string",
+        "resolve-path",
+        "select-object",
+        "select-string",
+        "sort-object",
+        "split-path",
+        "test-path",
+        "write-output",
+        "gci",
+        "gc",
+        "gi",
+        "dir",
+    ]
+    .contains(&name.to_ascii_lowercase().as_str())
 }
 
 /// `git [-C dir] [--no-pager] <read-only subcommand> ...` with only
@@ -1407,6 +1782,16 @@ fn words(cmd: &str) -> Option<Vec<Word>> {
                 i += 1;
             }
             '$' if next == Some('(') => return None,
+            '$' if next == Some('"') => {}
+            '$' if next == Some('\'') => {
+                let (text, len) = ansi_quoted(&chars[i + 2..]);
+                if chars.get(i + 1 + len) != Some(&'\'') {
+                    return None;
+                }
+                scan.started = true;
+                text.chars().for_each(|q| scan.literal(q));
+                i += len + 1;
+            }
             '$' => scan.expansion('$', true),
             '*' | '?' | '[' | '{' => scan.expansion(c, false),
             '~' if !scan.started => {
@@ -1461,20 +1846,104 @@ fn finish(scan: &mut Scan, redirect: &mut Option<char>, out: &mut Vec<Word>) -> 
     Some(())
 }
 
+/// Programs that run other code: a shell, an interpreter, another machine. A
+/// rule for `bash:*` or `python:*` is a rule for anything at all.
+const RUNNERS: [&str; 30] = [
+    "pwsh",
+    "powershell",
+    "cmd",
+    "nu",
+    "iex",
+    "invoke-expression",
+    "icm",
+    "invoke-command",
+    "start",
+    "saps",
+    "start-process",
+    "wsl",
+    "&",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "dash",
+    "ksh",
+    "eval",
+    "source",
+    ".",
+    "ssh",
+    "su",
+    "python",
+    "python3",
+    "node",
+    "perl",
+    "ruby",
+    "parallel",
+];
+
+/// Wrappers [`program_words`] looks past.
+const RUNS_WHAT_FOLLOWS: [&str; 17] = [
+    "builtin", "coproc", "nohup", "time", "command", "setsid", "env", "exec", "nice", "timeout",
+    "stdbuf", "ionice", "xargs", "sudo", "flock", "chrt", "trap",
+];
+
+/// `/bin/rm` is `rm`.
+pub(super) fn program_name(word: &str) -> &str {
+    let word = word.trim_start_matches(['(', '{']);
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+/// True when what one subcommand does is in its arguments and not its first
+/// word, so no rule may cover more than the text that was approved.
+pub fn runs_another(cmd: &str) -> bool {
+    let first = bare_words(cmd)
+        .into_iter()
+        .find(|word| !is_assignment(word))
+        .unwrap_or_default();
+    let language = crate::platform::shell::language();
+    let first = plain_name(&first, language).unwrap_or(first);
+    let first = program_name(&first);
+    if RUNS_WHAT_FOLLOWS.contains(&first) || first == "doas" {
+        return true;
+    }
+    let words = program_words(cmd);
+    let plain = words.first().and_then(|word| plain_name(word, language));
+    let program = plain
+        .as_deref()
+        .unwrap_or_else(|| words.first().map_or("", |word| program_name(word)));
+    RUNNERS.contains(&program)
+        || (program == "find"
+            && words
+                .iter()
+                .any(|word| matches!(word.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")))
+}
+
+/// True when one subcommand is `rm` with anything to remove.
+pub fn removes(cmd: &str) -> bool {
+    let words = program_words(cmd);
+    words.len() > 1 && {
+        let plain = plain_name(&words[0], crate::platform::shell::language());
+        plain.as_deref().unwrap_or(program_name(&words[0])) == "rm"
+    }
+}
+
 /// True when one subcommand throws work away with no way back: a recursive
 /// or forced `rm`, `git reset --hard`, a forced `git clean` or `git push`,
-/// `find -delete`, and the disk tools. `sudo` and `xargs` in front are looked
-/// past. This reads the text, so it is a seat belt and not a sandbox: a
+/// `find -delete`, and the disk tools. `sudo`, `xargs` and the other wrappers
+/// in front are looked past. This reads the text, so it is a seat belt and not a sandbox: a
 /// script that deletes is not seen.
 pub fn is_destructive(cmd: &str) -> bool {
-    let stripped = strip_prefixes(cmd);
-    let mut words: Vec<&str> = stripped.split_whitespace().collect();
-    while matches!(words.first(), Some(&"sudo" | &"xargs")) {
-        words.remove(0);
-        while words.first().is_some_and(|word| word.starts_with('-')) {
-            words.remove(0);
-        }
+    let mut words = program_words(cmd);
+    if let Some(first) = words.first_mut()
+        && let Some(plain) = plain_name(first, crate::platform::shell::language())
+    {
+        *first = plain;
+        // `-Recurse`, or any start of it
+        words
+            .iter_mut()
+            .for_each(|word| word.make_ascii_lowercase());
     }
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let Some((program, rest)) = words.split_first() else {
         return false;
     };
@@ -1524,10 +1993,37 @@ pub fn is_file_command(cmd: &str, cwd: &std::path::Path) -> bool {
 
 /// [`is_file_command`] with more directories that count as inside.
 pub fn is_file_command_in(cmd: &str, cwd: &std::path::Path, extra: &[std::path::PathBuf]) -> bool {
+    is_file_command_as(cmd, cwd, extra, crate::platform::shell::language())
+}
+
+fn is_file_command_as(
+    cmd: &str,
+    cwd: &std::path::Path,
+    extra: &[std::path::PathBuf],
+    language: Language,
+) -> bool {
     if cmd.contains(['$', '~']) {
         return false;
     }
-    let Some(words) = words(&strip_prefixes(cmd)) else {
+    let mut cmd = strip_prefixes(cmd);
+    if language != Language::Posix {
+        // `-Destination:C:\x` and `a,b` hide paths from the check below, and
+        // `HKLM:\x` is one that is not a file
+        let hides = |word: &str| {
+            let word = word.trim_start_matches(['"', '\'']);
+            let drive = word.as_bytes().get(1) == Some(&b':');
+            word.contains(',')
+                || word.matches(':').count() > usize::from(drive)
+                || (word.starts_with('-')
+                    && !["-r", "-f", "-recurse", "-force"]
+                        .contains(&word.to_ascii_lowercase().as_str()))
+        };
+        if reads_differently(&cmd) || cmd.split_whitespace().any(hides) {
+            return false;
+        }
+        cmd = cmd.replace('\\', "/");
+    }
+    let Some(words) = words(&cmd) else {
         return false;
     };
     let Some((program, args)) = words.split_first() else {
@@ -1682,22 +2178,38 @@ fn past_delimiter(s: &[char], mut from: usize, delim: char, regex: bool) -> Opti
     None
 }
 
-/// `path`, resolved against `cwd` with `..` folded away, is under `cwd` or
-/// any directory in `extra`.
+/// `path`, resolved against `cwd` the way the kernel would walk it, is under
+/// `cwd` or any directory in `extra`.
 pub fn within(cwd: &std::path::Path, extra: &[std::path::PathBuf], path: &str) -> bool {
+    let Some(target) = walked(&cwd.join(path)) else {
+        return false;
+    };
+    std::iter::once(cwd)
+        .chain(extra.iter().map(|dir| dir.as_path()))
+        .any(|dir| walked(dir).is_some_and(|dir| target.starts_with(dir)))
+}
+
+/// Absolute `path` with every link followed and `..` applied to where the
+/// link led. Components that do not exist yet are kept as written. `None` for
+/// a link whose target cannot be resolved.
+fn walked(path: &std::path::Path) -> Option<std::path::PathBuf> {
     use std::path::Component;
-    let joined = cwd.join(path);
-    let mut folded = std::path::PathBuf::new();
-    for part in joined.components() {
+    let mut real = std::path::PathBuf::new();
+    for part in path.components() {
         match part {
             Component::ParentDir => {
-                folded.pop();
+                real.pop();
             }
             Component::CurDir => {}
-            other => folded.push(other.as_os_str()),
+            other => {
+                real.push(other.as_os_str());
+                if real.symlink_metadata().is_ok_and(|meta| meta.is_symlink()) {
+                    real = real.resolved().ok()?;
+                }
+            }
         }
     }
-    folded.starts_with(cwd) || extra.iter().any(|dir| folded.starts_with(dir))
+    Some(real)
 }
 
 /// True when the command line has a `cd` next to something that is not read
@@ -1708,9 +2220,15 @@ pub fn changes_directory(commands: &[String]) -> bool {
         .any(|cmd| strip_prefixes(cmd).split_whitespace().next() == Some("cd"))
 }
 
-fn is_assignment(word: &str) -> bool {
+pub(super) fn is_assignment(word: &str) -> bool {
     match word.split_once('=') {
         Some((name, _)) => {
+            // `a+=x`, `a[0]=x`
+            let name = name.strip_suffix('+').unwrap_or(name);
+            let name = match name.split_once('[') {
+                Some((name, index)) if index.ends_with(']') => name,
+                _ => name,
+            };
             !name.is_empty()
                 && !name.starts_with(|c: char| c.is_ascii_digit())
                 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -1721,7 +2239,85 @@ fn is_assignment(word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::split::split_as;
     use super::*;
+
+    #[test]
+    fn powershell_lines_that_read_differently_are_never_allowed() {
+        for line in [
+            "echo a`;rm x",
+            "ls | % { rm $_ }",
+            "ls | ForEach-Object Delete #\nrm x",
+            r#"echo "C:\"; rm x"#,
+            "echo (rm x)",
+            "echo \u{2018}a; rm x\u{2019}",
+            "git log --% | rm x",
+            "echo hi\rrm x",
+        ] {
+            assert!(split_as(line, Language::PowerShell).unparseable, "{line}");
+        }
+        for line in [
+            r"Get-Content src\main.rs",
+            "git log -3 | sort",
+            "git status; git diff",
+            r"rm .\build",
+        ] {
+            assert!(!split_as(line, Language::PowerShell).unparseable, "{line}");
+        }
+    }
+
+    #[test]
+    fn powershell_deny_rules_see_inside_blocks_and_past_a_backslash() {
+        for line in [
+            "ls | % { rm x }",
+            r#"echo "C:\"; rm x"#,
+            "echo (rm x)",
+            "echo hi\rrm x",
+            "r`m x",
+            "echo `#; rm x",
+            "echo <<EOF\nrm x\nEOF",
+        ] {
+            let commands = split_as(line, Language::PowerShell).commands;
+            assert!(commands.iter().any(|c| c == "rm x"), "{line}: {commands:?}");
+        }
+    }
+
+    #[test]
+    fn a_powershell_redirect_names_the_file_it_writes() {
+        let writes = |line| split_as(line, Language::PowerShell).writes;
+        assert_eq!(writes(r"echo a > ..\x")[0].1.as_deref(), Some("../x"));
+        assert!(writes("git log 2> $null").is_empty());
+        assert_eq!(writes("git log > $nullify").len(), 1);
+        assert_eq!(writes("git log > $null > x").len(), 2);
+    }
+
+    #[test]
+    fn windows_spellings_have_one_name() {
+        let plain = |name| plain_name(name, Language::PowerShell);
+        assert_eq!(plain("Remove-Item").as_deref(), Some("rm"));
+        assert_eq!(plain(r"C:\Git\bin\GIT.exe").as_deref(), Some("git"));
+        assert_eq!(plain("git"), None);
+        assert_eq!(plain_name("RM", Language::Posix), None);
+    }
+
+    #[test]
+    fn powershell_file_commands_stay_inside() {
+        let dir = tempfile::tempdir().unwrap();
+        let inside = |cmd| is_file_command_as(cmd, dir.path(), &[], Language::PowerShell);
+        assert!(inside(r"rm -Recurse build\out"));
+        assert!(inside("mkdir a"));
+        for cmd in [
+            r"rm ..\x",
+            r"cp a -Destination:C:\Windows",
+            r"rm a,..\b",
+            r"rm HKLM:\Software\x",
+        ] {
+            assert!(!inside(cmd), "{cmd}");
+        }
+        // only there is it absolute
+        #[cfg(windows)]
+        assert!(!inside(r"rm C:\Windows\x"));
+    }
 
     fn cmds(line: &str) -> Vec<String> {
         split(line).commands
@@ -1743,6 +2339,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn substitutions_are_commands_too() {
         let parts = split("echo $(rm x) `ls`");
@@ -1917,6 +2514,11 @@ mod tests {
             "git clean -fd",
             "git push --force-with-lease origin main",
             "git push -f",
+            r"\rm -rf build",
+            r#""rm" -rf build"#,
+            "setsid rm -rf build",
+            "stdbuf -oL rm -rf build",
+            ">/dev/null rm -rf build",
             "find . -name '*.o' -delete",
             "dd if=/dev/zero of=disk.img",
             "mkfs.ext4 /dev/sdb1",
@@ -1947,5 +2549,49 @@ mod tests {
         assert_eq!(strip_prefixes("timeout 1.5m rm x"), "rm x");
         assert_eq!(strip_prefixes("nice -n 5 time rm x"), "rm x");
         assert_eq!(strip_prefixes("rm FOO=1"), "rm FOO=1");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_quoted_paren_does_not_end_a_substitution() {
+        let parts = split(r#"echo $(printf "(" ; rm x)"#);
+        assert!(parts.commands.contains(&"rm x".to_string()), "{parts:?}");
+        assert!(!parts.unparseable);
+    }
+
+    #[test]
+    fn unwrapped_finds_the_program() {
+        for line in [
+            "(rm x)",
+            "{ rm x",
+            "then rm x",
+            "env rm x",
+            "exec rm x",
+            "env -u HOME A=1 rm x",
+            "( FOO=1 exec -a y rm x )",
+        ] {
+            assert_eq!(unwrapped(line), "rm x", "{line}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_project_is_not_inside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, project.join("out")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("gone"), project.join("dangling")).unwrap();
+        std::os::unix::fs::symlink(project.join("src"), project.join("alias")).unwrap();
+
+        for path in ["out/x", "out", "dangling", "out/../project/../x"] {
+            assert!(!within(&project, &[], path), "{path}");
+        }
+        for path in ["src/new.rs", "alias/new.rs", "new/dir/file"] {
+            assert!(within(&project, &[], path), "{path}");
+        }
+        assert!(within(&project, std::slice::from_ref(&outside), "out/x"));
     }
 }

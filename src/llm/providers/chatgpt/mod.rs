@@ -102,7 +102,7 @@ impl ChatgptTokens {
         cache.tokens.clone().ok_or_else(|| {
             anyhow::Error::new(ProviderError::http(
                 401,
-                "not signed in to ChatGPT; run `wizard --login chatgpt` first",
+                "not signed in to ChatGPT; run `/login chatgpt` (or `wizard --login chatgpt`) first",
             ))
         })
     }
@@ -1143,6 +1143,7 @@ fn build_final<S>(state: &mut SseState<S>) -> ChatChunk {
         cache: CacheTokens {
             read: state.cached_prompt_tokens,
             write: 0,
+            write_1h: 0,
         },
         reasoning_eval_count: state.reasoning_tokens,
         ..Default::default()
@@ -1854,7 +1855,8 @@ mod tests {
             last.cache,
             CacheTokens {
                 read: 46_080,
-                write: 0
+                write: 0,
+                write_1h: 0,
             }
         );
     }

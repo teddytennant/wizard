@@ -296,8 +296,10 @@ pub fn detect(config: &VoiceConfig, path: &OsString, home: Option<&Path>) -> Fou
                     gap = Some(format!(
                         "{} is installed but has no model. Download a ggml model such as ggml-base.en.bin \
                          (https://huggingface.co/ggerganov/whisper.cpp) and set `model = \"/path/ggml-base.en.bin\"` \
-                         under [voice] in ~/.wizard/config.toml, or put it in ~/.wizard/models/whisper/.",
-                        bin.display()
+                         under [voice] in {}, or put it in {}/.",
+                        bin.display(),
+                        crate::platform::paths::shown("config.toml"),
+                        crate::platform::paths::shown("models/whisper")
                     ));
                     None
                 }
@@ -334,11 +336,13 @@ impl Found {
         if self.transcriber.is_none() {
             needs.push(match &self.transcriber_gap {
                 Some(gap) => gap.clone(),
-                None => "a speech-to-text program: whisper.cpp (`whisper-cli` plus a ggml model \
-                         file, https://github.com/ggml-org/whisper.cpp), or vosk (`pip install vosk` \
-                         for `vosk-transcriber`); or set `command = \"my-stt {wav}\"` under [voice] \
-                         in ~/.wizard/config.toml, any program that prints the text on stdout"
-                    .to_string(),
+                None => format!(
+                    "a speech-to-text program: whisper.cpp (`whisper-cli` plus a ggml model \
+                     file, https://github.com/ggml-org/whisper.cpp), or vosk (`pip install vosk` \
+                     for `vosk-transcriber`); or set `command = \"my-stt {{wav}}\"` under [voice] \
+                     in {}, any program that prints the text on stdout",
+                    crate::platform::paths::shown("config.toml")
+                ),
             });
         }
         if needs.is_empty() {

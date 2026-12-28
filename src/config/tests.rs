@@ -18,11 +18,11 @@ fn cli(args: &[&str]) -> Cli {
 #[test]
 fn tests_never_write_to_the_real_wizard_dir() {
     // The suite exercises code that persists config (the TUI's `/vim`
-    // toggle, `/mode`, provider setup, onboarding). If this pointed at $HOME,
+    // toggle, provider setup, onboarding). If this pointed at $HOME,
     // running `cargo test` would silently overwrite the developer's own
     // config.toml, providers and all.
     let dir = Config::wizard_dir().expect("a wizard dir");
-    let home = dirs::home_dir().expect("a home dir");
+    let home = crate::platform::paths::home_dir().expect("a home dir");
     assert_ne!(dir, home.join(".wizard"));
     assert!(
         dir.starts_with(std::env::temp_dir()),
@@ -38,7 +38,6 @@ fn defaults_match_docs() {
     assert_eq!(config.ollama_host, "http://127.0.0.1:11434");
     assert_eq!(config.llamacpp_host, DEFAULT_LLAMACPP_HOST);
     assert!(config.gguf_path.is_none());
-    assert_eq!(config.mode, Mode::Genie);
     assert_eq!(config.max_steps, StepBudget::UNLIMITED);
     assert!(!config.continuous);
     assert!(!config.plan_first);
@@ -139,11 +138,21 @@ fn update_section_parses_with_partial_keys() {
 }
 
 #[test]
-fn mode_parameters() {
-    assert_eq!(Mode::Genie.temperature(), 0.8);
-    assert_eq!(Mode::Sovereign.temperature(), 0.6);
-    assert_eq!(Mode::Genie.to_string(), "genie");
-    assert_eq!(Mode::Sovereign.to_string(), "sovereign");
+fn old_coding_modes_load_but_chat_does_not_gain_project_tools() {
+    for mode in ["genie", "sovereign"] {
+        let mut config: Config =
+            toml::from_str(&format!("mode = {mode:?}\nmax_steps = 7")).unwrap();
+        config.apply_cli(&cli(&[]));
+        assert_eq!(config.max_steps, StepBudget::new(7));
+        assert!(
+            !toml::to_string(&config)
+                .unwrap()
+                .lines()
+                .any(|line| line.starts_with("mode ="))
+        );
+    }
+    let err = toml::from_str::<Config>(r#"mode = "chat""#).unwrap_err();
+    assert!(err.to_string().contains("shell tools"));
 }
 
 #[test]
@@ -151,7 +160,6 @@ fn missing_keys_take_defaults() {
     let config: Config = toml::from_str("model = \"qwen3.5:9b\"").expect("valid toml");
     assert_eq!(config.model, "qwen3.5:9b");
     assert_eq!(config.ollama_host, "http://127.0.0.1:11434");
-    assert_eq!(config.mode, Mode::Genie);
     assert_eq!(config.max_steps, StepBudget::UNLIMITED);
 }
 
@@ -190,11 +198,12 @@ fn the_code_mode_env_override_moves_in_both_directions() {
 #[test]
 fn full_file_round_trips() {
     let original = Config {
+        env_overrides: None,
         model: "llama3.3:70b".to_string(),
         ollama_host: "http://10.0.0.5:11434".to_string(),
         llamacpp_host: "http://10.0.0.5:8080".to_string(),
         gguf_path: Some("/models/qwen3-8b-q4_k_m.gguf".to_string()),
-        mode: Mode::Sovereign,
+        legacy_mode: (),
         reasoning_effort: Some(ReasoningEffort::High),
         max_steps: StepBudget::new(200),
         continuous: true,
@@ -295,7 +304,6 @@ fn full_file_round_trips() {
             api_key_env: Some("MY_SUBQ_KEY".to_string()),
             timeout_ms: 800,
             skill_min: 0.7,
-            section_min: 0.3,
         }),
         code_mode: true,
         timing: true,
@@ -334,7 +342,6 @@ fn full_file_round_trips() {
     assert_eq!(parsed.ollama_host, original.ollama_host);
     assert_eq!(parsed.llamacpp_host, original.llamacpp_host);
     assert_eq!(parsed.gguf_path, original.gguf_path);
-    assert_eq!(parsed.mode, original.mode);
     assert_eq!(parsed.reasoning_effort, original.reasoning_effort);
     assert_eq!(parsed.max_steps, original.max_steps);
     assert_eq!(parsed.continuous, original.continuous);
@@ -402,7 +409,6 @@ fn decisions_are_off_until_the_table_exists_and_default_when_it_is_empty() {
     assert_eq!(decisions.provider, "jev");
     assert_eq!(decisions.timeout(), std::time::Duration::from_millis(500));
     assert_eq!(decisions.skill_min, 0.6);
-    assert_eq!(decisions.section_min, 0.4);
 }
 
 #[test]
@@ -1506,18 +1512,6 @@ fn env_empty_values_are_ignored() {
 }
 
 #[test]
-fn cli_mode_overrides_config() {
-    let mut config = Config::default();
-    config.apply_cli(&cli(&["--mode", "sovereign"]));
-    assert_eq!(config.mode, Mode::Sovereign);
-    assert_eq!(
-        config.max_steps,
-        StepBudget::UNLIMITED,
-        "sovereign does not cap an unlimited budget"
-    );
-}
-
-#[test]
 fn plan_flag_sets_plan_first() {
     let mut config = Config::default();
     assert!(!config.plan_first);
@@ -1555,32 +1549,16 @@ fn the_completion_review_flags_set_the_key_either_way() {
 }
 
 #[test]
-fn continuous_flag_forces_sovereign() {
-    let mut config = Config::default();
-    config.apply_cli(&cli(&["--continuous"]));
-    assert_eq!(config.mode, Mode::Sovereign);
-    assert!(config.continuous);
-    assert_eq!(config.max_steps, StepBudget::UNLIMITED);
-}
-
-#[test]
-fn sovereign_keeps_explicitly_higher_max_steps() {
-    let mut config = Config {
-        max_steps: StepBudget::new(250),
-        ..Config::default()
-    };
-    config.apply_cli(&cli(&["--mode", "sovereign"]));
-    assert_eq!(config.max_steps, StepBudget::new(250));
-}
-
-#[test]
-fn sovereign_raises_a_capped_budget_to_its_floor() {
-    let mut config = Config {
-        max_steps: StepBudget::new(25),
-        ..Config::default()
-    };
-    config.apply_cli(&cli(&["--mode", "sovereign"]));
-    assert_eq!(config.max_steps, StepBudget::new(100));
+fn continuous_flag_preserves_the_budget() {
+    for max_steps in [StepBudget::UNLIMITED, StepBudget::new(7)] {
+        let mut config = Config {
+            max_steps,
+            ..Config::default()
+        };
+        config.apply_cli(&cli(&["--continuous"]));
+        assert!(config.continuous);
+        assert_eq!(config.max_steps, max_steps);
+    }
 }
 
 #[test]
@@ -1591,14 +1569,11 @@ fn step_budget_zero_is_unlimited() {
     assert_eq!(unlimited.cap(), None);
     assert_eq!(unlimited.last_step(), u32::MAX);
     assert_eq!(unlimited.to_string(), "no step limit");
-    // Unattended posture never shrinks an unlimited budget.
-    assert_eq!(unlimited.for_mode(Mode::Sovereign), StepBudget::UNLIMITED);
 
     let capped = StepBudget::new(25);
     assert_eq!(capped.cap(), Some(25));
     assert_eq!(capped.last_step(), 25);
     assert_eq!(capped.to_string(), "25 steps");
-    assert_eq!(capped.for_mode(Mode::Genie), capped);
 }
 
 #[test]
@@ -1644,19 +1619,7 @@ fn a_legacy_gui_step_budget_still_loads() {
 fn no_flags_leaves_config_untouched() {
     let mut config = Config::default();
     config.apply_cli(&cli(&[]));
-    assert_eq!(config.mode, Mode::Genie);
     assert_eq!(config.max_steps, StepBudget::UNLIMITED);
-}
-
-#[test]
-fn config_sovereign_mode_raises_a_capped_budget_without_flags() {
-    let mut config = Config {
-        mode: Mode::Sovereign,
-        max_steps: StepBudget::new(10),
-        ..Config::default()
-    };
-    config.apply_cli(&cli(&[]));
-    assert_eq!(config.max_steps, StepBudget::new(100));
 }
 
 /// A whole config file as it is actually written on disk, not a two-field
@@ -1892,4 +1855,42 @@ fn subagent_depth_takes_a_number_or_unlimited() {
     );
     let back: Config = toml::from_str(&text).expect("round trips");
     assert_eq!(back.subagent_max_depth, UNLIMITED_SUBAGENT_DEPTH);
+}
+
+#[test]
+fn saving_does_not_write_what_settings_and_the_environment_supplied() {
+    let mut config = Config {
+        model: "file-model".into(),
+        ..Config::default()
+    };
+    config.override_with(|config| {
+        config.model = "settings-model".into();
+        config.apply_env_from(|name| match name {
+            "WIZARD_LLAMACPP_HOST" => Some("http://env:1".into()),
+            _ => None,
+        });
+    });
+    assert_eq!(config.model, "settings-model");
+    let written = config.without_env();
+    assert_eq!(written.model, "file-model");
+    assert_eq!(written.llamacpp_host, Config::default().llamacpp_host);
+
+    // A choice made since is the user's, and is written.
+    config.model = "picked".into();
+    assert_eq!(config.without_env().model, "picked");
+}
+
+#[test]
+fn a_subscription_needs_no_base_url_and_takes_either_spelling() {
+    let raw = "[[providers]]\nname = \"claude-code\"\nkind = \"claude-code\"\nmodel = \"m\"\n";
+    let config = Config::from_toml(raw).expect("parses");
+    assert_eq!(config.providers[0].kind, ProviderKind::CLAUDE_CODE);
+
+    let raw = "[[providers]]\nname = \"mine\"\nkind = \"openai\"\nmodel = \"m\"\n";
+    let config = Config::from_toml(raw).expect("parses");
+    let error = config.providers[0].build().err().expect("refused");
+    assert_eq!(
+        error.to_string(),
+        "provider 'mine' in config.toml needs a `base_url`"
+    );
 }

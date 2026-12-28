@@ -24,7 +24,7 @@ pub mod cloudroute;
 pub mod limits;
 mod session;
 
-pub use session::close_idle;
+pub use session::{close_idle, keep_up_to};
 pub mod setup;
 
 use std::collections::HashMap;
@@ -99,7 +99,10 @@ struct AuthStatus {
 
 impl Cli {
     pub fn find() -> Option<Self> {
-        Self::find_in(std::env::var_os("PATH").as_deref(), dirs::home_dir())
+        Self::find_in(
+            std::env::var_os("PATH").as_deref(),
+            crate::platform::paths::home_dir(),
+        )
     }
 
     /// `claude` in one of `path`'s directories, then in `~/.local/bin`, where
@@ -165,11 +168,51 @@ impl Cli {
 
     /// Claude Code's own sign-in, on the terminal Wizard was given.
     pub fn login(&self) -> Result<()> {
+        #[cfg(unix)]
+        let _lent = LentTerminal::new();
         self.command()
             .args(["auth", "login"])
             .status()
             .with_context(|| format!("running {}", self.program.display()))?;
         Ok(())
+    }
+}
+
+/// The terminal while a child has it. Ctrl-C there is for the child, so it
+/// must not take Wizard with it, and a child that stops half way can leave the
+/// terminal without echo.
+#[cfg(unix)]
+struct LentTerminal {
+    interrupt: libc::sighandler_t,
+    modes: Option<libc::termios>,
+}
+
+#[cfg(unix)]
+impl LentTerminal {
+    fn new() -> Self {
+        // A handler and not `SIG_IGN`, which the child would inherit.
+        extern "C" fn stay(_: libc::c_int) {}
+        // SAFETY: `stay` does nothing, so it is safe to run on any signal, and
+        // `tcgetattr` only writes the struct it is given.
+        unsafe {
+            let interrupt = libc::signal(libc::SIGINT, stay as *const () as libc::sighandler_t);
+            let mut modes = std::mem::zeroed();
+            let modes = (libc::tcgetattr(0, &mut modes) == 0).then_some(modes);
+            Self { interrupt, modes }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for LentTerminal {
+    fn drop(&mut self) {
+        // SAFETY: both values are what was read from the same calls above.
+        unsafe {
+            if let Some(modes) = &self.modes {
+                libc::tcsetattr(0, libc::TCSADRAIN, modes);
+            }
+            libc::signal(libc::SIGINT, self.interrupt);
+        }
     }
 }
 
@@ -214,8 +257,9 @@ fn leave_keys_out(api_key_env: Option<&str>, exported: Option<&str>) -> Result<b
         (None, None) => Ok(false),
         (None, Some(var)) => bail!(
             "{var} is set, so Claude Code would bill that key instead of your subscription. \
-             Unset it, or set api_key_env on the claude-code provider in ~/.wizard/config.toml: \
-             \"\" to use the subscription, \"{var}\" to use the key"
+             Unset it, or set api_key_env on the claude-code provider in {config}: \
+             \"\" to use the subscription, \"{var}\" to use the key",
+            config = crate::platform::paths::shown("config.toml")
         ),
     }
 }
@@ -375,6 +419,7 @@ impl LlmProvider for ClaudeCodeProvider {
             _system_file: system_file,
             done: false,
             served_by: None,
+            model: None,
         };
         Ok(Box::pin(stream::try_unfold(turn, |mut turn| async move {
             Ok(turn.next().await?.map(|chunk| (chunk, turn)))
@@ -563,6 +608,7 @@ fn child_env(command: &mut tokio::process::Command, keyless: bool) -> &mut tokio
     if short {
         crate::llm::warm::hold(KEEP_WARM);
     }
+    crate::llm::providers::tie(command);
     if keyless {
         for var in KEY_VARS {
             command.env_remove(var);
@@ -579,6 +625,7 @@ struct Turn {
     _system_file: tempfile::NamedTempFile,
     done: bool,
     served_by: Option<String>,
+    model: Option<String>,
 }
 
 impl Turn {
@@ -590,8 +637,14 @@ impl Turn {
             let Ok(event) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            if let Some(chunk) = decode(&event, &mut self.served_by)? {
+            if event["event"]["type"] == "message_start" {
+                self.model = message_model(&event["event"]);
+            }
+            if let Some(mut chunk) = decode(&event, &mut self.served_by)? {
                 self.done = chunk.done;
+                if chunk.done {
+                    chunk.model = self.model.take();
+                }
                 return Ok(Some(chunk));
             }
         }
@@ -660,7 +713,13 @@ fn user_line(messages: &[ChatMessage], transcript: Option<&str>) -> Value {
     }
     let prefix = transcript.unwrap_or_default();
     for message in messages {
-        let mut text = String::new();
+        // The model reads one text block straight after another, and would take
+        // "fix a.rs" and "go on" for "fix a.rsgo on". The space goes in the
+        // later one: the earlier may be in the prompt cache already.
+        let after_text = content
+            .last()
+            .is_some_and(|block: &Value| block["type"] == "text");
+        let mut text = String::from(if after_text { "\n\n" } else { "" });
         if transcript.is_some() {
             let who = match message.role {
                 Role::System => "system",
@@ -668,7 +727,7 @@ fn user_line(messages: &[ChatMessage], transcript: Option<&str>) -> Value {
                 Role::Assistant => "assistant",
                 Role::Tool => "tool",
             };
-            text = format!("[{who}]\n");
+            text.push_str(&format!("[{who}]\n"));
         }
         for block in &message.content {
             match block {
@@ -700,9 +759,14 @@ fn user_line(messages: &[ChatMessage], transcript: Option<&str>) -> Value {
 }
 
 fn push_text(content: &mut Vec<Value>, text: String) {
-    if !text.is_empty() {
+    if !text.trim().is_empty() {
         content.push(json!({"type": "text", "text": text}));
     }
+}
+
+/// The model a `message_start` event names.
+fn message_model(event: &Value) -> Option<String> {
+    event["message"]["model"].as_str().map(str::to_string)
 }
 
 /// One `stream-json` event as a chunk. Text and thinking deltas stream live;
@@ -711,7 +775,9 @@ fn push_text(content: &mut Vec<Value>, text: String) {
 fn decode(event: &Value, served_by: &mut Option<String>) -> Result<Option<ChatChunk>> {
     match event["type"].as_str() {
         Some("system") => Ok(refusal_notice(event, served_by)),
-        Some("stream_event") => Ok(delta_chunk(&event["event"])),
+        Some("stream_event") => {
+            Ok(delta_chunk(&event["event"]).or_else(|| opening_chunk(&event["event"])))
+        }
         Some("result") => {
             if event["is_error"].as_bool().unwrap_or(false) {
                 return Err(turn_error(event));
@@ -788,12 +854,31 @@ fn delta_chunk(event: &Value) -> Option<ChatChunk> {
     Some(ChatChunk::text(text, thinking))
 }
 
+/// What `message_start` says the prompt cost, as a chunk of its own.
+fn opening_chunk(event: &Value) -> Option<ChatChunk> {
+    let usage = &event["message"]["usage"];
+    if event["type"] != "message_start" || !usage["input_tokens"].is_u64() {
+        return None;
+    }
+    let totals = final_chunk(usage, None, None);
+    Some(ChatChunk {
+        opening: totals
+            .prompt_eval_count
+            .map(|prompt| (prompt, totals.cache)),
+        model: message_model(event),
+        ..ChatChunk::default()
+    })
+}
+
 /// The chunk that closes a reply, carrying the `usage` Claude Code counted.
 fn final_chunk(usage: &Value, stop: Option<&str>, message: Option<ChatMessage>) -> ChatChunk {
     let count = |field: &str| usage[field].as_u64().unwrap_or(0);
     let cache = CacheTokens {
         read: count("cache_read_input_tokens"),
         write: count("cache_creation_input_tokens"),
+        write_1h: usage["cache_creation"]["ephemeral_1h_input_tokens"]
+            .as_u64()
+            .unwrap_or(0),
     };
     ChatChunk {
         message,
@@ -892,13 +977,13 @@ mod tests {
     /// --include-partial-messages` 2.1.296, trimmed to the fields read here
     /// plus one of each event that is skipped.
     const EVENTS: &str = r#"{"type":"system","subtype":"init","tools":[],"model":"claude-haiku-5-5"}
-{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":2}}}}
+{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-haiku-5-5","usage":{"input_tokens":2}}}}
 {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Recall it."}}}
 {"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Pli"}}}
 {"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"nth."}}}
 {"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Plinth."}]}}
 {"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}
-{"duration_api_ms":2178,"stop_reason":"end_turn","total_cost_usd":0.0003028,"usage":{"input_tokens":2,"cache_creation_input_tokens":717,"cache_read_input_tokens":40,"output_tokens":7,"output_tokens_details":{"thinking_tokens":3}},"is_error":false,"type":"result","subtype":"success","result":"Plinth."}
+{"duration_api_ms":2178,"stop_reason":"end_turn","total_cost_usd":0.0003028,"usage":{"input_tokens":2,"cache_creation_input_tokens":717,"cache_creation":{"ephemeral_5m_input_tokens":17,"ephemeral_1h_input_tokens":700},"cache_read_input_tokens":40,"output_tokens":7,"output_tokens_details":{"thinking_tokens":3}},"is_error":false,"type":"result","subtype":"success","result":"Plinth."}
 "#;
 
     fn provider(fake: &FakeClaude) -> ClaudeCodeProvider {
@@ -965,10 +1050,16 @@ mod tests {
             last.cache,
             CacheTokens {
                 read: 40,
-                write: 717
+                write: 717,
+                write_1h: 700,
             }
         );
         assert_eq!(last.eval_count, Some(7));
+        assert_eq!(
+            last.model.as_deref(),
+            Some("claude-haiku-5-5"),
+            "the reply names it"
+        );
         assert_eq!(last.reasoning_eval_count, Some(3));
     }
 
@@ -1085,15 +1176,26 @@ mod tests {
             texts,
             [
                 TRANSCRIPT_PREAMBLE,
-                "[user]\nread it",
-                "[assistant]\n{\"tool\": \"read_file\", \"arguments\": {\"path\": \"a\"}}",
-                "[user]\nTool result for `read_file`:\nshot",
+                "\n\n[user]\nread it",
+                "\n\n[assistant]\n{\"tool\": \"read_file\", \"arguments\": {\"path\": \"a\"}}",
+                "\n\n[user]\nTool result for `read_file`:\nshot",
             ]
         );
         assert_eq!(
             content.last().expect("the image")["source"],
             json!({"type": "base64", "media_type": "image/png", "data": "AAAA"})
         );
+    }
+
+    #[test]
+    fn two_messages_in_a_row_stay_two() {
+        let (_, line) = encode(
+            &[ChatMessage::user("fix a.rs"), ChatMessage::user("go on")],
+            "",
+        );
+        let content = &line["message"]["content"];
+        assert_eq!(content[0]["text"], "fix a.rs");
+        assert_eq!(content[1]["text"], "\n\ngo on");
     }
 
     #[test]
@@ -1120,13 +1222,16 @@ mod tests {
             "{}",
             texts[0]
         );
-        let said: Value =
-            serde_json::from_str(texts[2].strip_prefix("[assistant]\n").expect("the label"))
-                .expect("the call");
+        let said: Value = serde_json::from_str(
+            texts[2]
+                .strip_prefix("\n\n[assistant]\n")
+                .expect("the label"),
+        )
+        .expect("the call");
         assert_eq!(said["tool"], "mcp__wizard__read_file");
         assert_eq!(
             texts[3],
-            "[tool]\nTool result for `mcp__wizard__read_file`:\ncontents"
+            "\n\n[tool]\nTool result for `mcp__wizard__read_file`:\ncontents"
         );
     }
 

@@ -14,6 +14,7 @@
 //! `current_exe()`) that load their own config, exactly like a user-invoked
 //! headless run.
 
+use crate::platform::paths::Resolve as _;
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -80,7 +81,7 @@ pub struct ScheduleEntry {
     pub prompt: String,
     /// Directory the run executes in.
     pub cwd: PathBuf,
-    /// "sovereign" (default) or "continuous".
+    /// "single" (default) or "continuous".
     #[serde(default = "default_mode")]
     pub mode: String,
     /// Wall-clock cap in hours for the spawned run.
@@ -119,7 +120,7 @@ impl ScheduleEntry {
 }
 
 fn default_mode() -> String {
-    "sovereign".to_string()
+    "single".to_string()
 }
 
 fn default_enabled() -> bool {
@@ -139,7 +140,7 @@ fn resolve_cwd(cwd: Option<PathBuf>) -> Result<PathBuf> {
         Some(cwd) => cwd,
         None => std::env::current_dir().context("reading the current directory")?,
     };
-    cwd.canonicalize()
+    cwd.resolved()
         .with_context(|| format!("--cwd {}: directory must exist", cwd.display()))
 }
 
@@ -168,6 +169,7 @@ pub async fn run(cmd: ScheduleCmd) -> Result<i32> {
                 once: false,
                 expires_at: None,
             };
+            validate_entry(&entry).map_err(crate::platform::usage_error::UsageError::of)?;
             add_entry(&path, entry.clone())?;
             let next = next_occurrence(&entry, &Local::now())?;
             println!(
@@ -235,8 +237,8 @@ fn validate_name(name: &str) -> Result<()> {
 /// Reject anything but the two headless job modes.
 fn validate_mode(mode: &str) -> Result<()> {
     match mode {
-        "sovereign" | "continuous" => Ok(()),
-        other => bail!("invalid mode {other:?} (expected sovereign or continuous)"),
+        "single" | "sovereign" | "continuous" => Ok(()),
+        other => bail!("invalid mode {other:?} (expected single or continuous)"),
     }
 }
 
@@ -245,6 +247,9 @@ fn validate_entry(entry: &ScheduleEntry) -> Result<()> {
     validate_name(&entry.name)?;
     validate_mode(&entry.mode)?;
     parse_cron(&entry.cron)?;
+    if entry.prompt.trim().is_empty() {
+        bail!("the prompt is empty: say what the run should do");
+    }
     if !entry.cwd.is_dir() {
         bail!(
             "cwd {} does not exist or is not a directory",
@@ -418,11 +423,7 @@ fn list(path: &Path) -> Result<()> {
 pub fn child_args(entry: &ScheduleEntry) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     if entry.mode == "continuous" {
-        // --continuous implies sovereign.
         args.push("--continuous".to_string());
-    } else {
-        args.push("--mode".to_string());
-        args.push("sovereign".to_string());
     }
     args.push("-p".to_string());
     args.push(entry.prompt.clone());
@@ -543,9 +544,7 @@ fn prune_expired(path: &Path, entries: &[ScheduleEntry], log_path: &Path) {
 
 /// Whether a `wizard scheduler` daemon holds the lock right now. A schedule
 /// entry written while none does is stored and fires nothing until one starts.
-#[cfg(unix)]
 pub fn daemon_running() -> bool {
-    use std::os::unix::io::AsRawFd;
     let Ok(dir) = Config::wizard_dir() else {
         return false;
     };
@@ -556,16 +555,8 @@ pub fn daemon_running() -> bool {
     else {
         return false;
     };
-    // SAFETY: flock on a descriptor this function owns.
-    let acquired = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
     // Dropping the file releases the lock taken just now.
-    !acquired
-}
-
-/// No lock file semantics off Unix; assume the daemon is not known to run.
-#[cfg(not(unix))]
-pub fn daemon_running() -> bool {
-    false
+    !crate::platform::lockfile::take(&file)
 }
 
 /// Earliest next fire across enabled, valid entries, strictly after `now`.
@@ -632,7 +623,15 @@ fn prune_job_logs(jobs_dir: &Path, name: &str, keep: usize) {
         .filter(|path| {
             path.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".log"))
+                .and_then(|n| n.strip_prefix(&prefix)?.strip_suffix(".log"))
+                // Only the timestamp may follow, or `daily` takes `daily-extra`'s.
+                .is_some_and(|stamp| {
+                    stamp.len() == 15
+                        && stamp.bytes().enumerate().all(|(i, b)| match i {
+                            8 => b == b'-',
+                            _ => b.is_ascii_digit(),
+                        })
+                })
         })
         .collect();
     logs.sort();
@@ -734,10 +733,8 @@ async fn reap_jobs(jobs: &mut Vec<RunningJob>, log_path: &Path) {
 /// it stays open for the daemon's lifetime and the kernel releases the
 /// lock on process exit (including SIGKILL), so no stale-lock cleanup is
 /// ever needed.
-#[cfg(unix)]
 fn acquire_daemon_lock(wizard_dir: &Path) -> Result<std::fs::File> {
     use std::io::Write as _;
-    use std::os::unix::io::AsRawFd;
 
     std::fs::create_dir_all(wizard_dir)
         .with_context(|| format!("creating {}", wizard_dir.display()))?;
@@ -748,8 +745,7 @@ fn acquire_daemon_lock(wizard_dir: &Path) -> Result<std::fs::File> {
         .truncate(false)
         .open(&path)
         .with_context(|| format!("opening {}", path.display()))?;
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc != 0 {
+    if !crate::platform::lockfile::take(&file) {
         let holder = std::fs::read_to_string(&path).unwrap_or_default();
         let holder = holder.trim();
         bail!(
@@ -768,13 +764,6 @@ fn acquire_daemon_lock(wizard_dir: &Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
-/// Windows fallback: no flock; the daemon runs unlocked (wizard's daemon
-/// paths are Unix-first).
-#[cfg(not(unix))]
-fn acquire_daemon_lock(_wizard_dir: &Path) -> Result<()> {
-    Ok(())
-}
-
 /// Service name for the scheduler daemon: `wizard-scheduler.service` under
 /// systemd, `com.teddytennant.wizard.scheduler` under launchd.
 pub const SERVICE_NAME: &str = "wizard-scheduler";
@@ -789,7 +778,8 @@ pub const SERVICE_NAME: &str = "wizard-scheduler";
 /// only pin a directory that might later be deleted, taking the service with
 /// it.
 pub fn service_spec() -> Result<crate::platform::service::ServiceSpec> {
-    let home = dirs::home_dir().context("could not determine the home directory")?;
+    let home =
+        crate::platform::paths::home_dir().context("could not determine the home directory")?;
     crate::platform::service::ServiceSpec::for_surface(
         SERVICE_NAME,
         "Wizard scheduled runs",
@@ -880,18 +870,6 @@ pub async fn run_daemon() -> Result<i32> {
                 );
                 continue;
             }
-            if entry.spent_after_firing(now.with_timezone(&chrono::Utc)) {
-                match remove_entry(&schedule_path, &entry.name) {
-                    Ok(()) => log_line(
-                        &log_path,
-                        &format!("'{}' fires one last time and is removed", entry.name),
-                    ),
-                    Err(err) => log_line(
-                        &log_path,
-                        &format!("could not remove spent '{}': {err:#}", entry.name),
-                    ),
-                }
-            }
             match spawn_job(&entry, &jobs_dir) {
                 Ok(job) => {
                     log_line(
@@ -905,6 +883,20 @@ pub async fn run_daemon() -> Result<i32> {
                         ),
                     );
                     jobs.push(job);
+                    // Removed only once it has started, so a spawn that fails
+                    // does not cost the user the entry.
+                    if entry.spent_after_firing(now.with_timezone(&chrono::Utc)) {
+                        match remove_entry(&schedule_path, &entry.name) {
+                            Ok(()) => log_line(
+                                &log_path,
+                                &format!("'{}' fired one last time and is removed", entry.name),
+                            ),
+                            Err(err) => log_line(
+                                &log_path,
+                                &format!("could not remove spent '{}': {err:#}", entry.name),
+                            ),
+                        }
+                    }
                 }
                 Err(err) => {
                     log_line(
@@ -974,7 +966,7 @@ mod tests {
             cron: cron.to_string(),
             prompt: "do the thing".to_string(),
             cwd: std::env::temp_dir(),
-            mode: "sovereign".to_string(),
+            mode: "single".to_string(),
             max_hours: None,
             enabled: true,
             once: false,
@@ -1218,7 +1210,7 @@ mod tests {
         assert_eq!(file.entries.len(), 2);
         assert_eq!(file.entries[0].name, "nightly");
         assert_eq!(file.entries[0].cron, "0 3 * * *");
-        assert_eq!(file.entries[0].mode, "sovereign");
+        assert_eq!(file.entries[0].mode, "single");
         assert!(file.entries[0].enabled, "enabled defaults to true");
 
         // Duplicate names are rejected.
@@ -1304,12 +1296,12 @@ mod tests {
 
     #[test]
     fn no_cwd_means_the_current_directory() {
-        let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let here = std::env::current_dir().unwrap().resolved().unwrap();
         assert_eq!(resolve_cwd(None).unwrap(), here);
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
             resolve_cwd(Some(dir.path().to_path_buf())).unwrap(),
-            dir.path().canonicalize().unwrap()
+            dir.path().resolved().unwrap()
         );
         assert!(resolve_cwd(Some(dir.path().join("missing"))).is_err());
     }
@@ -1352,7 +1344,7 @@ mod tests {
                     prompt = \"p\"\n\
                     cwd = \"/tmp\"\n";
         let file: ScheduleFile = toml::from_str(text).expect("parses");
-        assert_eq!(file.entries[0].mode, "sovereign");
+        assert_eq!(file.entries[0].mode, "single");
         assert_eq!(file.entries[0].max_hours, None);
         assert!(file.entries[0].enabled);
     }
@@ -1430,7 +1422,7 @@ mod tests {
     }
 
     #[test]
-    fn child_args_sovereign_with_cap() {
+    fn child_args_single_with_cap() {
         let mut e = entry("n", "0 3 * * *");
         e.prompt = "tidy the repo".to_string();
         e.cwd = PathBuf::from("/home/user/proj");
@@ -1438,8 +1430,6 @@ mod tests {
         assert_eq!(
             child_args(&e),
             vec![
-                "--mode",
-                "sovereign",
                 "-p",
                 "tidy the repo",
                 "--cwd",
@@ -1507,5 +1497,21 @@ mod tests {
         assert_eq!(humanize_until(TimeDelta::seconds(150)), "in 2m");
         assert_eq!(humanize_until(TimeDelta::seconds(37_920)), "in 10h 32m");
         assert_eq!(humanize_until(TimeDelta::seconds(273_600)), "in 3d 4h");
+    }
+
+    #[test]
+    fn pruning_leaves_a_longer_named_entrys_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "daily-20260101-000000.log",
+            "daily-20260102-000000.log",
+            "daily-extra-20250101-000000.log",
+        ] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        prune_job_logs(dir.path(), "daily", 1);
+        assert!(!dir.path().join("daily-20260101-000000.log").exists());
+        assert!(dir.path().join("daily-20260102-000000.log").exists());
+        assert!(dir.path().join("daily-extra-20250101-000000.log").exists());
     }
 }

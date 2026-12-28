@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# job queue; see SPOOL.md
+set -u
+S=${SPOOL_DIR:?set SPOOL_DIR}
+
+die() { echo "spool: $2" >&2; exit "$1"; }
+
+state_of() {
+    local d
+    for d in waiting ready running done failed cancelled; do
+        [ -e "$S/$d/$1" ] && { echo "$d"; return 0; }
+    done
+    return 1
+}
+
+release_waiting() {
+    local f dep
+    for f in "$S"/waiting/*; do
+        [ -e "$f" ] || continue
+        dep=$(cat "$S/dep/${f##*/}")
+        case $(state_of "$dep") in
+            done) mv "$f" "$S/ready/" ;;
+            failed | cancelled) mv "$f" "$S/cancelled/" ;;
+        esac
+    done
+}
+
+cmd_init() { mkdir -p "$S"/{waiting,ready,running,done,failed,cancelled,payload,dep,result,max,tries}; }
+
+cmd_submit() {
+    local id=$1 dep= max=3
+    shift
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --after) dep=$2; shift 2 ;;
+            --max-attempts) max=$2; shift 2 ;;
+            *) die 2 "unknown option $1" ;;
+        esac
+    done
+    state_of "$id" >/dev/null && die 3 "$id exists"
+    cat >"$S/payload/$id"
+    echo "$max" >"$S/max/$id"
+    echo 0 >"$S/tries/$id"
+    if [ -n "$dep" ]; then
+        state_of "$dep" >/dev/null || die 4 "no job $dep"
+        echo "$dep" >"$S/dep/$id"
+        touch "$S/waiting/$id"
+    else
+        touch "$S/ready/$id"
+    fi
+}
+
+run_one() {
+    local id=$1 tries
+    mv "$S/ready/$id" "$S/running/$id" 2>/dev/null || return 1
+    tries=$(($(cat "$S/tries/$id") + 1))
+    echo "$tries" >"$S/tries/$id"
+    if "$SPOOL_HANDLER" <"$S/payload/$id" >"$S/result/$id"; then
+        mv "$S/running/$id" "$S/done/$id"
+    elif [ "$tries" -lt "$(cat "$S/max/$id")" ]; then
+        mv "$S/running/$id" "$S/ready/$id"
+    else
+        mv "$S/running/$id" "$S/failed/$id"
+    fi
+}
+
+next_ready() { ls -tr "$S/ready" | head -n 1; }
+
+cmd_work() {
+    local once=${1:-} id
+    while true; do
+        release_waiting
+        id=$(next_ready)
+        if [ -z "$id" ]; then
+            [ "$once" = --once ] && exit 5
+            [ -z "$(ls "$S/running")" ] && exit 0
+            sleep 0.05
+            continue
+        fi
+        run_one "$id" && [ "$once" = --once ] && exit 0
+    done
+}
+
+cmd_status() { release_waiting; state_of "$1" || die 4 "no job $1"; }
+
+cmd_counts() {
+    release_waiting
+    local d out=
+    for d in waiting ready running done failed cancelled; do
+        out+="$d=$(ls "$S/$d" | wc -l) "
+    done
+    echo "${out% }"
+}
+
+cmd_result() {
+    [ -e "$S/done/$1" ] || exit 1
+    cat "$S/result/$1"
+}
+
+cmd_cancel() {
+    local state
+    state=$(state_of "$1") || die 4 "no job $1"
+    case $state in
+        done | failed | cancelled) exit 1 ;;
+    esac
+    mv "$S/$state/$1" "$S/cancelled/$1"
+    release_waiting
+}
+
+cmd=${1:-}
+shift || true
+case $cmd in
+    init | submit | work | status | counts | result | cancel) "cmd_$cmd" "$@" ;;
+    *) die 2 "usage: spool init|submit|work|status|counts|result|cancel" ;;
+esac

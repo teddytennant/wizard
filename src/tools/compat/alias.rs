@@ -4,6 +4,7 @@
 //! arguments to the Wizard tool's, and runs that tool. Behaviour, access class
 //! and checkpointing are the inner tool's.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -71,6 +72,82 @@ impl Tool for AliasTool {
             None => out,
         })
     }
+}
+
+/// The Wizard tool a Claude Code name stands for, for a screen to draw the call as that tool.
+/// Any other name is itself. The history and headless output keep what the model called.
+pub fn presented_name(name: &str) -> &str {
+    match name {
+        "Bash" => "execute",
+        "Read" => "read_file",
+        "Write" => "write_file",
+        "Edit" => "edit_file",
+        // both look for a pattern
+        "Grep" | "Glob" => "search_files",
+        "WebFetch" => "web_fetch",
+        "WebSearch" => "web_search",
+        "TodoWrite" => "todo",
+        "Agent" | "Task" => "spawn_subagent",
+        "AskUserQuestion" => "interview",
+        "ExitPlanMode" => "exit_plan",
+        "TaskStop" => "task_kill",
+        _ => name,
+    }
+}
+
+/// `args` of a call of `name`, under the names [`presented_name`]'s tool takes. A call that
+/// is wrong stays as it was sent.
+pub fn presented_args(name: &str, args: &Value) -> Value {
+    let renamed = |pairs: &[(&str, &str)]| {
+        let mut args = args.clone();
+        if let Some(map) = args.as_object_mut() {
+            for (from, to) in pairs {
+                if let Some(value) = map.remove(*from) {
+                    map.insert(to.to_string(), value);
+                }
+            }
+        }
+        args
+    };
+    let mapped = match name {
+        "Write" | "Edit" => return renamed(&[("file_path", "path")]),
+        "Read" => {
+            let mut mapped = renamed(&[("file_path", "path"), ("offset", "start_line")]);
+            if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
+                let start = args.get("offset").and_then(Value::as_u64).unwrap_or(1);
+                mapped["end_line"] = json!(start.max(1) + limit.max(1) - 1);
+                mapped.as_object_mut().map(|map| map.remove("limit"));
+            }
+            return mapped;
+        }
+        "TaskStop" => {
+            let id = str_arg(args, "task_id").or_else(|| str_arg(args, "shell_id"));
+            return match id.and_then(|id| id.trim().parse::<u32>().ok()) {
+                Some(id) => json!({ "id": id }),
+                None => args.clone(),
+            };
+        }
+        "TodoWrite" => map_todo_write(args),
+        "Agent" | "Task" => map_agent(args),
+        "AskUserQuestion" => map_ask_user(args),
+        "ExitPlanMode" => map_exit_plan(args),
+        _ => return args.clone(),
+    };
+    mapped.unwrap_or_else(|_| args.clone())
+}
+
+/// A result of `name` laid out as [`presented_name`]'s tool lays it out: `Bash` puts a failed
+/// command's exit code first, where `execute` puts it last.
+pub fn presented_output<'a>(name: &str, output: &'a str, is_error: bool) -> Cow<'a, str> {
+    let ended = output.strip_prefix("Exit code ");
+    let Some(ended) = ended.filter(|_| name == "Bash" && is_error) else {
+        return Cow::Borrowed(output);
+    };
+    let (code, printed) = ended.split_once('\n').unwrap_or((ended, ""));
+    Cow::Owned(match printed {
+        "" => format!("exit code: {code}"),
+        printed => format!("{printed}\nexit code: {code}"),
+    })
 }
 
 /// Every alias whose inner tool is in `registry`.
@@ -277,7 +354,10 @@ pub fn aliases(registry: &ToolRegistry) -> Vec<Arc<dyn Tool>> {
 
 fn map_bash(args: &Value) -> Result<Value, String> {
     let command = str_arg(args, "command").ok_or("command is required")?;
-    let mut mapped = json!({ "command": command });
+    // Claude's Bash gives one output, so `execute` is told not to label the
+    // streams. Taking the label out afterwards cannot tell it from a line the
+    // command printed.
+    let mut mapped = json!({ "command": command, "merge_streams": true });
     if let Some(ms) = args.get("timeout").and_then(Value::as_f64) {
         if ms <= 0.0 {
             return Err("timeout must be positive".to_string());
@@ -297,7 +377,7 @@ fn map_bash(args: &Value) -> Result<Value, String> {
 /// Claude's layout for a finished command: the two streams merged under no
 /// label, `Exit code N` on its own first line when the command failed, and a
 /// fixed line for a command that printed nothing. Wizard's `execute` reports
-/// the same facts in the other order (`exit code: N` last, a `stderr:` section).
+/// the exit code in the other order (`exit code: N` last).
 fn finish_bash(mut out: ToolOutput, _args: &Value) -> ToolOutput {
     const EMPTY: &str = "(command succeeded with no output)";
     if out.content == EMPTY {
@@ -324,23 +404,10 @@ fn finish_bash(mut out: ToolOutput, _args: &Value) -> ToolOutput {
     };
     let (code, trailer) = match ending {
         Some(parts) => parts,
-        None if out.is_error || !out.content.contains("stderr:") => return out,
-        None => (String::new(), None),
+        None => return out,
     };
-    let merged = if code.is_empty() {
-        out.content.as_str()
-    } else {
-        body
-    };
-    let merged = match merged.strip_prefix("stderr:\n") {
-        Some(rest) => rest.to_string(),
-        None => merged.replacen("\nstderr:\n", "\n", 1),
-    };
-    let mut text = String::new();
-    if !code.is_empty() {
-        text.push_str(&format!("Exit code {code}"));
-    }
-    for part in [Some(merged), trailer].into_iter().flatten() {
+    let mut text = format!("Exit code {code}");
+    for part in [Some(body.to_string()), trailer].into_iter().flatten() {
         if part.is_empty() {
             continue;
         }
@@ -571,25 +638,56 @@ mod tests {
         assert!(plain.get("kill_on_timeout").is_none());
     }
 
-    #[test]
-    fn bash_failures_lead_with_the_exit_code() {
+    /// What the model reads after `Bash` runs `command`.
+    #[cfg(unix)]
+    async fn ran(command: &str) -> ToolOutput {
+        let args = map_bash(&json!({ "command": command })).unwrap();
+        let ctx = ToolContext::new(std::env::temp_dir());
+        let out = crate::tools::shell::ExecuteTool
+            .execute(args.clone(), &ctx)
+            .await
+            .unwrap();
+        finish_bash(out, &args)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_failures_lead_with_the_exit_code() {
         // oracle: `echo out; echo err >&2; exit 3` through claude mcp serve and
         // through a model turn is "Exit code 3\nout\nerr"
-        let out = bash("out\nstderr:\nerr\nexit code: 3", true);
+        let out = ran("echo out; echo err >&2; exit 3").await;
         assert_eq!(out.content, "Exit code 3\nout\nerr");
         assert!(out.is_error);
-        assert_eq!(bash("exit code: 1", true).content, "Exit code 1");
+        assert_eq!(ran("exit 1").await.content, "Exit code 1");
         assert_eq!(
-            bash("stderr:\nbash: zz: command not found\nexit code: 127", true).content,
+            ran("echo 'bash: zz: command not found' >&2; exit 127")
+                .await
+                .content,
             "Exit code 127\nbash: zz: command not found"
         );
     }
 
-    #[test]
-    fn bash_merges_stderr_into_the_output() {
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_merges_stderr_into_the_output() {
         // oracle: `echo out; echo err >&2` is "out\nerr", no label
-        assert_eq!(bash("out\nstderr:\nerr", false).content, "out\nerr");
-        assert_eq!(bash("stderr:\nonly", false).content, "only");
+        assert_eq!(ran("echo out; echo err >&2").await.content, "out\nerr");
+        assert_eq!(ran("echo only >&2").await.content, "only");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_keeps_a_line_the_command_printed_that_reads_stderr() {
+        assert_eq!(
+            ran("printf 'a\\nstderr:\\nb\\n'").await.content,
+            "a\nstderr:\nb"
+        );
+        assert_eq!(
+            ran("printf 'stderr:\\nb\\n'; echo err >&2; exit 2")
+                .await
+                .content,
+            "Exit code 2\nstderr:\nb\nerr"
+        );
     }
 
     #[test]

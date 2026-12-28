@@ -136,7 +136,7 @@ pub fn run_at(path: &Path, args: &str, root: &Path) -> Result<String, String> {
         cron,
         prompt: entry_prompt,
         cwd: root.to_path_buf(),
-        mode: "sovereign".to_string(),
+        mode: "single".to_string(),
         max_hours: Some(RUN_HOURS),
         enabled: true,
         once,

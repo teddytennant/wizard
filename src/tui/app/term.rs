@@ -135,9 +135,7 @@ fn resolve_editor() -> Option<String> {
             return Some(editor);
         }
     }
-    let nvim_on_path = std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("nvim").is_file()));
-    nvim_on_path.then(|| "nvim".to_string())
+    crate::platform::host::on_path("nvim").then(|| "nvim".to_string())
 }
 
 /// The command that opens `editor` on `path`.
@@ -148,7 +146,7 @@ fn resolve_editor() -> Option<String> {
 /// "code --wait". Its own function so that property is testable without
 /// suspending a terminal.
 fn editor_command(editor: &str, path: &std::path::Path) -> std::process::Command {
-    crate::platform::shell::command(&format!("{editor} \"{}\"", path.display()))
+    crate::platform::shell::terminal_command(&format!("{editor} \"{}\"", path.display()))
 }
 
 /// Suspend the TUI, run `editor` on `path`, then restore the TUI. Returns the
@@ -211,7 +209,6 @@ pub(super) fn edit_config_file(app: &mut App, terminal: &mut Tui) {
         Ok(status) if status.success() => match Config::load() {
             Ok(config) => {
                 app.config = config;
-                app.status.mode = app.config.mode;
                 app.status.model = app.config.active().model;
                 app.notice("config reloaded — restart for provider/model changes to take effect");
             }
@@ -264,7 +261,6 @@ pub(super) fn run_setup_suspended(
     let saved = match outcome {
         Ok(Some(config)) => {
             app.config = config;
-            app.status.mode = app.config.mode;
             true
         }
         Ok(None) => {
@@ -951,13 +947,16 @@ fn live_tty(path: &std::path::Path) -> Option<std::path::PathBuf> {
     if path.as_os_str().is_empty() {
         return None;
     }
-    let meta = std::fs::metadata(path).ok()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::FileTypeExt;
-        if !meta.file_type().is_char_device() {
+        if !std::fs::metadata(path).ok()?.file_type().is_char_device() {
             return None;
         }
+    }
+    // Windows has no terminal devices to open by path.
+    if cfg!(windows) {
+        return None;
     }
     std::fs::OpenOptions::new().write(true).open(path).ok()?;
     Some(path.to_path_buf())
@@ -1273,8 +1272,19 @@ mod tests {
             program, "code --wait",
             "the editor setting is not a program name"
         );
+        #[cfg(windows)]
+        assert_eq!(
+            (program.as_str(), args),
+            (
+                "cmd",
+                vec!["/D /S /C \"code --wait \"/some/draft.md\"\"".to_string()]
+            )
+        );
+        #[cfg(not(windows))]
         assert_eq!(program, crate::platform::shell::name());
+        #[cfg(not(windows))]
         assert_eq!(args.len(), 2, "expected <flag> <line>, got {args:?}");
+        #[cfg(not(windows))]
         assert_eq!(args[1], "code --wait \"/some/draft.md\"");
     }
 

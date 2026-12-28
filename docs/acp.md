@@ -2,9 +2,8 @@
 
 Wizard speaks the [Agent Client Protocol](https://agentclientprotocol.com/),
 so ACP editors (**Zed**, **Neovim** (CodeCompanion / avante), **Emacs**) can
-drive it as their coding agent. Same agent core as the TUI, and the protocol
-Wizard GUI drives it over;
-the surface is your editor on the other end of a pipe.
+drive it as their coding agent. The native `wizard-tui` and the
+[optional clients](https://github.com/teddytennant/wizard-clients) use the same protocol.
 
 ```bash
 wizard acp
@@ -54,6 +53,9 @@ Per turn, Wizard streams back as it works:
   `web_search`, `x_search`), execute (`execute`), fetch (`web_fetch`).
   Everything else (`memory`, `todo`, `generate_image`, every MCP tool) is
   reported as `other`, which is in practice the most common kind.
+  While an `execute` call runs, a `tool_call_update` with no status carries the
+  last few KiB it has printed, a few times a second. Each replaces the one before,
+  and the final update carries the result.
 - A **stop reason** when the turn ends: exactly `end_turn`, `cancelled`, or
   `max_turn_requests`. A run that hit `--max-hours` or a circuit breaker also
   reports `end_turn`, since ACP has no reason for either.
@@ -62,9 +64,9 @@ Cancelling in the editor (`session/cancel`) interrupts the turn cooperatively at
 the next stream or tool boundary. Wizard does its own file and shell I/O, and
 asks the editor for permission only when [permission prompts](permissions.md) are on.
 
-## Choosing the model, effort, and mode
+## Choosing the model, effort, and search backend
 
-Every session advertises five config options in its `session/new` and
+A session advertises up to four config options in its `session/new` and
 `session/load` answers, and a client changes them with
 `session/set_config_option`:
 
@@ -80,9 +82,6 @@ Every session advertises five config options in its `session/new` and
 - **`thought_level`** (category `thought_level`): `default`, `low`, `medium`,
   `high`, `xhigh`, the same levels as `/effort`, sent to models that take a
   reasoning effort and ignored by the rest.
-- **`wizard_mode`**: `genie`, `sovereign` or `chat`, as `/mode`. `chat` is
-  plain conversation with web search and nothing else (see
-  [modes.md](modes.md#chat-mode)); it is what a chat app wants.
 - **`search_backend`**: which backend `web_search` uses: `auto` (Grok when
   signed in with xAI, else DuckDuckGo; the description says which it is right
   now), `grok`, or `duckduckgo`. A keyed backend from `[web] search_backend`
@@ -96,10 +95,10 @@ well: with `"_meta": {"wizard": {"saveDefault": true}}` in
 `session/set_config_option`, a model (with its provider) or an effort is saved
 to `config.toml`, and later sessions start on it. In `session/prompt` the same
 `_meta` saves what `/provider use`, `/provider add`, `/model` or `/effort`
-picks. The full looks send it for picks, and not for `--model` or for setting a
+picks. The native `wizard-tui` sends it for picks, not for `--model` or for setting a
 session's model again. When the save fails the choice still applies, and
 `_meta.wizard.saveError` in the answer (for a command, its text) says why.
-Effort, mode and search backend apply in place; a model switch
+Effort and search backend apply in place; a model switch
 rebuilds the session's agent over its saved history, so the conversation
 continues on the new model. The answer carries the options' new state. Options can be set
 between turns, not while one is running. A session reopened with
@@ -119,7 +118,7 @@ prompt whose first word is one of them runs through the same command code the
 TUI uses instead of going to the model, and its answer comes back as
 `agent_message_chunk`s followed by `end_turn`. It applies to that session only,
 unless the prompt asks for it to be saved (see above).
-When it changes the model, effort, or mode, a `config_option_update` follows so
+When it changes the model, effort, or search backend, a `config_option_update` follows so
 the client's pickers match.
 
 Advertised:
@@ -127,9 +126,8 @@ Advertised:
 | Command | Over ACP |
 |---|---|
 | `/model <provider>/<model>` | switch this session's model (a bare tag stays on the current provider). Bare `/model` points at the model menu |
-| `/mode <genie\|sovereign\|chat>`, `/genie`, `/sovereign`, `/chat` | switch mode |
 | `/effort <low\|medium\|high\|xhigh\|default>` | set reasoning effort |
-| `/plan`, `/omakase` | toggle plan mode (plans are auto-approved over ACP) |
+| `/plan`, `/omakase` | toggle plan mode (the editor is asked to approve a finished plan) |
 | `/rewind [turn [what]]` | list rewindable turns, or go back to before one: `code`, `conversation`, `both` or `summary` |
 | `/compact` | summarize older history now |
 | `/btw <question>` | side question that stays out of history |
@@ -151,10 +149,14 @@ typed to leave it. A prompt on a provider with no key, no sign-in, or a local
 server that is not running is answered at once with what is wrong and the
 provider list, without a request to the model.
 
-Not run over ACP, and refused by name if typed: `/clear` (start a new thread
-instead; the client owns the session id), `/resume` and `/resume-claude` (use
-the client's thread history), `/login`, `/settings`, `/dashboard`, `/vim`,
-`/ui`, `/view`, `/quit`, `/exit`. Plugin commands are advertised unless the
+Not run over ACP, and answered with what to use instead if typed: `/clear`
+(start a new thread; the client owns the session id), `/resume` (the client's
+thread history), `/resume-claude`, `/settings`, `/dashboard`, `/vim`, `/view`,
+`/quit`, `/exit`. `/login <provider>` names the `wizard --login` command to run
+in a shell, unless the client says it can wait for a browser sign-in
+(`"_meta": {"wizard": {"signIn": true}}` in `initialize`). Then `/login` is
+advertised, Wizard sends `_wizard/sign_in`, and the client answers with
+`authenticate`. Plugin commands are advertised unless the
 plugin restricts them to other surfaces.
 
 Custom commands from `~/.wizard/commands/` and the project's `.wizard/commands/`
@@ -201,7 +203,9 @@ a prompt.
 
 A `_wizard/background` notification, `{"sessionId": "…"}`, is the user's Ctrl+B: every
 foreground `execute` and subagent the turn is waiting on becomes a background task (see
-[tasks](tasks.md#ctrlb)) and the turn goes on. With nothing running it is ignored.
+[tasks](tasks.md#ctrlb)) and the turn goes on. With nothing running there is nothing to move.
+If a steered message is waiting, the calls of the step that have not started are not run
+either, so send the steer first to have it read now.
 
 Each advertised command carries `_meta.duringTurn`: what a `/command` prompt sent while a turn runs
 does. `now` runs at once on what the turn leaves in the open (usage, status, `/btw`, `/diff`) and is
@@ -209,6 +213,14 @@ answered with the turn still going; `at_end` is answered with a line saying it r
 ends, and runs then, before that turn's `session/prompt` is answered; `wait` is refused with
 "a turn is running", for the client to queue. What a command said during a turn comes as an
 `agent_message_chunk` with `_meta.wizard.command` true, so it is not taken for the turn's text.
+A command sent between turns answers with one chunk marked `_meta.wizard.answer`, so that the
+answers to several commands sent in a row can be kept apart.
+
+While `session/new`, `session/load` or a change of model waits for a local model to be downloaded
+or started, the server sends `_wizard/loading` notifications, `{"text": "…", "start": true}`, before
+the request is answered. `start` marks a new step, not a byte count, and an empty `text` ends the
+wait. A `_wizard/stop_loading` notification gives up: a session opens all the same, a change of
+model fails and the old one stays, and what was downloaded is kept.
 
 Wizard's own lines in the message stream (`[wizard] text`) carry `_meta.wizard.level`: `info` for a
 notice, `error` for an error. A client that ignores it shows every one as a warning, as before.
@@ -260,7 +272,7 @@ Each one makes its provider the active one in `config.toml`, so the next
 `session/new` uses it. A second `authenticate` cancels an OAuth wait still in
 flight, which frees the callback port for it.
 
-`session/list` pages through `~/.wizard/sessions`, newest first, filtered to
+`session/list` pages through `~/.wizard/sessions`, last written first, filtered to
 the client's working directory when it names one; each entry's title is the
 session's first prompt. Sessions nothing was said in are left out.
 

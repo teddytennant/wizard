@@ -1,0 +1,13 @@
+ARENA 4096
+a 1 100 1 img
+a 2 200 64 img
+a 3 50 8
+g img
+q 130
+f 2
+p best
+a 4 40 16 net
+r 1 150
+s
+t img
+s

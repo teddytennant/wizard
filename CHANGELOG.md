@@ -12,11 +12,242 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ### Added
 
+- Windows x64 releases include `wizard.exe` and `wizard-tui.exe`. Install and update without WSL or a Rust toolchain. The agent's commands run in PowerShell, or in the shell `[shell] program` names ([docs/getting-started.md](docs/getting-started.md#windows)).
+
+### Fixed
+
+- `/ui <look>` in one window no longer changes what other windows do when they quit. They opened the look it saved, and several switching at once could end up with each other's conversations. `already on the … look` is about the window you type it in.
+- An apostrophe in a shell comment or here-document no longer hides the commands after it from `Bash` deny and ask rules, or from the check that decides what runs unasked. With such a rule set, a command that cannot be read to the end is refused, or asked about.
+- A hook's `allow` no longer answers for an `Edit` ask rule when the file is written by a redirection.
+- `test -v` is no longer taken for a read-only command: bash runs what is in the subscript it is given.
+- Quitting Wizard with a background command or subagent running writes in the session that it ended, though another Wizard has the session open. The model there was told it still ran.
+- Resuming a session with a reply that was cut off shows it as stopped, as Esc does, where the text just ended mid-sentence.
+- The command a look prints on quitting to resume the session names it, `wizard --resume <id>`. Without the id it opened the project's latest session, which could be the one in another window.
+- Deny and ask rules see the command after `sudo --user NAME`, `sudo -nu NAME`, `env -S`, `time -f FORMAT` and an array such as `a=(x y z)`.
+- `lab tui`: a `!` command after Esc no longer leaves a history that providers refuse, and `lab say` holds a run made by `lab fork -n` or `lab try` to the check it was given.
+- `wizard lab apply --undo` works after a `git gc`, which could throw away the objects it needed and leave the repository in between.
+- `wizard lab` gives a run a `/tmp` path that the task names in quotes, or with a comma or full stop after it.
+
+## [2026.12.26] - 2026-12-26
+
+### Added
+
+- `wizard lab`: agent runs that can be replayed, forked from any step onto a copy of the files as they were then, and bisected, and a bench that compares harnesses task by task with intervals. A harness is one JSON file, the agent can use the same commands on itself, and `lab search` tunes a harness for a model on some tasks and keeps the change only if tasks it hasn't seen agree. It is Python with nothing to install, and comes inside the binary ([docs/lab.md](docs/lab.md)).
+- `wizard sample` lets another program use any provider Wizard is set up with, one JSON line per request ([docs/sample.md](docs/sample.md)).
+- `wizard -p --harness FILE` runs a harness from the lab in the binary itself. `wizard core` is its logic on stdin and stdout, which `wizard lab verify` holds to the Python byte for byte. A model writes that Rust from the Python, and it is kept only if it is exactly right and faster than the last ([lab/codegen](lab/codegen/README.md)); the first one took 7 microseconds an event where the one written by hand took 2,400.
+- `bench/hard`: 15 tasks in Go, C, Rust, Python and shell with hidden checks, and `bench/tasks`: the 76 small Python repairs from the harness comparison, now as folders ([bench/README.md](bench/README.md)).
 - Wizard says when Claude's safeguards flag a request. On a Claude subscription, where Claude Code can answer with another model, a notice names both models and the reason, and the Wizard TUI's footer shows the model that took over (`claude-opus-4-8 (fallback from Fable 5.2)`) until the chosen one is back. With an Anthropic API key, where nothing takes over, the notice gives the reason, and the request is no longer sent three more times ([docs/getting-started.md](docs/getting-started.md#using-a-claude-subscription)).
-
 - The ChatGPT subscription is in `/provider add` as "ChatGPT subscription": picking it opens the browser sign-in, then adds the provider and switches to it. `/login chatgpt [force]` does the same, and a sign-in already on disk shows up as found ([docs/getting-started.md](docs/getting-started.md)).
-
 - Wizard keeps Claude Code current. With a `claude-code` provider configured it runs `claude update` in the background every 6 hours (`[update] claude_code_interval_hours`), at startup and through a long session, and refreshes the claude-code model list when the version changes, so a new Claude model reaches `/model` without updating `claude` by hand. `[update] claude_code = false` or `DISABLE_AUTOUPDATER=1` turns it off ([docs/getting-started.md](docs/getting-started.md#updating)).
+
+### Changed
+
+- `wizard -p` on a subscription reports what its tokens cost at list price in `total_cost_usd`, as Claude Code does, where it said 0.
+- A run that ends any way but finishing says how in words: `[stopped at the step limit (--max-turns)]`.
+- `[[providers]] kind = "claude-code"` works, and a `claude-code` or `cursor` entry needs no `base_url`. Another kind without one gets an error that says so.
+
+### Removed
+
+- `WIZARD_DESCRIPTIVE_PROMPT`, `WIZARD_MINIMAL_TOOLS` and `WIZARD_RESOURCE_METER`. A harness file does what they did.
+- `bench/better.py` and the scripts around it. `wizard lab bench` replaces them, and every recorded attempt stays.
+
+### Fixed
+
+- `/resume <id>` in the Wizard TUI opens that session, where it opened the picker.
+- The pi look says once that a command is running in the background, not twice.
+- Writing a checkpoint no longer makes a deleted project folder again.
+- Run from a deleted folder, Wizard says the folder is gone and to `cd` elsewhere, where it said `No such file or directory`.
+- With the key variable unset or empty, a refused request says `$NAME` is not set, where it said to check the key in it.
+- A deny rule on a command now applies when `flock`, `chrt` or `trap` runs it.
+- An allow rule such as `Bash(echo:*)` no longer lets the command redirect output anywhere: the file has to be one an edit could write unasked, and `.git` needs an `Edit` rule. `Edit`, `Write` and `Read` deny and ask rules apply to redirections too.
+- `/cost`, `/status` and `/clear` no longer drop the background command from the footer, or the warning quitting gives about it.
+- `/provider add <name> <key>` puts the new key to use in the open conversation. It was saved, and the conversation went on with the refused one.
+- Opening a session that another Wizard still has open says its background commands are running there. The model was told they had ended.
+- A reply that was being written when the terminal closed, when `/ui` switched looks or when the client went away is kept up to there, as one stopped with Esc is.
+- Switching the model or provider leaves background commands and subagents running. It ended them without a word.
+- `/ui <look>` asks once more before it switches over a reply in progress or a running background command or subagent, which switching ends.
+- After a resume, a `/ui` switch included, a background command or subagent that never reported back reads as ended when Wizard quit, not as running, and the model is told so with its next prompt.
+- The claude, codex, grok, opencode and pi looks warn and take a second press before quitting over a running background command or subagent.
+- The first save of `config.toml` writes only what differs from the defaults. It wrote nearly every one, a local `model` beside another provider among them.
+- Saving a `config.toml` with CRLF line endings keeps them.
+- `/model` works with `providers` written inline, `providers = [{ … }]`, where it said there was no provider of that name.
+- A deny or ask rule such as `Bash(rm:*)` sees through `$'rm' x` and `$"rm" x`, and `$'…'` with an escaped quote in it no longer hides the commands after it.
+- Setup's custom endpoint adds `/v1` to an address that answers 404 without it, and says so. Its messages no longer speak of a key when none was typed.
+- While a `PreToolUse` hook takes more than a second, the screen says a hook is running and for which tool, where it showed only the spinner.
+- `/provider <name>` switches to a configured provider, as `/provider use <name>` does, where it said `unknown /provider subcommand`.
+- In setup, declining the Claude Code installer returns to the list of providers, where it quit Wizard, and Esc while setting up your own endpoint goes back one screen with what you typed, where it dropped the URL and key.
+- With `--fallback-model`, a model that fails during the run is reported by the notice that switches, with the reason. It was printed as `error:` first.
+- The codex look draws the lines of a failed subagent's report as lines. They ran together, `reported was:Let me do that`.
+- `--help` calls `--output-format text` what it is, the answer written once when the run ends. It also called it streaming output.
+- A `-p` run stopped before the first token reports the time it waited in `duration_api_ms`, where it said 0, and a `total_cost_usd` of 0 no longer prints as `-0.0`.
+- Esc during a `PreToolUse` hook ends the hook and what it started, as its timeout now does, and the call is reported as not run. It said the call may have run partly or fully.
+- Esc keeps what a command had printed when something it started with `setsid` still holds its output open. The screen and the model got none of it.
+- A `model` in `~/.wizard/settings.json` is no longer copied into `config.toml` when a command saves it. It stayed there after the settings line was gone.
+- `/ui`, sign-ins, setup, `/provider` and the other commands that save `config.toml` change their own keys in it. They rewrote the file whole, which deleted its comments and unknown keys and wrote every default out.
+- Closing the terminal, or anything else that ends `wizard acp`, ends its background commands, background subagents and the turn still running. They could go on with nobody left to read them. After a `kill -9` of `wizard acp` each command's process group ends about a second later, where it ran on; what left the group with `setsid` goes on.
+- A command that moves to the background says so on its row in every look, `in background as task 1`, with no time beside it. It read as finished, with the note at the end of the output where a long one hid it.
+- In the grok and codex looks, after `wizard acp` dies a message stays in the composer and the screen says how to go on. The grok look showed `Waiting for response…` for ever, and nothing at all on its welcome screen; the codex look showed the message as sent.
+- When a model does not start and `--fallback-model` names another, the notice says why once, in words, where it printed the response body as JSON, or the URL and the error three times over.
+- A `claude` child left idle ends after 15 minutes, and one whose turn was stopped at a tool after two hours. The limit was only looked at on the next call, so an idle window kept its child for days.
+- A tool the model calls by one of Claude's names (`Write`, `Edit`, `Bash` and the rest) is drawn as Wizard's own tool in every look, so approving a `Write` shows what it writes.
+- Esc in the looks no longer kills a background task or a background subagent's command that the same turn started. Wizard stops the turn's own commands itself, with everything they started, where the looks guessed from the process tree.
+- With `WIZARD_HOME` set, `/permissions`, `/hooks`, `/doctor`, setup errors and the other messages that name a config file name it where it is, not under `~/.wizard`.
+- With `WIZARD_HOME` set, the looks read sessions, custom commands, skills, subagents and settings from there. The claude, codex and opencode looks read them from `~/.wizard`.
+- When `wizard acp` dies, the opencode and claude looks say how to go on, `wizard --resume <id>`, as the others do. The claude look said to run `wizard setup` whatever had gone wrong.
+- `wizard schedule add` refuses an empty prompt, and `--append-system-prompt-file` with a missing file says so once.
+- A command line that cannot be run as written exits 2, as an unknown flag does, where it exited 1: `-p` with no prompt, `wizard login` and a subcommand one slip away from a real one, a bad `--since`, cron expression, MCP header or `mcp add-json` argument.
+- The claude look counts the commands that failed in its folded summary, `Ran 2 shell commands (1 failed)`, where a command that exited 1 read like any other.
+- Setup wraps a hint that does not fit the screen, where 80 columns cut it off before the file or command it named.
+- `--input-format stream-json` without the matching output format exits 2, as other bad flags do, where it exited 1.
+- `wizard -c -p` says on stderr when there is no conversation here to continue and it starts a new one.
+- `/cost`, `/settings`, `wizard setup` and `wizard usage` name files where `WIZARD_HOME` puts them, where they said `~/.wizard/...`.
+- `wizard resume <id or name>` reopens that session, where it said `unexpected argument`.
+- A reply you interrupt on Claude is counted in `/cost` and `wizard usage` with an estimate of what it had written, where it counted 0 output tokens.
+- A `claude` killed in the middle of a tool call is replaced at once, where Wizard showed an error and waited about 5 s to retry.
+- In the default TUI, a message ending in an `@word` that matches no file is sent with one Enter. It took two.
+- In the `text` field of a `-p` JSON result, what the model said before each tool call no longer runs into what it said next (`step 1.Let me do step 2.`).
+- `wizard setup` offers the ChatGPT subscription, as the first run does.
+- The completion review no longer fails finished work because the request said to read or search something first. Its record of the run left those calls out without saying so; it now names them.
+- `--fallback-model` no longer exits 0 with no answer when every model is down. The last one gets all its retries, and the run fails as it would without the flag. With `--input-format stream-json` and no fallback, a turn was stopped after two failed calls; it now gets all its retries too.
+- `/cost` after a resume says its counts are since you resumed, where 0 tokens and $0 read as the whole session.
+- Esc on an API key screen in setup goes back to the list of providers, not to the first question.
+- After Esc on a `!` command the footer stops saying `stopping…` when the command has stopped, and the turn is said to be stopped. The word stayed for 2.5 seconds.
+- "Always allow" for `git -C dir commit` offers that and no more, where it offered `git:*`, push included. A command whose subcommand cannot be told is offered as it is.
+- A wait for a background task that you stop with Esc reads as stopped, live and after a resume, where it said `used task output`.
+- In the default TUI, a call to a tool the turn did not offer says `not offered`, where it said `denied` though nobody had denied it.
+- The context gauge holds steadier after `/compact` or a resume, where it has to estimate. It counts the tool definitions, and scales by how far the estimate was off the provider's last count for the conversation, which on a Claude subscription is about half. A session written by an older Wizard has no count to read back, so resuming one still shows the plain estimate until the next reply.
+- Esc before the session has opened names the message it did not send, where it spoke of a `queued message` and sent the one that was queued.
+- Answers to commands typed one right after another are each on their own, where `already on ...` ran into the list of providers.
+- A `claude` that exits as it starts now says why in its own words with a long conversation too, where Wizard said `writing to claude: Broken pipe`.
+- The Wizard TUI shows a local model being downloaded or pulled, with its size and how far it has got, where the screen showed nothing, at the start and when you switch to one. Esc or Ctrl+C stops it and keeps what was downloaded and, on a switch, the model you had.
+- In the default TUI, Enter on an empty line stops a streaming reply and sends what you queued, also when you first pressed it while the model was still thinking, where it did nothing. Pressed again, it stops the thinking too. Messages the stopped turn never read now go together, in order.
+- On macOS, a file `/rewind` put back kept its old modification time, so `make` and `cargo` could take what they had built for up to date, and a forked session was as old as the one it came from, so `-c` opened another.
+- QuickJS, which runs `plugin.js` plugins and workflow scripts, is updated for its use-after-free fixes (RUSTSEC-2026-0709). A script that ran out of its time inside a promise callback is now stopped with the reason.
+- Editing a file on a full disk no longer cuts it short: `edit_file`, `write_file` and `apply_patch` leave it as it was and say why. When there was no room for a second copy, they used to write over the only one.
+- A running command shows its last three lines under it in the default TUI.
+- When a provider refuses you, the advice fits its kind. A Claude, ChatGPT, xAI or Cursor subscription was told to replace a key it doesn't have. `/provider add <name> <key>` now also gives a configured provider a new key, your own endpoint included, where it said `no provider called`.
+- A call that a rule, a hook, plan mode or you turned down no longer reads as one that ran, live or after a resume. The codex look said `Ran rm -f zz` under its own `You canceled` line, the pi look said `(failed) Took`, and the grok look counted a refused read as a file read. A denial from a `PermissionRequest` hook or a permission prompt tool now says who denied it.
+- The codex look shows a command's output while it runs, where it said wizard does not stream it, and its approval lines say you approved wizard, not codex.
+- A command that moves to the background says so in plain words in every look. The codex, pi and opencode looks printed the instructions meant for the model, `task_output(1, wait=true)` and all.
+- A failed subagent or other tool shows why in the default TUI, where the line was cut off before the reason.
+- Ctrl+C while changing a queued message in the default TUI gives the queue back in the order it was typed. The one being changed came first.
+- In `stream-json`, a command's stderr is in `tool_use_result.stderr`, which was always empty, and no longer inside `stdout`.
+- The default TUI prints `ctrl+c twice to quit` once after wizard has stopped. Each Enter added it again.
+- `Agent(name)`, `Task(name)` and `Task` rules match subagents. They matched nothing, so a `deny` was no protection.
+- Stopping a command with Esc keeps what it had printed, on screen and in what the model is told. The lines vanished and the model heard only that it was interrupted.
+- The completion review of a `-p` run gives up on a provider that is failing as soon as the run itself would, and says each retry as it goes. It was silent for minutes and then printed the raw reply.
+- A subagent you stop reads as stopped, not as failed, in every look, live and after a resume. `wizard acp` marks a stopped call with `_meta.wizard.interrupted`.
+- Sending a queued message while a command runs no longer tells the model you pressed ctrl+b.
+- A denied command read as one that ran: `Ran 1 shell command` in the claude look, a plain `Run` in the grok look. Both say it was denied.
+- A reason typed with a denial (Tab) reached the model but was never in the transcript. It is under the denied call now, live and after a resume.
+- `duration_api_ms` in a `-p` result counts only the time spent waiting for model replies. It added up the time since each step began, so tools, gates and reviews were counted and it could be longer than the run. A reply you interrupt counts too, where it read 0.
+- `deny` and `ask` rules in a Claude Code settings file do nothing until permissions are on, and nothing said so. Wizard now names the file and how to turn them on, once, and in `wizard doctor` and `/permissions`.
+- With rules set and no permission mode named, calls no rule matches run without asking, but the footer said `ask` (`manual mode on` in the claude look) and `/permissions` disagreed. The looks, `/permissions`, hooks and the `-p` init event now say `bypassPermissions`, and Shift+Tab from there asks first. The init event, hooks and `/permissions` say it with no rules set too.
+- `deny` and `ask` rules such as `Bash(rm:*)` now match `/bin/rm`, `bash -c 'rm x'`, `eval rm x`, `find -exec rm`, `bash <<< 'rm x'` and `rm` inside a function.
+- The count of hidden output lines under a command says when more was cut than it counts.
+- A `--session-id` that cannot name a session, such as `a/b`, exits 2 like other usage errors.
+- A resumed session and the `/resume` list show a `!` command as you typed it, with its output under it, not in `<bash-input>` tags.
+- A resumed session says `denied`, `stopped` and `not run` as the live one did, not the text written for the model.
+- An interrupted reply from Claude, through the subscription or the API, is written to `usage.jsonl` with the prompt it was billed for.
+- A Claude Code process that died between two messages is replaced at once, with no `Broken pipe` error and no 5 second wait.
+- On first run, Esc or Ctrl-C while an xAI or ChatGPT sign-in is waiting goes back to the choice of provider, and so does Ctrl-C at Claude Code's own sign-in (not on Windows) or a Claude sign-in that ends signed out. Nothing is saved until the sign-in works. Ctrl-C left a config that opened signed out from then on. In the TUI the hint for a signed-out provider names `/login`.
+- "Don't ask again" for `rm q`, `sudo rm zz` or `bash -c ls` offers that exact command, where it saved `rm:*`, `sudo:*` or `bash:*`. The option says where the rule is saved, or that it lasts the session.
+- A review that answered `PASS/FAIL: FAIL` was read as a pass.
+- The completion review knows which gates the run had to pass. It failed runs for work only a gate had asked for, and for a reply it is never shown.
+- A run that exits 5 or 6, with a gate or the review still failing, says so in its `json` and `stream-json` result (`is_error`, `errors`), which read `success`.
+- A one-shot run no longer pauses a minute before reworking what a gate or a review sent back, and `[nothing changed]` is not said when a file that was already modified or untracked was edited again.
+- `-c`, `--resume` with no id, `wizard resume` and the `/resume` list go by when a session was last written to, not by its id. After resuming an older session, or with `--session-id`, `-c` opened another conversation and added to it.
+- `--gate`, `gates` in config.toml and a trusted project's `.wizard/gates.toml` hold every headless run. A plain `wizard -p` dropped them without a word and exited 0; a failing gate now gets its rework turns and exits 5, as in sovereign mode.
+- On a Claude subscription, two messages sent one after the other ran together: `fix a.rs` and `go on` read `fix a.rsgo on`.
+- Ctrl-C or Esc stops a compaction at once, in the Wizard TUI, `-p` and editors, and `/compact` can be stopped the same way. The summary call ran to the end first. The conversation is left as it was.
+- Stopping a workflow ends its agents properly. Their panes stayed at "running" and their worktrees were left behind; unchanged worktrees are now removed, and the report says where changed ones are.
+- A background subagent ended by a provider error reports how many steps it ran and what it last said, where it reported 0 steps and nothing.
+- With `/ultra` and a routing model, candidates read the request once, not twice.
+- A `/fork` on a model without native tool calling is shown its own tool list, not the parent's as well.
+- A continuous run says `nothing changed` before a pause only when nothing did.
+- `Bash` keeps a line that reads `stderr:` when the command printed it.
+- `/provider add` says `no key needed` beside a provider that needs nothing typed, where it said `nothing`.
+- A command that a killed run never finished is marked as failed when the session is resumed, where it had the mark of one that worked.
+- `wizard -p` that cannot write its answer (a full disk) says so and exits 2, in every output format, where it exited 0. A closed pipe is still quiet.
+- An invalid `--json-schema` is refused before anything is sent to the model, where it was reported after the run.
+- Tokens are priced by the model that used them. The completion review and subagents on another model were priced as the main one, so a short subscription run that edited a file reported about twice its cost, and `wizard usage` left the review out.
+- Replies no longer run together. When a turn goes on past a reply (a background command still running, a `Stop` hook), `-p` prints only the last one, and the Wizard TUI, editors, the chat gateway and json `text` set them apart.
+- On a Claude subscription, what you type after an interrupt or while a tool runs reaches the model as your message. It arrived inside the tool's result, where the model took it for output and ignored it, or ran the interrupted command again. The Cursor provider had the same fault.
+- The completion review is told how background commands ended. It never was, so it sent back work whose check had passed, and runs went on for several more minutes to prove it again.
+- On a Claude subscription, a command that ran longer than five minutes could lose its result: Claude Code stopped waiting, and the model went on as if the command had failed while Wizard was still running it. Wizard turns that limit off, and starts the child again if it ever answers a call by itself.
+- A retry that waits longer than the server asked says it is backing off.
+- A provider with no key is said as `xai needs a key`, where it was `xai is needs key`.
+- Setup no longer takes an empty key when its variable is not set, and a refused key for your own endpoint is said before the model is asked for.
+- When a `-p` run dies with half a reply, the reply comes first and the error last.
+- `-p` and `--max-budget-usd` price a Haiku 5.5 request with a prompt over 100k tokens at its higher rate. `/cost` and `wizard usage` still use the lower one.
+- `--max-budget-usd` stops a run on a subscription. It counted nothing there.
+- `/cost` estimates from the list price when a provider has no rates set, as `-p` does.
+- A mistyped `active_provider` is said on stderr by `-p` and as a warning in the Wizard TUI and in editors, before anything is sent, with the providers there are. It only went to the log.
+- A budget on a model with no known price says what rate it counts, and `total_cost_usd` reports that number instead of `null`.
+- `total_cost_usd`, `--max-budget-usd` and the token totals include the calls that compact a long conversation.
+- The Wizard TUI adds no `Spellcast for 0.0s` line under an instant answer or a call that was refused at once.
+- Claude cache writes kept for an hour are priced at 2x input instead of 1.25x.
+- Cost estimates use the current Claude list prices. Fable, Mythos, Opus and Sonnet 5.x point releases were priced as the older model, and Sonnet 5 at $3/$15 instead of $2/$10.
+- A failed model call says it once, in words: a refused key shows the server's message instead of the response body, a dead server says `cannot reach <url>: Connection refused`, and the retry line in the Wizard TUI says what it is retrying.
+- `wizard -p --output-format json` and `stream-json` write a `result` with `is_error` when the run dies on the model or before it starts (a refused key, a dead server, a bad config), where they wrote nothing.
+- A run stopped by Ctrl-C, `timeout` or another signal no longer reports `success` in its `result`.
+- A refused API key shows what the server said and then what to do. Under `-p` that is something a shell can do, not a `/provider` command.
+- In a short terminal the selected setup row is no longer hidden behind `… 2 more`.
+- Esc on the first setup screen gives the terminal back. A refused key is asked for again on its own screen (a refused key for your own endpoint used to leave the cursor on xAI), and a key that could not be checked is said before it is saved.
+- The Wizard TUI shows a command's output without the labels written for the model, counts search matches, and keeps the end of a long project path in its header.
+- `wizard login` says `wizard auth login` instead of sending the words to the model, and a bad `--cwd` names the directory.
+- Sending a message while a command runs keeps that command's row in the Wizard TUI. It vanished, and the status said it was waiting for the model.
+- `--effort` with a level there is not, and `--system-prompt-file`, `--append-system-prompt-file`, `--mcp-config` or `--add-dir` naming something that cannot be found, exit 2 and say which. `--tools` says on stderr which names are no built-in tool. All were taken without a word.
+- `--max-budget-usd` with `nan`, `inf`, `0` or less is refused; the run could never reach it. So is `--max-turns 0`, which meant no limit.
+- Calls Anthropic serves in fast mode (`/fast`) are priced at their rates, twice the model's, so `/cost`, `wizard usage` and `--max-budget-usd` no longer come out at half. They are listed under the model's name with `-fast`.
+- `wizard fix the failing test` without a terminal runs it as `-p` does, as the help said. It refused.
+- `wizard doctor` shows what is wrong with a `config.toml` once, not twice.
+- A `-p` result's `thinkingTokens` and `thinking_tokens` are the reasoning tokens the backend reported. They were always 0.
+- A queued message in the Wizard TUI names one key for sending it now, not two: `↵` in the footer, or `ctrl+x ctrl+s` under the message when a draft is in the composer or the footer has no room.
+- Sending a message now, as Enter on an empty composer does in the Wizard TUI, moves the running command to the background and starts nothing else from that step, so the message goes with its results. It waited for the command, and for every command after it in the same step. The Wizard TUI shows the message in the conversation once the agent has read it, and above the composer until then.
+- `wizard -p` reads a pipe until it closes. A producer that took over 3 seconds, or one byte that was not UTF-8, lost the whole input without a word. With a prompt of its own as well, a pipe that stays silent is left after 3 seconds and said; with no other prompt it is waited for. More than 10 MB is refused.
+- When `wizard acp` dies under the Wizard TUI, it says how to go on and Ctrl-C quits. The next message waited for the model forever.
+- The Wizard TUI says when a background command ends and how, and its footer stops counting it.
+- `wizard --print` at a terminal no longer leaves the spinner line above the answer.
+- A server address typed without `http://` or `https://` gets one, and an address that cannot be used is not retried.
+- A reply that breaks off half way is no longer answered with "Nothing answered".
+- `wizard doctor` says why a provider failed once, in plain words.
+- The retry line gives the reason a call failed, where it could say only "starting chat completion".
+- `wizard -p ""` is refused with exit 2, unless stdin brings the task.
+- A sovereign `-p` run says how it ended once.
+- The setup menu shows the selected row in a terminal too short for its border.
+- The completion review takes a background command's ending only from `task_output`, so a printed line cannot fake one.
+- `-p --output-format json` keeps stdout to the result when Wizard finds or installs `claude` or `cursor-agent`.
+- Keys in `config.toml` that nothing reads are named by `wizard doctor` and once at start, with the nearest key.
+- A reply you interrupt is kept, marked as interrupted, so the model knows what it said and `--resume` shows it. It stayed on screen and was lost to the model and the session file.
+- `/provider add chatgpt`, `/login chatgpt` and `/login xai` sign in from the Wizard TUI. The URL is shown, the session stays usable while the browser is open, and Esc stops the wait. They said to run the command in the terminal. An editor is told to run `wizard --login`.
+- A command typed in full runs as typed. `/login` and Enter ran `/reload-plugins`, `/last` ran `/release-notes` and `/settings` ran `/privacy-settings`. A name the list only guessed at is now completed, not run, in the Wizard TUI and the claude, grok, opencode and pi looks.
+- `/settings`, `/setup`, `/dashboard` and `/resume-claude` name what to use instead in the Wizard TUI and the looks. They said they were part of the terminal UI, in the terminal UI.
+- In the Wizard TUI, Enter on an empty line while the model is writing stops the reply and sends the queued message. It said it was moving a command to the background when there was none.
+- The Wizard TUI's `/` menu keeps the selected row on screen in a very short terminal.
+- Quitting the Wizard TUI over a running background command says it will be killed and asks once more.
+- A queued message no longer leaves `Queued.` and `Read:` lines around it in the Wizard TUI.
+- The Wizard TUI leaves the time off a turn that rounds to 0.0s.
+- `-p --input-format stream-json` names a line that is not JSON on stderr, and exits 1 when that left nothing to run. It skipped the line without a word.
+- A retry line with a long reason is cut between clauses, not in the middle of one.
+- The `result` of `-p --output-format json` and `stream-json` gives the HTTP status in `api_error_status` when the provider answered with one. It was always `null`.
+- A `WIZARD_HOME` that is a file or cannot be read is said as that, where it said there was no config yet.
+- Setup and the model pickers offer Fable 5.2, Opus 5.6, Sonnet 5.6 and Haiku 5.5, and OpenRouter defaults to Sonnet 5.6. Configs that name older models keep them.
+- The Wizard TUI and the other looks run on the flags `wizard` was started with. `--disallowedTools` and `--allowedTools` were dropped, so a denied command ran, and so were `--model`, `--effort`, `--max-turns` and the rest, and `effortLevel` from Claude settings on a fresh start. A flag only a headless run can use (`--gate`, `--max-hours`, `--max-budget-usd`, ...) is named. A pick of a model or effort saves that pick and nothing a flag set.
+- A settings file that does not parse no longer drops its rules without a word. It is named with line and column by `-p`, in the Wizard TUI and editors, and by `wizard doctor`, and so is a rule or list in a valid file that cannot be understood. When the file is yours or an administrator's, a headless run does not start. A project's file is warned about. A bad `--settings` or `--disallowedTools` value exits 2.
+- A reason typed when denying a tool (Tab in the Wizard TUI) reaches the model, which goes on with it. It was thrown away and the turn stopped.
+- In the Wizard TUI and the looks, a `--disallowedTools`, `--allowedTools`, `--tools` or other flag over 4096 characters was dropped without a word, so a command it refused ran. Flags are handed to the look whole, through a private file when they are long.
+- `sleep 60 | wizard -p "task"` went on without stdin, as it said, and then could hang until the pipe closed.
+- `wizard -p --input-format stream-json` panicked on a line that is not JSON when stderr was full or closed, and lost the messages after it. It goes on. Other notes a run makes on a stderr nobody can read, and the last error of a killed terminal, no longer panic either.
+- A deny or ask rule such as `Bash(rm:*)` missed `>/dev/null rm x`, `\rm x`, `"rm" x`, a `case` branch, and `rm` run by `setsid`, `stdbuf`, `xargs` or `sudo`. Allow rules match what they did before.
+- A command stopped with Esc is reported to the model as interrupted by the user, where it did not say who stopped it.
+- Setup says to change things later with `wizard setup`. It said `/setup`, which in the Wizard TUI only names other commands.
+- `/usage` and the ChatGPT sign-in errors name `/login`, which works in place, where they sent you to a shell.
+- Calls left unstarted because you sent a message, pressed Esc or the turn ended are shown as not run. They never appeared on screen.
+- A bad `--json-schema`, `--cwd`, `--agent`, `--worktree` name or `--login`, a `--provider` or `--resume` that names nothing, and a `--session-id` in use exit 2 like other bad flag values. They exited 1.
+- A subscription provider, which has no address, no longer leaves a bare `@` in the `-p --verbose` banner, `/status` or `/provider`.
+- The codex look's startup tip calls the look `/ui wizard` goes back to the usual one, not "the house one", and `/ui` in the full looks no longer offers jcode, which is gone.
+- A note typed beside a yes to a tool in the claude look reaches the model, as a message to the running turn. It was dropped.
 
 ## [2026.12.12] - 2026-12-12
 

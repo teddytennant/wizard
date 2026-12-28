@@ -1,6 +1,7 @@
 //! The small Claude Code subcommands: `setup-token`, `install`, `import`,
 //! `purge`, `stop`/`kill`, `rm`, and the names that only explain themselves.
 
+use crate::platform::paths::Resolve as _;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
@@ -66,7 +67,10 @@ pub fn run_import(source: Option<&str>, dry_run: bool, yes: bool) -> Result<i32>
         if !std::io::stdin().is_terminal() {
             bail!("not a terminal: pass --yes to import without asking");
         }
-        print!("Import them into ~/.wizard? [y/N] ");
+        print!(
+            "Import them into {}? [y/N] ",
+            crate::platform::paths::shown("")
+        );
         std::io::stdout().flush()?;
         let mut answer = String::new();
         std::io::stdin().lock().read_line(&mut answer)?;
@@ -117,7 +121,7 @@ pub(crate) fn sessions_of(dir: &Path, project: Option<&Path>) -> Vec<Doomed> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let want = project.map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
+    let want = project.map(|p| p.resolved().unwrap_or_else(|_| p.to_path_buf()));
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
@@ -130,7 +134,7 @@ pub(crate) fn sessions_of(dir: &Path, project: Option<&Path>) -> Vec<Doomed> {
         let cwd = header_cwd(&path).unwrap_or_default();
         if let Some(want) = &want {
             let here = Path::new(&cwd);
-            let here = here.canonicalize().unwrap_or_else(|_| here.to_path_buf());
+            let here = here.resolved().unwrap_or_else(|_| here.to_path_buf());
             if &here != want {
                 continue;
             }
@@ -293,15 +297,15 @@ pub enum Stub {
 }
 
 /// What a stubbed subcommand says on stderr.
-pub fn stub_message(stub: Stub) -> &'static str {
-    match stub {
+pub fn stub_message(stub: Stub) -> String {
+    let said = match stub {
         Stub::Attach => {
             "Wizard cannot attach a terminal to a detached session. `wizard agents` lists them and \
              shows what each is doing; `wizard --resume <id>` reopens the conversation."
         }
         Stub::Logs => {
             "Wizard keeps no terminal log for background sessions. `wizard agents` shows their \
-             activity, and the transcript is in ~/.wizard/sessions."
+             activity, and the transcript is in {sessions}."
         }
         Stub::Respawn => {
             "Wizard background sessions are plain processes and pick up a new binary when started \
@@ -315,7 +319,8 @@ pub fn stub_message(stub: Stub) -> &'static str {
             "ultrareview is a cloud service. `/review` runs a local multi-pass review of the \
              current diff."
         }
-    }
+    };
+    said.replace("{sessions}", &crate::platform::paths::shown("sessions"))
 }
 
 #[cfg(test)]
@@ -332,6 +337,7 @@ mod tests {
     }
 
     fn session(dir: &Path, id: &str, cwd: &str) {
+        let cwd = cwd.replace('\\', "\\\\");
         std::fs::write(
             dir.join(format!("{id}.jsonl")),
             format!("{{\"timestamp\":\"2026-01-01T00:00:00Z\",\"cwd\":\"{cwd}\",\"version\":1}}\n"),

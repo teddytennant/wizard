@@ -304,9 +304,10 @@ pub fn decide(env: &Environment) -> Decision {
                     "input: PowerShell calling user32 SetCursorPos, mouse_event and SendInput \
                      through Add-Type"
                         .into(),
-                    "wrap both in ~/.wizard/tools/computer_driver.lua, which shells out to \
-                     powershell -NoProfile -Command"
-                        .into(),
+                    format!(
+                        "wrap both in {}, which shells out to powershell -NoProfile -Command",
+                        crate::platform::paths::shown("tools/computer_driver.lua")
+                    ),
                 ],
             },
             false,
@@ -415,9 +416,10 @@ fn linux_host(env: &Environment) -> HostPath {
                 plan: vec![
                     capture,
                     input,
-                    "wrap both in ~/.wizard/tools/computer_driver.lua (LuaJIT, os.execute) \
-                     behind the driver contract"
-                        .to_string(),
+                    format!(
+                        "wrap both in {} (LuaJIT, os.execute) behind the driver contract",
+                        crate::platform::paths::shown("tools/computer_driver.lua")
+                    ),
                 ],
             }
         }

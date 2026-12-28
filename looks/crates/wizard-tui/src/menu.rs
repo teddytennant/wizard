@@ -27,7 +27,6 @@ pub enum Kind {
     /// One thing to type for a provider being added: a key, a URL. `query` holds it.
     Field,
     Efforts,
-    Modes,
 }
 
 #[derive(Clone, Debug)]
@@ -100,9 +99,8 @@ impl List {
                 label: format!("/{}", c.name),
                 detail: c.description.clone(),
                 value: c.name.clone(),
-                // `<name>` is required, so Enter completes and waits; `[name]` is optional,
-                // so Enter runs the bare command, which opens its picker if it has one
-                takes_arg: c.input_hint.contains('<'),
+                // Enter runs the bare command, which opens its picker if it has one
+                takes_arg: agent_core::commands::needs_argument(c),
             });
         }
         List::new(Kind::Slash, "commands", all)
@@ -164,10 +162,6 @@ impl List {
 
     pub fn efforts(cfg: &Config) -> List {
         List::values(Kind::Efforts, "effort", &cfg.efforts, &cfg.effort)
-    }
-
-    pub fn modes(cfg: &Config) -> List {
-        List::values(Kind::Modes, "mode", &cfg.modes, &cfg.mode)
     }
 
     /// The values a setting can have, opened at the one it has.
@@ -313,7 +307,7 @@ impl List {
                 .collect();
         } else {
             // what was typed in full comes first, then names that start with it, then the
-            // fuzzy rest: `/mode` and Enter runs /mode, never /model
+            // fuzzy rest: `/new` and Enter runs /new, never /news
             let ql = q.to_lowercase();
             let tier = |hay: &str| -> u8 {
                 let h = hay.to_lowercase();
@@ -350,6 +344,22 @@ impl List {
                 .take(200)
                 .map(|(_, _, _, i, x)| (i, x))
                 .collect();
+            let there = |(i, _): &(Item, Vec<usize>)| i.value.eq_ignore_ascii_case(q);
+            let unlisted = match self.kind {
+                Kind::Slash if !self.shown.first().is_some_and(there) => {
+                    agent_core::commands::unlisted(q)
+                }
+                _ => None,
+            };
+            if let Some(does) = unlisted {
+                let item = Item {
+                    label: format!("/{ql}"),
+                    detail: does.to_string(),
+                    value: ql,
+                    takes_arg: false,
+                };
+                self.shown.insert(0, (item, (1..=q.len()).collect()));
+            }
         }
         self.sel = self.sel.min(self.shown.len().saturating_sub(1));
         if !q.is_empty() {
@@ -381,14 +391,14 @@ impl List {
         self.shown.get(self.sel).map(|(i, _)| i)
     }
 
-    /// The window of rows to draw, keeping the selection in view.
-    pub fn window(&self) -> std::ops::Range<usize> {
+    /// The window of at most `rows` rows to draw, keeping the selection in view.
+    pub fn window(&self, rows: usize) -> std::ops::Range<usize> {
         let n = self.shown.len();
-        if n <= ROWS {
+        if n <= rows {
             return 0..n;
         }
-        let start = self.sel.saturating_sub(ROWS - 1).min(n - ROWS);
-        start..start + ROWS
+        let start = self.sel.saturating_sub(rows - 1).min(n - rows);
+        start..start + rows
     }
 }
 
@@ -485,21 +495,21 @@ mod tests {
         // a name typed in full wins over a longer one it starts
         let cmds = vec![
             SlashCommand {
-                name: "model".into(),
+                name: "news".into(),
                 description: String::new(),
                 input_hint: String::new(),
                 ..Default::default()
             },
             SlashCommand {
-                name: "mode".into(),
+                name: "new".into(),
                 description: String::new(),
                 input_hint: String::new(),
                 ..Default::default()
             },
         ];
         let mut l = List::slash(&cmds, &[]);
-        l.filter("mode");
-        assert_eq!(l.selected().unwrap().value, "mode");
+        l.filter("new");
+        assert_eq!(l.selected().unwrap().value, "new");
     }
 
     #[test]
@@ -568,7 +578,7 @@ mod tests {
         for _ in 0..10 {
             l.down();
         }
-        let w = l.window();
+        let w = l.window(ROWS);
         assert!(w.contains(&10) && w.len() == ROWS);
     }
 }

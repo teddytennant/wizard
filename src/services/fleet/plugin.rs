@@ -3,7 +3,7 @@
 
 use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 
-/// Parallel sovereign workers over git worktrees, as a plugin.
+/// Parallel workers over git worktrees, as a plugin.
 pub struct FleetPlugin {
     manifest: PluginManifest,
 }
@@ -20,7 +20,7 @@ impl FleetPlugin {
                 // A surface over the agent core declares everything the agent
                 // core can do, because that is what it can do: this one plans
                 // and synthesizes with real turns on the user's key (`Model`),
-                // spawns `wizard --mode sovereign` children and drives git
+                // spawns `wizard -p` children and drives git
                 // (`Process`), lays out worktrees and result JSON under
                 // `.wizard/fleet/` (`Filesystem`), draws a progress bar per
                 // slot (`Ui`), and every worker it starts has the whole tool

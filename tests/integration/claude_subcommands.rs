@@ -34,6 +34,7 @@ fn wizard(home: &Home, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_wizard"))
         .args(args)
         .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0)
         .env("WIZARD_HOME", home.0.join(".wizard"))
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("WIZARD_TRUST_PROJECT")
@@ -52,6 +53,12 @@ fn text(output: &Output) -> String {
 
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// `path` in a JSON string, without the `\\?\` Windows canonicalizes to.
+fn plain(path: &std::path::Path) -> String {
+    let path = path.display().to_string();
+    path.trim_start_matches(r"\\?\").replace('\\', "\\\\")
 }
 
 #[test]
@@ -103,7 +110,7 @@ fn servers_in_claude_json_are_listed_without_an_import() {
         format!(
             r#"{{"mcpServers":{{"from-user":{{"command":"echo"}}}},
                 "projects":{{"{}":{{"mcpServers":{{"from-local":{{"command":"echo"}}}}}}}}}}"#,
-            project.display()
+            plain(&project)
         ),
     )
     .unwrap();
@@ -189,7 +196,7 @@ fn purge_dry_run_lists_a_projects_conversations_and_deletes_nothing() {
         &mine,
         format!(
             "{{\"timestamp\":\"2026-01-01T00:00:00Z\",\"cwd\":\"{}\",\"version\":1}}\n",
-            project.display()
+            plain(&project)
         ),
     )
     .unwrap();
@@ -209,24 +216,81 @@ fn purge_dry_run_lists_a_projects_conversations_and_deletes_nothing() {
     assert!(!mine.exists() && other.exists());
 }
 
-/// A full look starts `wizard acp` without the run's `--provider`, so the
-/// launcher passes the name in `WIZARD_RUN_PROVIDER` and the child applies it.
+/// A full look starts `wizard acp` without the run's flags, so the launcher
+/// passes the command line in `WIZARD_RUN_FLAGS` and the child applies it.
 #[test]
 fn the_acp_child_of_a_look_applies_the_runs_provider() {
     let home = Home::new("acp-provider");
     let output = Command::new(env!("CARGO_BIN_EXE_wizard"))
         .arg("acp")
         .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0)
         .env("WIZARD_HOME", home.0.join(".wizard"))
         .env_remove("CLAUDE_CONFIG_DIR")
-        .env("WIZARD_RUN_PROVIDER", "no-such-provider")
+        .env(
+            "WIZARD_RUN_FLAGS",
+            r#"{"args":["wizard","--provider","no-such-provider"],"hidden":[]}"#,
+        )
         .current_dir(home.project())
         .output()
         .expect("binary runs");
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(2));
     assert!(
         text(&output).contains("no provider named 'no-such-provider'"),
         "{}",
         text(&output)
     );
+}
+
+/// `login` is two letters from `plugin`; the sign-in answer comes first.
+#[test]
+fn sign_in_words_get_the_sign_in_help() {
+    let home = Home::new("signin");
+    for (args, verb) in [
+        (&["login"][..], "login"),
+        (&["signin"], "login"),
+        (&["logout"], "logout"),
+        (&["login", "xai"], "login xai"),
+        (&["signin", "xai"], "login xai"),
+        (&["logout", "xai"], "logout xai"),
+    ] {
+        let out = wizard(&home, args);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {said}");
+        assert!(
+            said.contains(&format!("`wizard auth {verb}`")),
+            "{args:?}: {said}"
+        );
+        assert!(!said.contains("Did you mean"), "{args:?}: {said}");
+    }
+}
+
+#[test]
+fn a_command_line_that_cannot_be_done_exits_2() {
+    let home = Home::new("usage");
+    for args in [
+        &["-p"][..],
+        &["docter"],
+        &["mcp", "add-json", "x", "{"],
+        &["mcp", "add-json", "x", "{}"],
+        &[
+            "mcp",
+            "add",
+            "-t",
+            "http",
+            "-H",
+            "bad",
+            "x",
+            "http://localhost:1",
+        ],
+        &["schedule", "add", "n", "--cron", "bad", "--prompt", "x"],
+        &[
+            "schedule", "trigger", "add", "n", "--prompt", "x", "--cron", "bad",
+        ],
+        &["usage", "--since", "soon"],
+    ] {
+        let out = wizard(&home, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", text(&out));
+        assert!(text(&out).contains("error: "), "{args:?}: {}", text(&out));
+    }
 }

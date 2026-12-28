@@ -133,6 +133,8 @@ struct TaskEntry {
     reported: bool,
     /// Signals the monitor to kill the child. Consumed on first kill.
     kill: Option<oneshot::Sender<()>>,
+    /// The child's process group, until the child is reaped.
+    pid: Option<u32>,
     started: Instant,
     finished: Option<Instant>,
     /// Present when the task is a `Monitor`: its stdout lines are events.
@@ -190,7 +192,7 @@ impl TaskEntry {
 pub struct TaskRegistry {
     tasks: Mutex<HashMap<u32, TaskEntry>>,
     next_id: AtomicU32,
-    /// Woken when a task finishes or a monitor prints a line.
+    /// Woken when a task starts or finishes, or a monitor prints a line.
     changed: tokio::sync::Notify,
 }
 
@@ -214,11 +216,13 @@ impl TaskRegistry {
                 output: TailBuffer::with_cap(OUTPUT_CAP_BYTES),
                 reported: false,
                 kill: None,
+                pid: None,
                 started: Instant::now(),
                 finished: None,
                 monitor: None,
             },
         );
+        self.changed.notify_waiters();
         id
     }
 
@@ -364,8 +368,10 @@ impl TaskRegistry {
         let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
         if let Some(entry) = self.lock().get_mut(&id) {
             entry.kill = Some(kill_tx);
+            entry.pid = child.id();
         }
 
+        let reaper = crate::platform::process::Reaper::watch(child.id());
         let registry = Arc::clone(self);
         tokio::spawn(async move {
             // Wait for exit, kill request, or timeout. The wait future is
@@ -379,6 +385,8 @@ impl TaskRegistry {
                 };
                 tokio::pin!(wait);
                 tokio::select! {
+                    // a kill already asked for is what ended it
+                    biased;
                     _ = &mut kill_rx => None,
                     res = &mut wait => Some(res),
                 }
@@ -400,6 +408,12 @@ impl TaskRegistry {
                     TaskStatus::TimedOut
                 }
             };
+            // Ended: what it left running is left alone, and its pid can be
+            // another process's from here on.
+            drop(reaper);
+            if let Some(entry) = registry.lock().get_mut(&id) {
+                entry.pid = None;
+            }
             // Let the readers capture whatever output is still buffered
             // before the task becomes drainable.
             for reader in readers {
@@ -452,7 +466,7 @@ impl TaskRegistry {
         }
     }
 
-    /// A future that resolves at the next finish or monitor line. Enable it
+    /// A future that resolves at the next start, finish or monitor line. Enable it
     /// before checking what to wait for, or a change in between is missed.
     pub fn changed(&self) -> tokio::sync::futures::Notified<'_> {
         self.changed.notified()
@@ -521,13 +535,18 @@ impl TaskRegistry {
     /// Kill every running task (agent shutdown). The children also carry
     /// `kill_on_drop`, this makes the teardown explicit and immediate.
     pub fn kill_all(&self) {
-        let senders: Vec<oneshot::Sender<()>> = self
+        let running: Vec<(oneshot::Sender<()>, Option<u32>)> = self
             .lock()
             .values_mut()
-            .filter_map(|entry| entry.kill.take())
+            .filter_map(|entry| Some((entry.kill.take()?, entry.pid)))
             .collect();
-        for sender in senders {
+        for (sender, pid) in running {
             let _ = sender.send(());
+            // Signalled here too: the monitor may never run again, when this is
+            // the last thing before the process exits.
+            if let Some(pid) = pid {
+                crate::platform::process::kill_tree(pid);
+            }
         }
     }
 
@@ -560,10 +579,18 @@ impl TaskRegistry {
     /// Finished tasks not yet reported, each returned exactly once, ordered
     /// by id. The tail carries the last [`NOTIFY_TAIL_BYTES`] of output.
     pub fn drain_completed(&self) -> Vec<FinishedTask> {
+        self.drain_completed_if(|_| true)
+    }
+
+    /// [`drain_completed`](Self::drain_completed), taking only the tasks whose status
+    /// `take` accepts.
+    pub fn drain_completed_if(&self, take: impl Fn(TaskStatus) -> bool) -> Vec<FinishedTask> {
         let mut finished: Vec<FinishedTask> = self
             .lock()
             .iter_mut()
-            .filter(|(_, entry)| entry.status.is_finished() && !entry.reported)
+            .filter(|(_, entry)| {
+                entry.status.is_finished() && !entry.reported && take(entry.status)
+            })
             .map(|(id, entry)| {
                 entry.reported = true;
                 FinishedTask {
@@ -582,13 +609,13 @@ impl TaskRegistry {
 /// Kill a background task's whole process tree and reap the child.
 ///
 /// Background children are spawned as their own process-group leaders, so the
-/// SIGKILL goes to the whole group: the shell may fork the command rather than
+/// SIGKILL goes to everything below it: the shell may fork the command rather than
 /// exec it (dash does), and killing only the shell would leave a grandchild
 /// running, holding the output pipes open, which blocks the monitor until the
 /// orphan exits.
 async fn kill_tree(child: &mut tokio::process::Child) {
     if let Some(pid) = child.id() {
-        crate::platform::process::kill_group(pid);
+        crate::platform::process::kill_tree(pid);
     }
     let _ = child.start_kill();
     // Reaped by polling rather than `wait`: off Linux, `wait` needs a SIGCHLD
@@ -714,11 +741,12 @@ impl Tool for TaskOutputTool {
             _ => None,
         }
         .map(crate::llm::warm::cap);
+        let mut stopped = false;
         if let Some(limit) = limit {
             tokio::select! {
                 () = ctx.tasks.wait(args.id) => {}
                 () = ctx.inbox.user_wrote() => {}
-                () = crate::agent::cancelled(ctx.cancel.as_ref()) => {}
+                () = crate::agent::cancelled(ctx.cancel.as_ref()) => stopped = true,
                 () = tokio::time::sleep(limit) => {}
             }
         }
@@ -742,6 +770,12 @@ impl Tool for TaskOutputTool {
             content.push('\n');
             content.push_str(output.trim_end());
         }
+        // the wait was stopped, not the task, and the call did not do what was asked of it
+        if stopped && !task.status.is_finished() {
+            // the line the interfaces know a stopped call by
+            content.push_str("\ninterrupted by the user before it finished");
+            return Ok(ToolOutput::error(content));
+        }
         Ok(ToolOutput::ok(content))
     }
 }
@@ -762,6 +796,9 @@ impl Tool for TaskKillTool {
     }
 
     fn description(&self) -> &str {
+        if crate::platform::shell::language() != crate::platform::shell::Language::Posix {
+            return "Kill a running background task started with execute run_in_background.";
+        }
         "Kill a running background task started with execute run_in_background. \
          Agent-managed jobs only — long-lived services should use `nohup ... &`, \
          not run_in_background."
@@ -882,6 +919,7 @@ mod tests {
         assert!(buffer.truncated);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn spawn_records_exit_and_output_and_drains_exactly_once() {
         let registry = Arc::new(TaskRegistry::new());
@@ -983,6 +1021,29 @@ mod tests {
             .unwrap();
         assert!(waited.content.contains("[exit 0]"), "{}", waited.content);
         assert!(waited.content.contains("landed"), "{}", waited.content);
+    }
+
+    #[tokio::test]
+    async fn a_wait_the_user_stops_reads_as_stopped() {
+        let registry = Arc::new(TaskRegistry::new());
+        let id = registry.spawn("sleep", spawn_sh("sleep 30"));
+        let mut ctx = ctx_with(&registry);
+        let cancel = crate::agent::CancelHandle::default();
+        cancel.cancel();
+        ctx.cancel = Some(cancel);
+        let out = TaskOutputTool
+            .execute(json!({ "id": id, "wait": true }), &ctx)
+            .await
+            .unwrap();
+        assert!(out.is_error, "{}", out.content);
+        assert!(out.content.contains("[running]"), "{}", out.content);
+        assert!(
+            out.content
+                .ends_with("\ninterrupted by the user before it finished"),
+            "{}",
+            out.content
+        );
+        registry.kill_all();
     }
 
     /// `wait: true` is the same wait `subagent_status` has: block until the

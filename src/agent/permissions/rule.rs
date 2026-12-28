@@ -32,6 +32,9 @@ impl Rule {
         let (tool, spec) = match raw.find('(') {
             None => (raw, None),
             Some(open) => {
+                if !raw.contains(')') {
+                    return Err(format!("`{raw}`: no closing parenthesis"));
+                }
                 if !raw.ends_with(')') {
                     return Err(format!("`{raw}`: text after the closing parenthesis"));
                 }
@@ -41,6 +44,14 @@ impl Rule {
         };
         if tool.is_empty() {
             return Err(format!("`{raw}`: missing tool name"));
+        }
+        // `Bash[rm]` or `Bash rm` would name a tool nothing has, and so deny
+        // nothing. An MCP server's name is its own business.
+        let name_like = |c: char| c.is_alphanumeric() || "_-*.:".contains(c);
+        if !tool.starts_with("mcp__") && !tool.chars().all(name_like) {
+            return Err(format!(
+                "`{raw}`: not a tool name; a rule is Tool or Tool(specifier)"
+            ));
         }
         let spec = spec.filter(|s| !s.trim().is_empty() && s.trim() != "*");
         Ok(Rule {
@@ -66,6 +77,8 @@ impl Rule {
         }
         match (self.tool.as_str(), toolmap::class(tool)) {
             ("Edit", ToolClass::Edit) | ("Read", ToolClass::Read) => return true,
+            // what Claude Code called it before
+            ("Task", _) => return claude == "Agent",
             _ => {}
         }
         if let Some(rest) = self.tool.strip_prefix("mcp__")
@@ -121,7 +134,7 @@ impl Rule {
                 None => false,
             },
             ToolClass::Mcp | ToolClass::Other => match toolmap::claude_name(tool).as_str() {
-                "Agent" => ["agent_type", "agent", "name", "type"]
+                "Agent" => ["subagent", "agent_type", "agent", "name", "type"]
                     .iter()
                     .filter_map(|key| args.get(*key).and_then(Value::as_str))
                     .any(|name| name == spec),
@@ -143,6 +156,8 @@ impl Rule {
             let mut all = vec![command.trim().to_string()];
             for sub in shell::split(command).commands {
                 all.push(shell::strip_prefixes(&sub));
+                all.push(shell::unwrapped(&sub));
+                all.extend(shell::also_runs(&sub).commands);
                 all.push(sub);
             }
             all
@@ -201,11 +216,15 @@ fn wildcard(pattern: &str, text: &str) -> bool {
     rest.is_empty()
 }
 
-fn host_of(url: &str) -> Option<String> {
+pub(super) fn host_of(url: &str) -> Option<String> {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let host = rest.split(['/', '?', '#']).next()?;
     let host = host.rsplit('@').next()?;
-    let host = host.split(':').next()?;
+    // An IPv6 address keeps its brackets and its colons.
+    let host = match host.find(']') {
+        Some(end) if host.starts_with('[') => &host[..=end],
+        _ => host.split(':').next()?,
+    };
     Some(host.trim_end_matches('.').to_ascii_lowercase())
 }
 
@@ -224,7 +243,9 @@ fn domain_matches(pattern: &str, host: &str) -> bool {
 /// the filesystem.
 pub fn absolutize(path: &str, cwd: &Path) -> PathBuf {
     let path = match path.strip_prefix("~/") {
-        Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+        Some(rest) => crate::platform::paths::home_dir()
+            .unwrap_or_default()
+            .join(rest),
         None => PathBuf::from(path),
     };
     let joined = if path.is_absolute() {
@@ -254,7 +275,7 @@ pub fn absolutize(path: &str, cwd: &Path) -> PathBuf {
 fn path_matches(pattern: &str, root: &Path, cwd: &Path, path: &str, widen: bool) -> bool {
     let target = absolutize(path, cwd);
     let mut candidates = vec![target.clone()];
-    if let Ok(real) = std::fs::canonicalize(&target)
+    if let Ok(real) = crate::platform::paths::canonicalize(&target)
         && widen
     {
         candidates.push(real);
@@ -263,7 +284,7 @@ fn path_matches(pattern: &str, root: &Path, cwd: &Path, path: &str, widen: bool)
         Some(format!("/{abs}"))
     } else if let Some(rest) = pattern.strip_prefix("~/") {
         Some(
-            dirs::home_dir()
+            crate::platform::paths::home_dir()
                 .unwrap_or_default()
                 .join(rest)
                 .to_string_lossy()
@@ -395,6 +416,59 @@ mod tests {
         assert!(!bash("Bash(ls)", "ls -la", false));
     }
 
+    /// Spellings of `rm x` that the shell reads as `rm x`.
+    #[cfg(unix)]
+    #[test]
+    fn deny_sees_the_program_however_it_is_written() {
+        for line in [
+            ">/dev/null rm x",
+            "2>&1 rm x",
+            ">&2 rm x",
+            "&>log rm x",
+            ">| out rm x",
+            "< in rm x",
+            "rm>out x",
+            r"\rm x",
+            r#""rm" x"#,
+            "'rm' x",
+            r#"r""m x"#,
+            "$'rm' x",
+            r#"$"rm" x"#,
+            r"$'\x72\155' x",
+            r"r$'m' x",
+            r"echo $'\'' ; rm x #'",
+            r"echo $(printf $'\'' && rm x && echo \')",
+            "case a in a) rm x;; esac",
+            "case a in (a) rm x;; esac",
+            "case a in\n b|c) ls;;\n *) rm x\nesac",
+            "setsid rm x",
+            "setsid -f rm x",
+            "stdbuf -oL rm x",
+            "stdbuf -o L -e0 rm x",
+            "xargs rm x",
+            "echo x | xargs -0 -n 1 rm x",
+            "sudo -u root rm x",
+            "timeout -s KILL 5 rm x",
+            "coproc rm x",
+            "f() { rm x; }",
+        ] {
+            assert!(bash("Bash(rm:*)", line, true), "{line}");
+        }
+        for line in [
+            "echo '>x rm y'",
+            "echo \">\" rm x",
+            "ls rm",
+            "cat < rm",
+            r"echo $'\'; rm x'",
+            r#"echo "$'" 'rm x'"#,
+        ] {
+            assert!(!bash("Bash(rm:*)", line, true), "{line}");
+        }
+        for line in [r"\rm x", r#""rm" x"#, "setsid rm x", ">f rm x"] {
+            assert!(!bash("Bash(rm:*)", line, false), "allow does not: {line}");
+        }
+    }
+
     #[test]
     fn deny_looks_past_assignments_and_into_compounds() {
         assert!(bash("Bash(rm:*)", "echo a && rm x", true));
@@ -471,5 +545,36 @@ mod tests {
             "https://example.com/x"
         ));
         assert!(fetch("WebFetch(domain:*)", "https://anything.org"));
+    }
+
+    #[test]
+    fn hosts_drop_the_port_and_keep_an_ipv6_address_whole() {
+        assert_eq!(host_of("http://LocalHost:3000/x").unwrap(), "localhost");
+        assert_eq!(
+            host_of("https://[2001:db8::1]:8/x").unwrap(),
+            "[2001:db8::1]"
+        );
+        assert_eq!(host_of("https://u:p@example.com./").unwrap(), "example.com");
+    }
+
+    #[test]
+    fn a_stopping_rule_sees_other_spellings_of_a_command() {
+        let rule = Rule::parse("Bash(rm:*)", Path::new("/p")).expect("a rule");
+        for line in [
+            "/bin/rm x",
+            "sudo /usr/bin/rm -rf x",
+            "/usr/bin/env rm x",
+            "bash -c 'rm x'",
+            "/bin/sh -ec \"cd /tmp; rm x\"",
+            "bash -c \"sh -c 'rm x'\"",
+            "eval rm x",
+            "eval 'true && /bin/rm x'",
+        ] {
+            assert!(rule.matches_command(line, true), "{line}");
+            assert!(!rule.matches_command(line, false), "an allow rule: {line}");
+        }
+        for line in ["bash script.sh", "echo /bin/rm x", "bash -c 'echo rm'"] {
+            assert!(!rule.matches_command(line, true), "{line}");
+        }
     }
 }

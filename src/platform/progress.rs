@@ -10,7 +10,7 @@
 //!
 //! The *implementation* below is the plain-terminal one. The interactive genie
 //! TUI draws its own spinner (`src/tui/ui/mod.rs`); everything here covers the paths
-//! that print to a normal terminal instead, headless sovereign turns, fleet
+//! that print to a normal terminal instead, headless turns, fleet
 //! workers, and llama-server startup waits, with one shared look: the TUI's
 //! braille frames, white accent, dim text.
 //!
@@ -20,10 +20,55 @@
 //! lines.
 
 use std::io::IsTerminal;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
+
+/// Takes a line, and whether it begins something (rather than counting how far it has got). An
+/// empty line says the wait is over.
+pub type Report = dyn Fn(&str, bool) + Send + Sync;
+
+/// Someone waiting on this process who cannot see its stderr: `wizard acp`'s client. A wait
+/// started inside [`WATCHER`]'s scope is told to it too, and ends when it says stop.
+#[derive(Clone)]
+pub struct Watcher {
+    pub report: Arc<Report>,
+    pub stop: Arc<tokio::sync::Notify>,
+    /// Whether a session is being opened, which happens with the model or without it: nothing
+    /// else says then why the wait failed.
+    pub opening: bool,
+}
+
+tokio::task_local! {
+    pub static WATCHER: Watcher;
+}
+
+/// The watcher of the task running now, when it has one.
+pub fn watcher() -> Option<Watcher> {
+    WATCHER.try_with(Clone::clone).ok()
+}
+
+/// How often a download tells its watcher how far it is.
+const REPORT_INTERVAL: Duration = Duration::from_millis(500);
+
+/// `downloading x: 1.2 of 20.1 GB (6%)`.
+fn how_far(label: &str, done: u64, total: Option<u64>) -> String {
+    let size = |n: u64| match n {
+        1_000_000_000.. => format!("{:.1} GB", n as f64 / 1e9),
+        _ => format!("{} MB", n / 1_000_000),
+    };
+    match total.filter(|total| *total > 0) {
+        Some(total) => format!(
+            "{label}: {} of {} ({}%)",
+            size(done),
+            size(total),
+            done.min(total) * 100 / total
+        ),
+        None => format!("{label}: {}", size(done)),
+    }
+}
 
 /// A surface's sink for slow work it did not ask for a spinner about.
 ///
@@ -138,6 +183,7 @@ impl TurnSpinner {
         if !self.enabled || self.visible.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.bar.reset();
         self.bar.set_draw_target(ProgressDrawTarget::stderr());
         self.bar.enable_steady_tick(TICK_INTERVAL);
     }
@@ -149,6 +195,8 @@ impl TurnSpinner {
             return;
         }
         self.bar.disable_steady_tick();
+        // Only finishing erases the line: a new draw target leaves it there.
+        self.bar.finish_and_clear();
         self.bar.set_draw_target(ProgressDrawTarget::hidden());
     }
 
@@ -211,6 +259,7 @@ pub struct ServerSpinner {
     /// Whether stderr is a terminal. When false the spinner draws nothing
     /// and status falls back to plain `eprintln!` lines.
     enabled: bool,
+    watcher: Option<Watcher>,
 }
 
 impl ServerSpinner {
@@ -232,6 +281,7 @@ impl ServerSpinner {
             ready: ready.to_string(),
             waited: AtomicBool::new(false),
             enabled: std::io::stderr().is_terminal(),
+            watcher: watcher(),
         }
     }
 
@@ -240,6 +290,11 @@ impl ServerSpinner {
     /// the fast path and failures clear silently, errors are reported by the
     /// caller.
     pub fn finish(&self, ok: bool) {
+        if let Some(watcher) = &self.watcher
+            && self.waited.load(Ordering::SeqCst)
+        {
+            (watcher.report)("", false);
+        }
         if ok && self.waited.load(Ordering::SeqCst) {
             if self.enabled {
                 self.bar.finish_with_message(self.ready.clone());
@@ -276,6 +331,9 @@ impl Progress for ServerSpinner {
     /// Report a status line ("waiting for the model to load…").
     fn status(&self, line: &str) {
         self.waited.store(true, Ordering::SeqCst);
+        if let Some(watcher) = &self.watcher {
+            (watcher.report)(line, true);
+        }
         if self.enabled {
             self.bar.set_message(line.to_string());
         } else {
@@ -288,8 +346,16 @@ impl Progress for ServerSpinner {
     /// or drops. A no-op guard off-terminal, where downloads stay silent.
     fn bytes(&self, label: &str, total: Option<u64>) -> Box<dyn ByteProgress> {
         self.waited.store(true, Ordering::SeqCst);
+        let told = self.watcher.clone().map(|watcher| Told {
+            watcher,
+            label: label.to_string(),
+            total,
+            done: AtomicU64::new(0),
+            at: std::sync::Mutex::new(None),
+        });
         if !self.enabled {
             return Box::new(ServerByteProgress {
+                told,
                 spinner: self.bar.clone(),
                 download: None,
                 restored: AtomicBool::new(false),
@@ -301,6 +367,7 @@ impl Progress for ServerSpinner {
         let download = download_bar(total);
         download.set_message(label.to_string());
         Box::new(ServerByteProgress {
+            told,
             spinner: self.bar.clone(),
             download: Some(download),
             restored: AtomicBool::new(false),
@@ -317,6 +384,17 @@ struct ServerByteProgress {
     /// The byte bar, or `None` off-terminal where the phase is a no-op.
     download: Option<ProgressBar>,
     restored: AtomicBool,
+    told: Option<Told>,
+}
+
+/// A byte phase as its watcher hears of it.
+struct Told {
+    watcher: Watcher,
+    label: String,
+    total: Option<u64>,
+    done: AtomicU64,
+    /// When the watcher last heard.
+    at: std::sync::Mutex<Option<Instant>>,
 }
 
 impl ServerByteProgress {
@@ -351,6 +429,14 @@ impl ByteProgress for ServerByteProgress {
     fn inc(&self, n: u64) {
         if let Some(download) = &self.download {
             download.inc(n);
+        }
+        if let Some(told) = &self.told {
+            let done = told.done.fetch_add(n, Ordering::Relaxed) + n;
+            let mut at = told.at.lock().unwrap_or_else(|e| e.into_inner());
+            if at.is_none_or(|at| at.elapsed() >= REPORT_INTERVAL) {
+                *at = Some(Instant::now());
+                (told.watcher.report)(&how_far(&told.label, done, told.total), false);
+            }
         }
     }
 

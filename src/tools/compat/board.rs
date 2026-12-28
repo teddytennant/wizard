@@ -135,15 +135,18 @@ fn parse_id(text: &str) -> Option<u32> {
     text.trim().trim_start_matches('#').parse().ok()
 }
 
+/// A task id as models send it: `"3"`, `"#3"` or the number 3.
+fn id_of(value: &Value) -> Option<u32> {
+    match value {
+        Value::String(text) => parse_id(text),
+        _ => value.as_u64().and_then(|n| u32::try_from(n).ok()),
+    }
+}
+
 fn ids(args: &Value, key: &str) -> Vec<u32> {
     args.get(key)
         .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                .filter_map(parse_id)
-                .collect()
-        })
+        .map(|list| list.iter().filter_map(id_of).collect())
         .unwrap_or_default()
 }
 
@@ -244,7 +247,7 @@ impl Tool for TaskGetTool {
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
-        let Some(id) = str_arg(&args, "taskId").and_then(parse_id) else {
+        let Some(id) = args.get("taskId").and_then(id_of) else {
             return Ok(ToolOutput::ok("Task not found"));
         };
         let board = ctx.board.lock().expect("task board lock poisoned");
@@ -381,10 +384,10 @@ impl Tool for TaskUpdateTool {
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
-        let Some(raw_id) = str_arg(&args, "taskId") else {
+        let Some(raw_id) = args.get("taskId") else {
             return Ok(invalid(self.name(), "taskId is required"));
         };
-        let Some(id) = parse_id(raw_id) else {
+        let Some(id) = id_of(raw_id) else {
             return Ok(ToolOutput::ok("Task not found"));
         };
         let status_arg = str_arg(&args, "status");
@@ -877,5 +880,18 @@ mod tests {
             again.content
         );
         let _ = id;
+    }
+
+    #[tokio::test]
+    async fn numeric_ids_are_not_dropped() {
+        let ctx = ctx();
+        for subject in ["a", "b"] {
+            let args = json!({ "subject": subject, "description": "d" });
+            call(&TaskCreateTool, &ctx, args).await;
+        }
+        let args = json!({ "taskId": 2, "addBlockedBy": [1] });
+        call(&TaskUpdateTool, &ctx, args).await;
+        let got = call(&TaskGetTool, &ctx, json!({ "taskId": 2 })).await;
+        assert!(got.content.contains("#1"), "{}", got.content);
     }
 }

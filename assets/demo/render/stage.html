@@ -1,0 +1,41 @@
+<!doctype html><meta charset=utf-8><style>
+@font-face{font-family:JB;src:url(fonts/JetBrainsMono-Regular.ttf);font-weight:400}
+@font-face{font-family:JB;src:url(fonts/JetBrainsMono-Medium.ttf);font-weight:500}
+@font-face{font-family:JB;src:url(fonts/JetBrainsMono-Bold.ttf);font-weight:700}
+@font-face{font-family:JB;src:url(fonts/JetBrainsMono-Italic.ttf);font-weight:400;font-style:italic}
+:root{--bg:#141412;--fg:#e9e6df;--dim:#94908a;--faint:#77736a;--edge:#2b2a25}
+*{margin:0;text-rendering:geometricPrecision;box-sizing:border-box}html,body{width:1920px;height:1080px;background:var(--bg);overflow:hidden}
+body{font-family:JB;color:var(--fg);font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+#term{position:absolute;transform-origin:0 0;font-size:var(--fs);line-height:var(--lh)}
+.r{position:absolute;left:0;height:var(--lh);white-space:pre;width:100%}
+.r span{position:absolute;top:0;height:var(--lh);white-space:pre}
+#cur{position:absolute;background:var(--fg)}
+#cap{position:absolute;left:var(--mx);right:124px;bottom:0;height:100px;border-top:1px solid var(--edge);display:flex;justify-content:space-between;align-items:center;font-size:40px;color:#c2beb5}
+#cap b{font-weight:500;color:var(--fg)}
+.card{position:absolute;inset:0;opacity:0}
+</style><body><div id=term></div><div id=cap><span id=cl></span><span id=cr></span></div><div id=cards></div>
+<script>
+let F,cw,lh,CASTS={}
+window.init=async(film,casts)=>{F=film;CASTS=casts;const s=document.documentElement.style
+ s.setProperty('--fs',film.fs+'px');s.setProperty('--lh',film.lh+'px');s.setProperty('--mx',film.mx+'px')
+ await document.fonts.load('400 20px JB');await document.fonts.load('500 20px JB');await document.fonts.load('700 20px JB');await document.fonts.load('italic 400 20px JB')
+ cw=film.cw;lh=film.lh;term.style.left=film.mx+'px';term.style.top=film.my+'px';term.style.width=cw*film.cols+'px';term.style.height=lh*film.rows+'px'
+ cards.innerHTML=film.cards.map(c=>`<div class=card id="${c.id}">${c.html}</div>`).join('')}
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;')
+const at=(fr,t)=>{let a=0,b=fr.length-1;while(a<b){const m=(a+b+1)>>1;fr[m].t<=t?a=m:b=m-1}return a}
+const ease=x=>x<=0?0:x>=1?1:x*x*(3-2*x)
+let drawn=''
+window.seek=T=>{ // returns a key; same key = same picture
+ const s=F.segs.find(s=>T<s.end)||F.segs.at(-1),u=T-s.start;let key=''
+ term.style.display=s.cast?'':'none';term.style.transform=`scale(${s.zoom||1})`;key+=(s.zoom||'');cap.style.display=s.cap===undefined?'none':''
+ if(s.cast){const fr=CASTS[s.cast];let t=s.map.at(-1)[1],rate=1;for(let i=0;i<s.map.length-1;i++){const[a,x]=s.map[i],[b,y]=s.map[i+1];if(u>=a&&u<b){t=x+(y-x)*(u-a)/(b-a);rate=(y-x)/(b-a)||1;break}}
+  s.right=rate>1.05?(+rate.toFixed(1))+'×':'';const i=at(fr,t),f=fr[i],k=s.cast+i;key+=k
+  if(k!==drawn){drawn=k;let h='';f.R.forEach((runs,y)=>{if(!runs.length)return;h+=`<div class=r style="top:${y*lh}px">`
+   for(const[x,tx,st]of runs){const[fg,bg,b,d,it,ul]=st.split('|');h+=`<span style="left:${x*cw}px;${bg?`background:${bg};width:${[...tx].length*cw}px;`:''}${b==1?'font-weight:700;':''}${d==1?`color:color-mix(in srgb,${fg||'var(--fg)'} 55%,${bg||'var(--bg)'});`:fg?`color:${fg};`:''}${it==1?'font-style:italic;':''}${ul==1?'text-decoration:underline;':''}">${esc(tx)}</span>`}h+='</div>'})
+   if(f.c)h+=`<div id=cur style="left:${f.c[0]*cw}px;top:${f.c[1]*lh}px;width:${cw}px;height:${lh}px;color:var(--bg)">${esc(f.c[2].trim())}</div>`
+   term.innerHTML=h}}
+ if(s.cap!==undefined){cl.innerHTML=s.cap;cr.innerHTML=typeof s.right==='string'?s.right:'';key+='|'+s.cap+s.right}
+ let o=1;if(s.fin)o*=ease(u/s.fin);if(s.fout)o*=ease((s.end-T)/s.fout)
+ for(const c of F.cards)document.getElementById(c.id).style.opacity=s.card===c.id?o:0
+ term.style.opacity=o;key+='|'+(s.card||'')+o.toFixed(3);return key}
+</script>

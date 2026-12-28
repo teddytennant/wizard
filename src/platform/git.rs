@@ -1,11 +1,21 @@
 //! Minimal async git helpers shared by fleet: ref resolution, dirty
 //! detection, and worktree lifecycle.
 
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use tokio::process::Command;
+
+/// A path as git's `-z` output writes it: raw bytes on Unix, UTF-8 on Windows.
+pub fn path_from_bytes(raw: &[u8]) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(raw).into()
+    }
+    #[cfg(not(unix))]
+    String::from_utf8_lossy(raw).into_owned().into()
+}
 
 /// Resolve `ref_` to a full commit sha in `repo`
 /// (`git rev-parse --verify <ref>^{commit}`).
@@ -145,9 +155,9 @@ fn cow_populate(repo: &Path, dest: &Path, ref_: &str) -> Result<()> {
         );
     }
     for rel in listing.stdout.split(|&b| b == 0).filter(|s| !s.is_empty()) {
-        let rel = Path::new(std::ffi::OsStr::from_bytes(rel));
-        let src = repo.join(rel);
-        let dst = dest.join(rel);
+        let rel = path_from_bytes(rel);
+        let src = repo.join(&rel);
+        let dst = dest.join(&rel);
         // A staged-but-deleted path is listed yet absent on disk; the final
         // `git reset --hard` restores it, so skip it here.
         let Ok(meta) = std::fs::symlink_metadata(&src) else {
@@ -159,7 +169,7 @@ fn cow_populate(repo: &Path, dest: &Path, ref_: &str) -> Result<()> {
         if meta.file_type().is_symlink() {
             let target = std::fs::read_link(&src)?;
             let _ = std::fs::remove_file(&dst);
-            std::os::unix::fs::symlink(target, &dst)?;
+            super::paths::symlink(&target, &dst)?;
         } else {
             // Per-file CoW; reflink_or_copy falls back to a byte copy itself if
             // an individual clone can't be shared.
@@ -183,7 +193,12 @@ fn reflink_supported_in(dir: &Path) -> bool {
     let probe = dir.join(".wizard-reflink-probe");
     let clone = dir.join(".wizard-reflink-probe.clone");
     let _ = std::fs::remove_file(&clone);
-    let ok = std::fs::write(&probe, b"x").is_ok() && reflink_copy::reflink(&probe, &clone).is_ok();
+    let _ = std::fs::remove_file(&probe);
+    // Created new: a repository can ship the name as a link to another file.
+    let ok = std::fs::File::create_new(&probe)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, b"x"))
+        .is_ok()
+        && reflink_copy::reflink(&probe, &clone).is_ok();
     let _ = std::fs::remove_file(&probe);
     let _ = std::fs::remove_file(&clone);
     ok
@@ -228,7 +243,7 @@ pub async fn worktree_remove(repo: &Path, dest: &Path) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
@@ -360,5 +375,16 @@ mod tests {
         let dest = parent.join("0");
         cow_populate(&repo, &dest, "HEAD").expect("cow populate");
         assert_clean_checkout(&dest);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_reflink_probe_does_not_write_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "mine").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.path().join(".wizard-reflink-probe")).unwrap();
+        reflink_supported_in(dir.path());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "mine");
     }
 }

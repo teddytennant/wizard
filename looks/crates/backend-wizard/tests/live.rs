@@ -59,7 +59,6 @@ async fn handshake_commands_and_clean_shutdown() {
     assert!(config.backend.starts_with("wizard "), "{}", config.backend);
     assert!(!config.model.is_empty() && !config.models.is_empty());
     assert!(config.efforts.contains(&"high".to_string()));
-    assert!(config.modes.contains(&"genie".to_string()));
     let evs = until(&mut h, 10, |e| matches!(e, Event::Commands(_))).await;
     let Some(Event::Commands(c)) = evs.last() else {
         unreachable!()
@@ -74,13 +73,10 @@ async fn handshake_commands_and_clean_shutdown() {
         "{evs:?}"
     );
     assert_eq!(evs[2], Event::TurnEnd(StopReason::EndTurn));
-    // Options: effort and mode apply in place.
+    // Options: effort applies in place.
     h.tx.send(Request::SetEffort("low".into())).unwrap();
     let evs = until(&mut h, 10, |e| matches!(e, Event::ConfigChanged(_))).await;
     assert!(matches!(evs.last(), Some(Event::ConfigChanged(c)) if c.effort == "low"));
-    h.tx.send(Request::SetMode("sovereign".into())).unwrap();
-    let evs = until(&mut h, 10, |e| matches!(e, Event::ConfigChanged(_))).await;
-    assert!(matches!(evs.last(), Some(Event::ConfigChanged(c)) if c.mode == "sovereign"));
     h.tx.send(Request::Shutdown).unwrap();
     // The channel closes once the process is gone.
     assert!(timeout(Duration::from_secs(10), async {

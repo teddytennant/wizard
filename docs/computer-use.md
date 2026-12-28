@@ -12,7 +12,7 @@ up.
 **Nothing asks before an action unless you turn on [permission prompts](permissions.md).** A click or a keystroke happens the
 moment the model asks for it. `computer` is an `Execute`-access tool, which
 means plan mode refuses it and read-only subagents never get it, and that is
-all the access class does. Read [SECURITY.md](../SECURITY.md). The VM backend
+all the access class does. Read [SECURITY.md](SECURITY.md). The VM backend
 exists so an autonomous run does not have to touch your own desktop.
 
 > **Vision required.** Screenshots are only useful to a model that can see
@@ -138,7 +138,7 @@ seconds, then tells the model you have the screen and to look again before
 acting. **Give back** removes it. A lease left by a process that has exited is
 ignored.
 
-The terminal UI and sovereign mode show only the tool call lines, as before.
+The terminal UI and headless runs show only the tool call lines, as before.
 
 ## How the model drives it
 

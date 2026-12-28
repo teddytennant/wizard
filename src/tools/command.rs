@@ -1,7 +1,7 @@
 //! The `run_command` tool: lets the agent invoke Wizard's own slash commands.
 //!
 //! The agent calls this with a command line exactly as a user would type it
-//! (`/effort high`, `/model claude-sonnet-5`, `/status`, …). The tool parses
+//! (`/effort high`, `/model claude-sonnet-5-6`, `/status`, …). The tool parses
 //! and validates it against [`SlashCommand`](crate::commands::SlashCommand), the
 //! same parser the prompt uses, and checks
 //! [`SlashCommand::agent_runnable`](crate::commands::SlashCommand::agent_runnable),
@@ -9,7 +9,7 @@
 //! commands. A valid, allowed command is handed to the interactive surface via
 //! [`AgentEvent::CommandRequested`]; the surface dispatches it once the turn
 //! finishes and the agent is back in its slot (a turn already in flight cannot
-//! be reconfigured), so effort/model/mode changes take effect on the next turn.
+//! be reconfigured), so effort/model changes take effect on the next turn.
 //!
 //! Only a surface with somewhere to put a command drains that queue, so the tool
 //! gates on [`ToolContext::command_dispatch`](crate::tools::CommandDispatch),
@@ -43,12 +43,12 @@ impl Tool for RunCommandTool {
     fn description(&self) -> &str {
         "Run one of Wizard's own slash commands — the same ones the user can \
          type at the prompt. Pass the command exactly as typed, including any \
-         arguments: e.g. `/effort high`, `/model claude-sonnet-5`, `/mode \
-         sovereign`, `/goal ship the release`, `/reload`, `/status`, \
+         arguments: e.g. `/effort high`, `/model claude-sonnet-5-6`, \
+         `/goal ship the release`, `/reload`, `/status`, \
          `/diff`, `/settings`. For mid-turn history summarization prefer the \
          native `compact` tool (works headless/gateway too); `run_command` \
          `/compact` only queues until this turn ends and is interactive-only. \
-         Configuration changes (effort, model, mode) apply once the current \
+         Configuration changes (effort, model) apply once the current \
          turn finishes — a request already in flight cannot be reconfigured. \
          Interactive pickers require the choice as an argument (`/effort` \
          alone is refused; `/effort high` is fine). Session-ending and \
@@ -196,11 +196,11 @@ mod tests {
     async fn reports_a_parse_error_from_the_shared_parser() {
         let (ctx, _rx) = ctx_with_events();
         let out = RunCommandTool
-            .execute(json!({ "command": "/mode nonsense" }), &ctx)
+            .execute(json!({ "command": "/effort nonsense" }), &ctx)
             .await
             .expect("executes");
         assert!(out.is_error);
-        assert!(out.content.contains("unknown mode"), "{}", out.content);
+        assert!(out.content.contains("unknown effort"), "{}", out.content);
     }
 
     #[tokio::test]

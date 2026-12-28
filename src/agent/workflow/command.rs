@@ -83,7 +83,7 @@ fn list(cwd: &Path) -> String {
             let _ = writeln!(out, "  ... and {} older", runs.len() - 20);
         }
     }
-    let (named, problems) = store::discover(cwd, dirs::home_dir().as_deref());
+    let (named, problems) = store::discover(cwd, crate::platform::paths::home_dir().as_deref());
     if !named.is_empty() {
         out.push_str("\nsaved workflows\n");
         for workflow in &named {

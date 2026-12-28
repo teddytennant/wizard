@@ -179,15 +179,20 @@ impl Mock {
     }
 
     /// How many model requests have come in.
-    fn calls(&self) -> usize {
+    pub(crate) fn calls(&self) -> usize {
         self.requests.lock().unwrap().len()
+    }
+
+    /// The body of the last one.
+    pub(crate) fn last_request(&self) -> String {
+        self.requests.lock().unwrap().last().unwrap().to_string()
     }
 }
 
-struct Home(PathBuf);
+pub(crate) struct Home(pub(crate) PathBuf);
 
 impl Home {
-    fn new(mock: &Mock) -> Self {
+    pub(crate) fn new(mock: &Mock) -> Self {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("wizard-print-{}-{seq}", std::process::id()));
@@ -195,7 +200,7 @@ impl Home {
         std::fs::write(
             dir.join(".wizard").join("config.toml"),
             format!(
-                "model = \"fake-model\"\nactive_provider = \"fake\"\nmode = \"sovereign\"\n\
+                "model = \"fake-model\"\nactive_provider = \"fake\"\n\
                  retry_base_secs = 0\nretry_max_secs = 0\n\n\
                  [[providers]]\nname = \"fake\"\nkind = \"openai\"\n\
                  base_url = \"http://127.0.0.1:{}/v1\"\nmodel = \"fake-model\"\n\n\
@@ -207,11 +212,12 @@ impl Home {
         Self(dir)
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    pub(crate) fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_wizard"));
         command
             .args(args)
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("WIZARD_HOME", self.0.join(".wizard"))
             .env("CLAUDE_CONFIG_DIR", self.0.join(".claude"))
             .env_remove("WIZARD_MODEL")
@@ -221,7 +227,7 @@ impl Home {
         command
     }
 
-    fn run(&self, args: &[&str]) -> Output {
+    pub(crate) fn run(&self, args: &[&str]) -> Output {
         self.command(args).output().expect("binary runs")
     }
 }
@@ -234,7 +240,7 @@ impl Drop for Home {
 
 fn banner(mock: &Mock, task: &str) -> String {
     format!(
-        "wizard sovereign — model fake-model @ http://127.0.0.1:{}/v1 — task: {task}\n",
+        "wizard — model fake-model @ http://127.0.0.1:{}/v1 — task: {task}\n",
         mock.port
     )
 }
@@ -247,20 +253,19 @@ fn text(bytes: &[u8]) -> String {
 fn a_plain_answer_is_all_stdout_holds() {
     let mock = Mock::start(vec![Reply::Text("hello there")]);
     let home = Home::new(&mock);
-    let out = home.run(&["-p", "say hi"]);
+    let out = home.run(&["-p", "say hi", "--verbose"]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(text(&out.stdout), "hello there\n");
     assert_eq!(
         text(&out.stderr),
         format!(
-            "{}[turn done: Completed]\n[run finished: Completed — 100 prompt + 10 completion tokens]\n",
+            "{}[finished: 100 prompt + 10 completion tokens]\n",
             banner(&mock, "say hi")
         )
     );
 }
 
-/// The other tests run sovereign, which nobody watches and so shows its
-/// progress. A plain run is one answer for whoever is waiting, and
+/// A plain run is one answer for whoever is waiting, and
 /// `claude -p` and `pi -p` leave stderr empty for it.
 #[test]
 fn a_plain_run_is_quiet_on_stderr_unless_verbose() {
@@ -273,14 +278,14 @@ fn a_plain_run_is_quiet_on_stderr_unless_verbose() {
         Reply::Text("the final answer"),
     ]);
     let home = Home::new(&mock);
-    let out = home.run(&["-p", "say bash", "--mode", "genie"]);
+    let out = home.run(&["-p", "say bash"]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(text(&out.stdout), "the final answer\n");
     assert_eq!(text(&out.stderr), "");
 
     let mock = Mock::start(vec![Reply::Status(401)]);
     let home = Home::new(&mock);
-    let out = home.run(&["-p", "say hi", "--mode", "genie"]);
+    let out = home.run(&["-p", "say hi"]);
     assert_eq!(out.status.code(), Some(1));
     let err = text(&out.stderr);
     assert!(err.contains("scripted failure"), "errors still show: {err}");
@@ -288,10 +293,10 @@ fn a_plain_run_is_quiet_on_stderr_unless_verbose() {
 
     let mock = Mock::start(vec![Reply::Text("hello there")]);
     let home = Home::new(&mock);
-    let out = home.run(&["-p", "say hi", "--mode", "genie", "--verbose"]);
+    let out = home.run(&["-p", "say hi", "--verbose"]);
     let err = text(&out.stderr);
     assert!(err.contains("— model fake-model"), "{err}");
-    assert!(err.contains("[run finished: Completed"), "{err}");
+    assert!(err.contains("[finished"), "{err}");
 }
 
 #[test]
@@ -305,15 +310,14 @@ fn text_said_before_a_tool_call_is_progress_not_the_answer() {
         Reply::Text("the final answer"),
     ]);
     let home = Home::new(&mock);
-    let out = home.run(&["-p", "say bash"]);
+    let out = home.run(&["-p", "say bash", "--verbose"]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(text(&out.stdout), "the final answer\n");
     assert_eq!(
         text(&out.stderr),
         format!(
             "{}hmm, a shell\nLet me look around.\n→ execute {{\"command\":\"echo hi\"}}\n← execute [ok]\n\
-             [turn done: Completed]\n\
-             [run finished: Completed — 200 prompt + 20 completion tokens]\n",
+             [finished: 200 prompt + 20 completion tokens]\n",
             banner(&mock, "say bash")
         ),
         "no ANSI codes off a terminal, and the reasoning is on stderr"
@@ -324,12 +328,226 @@ fn text_said_before_a_tool_call_is_progress_not_the_answer() {
 fn a_failed_call_leaves_stdout_empty_and_says_why_on_stderr() {
     let mock = Mock::start(vec![Reply::Status(401)]);
     let home = Home::new(&mock);
-    let out = home.run(&["-p", "say hi"]);
+    let out = home.run(&["-p", "say hi", "--verbose"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(text(&out.stdout), "");
     let err = text(&out.stderr);
     assert!(err.starts_with(&banner(&mock, "say hi")), "{err}");
     assert!(err.contains("scripted failure"), "{err}");
+}
+
+/// One failure, one line that says it, in words: not the turn's copy and then
+/// the process's, and not the response body as JSON.
+#[test]
+fn a_failed_call_is_said_once_and_closes_the_structured_output() {
+    let mock = Mock::start(vec![Reply::Status(401)]);
+    let home = Home::new(&mock);
+    let out = home.run(&["-p", "say hi"]);
+    let err = text(&out.stderr);
+    assert_eq!(err.matches("scripted failure").count(), 1, "{err}");
+    assert!(!err.contains('{'), "no raw JSON: {err}");
+    assert!(!err.contains("chat completion"), "{err}");
+
+    for format in ["json", "stream-json"] {
+        let mock = Mock::start(vec![Reply::Status(401)]);
+        let home = Home::new(&mock);
+        let out = home.run(&["-p", "say hi", "--output-format", format, "--verbose"]);
+        assert_eq!(out.status.code(), Some(1), "{format}");
+        let stdout = text(&out.stdout);
+        let result: Value =
+            serde_json::from_str(stdout.lines().last().expect("a result")).expect("JSON");
+        assert_eq!(result["type"], "result", "{format}: {stdout}");
+        assert_eq!(result["is_error"], true, "{format}: {stdout}");
+        assert_eq!(result["subtype"], "error_during_execution", "{format}");
+        assert!(
+            result["result"]
+                .as_str()
+                .is_some_and(|said| said.contains("scripted failure")),
+            "{format}: {stdout}"
+        );
+    }
+}
+
+/// A server that refuses every request, the model list included.
+fn refuses_the_key() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut head = [0; 4096];
+            let _ = stream.read(&mut head);
+            let body = r#"{"error":{"message":"that key was revoked"}}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+/// The run dies before there is a session, and the script still gets its
+/// `result`.
+#[test]
+fn a_run_that_cannot_start_still_writes_a_result() {
+    // Bound and dropped, so nothing listens on it.
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a port")
+        .port();
+    let refused = refuses_the_key();
+    for (kind, port, said) in [
+        ("openai", refused, "that key was revoked"),
+        ("anthropic", refused, "that key was revoked"),
+        ("openai", closed, "cannot reach"),
+    ] {
+        let mock = Mock::start(Vec::new());
+        let home = Home::new(&mock);
+        let path = home.0.join(".wizard").join("config.toml");
+        let config = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("kind = \"openai\"", &format!("kind = \"{kind}\""))
+            .replace(&format!(":{}/v1", mock.port), &format!(":{port}/v1"));
+        std::fs::write(&path, config).unwrap();
+        for format in ["json", "stream-json"] {
+            let out = home.run(&["-p", "say hi", "--output-format", format]);
+            assert_eq!(out.status.code(), Some(1), "{kind} {format}");
+            let stdout = text(&out.stdout);
+            assert_eq!(stdout.lines().count(), 1, "{kind} {format}: {stdout}");
+            let result: Value = serde_json::from_str(&stdout).expect("JSON");
+            assert_eq!(result["type"], "result", "{stdout}");
+            assert_eq!(result["subtype"], "error_during_execution", "{stdout}");
+            assert_eq!(result["is_error"], true, "{stdout}");
+            assert!(
+                result["result"].as_str().unwrap().contains(said),
+                "{stdout}"
+            );
+            let err = text(&out.stderr);
+            assert!(err.contains(said), "{err}");
+            assert!(!err.contains("/provider"), "{err}");
+            if port == refused {
+                assert!(err.contains("check the key"), "{err}");
+                assert!(err.contains("--provider <name>"), "{err}");
+                assert_eq!(err.matches("check the key").count(), 1, "{err}");
+                let said = result["result"].as_str().unwrap();
+                assert!(said.contains("check the key"), "{said}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bad_json_schema_is_refused_before_anything_is_sent() {
+    let mock = Mock::start(vec![Reply::Text("never asked for")]);
+    let home = Home::new(&mock);
+    for (schema, said) in [
+        ("{\"type\":", "is not JSON"),
+        ("[1]", "is not a schema"),
+        (
+            "{\"properties\":{\"n\":{\"type\":\"int\"}}}",
+            "unknown type at $.properties.n.type: \"int\"",
+        ),
+    ] {
+        let out = home.run(&["-p", "say hi", "--json-schema", schema]);
+        assert_eq!(out.status.code(), Some(2), "{schema}");
+        let err = text(&out.stderr);
+        assert!(err.contains(said), "{schema}: {err}");
+        assert_eq!(text(&out.stdout), "", "{schema}");
+    }
+    assert!(mock.requests.lock().unwrap().is_empty());
+}
+
+/// A flag with a value Wizard refuses is a usage error, whichever flag it is.
+#[test]
+fn a_refused_flag_value_exits_2() {
+    let mock = Mock::start(vec![Reply::Text("never asked for")]);
+    let home = Home::new(&mock);
+    let file = home.0.join("file");
+    std::fs::write(&file, "").unwrap();
+    let file = file.to_str().unwrap();
+    for (args, said) in [
+        (
+            &["-p", "hi", "--cwd", "/no/such/dir"][..],
+            "--cwd /no/such/dir: ",
+        ),
+        (&["-p", "hi", "--cwd", file], ": is not a folder"),
+        (&["-p", "hi", "--agent", "nobody"], "--agent 'nobody'"),
+        (&["-p", "hi", "--worktree", "../x"], "must be a plain word"),
+        (&["--login", "nobody"], "unknown login provider 'nobody'"),
+    ] {
+        let out = home.run(args);
+        let err = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains(said), "{args:?}: {err}");
+    }
+    assert!(mock.requests.lock().unwrap().is_empty());
+}
+
+/// `wizard -p ... > answer.txt` on a full disk exited 0 with the answer gone.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_answer_that_cannot_be_written_is_said() {
+    for format in ["text", "json", "stream-json"] {
+        let mock = Mock::start(vec![Reply::Text("the answer")]);
+        let home = Home::new(&mock);
+        let full = std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .expect("/dev/full");
+        let out = home
+            .command(&["-p", "say hi", "--output-format", format])
+            .stdout(full)
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run");
+        assert_eq!(out.status.code(), Some(2), "{format}");
+        let err = text(&out.stderr);
+        assert!(err.contains("could not write to stdout"), "{format}: {err}");
+
+        // whoever stops reading (`| head`) is not an error
+        let mock = Mock::start(vec![Reply::Text("the answer")]);
+        let home = Home::new(&mock);
+        let mut child = home
+            .command(&["-p", "say hi", "--output-format", format])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        drop(child.stdout.take());
+        let out = child.wait_with_output().expect("exit");
+        assert_eq!(out.status.code(), Some(0), "{format}");
+        let err = text(&out.stderr);
+        assert!(!err.contains("stdout"), "{format}: {err}");
+    }
+}
+
+/// The reason goes into the mission file and the next cycle's prompt.
+#[test]
+fn a_critic_that_cannot_run_is_said_in_words() {
+    let mock = Mock::start(vec![Reply::Text("did some work"), Reply::Status(401)]);
+    let home = Home::new(&mock);
+    let mut run = home
+        .command(&["--continuous", "--no-completion-review", "-p", "tidy up"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn");
+    let path = home.0.join(".wizard").join("mission.toml");
+    let began = std::time::Instant::now();
+    let mut mission = String::new();
+    // the run then backs off for longer than a test should wait, so it is stopped
+    while !mission.contains("critic could not run") && began.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        mission = std::fs::read_to_string(&path).unwrap_or_default();
+    }
+    run.kill().expect("kill");
+    run.wait().expect("exit");
+    assert!(
+        mission.contains("the goal critic could not run"),
+        "{mission}"
+    );
 }
 
 #[test]
@@ -399,6 +617,10 @@ fn a_malformed_stream_stops_after_three_tries_with_a_clear_error() {
         1,
         "only the last attempt's text survives, and only once, on stderr: {err}"
     );
+    assert!(
+        err.find("partial answer from") < err.find("error: "),
+        "the reply goes first and the error last: {err}"
+    );
 }
 
 #[test]
@@ -415,7 +637,13 @@ fn a_refused_permission_is_listed_and_shown_as_denied() {
     };
     let mock = Mock::start(script());
     let home = Home::new(&mock);
-    let out = home.run(&["-p", "say bash", "--permission-mode", "default"]);
+    let out = home.run(&[
+        "-p",
+        "say bash",
+        "--permission-mode",
+        "default",
+        "--verbose",
+    ]);
     assert_eq!(text(&out.stdout), "could not run it\n");
     assert!(
         text(&out.stderr).contains("← execute [denied]\n"),
@@ -476,7 +704,7 @@ fn a_closed_stdout_does_not_panic_or_change_the_exit_code() {
     let mock = Mock::start(vec![Reply::Text("hello there")]);
     let home = Home::new(&mock);
     let mut child = home
-        .command(&["-p", "say hi"])
+        .command(&["-p", "say hi", "--verbose"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -487,7 +715,7 @@ fn a_closed_stdout_does_not_panic_or_change_the_exit_code() {
     assert_eq!(out.status.code(), Some(0));
     let err = text(&out.stderr);
     assert!(!err.contains("panicked"), "{err}");
-    assert!(err.contains("[run finished: Completed"), "{err}");
+    assert!(err.contains("[finished"), "{err}");
 }
 
 #[test]
@@ -618,7 +846,11 @@ fn omakase_reaches_the_model_on_a_print_run() {
 fn a_failing_gate_sends_the_model_back_until_it_passes() {
     let mock = Mock::start(vec![Reply::Text("done"), Reply::Text("fixed")]);
     let home = Home::new(&mock);
-    let gate = "test -f gate-seen || { touch gate-seen; exit 1; }";
+    let gate = if cfg!(windows) {
+        "if (!(Test-Path gate-seen)) { New-Item gate-seen; exit 1 }"
+    } else {
+        "test -f gate-seen || { touch gate-seen; exit 1; }"
+    };
     let out = home.run(&["-p", "--gate", gate, "make it pass"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let requests = mock.requests.lock().unwrap();
@@ -791,4 +1023,227 @@ fn max_turns_ends_the_run_at_once_as_an_error() {
     assert_eq!(result["subtype"], "error_max_turns");
     assert_eq!(result["is_error"], true);
     assert_eq!(mock.calls(), 2);
+}
+
+#[test]
+fn a_mistyped_active_provider_is_said_on_stderr() {
+    let mock = Mock::start(vec![Reply::Text("hello")]);
+    let home = Home::new(&mock);
+    let path = home.0.join(".wizard").join("config.toml");
+    let config = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("active_provider = \"fake\"", "active_provider = \"fkae\"");
+    std::fs::write(&path, config).unwrap();
+    let out = home.run(&["-p", "say hi"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(text(&out.stdout), "hello\n");
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("\"fkae\"") && err.contains("there are: fake"),
+        "{err}"
+    );
+}
+
+/// Run `wizard args`, write each piece to its stdin after its pause, close,
+/// and return the output with what the model was asked.
+fn piped(args: &[&str], pieces: &[(u64, &[u8])]) -> (Output, String) {
+    let mock = Mock::start(vec![Reply::Text("ok")]);
+    let home = Home::new(&mock);
+    let mut child = home
+        .command(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let mut stdin = child.stdin.take().expect("stdin");
+    for (pause, bytes) in pieces {
+        std::thread::sleep(std::time::Duration::from_millis(*pause));
+        let _ = stdin.write_all(bytes);
+    }
+    drop(stdin);
+    let out = child.wait_with_output().expect("exit");
+    let asked = mock
+        .requests
+        .lock()
+        .unwrap()
+        .first()
+        .map(|request| request["messages"].to_string())
+        .unwrap_or_default();
+    (out, asked)
+}
+
+/// A build that takes longer than the wait to close its end of the pipe lost
+/// everything it had written, and the run still exited 0.
+#[test]
+fn a_slow_pipe_is_read_until_it_closes() {
+    let (out, asked) = piped(
+        &["-p", "why did it fail"],
+        &[(0, b"error[E0308]\n"), (4500, b"error: aborting\n")],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert!(asked.contains("error[E0308]"), "{asked}");
+    assert!(asked.contains("error: aborting"), "{asked}");
+    let err = text(&out.stderr);
+    assert_eq!(
+        err.matches("waiting for stdin to close").count(),
+        1,
+        "{err}"
+    );
+}
+
+#[test]
+fn a_byte_that_is_not_utf8_does_not_lose_the_pipe() {
+    let (out, asked) = piped(&["-p", "what failed"], &[(0, b"caf\xe9 failed\n")]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(asked.contains("caf\u{fffd} failed"), "{asked}");
+}
+
+#[test]
+fn a_silent_pipe_is_said_and_left_behind() {
+    let (out, asked) = piped(&["-p", "say hi"], &[(4500, b"")]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(asked.contains("say hi"), "{asked}");
+    let err = text(&out.stderr);
+    assert!(err.contains("nothing on stdin after 3s"), "{err}");
+}
+
+#[test]
+fn a_late_pipe_is_waited_for_when_it_is_the_only_prompt() {
+    let (out, asked) = piped(&["-p"], &[(4500, b"say hi\n")]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(asked.contains("say hi"), "{asked}");
+    let err = text(&out.stderr);
+    assert!(err.contains("waiting for stdin to close"), "{err}");
+}
+
+#[test]
+fn a_pipe_with_no_end_is_refused() {
+    let flood = vec![b'y'; 11 * 1024 * 1024];
+    let (out, asked) = piped(&["-p", "say hi"], &[(0, &flood)]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("stdin is over 10 MB"));
+    assert_eq!(asked, "", "nothing was sent");
+}
+
+#[test]
+fn a_stray_byte_does_not_end_a_stream_json_conversation() {
+    let args = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ];
+    let line = b"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"caf\xe9\"}}\n";
+    let (out, asked) = piped(&args, &[(0, line)]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(asked.contains("caf\u{fffd}"), "{asked}");
+}
+
+#[test]
+fn an_empty_prompt_is_refused_unless_stdin_brings_the_task() {
+    let mock = Mock::start(Vec::new());
+    let home = Home::new(&mock);
+    for args in [&["-p", ""][..], &["-p", "  "], &["--prompt", ""]] {
+        let out = home
+            .command(args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("binary runs");
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let err = text(&out.stderr);
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(err.contains("the prompt is empty"), "{err}");
+    }
+    assert_eq!(mock.calls(), 0);
+
+    let (out, asked) = piped(&["-p", ""], &[(0, b"say hi\n")]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(asked.contains("say hi"), "{asked}");
+}
+
+/// A line of input that is not JSON was reported with `eprintln!`, which
+/// panics on a full or closed stderr, and the messages after it were lost.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stderr_that_cannot_be_written_does_not_end_the_run() {
+    let full = || {
+        std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .expect("/dev/full")
+    };
+    let mock = Mock::start(vec![Reply::Text("the answer")]);
+    let home = Home::new(&mock);
+    let format = [
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+    ];
+    let mut child = home
+        .command(&[&["-p"], &format[..]].concat())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(full())
+        .spawn()
+        .expect("spawn");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(
+            b"not json\n{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+        )
+        .expect("write");
+    let out = child.wait_with_output().expect("exit");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text(&out.stdout).contains("the answer"));
+
+    // nothing to run, and a run that fails: each keeps its own exit code
+    let mock = Mock::start(vec![Reply::Status(401)]);
+    let home = Home::new(&mock);
+    let status = home
+        .command(&[&["-p"], &format[..]].concat())
+        .stdin(Stdio::null())
+        .stderr(full())
+        .status()
+        .expect("run");
+    assert_eq!(status.code(), Some(0));
+    let status = home
+        .command(&["-p", "hi"])
+        .stdin(Stdio::null())
+        .stderr(full())
+        .status()
+        .expect("run");
+    assert_eq!(status.code(), Some(1));
+}
+
+/// A session id that cannot name a file is a mistake in the command line.
+#[test]
+fn a_bad_session_id_is_a_usage_error() {
+    let mock = Mock::start(Vec::new());
+    let home = Home::new(&mock);
+    for id in ["a/b", "..", ""] {
+        let out = home.run(&["-p", "hi", "--session-id", id]);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(2), "{id:?}: {err}");
+        assert!(err.contains("a session id is"), "{err}");
+    }
+}
+
+#[test]
+fn help_says_what_text_output_does() {
+    let mock = Mock::start(Vec::new());
+    let out = Home::new(&mock).run(&["help", "all"]);
+    let help = text(&out.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        help.contains("`text` writes the final answer when the run ends"),
+        "{help}"
+    );
 }

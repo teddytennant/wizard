@@ -113,7 +113,7 @@ impl ProviderError {
     pub fn http(status: u16, message: impl Into<String>) -> Self {
         Self {
             status: Some(status),
-            message: message.into(),
+            message: without_page(message.into()),
             malformed: false,
         }
     }
@@ -196,6 +196,163 @@ impl ProviderError {
     }
 }
 
+/// A failed model call in the words a person needs: what was tried, what the
+/// server or the network said, and nothing about which layer of Wizard saw it.
+///
+/// `{err:#}` is for the log. It repeats a refused connection's URL and cause
+/// once per layer and quotes the response body as raw JSON. Errors that are
+/// not a [`ProviderError`] come back as `{err:#}`.
+pub fn plain_error(err: &anyhow::Error) -> String {
+    let Some(provider) = err.downcast_ref::<ProviderError>() else {
+        return format!("{err:#}");
+    };
+    let chain: Vec<String> = err.chain().map(ToString::to_string).collect();
+    // What the retry loop said about giving up is worth keeping; the layers
+    // that only name the step that failed are not.
+    let gave_up = chain
+        .iter()
+        .take_while(|layer| **layer != provider.message)
+        .find(|layer| layer.contains("gave up ") || layer.starts_with("giving up "));
+    let said = match provider.status {
+        Some(_) => server_message(&provider.message),
+        None => {
+            let cause = chain.last().filter(|last| **last != provider.message);
+            unreachable_message(&provider.message, cause.map(String::as_str))
+        }
+    };
+    let said = match gave_up {
+        Some(gave_up) => format!("{gave_up}: {said}"),
+        None => said,
+    };
+    match err.downcast_ref::<Advice>() {
+        Some(advice) => format!("{said}\n{advice}"),
+        None => said,
+    }
+}
+
+/// A proxy answers for a dead server with a whole HTML page. Keep its title,
+/// or its first line of text, and whatever follows it.
+fn without_page(message: String) -> String {
+    let lower = message.to_ascii_lowercase();
+    let Some(at) = ["<!doctype html", "<html", "<head", "<body"]
+        .iter()
+        .filter_map(|tag| lower.find(&format!(": {tag}")))
+        .min()
+    else {
+        return message;
+    };
+    let start = at + 2;
+    let end = lower.rfind('>').map_or(message.len(), |end| end + 1);
+    let page = &message[start..end.max(start)];
+    let title = between(page, "<title", "</title>").and_then(|rest| rest.split_once('>'));
+    let said = match title {
+        Some((_, title)) if !title.trim().is_empty() => title.to_string(),
+        _ => first_text(page),
+    };
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let said: String = said.chars().take(120).collect();
+    let said = if said.is_empty() {
+        "an HTML page".to_string()
+    } else {
+        said
+    };
+    format!("{}{said}{}", &message[..start], &message[end.max(start)..])
+}
+
+/// The part of `text` between the first `open` and the `close` after it, the
+/// tags matched in any case.
+fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let lower = text.to_ascii_lowercase();
+    let from = lower.find(open)? + open.len();
+    let to = from + lower[from..].find(close)?;
+    Some(&text[from..to])
+}
+
+/// The first run of text a page would show: nothing inside a tag, a script or
+/// a style sheet.
+fn first_text(page: &str) -> String {
+    let mut rest = page;
+    while let Some(at) = rest.find('<') {
+        if !rest[..at].trim().is_empty() {
+            return rest[..at].to_string();
+        }
+        let tag = rest[at..].to_ascii_lowercase();
+        let skip = ["<script", "<style"]
+            .iter()
+            .find(|open| tag.starts_with(*open))
+            .and_then(|open| tag.find(&format!("</{}>", &open[1..])))
+            .or_else(|| tag.find('>'));
+        let Some(skip) = skip else {
+            return String::new();
+        };
+        // Past the `>` of the tag found, the closing one for a script.
+        let close = tag[skip..]
+            .find('>')
+            .map_or(tag.len(), |end| skip + end + 1);
+        rest = &rest[at + close..];
+    }
+    rest.to_string()
+}
+
+/// What to do about a failure, carried as context so [`plain_error`] says it
+/// after what went wrong.
+#[derive(Debug)]
+pub struct Advice(pub String);
+
+impl std::fmt::Display for Advice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// `... returned HTTP 401 Unauthorized: {"error": {"message": "bad key"}}` with
+/// the JSON replaced by its message.
+fn server_message(message: &str) -> String {
+    let Some(at) = message.find(": {") else {
+        return message.to_string();
+    };
+    let (head, body) = (&message[..at], &message[at + 2..]);
+    let mut values = serde_json::Deserializer::from_str(body).into_iter::<serde_json::Value>();
+    let Some(Ok(value)) = values.next() else {
+        return message.to_string();
+    };
+    // Whatever follows the body is a hint about what to do, and stays.
+    let rest = &body[values.byte_offset()..];
+    let text = [
+        &value["error"]["message"],
+        &value["message"],
+        &value["error"],
+    ]
+    .into_iter()
+    .find_map(serde_json::Value::as_str);
+    match text {
+        Some(text) => format!("{head}: {text}{rest}"),
+        None => message.to_string(),
+    }
+}
+
+/// A connection that failed before any response. reqwest's own words name the
+/// URL again and not the reason, which is at the bottom of the chain.
+fn unreachable_message(message: &str, cause: Option<&str>) -> String {
+    let url = message
+        .strip_prefix("HTTP request to ")
+        .and_then(|rest| rest.split_once(" failed: "))
+        .or_else(|| {
+            message
+                .strip_prefix("cannot reach ")
+                .and_then(|rest| rest.split_once(": error sending request"))
+        })
+        .map(|(url, _)| url);
+    match (url, cause) {
+        // what reqwest says of an address with no scheme, or with the host as one
+        (Some(url), Some("relative URL without a base" | "URL scheme is not allowed")) => {
+            format!("cannot reach {url}: a base_url starts with http:// or https://")
+        }
+        (Some(url), Some(cause)) => format!("cannot reach {url}: {cause}"),
+        _ => message.to_string(),
+    }
+}
+
 /// Whether a provider's error text says the prompt does not fit the model's
 /// context window. A case-insensitive substring match on the phrases the
 /// endpoints Wizard is pointed at really send:
@@ -236,6 +393,11 @@ pub(crate) fn says_context_overflow(text: &str) -> bool {
     ]
     .iter()
     .any(|needle| text.contains(needle))
+}
+
+/// The HTTP status the provider answered with, when the failure was an answer.
+pub fn error_status(err: &anyhow::Error) -> Option<u16> {
+    err.downcast_ref::<ProviderError>()?.status
 }
 
 /// Whether `err` is a provider refusing the prompt as too long
@@ -311,6 +473,16 @@ impl Unreadable {
 /// errors classify themselves; unknown errors (mid-stream drops surface as
 /// plain `anyhow` context chains) stay transient for robustness.
 pub fn error_is_transient(err: &anyhow::Error) -> bool {
+    // A request that could not be built (a base URL with no scheme) is the
+    // same request the next time.
+    let unbuildable = |cause: &(dyn std::error::Error + 'static)| {
+        cause
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(reqwest::Error::is_builder)
+    };
+    if err.chain().any(unbuildable) {
+        return false;
+    }
     // One downcast, not one per backend. Every provider puts a
     // `ProviderError` at the head of its `anyhow` chain — Ollama's `typed()`
     // wraps its own error type under one deliberately, and the two
@@ -321,4 +493,25 @@ pub fn error_is_transient(err: &anyhow::Error) -> bool {
         return provider.is_transient();
     }
     true
+}
+
+#[cfg(test)]
+mod unbuildable_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_address_with_no_scheme_is_not_tried_again() {
+        for url in ["127.0.0.1:1/v1", "localhost:1/v1"] {
+            let source = reqwest::Client::new()
+                .get(url)
+                .send()
+                .await
+                .expect_err("cannot be sent");
+            let message = format!("HTTP request to {url} failed: {source}");
+            let err = anyhow::Error::new(source).context(ProviderError::transport(message));
+            assert!(!error_is_transient(&err), "{url}: {err:#}");
+            let said = plain_error(&err);
+            assert!(said.contains("starts with http://"), "{said}");
+        }
+    }
 }

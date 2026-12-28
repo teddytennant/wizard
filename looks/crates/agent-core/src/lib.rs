@@ -8,6 +8,7 @@ pub mod ask;
 pub mod commands;
 pub mod export;
 pub mod flags;
+pub mod home;
 pub mod mock;
 pub mod parent;
 pub mod permit;
@@ -20,6 +21,8 @@ pub mod status;
 pub mod subagents;
 pub mod transcript;
 pub mod turn_keys;
+#[cfg(windows)]
+pub mod win;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -84,6 +87,72 @@ pub enum ToolKind {
 /// call with no result, or one the user stopped. Frontends show it as interrupted, not as a
 /// success or a refusal.
 pub const INTERRUPTED_OUTPUT: &str = "interrupted before it finished";
+
+/// The last line of a stopped command's output, under what it had printed. See [`command_said`].
+pub const STOPPED_BY_USER: &str = "interrupted by the user before it finished";
+
+/// Whether a failed call was cut off rather than having gone wrong.
+pub fn interrupted(output: &str) -> bool {
+    output == INTERRUPTED_OUTPUT || output.contains(STOPPED_BY_USER)
+}
+
+/// Whether a failed call was turned down (by the user, a rule, a hook or plan mode) rather
+/// than having gone wrong: it never ran. Read from what it answered, so a replayed session says
+/// the same as the live one did. Wizard keeps the same list in `permissions::denial`.
+pub fn denied(output: &str) -> bool {
+    let output = output.strip_prefix("Error: ").unwrap_or(output);
+    [
+        "The user doesn't want to proceed with this tool use.",
+        "Claude requested permissions to ",
+        "Auto mode refused ",
+        "blocked by pre_tool_use hook: ",
+        "blocked by plan mode: ",
+    ]
+    .iter()
+    .any(|start| output.starts_with(start))
+        || (output.starts_with("Permission to use ") && output.contains(" has been denied"))
+        || (output.starts_with("Cannot write to ") && output.contains(" while in plan mode: "))
+        || output.ends_with("Add an allow rule, or answer with a PermissionRequest hook.")
+        || (output.starts_with("Workflow ") && output.ends_with(" blocked by permission rules"))
+        || unoffered(output)
+}
+
+/// Whether a call that did not run was for a tool the turn never offered. [`denied`] counts it
+/// too, as it never ran, but nobody turned it down.
+pub fn unoffered(output: &str) -> bool {
+    output.contains(" is not available in this turn; use only the tools you were given")
+}
+
+/// Whether `output` is what a person's "no" tells the model. It is instructions to the model, so
+/// a look says `denied` instead of printing it.
+pub fn rejected_by_person(output: &str) -> bool {
+    output
+        .strip_prefix("Error: ")
+        .unwrap_or(output)
+        .starts_with("The user doesn't want to proceed with this tool use.")
+}
+
+/// Why a call was turned down, when the refusal gave a reason: what the user typed, or what a
+/// hook said.
+pub fn denial_reason(output: &str) -> Option<&str> {
+    let output = output.strip_prefix("Error: ").unwrap_or(output);
+    let said = if let Some(rest) =
+        output.strip_prefix("The user doesn't want to proceed with this tool use.")
+    {
+        rest.split_once("the user said:\n")?.1
+    } else if let Some(reason) = output.strip_prefix("blocked by pre_tool_use hook: ") {
+        reason
+    } else if output.starts_with("Permission to use ") {
+        output
+            .split_once(" has been denied by ")?
+            .1
+            .split_once(": ")?
+            .1
+    } else {
+        return None;
+    };
+    Some(said.trim()).filter(|said| !said.is_empty())
+}
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -220,6 +289,10 @@ pub struct PermissionRequest {
     /// Empty when the backend has no such rule, in which case the frontend hides the option.
     #[serde(default)]
     pub rule: String,
+    /// How long the rule lasts, for the option's text: `this session` or
+    /// `saved in .claude/settings.local.json`. Empty when the backend does not say.
+    #[serde(default)]
+    pub kept: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -286,6 +359,8 @@ pub enum HistoryItem {
     Assistant(String),
     Thought(String),
     Tool(ToolCall),
+    /// The reply above was cut off: shown as one the user stopped.
+    Interrupted,
 }
 
 /// Backend-reported selectable settings that are not the model.
@@ -300,9 +375,6 @@ pub struct Config {
     /// Reasoning effort / thought level, e.g. `high`. Empty if unsupported.
     pub effort: String,
     pub efforts: Vec<String>,
-    /// Agent mode, e.g. `genie`/`sovereign` or `default`/`plan`. Empty if unsupported.
-    pub mode: String,
-    pub modes: Vec<String>,
     /// Wizard's permission mode (`default`, `acceptEdits`, `auto`, ...) and the ones it offers.
     /// Both are empty while permissions are off, which is the default.
     #[serde(default)]
@@ -324,11 +396,49 @@ impl Config {
 
 /// The look a `/ui <name>` notice from `wizard acp` says it saved, if `text` is that notice
 /// (`saved [ui] skin = "grok". ...`). A look quits when this names a look other than itself:
-/// the `wizard` that started it reads `[ui] skin` on the way out and starts the new one.
+/// its `wizard acp` has told the `wizard` that started it which one to start next.
 pub fn switched_look(text: &str) -> Option<&str> {
     let rest = text.trim_start().strip_prefix("saved [ui] skin = \"")?;
     let (name, _) = rest.split_once('"')?;
     (!name.is_empty()).then_some(name)
+}
+
+/// What leaving now would end, for a look to say before it does: the background commands and
+/// background subagents still running. `None` when there are none.
+pub fn kills_on_quit(usage: &Usage, subagents: &[Subagent]) -> Option<String> {
+    let commands = usage.background_tasks;
+    let subagents = subagents
+        .iter()
+        .filter(|run| run.background && run.ended.is_none())
+        .count();
+    let named = |count: usize, noun: &str| match count {
+        1 => format!("the background {noun}"),
+        n => format!("the {n} background {noun}s"),
+    };
+    let what = match (commands, subagents) {
+        (0, 0) => return None,
+        (c, 0) => named(c, "command"),
+        (0, s) => named(s, "subagent"),
+        (c, s) => format!("{} and {}", named(c, "command"), named(s, "subagent")),
+    };
+    let running = if commands + subagents == 1 {
+        "is"
+    } else {
+        "are"
+    };
+    Some(format!(
+        "quitting kills {what} that {running} still running"
+    ))
+}
+
+/// How to go on once wizard is not running: a look does not start another. `quit` is the key
+/// that leaves the look.
+pub fn how_to_go_on(quit: &str, session: &str) -> String {
+    let resume = match session {
+        "" => "start `wizard` again".to_string(),
+        id => format!("`wizard --resume {id}` goes on from here"),
+    };
+    format!("{quit} to quit, then {resume}")
 }
 
 /// What puts wizard back in the plan state the look `/ui` left was in: `/omakase` or `/plan`,
@@ -384,6 +494,10 @@ pub enum Event {
     /// Sent again every second while [`subagents::live`], so a look that redraws on events
     /// keeps the clocks moving.
     Subagents(Vec<Subagent>),
+    /// What the backend is waiting for before it can answer, and how far that has got: a
+    /// local model on its way. It replaces the line before it, and an empty one ends it.
+    /// [`Request::Cancel`] gives up on it.
+    Loading(String),
     /// What became of a [`Request::Steer`]: accepted and waiting (`read` false), then read by
     /// the agent, at this point in the turn. A steer the turn ended too soon to read is sent
     /// as the next prompt, and is `read` when that turn starts.
@@ -403,6 +517,9 @@ pub enum Event {
     },
     /// Backend process died or the protocol broke. The frontend should say so and offer restart.
     Fatal(String),
+    /// A browser sign-in is being waited for, or no longer is. A [`Request::Cancel`] with no
+    /// turn running ends the wait.
+    SigningIn(bool),
     /// A tool wants to run and needs a decision; see [`PermissionRequest`].
     Permission(PermissionRequest),
     /// Answer to [`Request::RewindPreview`].
@@ -426,7 +543,6 @@ pub enum Request {
     UseModel(String),
     /// This effort for this session only.
     UseEffort(String),
-    SetMode(String),
     /// Change wizard's permission mode; only offered while permissions are on.
     SetPermissionMode(String),
     /// Ask for the current commands/config again.
@@ -620,5 +736,197 @@ mod plan_mode_tests {
         assert_eq!(plan_mode("omakase on — chef's choice"), Some(true));
         assert_eq!(plan_mode("omakase off — back to plan mode"), Some(true));
         assert_eq!(plan_mode("switched to genie mode"), None);
+    }
+}
+
+/// `text` with its first letter capital, for a label that starts a line.
+pub fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// The lines `execute` writes to the model about a command, said to a person, or left out
+/// where the row already says it.
+pub fn command_said(out: &str) -> String {
+    if matches!(
+        out.trim(),
+        "(command succeeded with no output)" | "(Bash completed with no output)"
+    ) {
+        return String::new();
+    }
+    if let Some((_, rest)) = out.split_once(STOPPED_BY_USER) {
+        if let Some(after) = rest.strip_prefix("; it may have run partly") {
+            return match after.strip_prefix(". It had printed:\n") {
+                Some(printed) => format!("{}\n{STOPPED_BY_USER}", printed.trim_end()),
+                None => STOPPED_BY_USER.to_string(),
+            };
+        }
+    }
+    let number = |text: &str| -> String { text.chars().take_while(char::is_ascii_digit).collect() };
+    if let Some(rest) = out.strip_prefix("Background task #") {
+        let id = number(rest);
+        if rest[id.len()..].starts_with(" started") {
+            return format!("running in the background as task {id}");
+        }
+    }
+    let (above, last) = out.rsplit_once('\n').unwrap_or(("", out));
+    let Some((why, after)) = last
+        .strip_prefix('[')
+        .filter(|_| last.ends_with("stops it.]"))
+        .and_then(|note| note.split_once("; moved to background task #"))
+    else {
+        return out.to_string();
+    };
+    let id = number(after);
+    let said = match why.strip_prefix("the user moved it to the background (ctrl+b) after ") {
+        Some(secs) => format!("you moved it to the background after {secs}, as task {id}"),
+        None if why.starts_with("the user sent a message") => {
+            format!("you sent a message, so it moved to the background as task {id}")
+        }
+        None => {
+            let secs = why.rsplit(' ').next().unwrap_or(why);
+            format!("still running after {secs}, so it moved to the background as task {id}")
+        }
+    };
+    match above {
+        "" => said,
+        above => format!("{above}\n{said}"),
+    }
+}
+
+/// What a command's row says when the call returned and the command goes on. It reads
+/// [`command_said`]'s last line, so it holds live and after a resume. A row that has this shows
+/// no time: the call's time is not the command's.
+pub fn in_background(call: &ToolCall) -> Option<String> {
+    if call.kind != ToolKind::Execute || call.status != ToolStatus::Completed {
+        return None;
+    }
+    let out = call.output.as_deref()?.trim_end();
+    let last = out.rsplit('\n').next()?;
+    // a replayed one whose command went with the wizard that ran it
+    if last == "ended when Wizard quit" {
+        return Some(last.to_string());
+    }
+    let (said, id) = last.rsplit_once(" as task ")?;
+    let moved = ["you moved ", "you sent a message, ", "still running after "]
+        .iter()
+        .any(|start| said.starts_with(start))
+        && said.contains(" to the background");
+    let ours = moved || said == "running in the background";
+    (ours && id.parse::<u64>().is_ok()).then(|| format!("in background as task {id}"))
+}
+
+#[cfg(test)]
+mod command_said_tests {
+    use super::command_said;
+
+    #[test]
+    fn what_execute_tells_the_model_is_said_to_a_person() {
+        assert_eq!(command_said("(command succeeded with no output)"), "");
+        assert_eq!(
+            command_said(
+                "Background task #1 started. You will be notified when it finishes; \
+                 task_output(1, wait=true) blocks until it does, task_kill(1) stops it."
+            ),
+            "running in the background as task 1"
+        );
+        let note = |why: &str| {
+            format!(
+                "one\n[{why} after 1s; moved to background task #2. Output above is what it had \
+                 produced by then. task_kill(2) stops it.]"
+            )
+        };
+        assert_eq!(
+            command_said(&note("the user moved it to the background (ctrl+b)")),
+            "one\nyou moved it to the background after 1s, as task 2"
+        );
+        assert_eq!(
+            command_said(&note("still running")),
+            "one\nstill running after 1s, so it moved to the background as task 2"
+        );
+        assert_eq!(
+            command_said(&note(
+                "the user sent a message, and the command was moved to the background so that \
+                 you can read it now"
+            )),
+            "one\nyou sent a message, so it moved to the background as task 2"
+        );
+        assert_eq!(command_said("[1, 2]"), "[1, 2]");
+        let stopped = "tool 'execute' failed: interrupted by the user before it finished; it may \
+                       have run partly";
+        assert_eq!(command_said(stopped), super::STOPPED_BY_USER);
+        assert_eq!(
+            command_said(&format!("Error: {stopped}. It had printed:\none\ntwo\n")),
+            "one\ntwo\ninterrupted by the user before it finished"
+        );
+    }
+}
+
+#[cfg(test)]
+mod in_background_tests {
+    use super::{command_said, in_background, ToolCall, ToolKind, ToolStatus};
+
+    fn call(output: &str) -> ToolCall {
+        ToolCall {
+            id: "a".into(),
+            name: "execute".into(),
+            kind: ToolKind::Execute,
+            title: String::new(),
+            input: serde_json::Value::Null,
+            status: ToolStatus::Completed,
+            output: Some(command_said(output)),
+            diff: None,
+            parent_id: None,
+        }
+    }
+
+    #[test]
+    fn every_way_to_the_background_is_told() {
+        for why in [
+            "still running",
+            "the user moved it to the background (ctrl+b)",
+            "the user sent a message, and the command was moved to the background so that you \
+             can read it now",
+        ] {
+            let out = format!("one\n[{why} after 1s; moved to background task #2. It stops it.]");
+            assert_eq!(
+                in_background(&call(&out)).as_deref(),
+                Some("in background as task 2"),
+                "{out}"
+            );
+        }
+        let started = call("Background task #7 started. You will be notified when it finishes;");
+        assert_eq!(
+            in_background(&started).as_deref(),
+            Some("in background as task 7")
+        );
+        assert_eq!(in_background(&call("saved as task 3")), None);
+        assert_eq!(in_background(&call("done")), None);
+    }
+}
+
+#[cfg(test)]
+mod denial_tests {
+    use super::{denial_reason, denied};
+
+    #[test]
+    fn rules_hooks_and_plan_mode_are_all_refusals() {
+        for said in [
+            "Permission to use Bash has been denied by a hook: not today",
+            "blocked by pre_tool_use hook: not today",
+            "Error: blocked by plan mode: only read-only tools are allowed",
+            "Cannot write to /p/a while in plan mode: only read-only tools are allowed",
+            "Workflow ship blocked by permission rules",
+        ] {
+            assert!(denied(said), "{said}");
+        }
+        assert!(!denied("cp: Permission denied"));
+        assert_eq!(
+            denial_reason("blocked by pre_tool_use hook: not today"),
+            Some("not today")
+        );
     }
 }

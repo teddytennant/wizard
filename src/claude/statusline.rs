@@ -282,9 +282,31 @@ impl Session<'_> {
 /// Run the command with the payload on stdin; its lines (blank ones dropped, trailing space
 /// trimmed), or none when it fails.
 pub fn run(command: &str, payload: &str, at: &RunIn, max_rows: usize) -> Vec<String> {
-    let Ok(mut child) = Command::new("sh")
-        .arg("-c")
-        .arg(command)
+    #[cfg(unix)]
+    let mut shell = Command::new("sh");
+    #[cfg(windows)]
+    let mut shell = Command::new("powershell");
+    #[cfg(windows)]
+    {
+        shell.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+        ]);
+        // no window, and not this terminal's console
+        std::os::windows::process::CommandExt::creation_flags(&mut shell, 0x0800_0000);
+    }
+    // Its own group, so a timeout takes what it started and the pipe closes.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut shell, 0);
+    let Ok(mut child) = shell
+        .arg(if cfg!(windows) { "-Command" } else { "-c" })
+        .arg(if cfg!(windows) {
+            format!("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);{command}")
+        } else {
+            command.to_string()
+        })
         .current_dir(&at.cwd)
         .env("COLUMNS", at.cols.to_string())
         .env("LINES", at.rows.to_string())
@@ -317,6 +339,19 @@ pub fn run(command: &str, payload: &str, at: &RunIn, max_rows: usize) -> Vec<Str
                 std::thread::sleep(Duration::from_millis(15))
             }
             _ => {
+                #[cfg(unix)]
+                // SAFETY: signals the group this function created for the child,
+                // which has not been reaped yet.
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                #[cfg(windows)]
+                Command::new("taskkill")
+                    .args(["/T", "/F", "/PID", &child.id().to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .ok();
                 child.kill().ok();
                 child.wait().ok();
                 break true;
@@ -513,6 +548,7 @@ mod tests {
         assert!(parse(&serde_json::json!({"command": "  "})).is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_command_gets_the_payload_and_the_terminal_size() {
         let lines = run(
@@ -587,5 +623,13 @@ mod tests {
         assert_eq!(v["context_window"]["remaining_percentage"], 100);
         assert_eq!(v["context_window"]["total_input_tokens"], 120);
         assert_eq!(v["vim"]["mode"], "INSERT");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_takes_the_commands_children_with_it() {
+        let started = Instant::now();
+        assert!(run("sleep 60; echo hi", "{}", &at(80, 24), 1).is_empty());
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 }

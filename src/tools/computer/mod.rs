@@ -12,7 +12,7 @@
 //! when `[computer] enabled = true`, which `wizard computer setup` writes
 //! after it has checked a backend works ([`command`]). Input and capture are
 //! delegated to a [`Backend`] chosen by `[computer]`:
-//! - **host, native, Linux** ([`linux`]): `ydotool` for input (works on
+//! - **host, native, Linux** (`linux`): `ydotool` for input (works on
 //!   Wayland and X11 via the kernel uinput interface) and `grim`/`maim`/
 //!   ImageMagick for capture. `wizard desktop-setup` installs these.
 //! - **host, native, macOS** (`macos`): the CoreGraphics event API
@@ -516,6 +516,7 @@ fn capture(backend: &dyn Backend, keep_frame: bool) -> anyhow::Result<ToolOutput
         content: note,
         is_error: false,
         images: vec![image],
+        streams: None,
     })
 }
 
@@ -655,7 +656,8 @@ mod tests {
         // README.md and SECURITY.md already state the general rule; the threat
         // model additionally has to list this tool among the ungated ones,
         // which it did not, though it enumerates every other one.
-        let security = std::fs::read_to_string(root.join("SECURITY.md")).expect("read SECURITY.md");
+        let security =
+            std::fs::read_to_string(root.join("docs/SECURITY.md")).expect("read SECURITY.md");
         let (ungated, _) = security
             .split_once("Read-only tools include")
             .expect("SECURITY.md lists the state-changing tools before the read-only ones");

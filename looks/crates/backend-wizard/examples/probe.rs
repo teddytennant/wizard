@@ -20,10 +20,9 @@ fn line(e: &Event) -> String {
                 .join(" ")
         ),
         Event::Ready { session_id, config } => format!(
-            "Ready {session_id} model={} effort={} mode={} models={} backend={:?}",
+            "Ready {session_id} model={} effort={} models={} backend={:?}",
             config.model,
             config.effort,
-            config.mode,
             config.models.len(),
             config.backend
         ),
@@ -91,7 +90,6 @@ async fn main() -> anyhow::Result<()> {
                         ":load" => Request::LoadSession(arg),
                         ":model" => Request::SetModel(arg),
                         ":effort" => Request::SetEffort(arg),
-                        ":mode" => Request::SetMode(arg),
                         ":refresh" => Request::Refresh,
                         ":quit" => Request::Shutdown,
                         _ if l.is_empty() => continue,

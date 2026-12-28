@@ -50,7 +50,6 @@ run() { # $1 = fake home, $2... = wizard flags
     mkdir -p "$home/.wizard" "$home/work"
     cat >"$home/.wizard/config.toml" <<TOML
 model = "mock-model"
-mode = "sovereign"
 active_provider = "mock"
 
 [[providers]]

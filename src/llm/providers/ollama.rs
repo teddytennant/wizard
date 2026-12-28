@@ -57,7 +57,8 @@ const MAX_DERIVED_NUM_CTX: u32 = 32_768;
 #[derive(Debug, thiserror::Error)]
 pub enum OllamaError {
     #[error(
-        "cannot reach Ollama at {host} — is the server running? Start it with `ollama serve` (or check `ollama_host` in ~/.wizard/config.toml). Cause: {source}"
+        "cannot reach Ollama at {host} — is the server running? Start it with `ollama serve` (or check `ollama_host` in {config}). Cause: {source}",
+        config = crate::platform::paths::shown("config.toml")
     )]
     Unreachable {
         host: String,

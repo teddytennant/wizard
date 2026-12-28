@@ -63,10 +63,6 @@ pub fn build_config(options: &[Value], cwd: &str, backend: &str) -> Config {
         c.effort = str_of(e, "currentValue").to_string();
         c.efforts = option_values(e);
     }
-    if let Some(m) = find_option(options, "wizard_mode", "mode") {
-        c.mode = str_of(m, "currentValue").to_string();
-        c.modes = option_values(m);
-    }
     if let Some(p) = options
         .iter()
         .find(|o| str_of(o, "id") == "permission_mode")
@@ -346,9 +342,11 @@ pub fn tool_from_update(u: &Value) -> ToolCall {
     let (output, diff) = u.get("content").map(tool_content).unwrap_or((None, None));
     let status = tool_status(str_of(u, "status")).unwrap_or(ToolStatus::Pending);
     let diff = diff.or_else(|| synth_diff(&name, &input));
+    let kind = tool_kind(str_of(u, "kind"));
+    let output = output.map(|text| for_a_person(kind, text));
     ToolCall {
         id: str_of(u, "toolCallId").to_string(),
-        kind: tool_kind(str_of(u, "kind")),
+        kind,
         title: tool_title(&name, wire_title, &input),
         name,
         input,
@@ -356,6 +354,14 @@ pub fn tool_from_update(u: &Value) -> ToolCall {
         output,
         diff,
         parent_id: None,
+    }
+}
+
+/// A command's result without the lines wizard wrote in it for the model.
+fn for_a_person(kind: ToolKind, output: String) -> String {
+    match kind {
+        ToolKind::Execute => agent_core::command_said(&output),
+        _ => output,
     }
 }
 
@@ -382,8 +388,8 @@ pub fn apply_tool_update(call: &mut ToolCall, u: &Value) {
     }
     if let Some(c) = u.get("content") {
         let (text, diff) = tool_content(c);
-        if text.is_some() {
-            call.output = text;
+        if let Some(text) = text {
+            call.output = Some(for_a_person(call.kind, text));
         }
         if diff.is_some() {
             call.diff = diff;
@@ -395,6 +401,14 @@ pub fn apply_tool_update(call: &mut ToolCall, u: &Value) {
     }
     if call.status == ToolStatus::Failed {
         call.diff = None;
+    }
+    // wizard says the call was stopped; a look reads that from the output
+    if u.pointer("/_meta/wizard/interrupted") == Some(&Value::Bool(true)) {
+        let out = call.output.get_or_insert_default();
+        if !agent_core::interrupted(out) {
+            out.push('\n');
+            out.push_str(agent_core::STOPPED_BY_USER);
+        }
     }
 }
 
@@ -485,9 +499,6 @@ pub fn parse_todo_lines(text: &str) -> Vec<Todo> {
 
 // ---- usage ----------------------------------------------------------------
 
-/// Parse `/status` or `/cost` text: `usage: 27821 prompt + 196 completion tokens`
-/// and `context: 9377 tokens`. ACP carries no usage notification, so this is
-/// the only per-session number the server will give.
 /// One turn wizard's bare `/rewind` offers to go back to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RewindCandidate {
@@ -663,8 +674,14 @@ pub fn rewind_report(said: &str, exists: impl Fn(&str) -> bool) -> Option<String
     Some(format!("rewind {}", parts.join(" and ")))
 }
 
-pub fn parse_usage(text: &str) -> Option<Usage> {
-    let mut u = Usage::default();
+/// Parse `/status` or `/cost` text: `usage: 27821 prompt + 196 completion tokens`
+/// and `context: 9377 tokens`. ACP carries no usage notification, so this is
+/// the only per-session number the server will give.
+///
+/// What the text does not say stays as it is in `base`. The count of background commands is
+/// never read from it: `_wizard/tasks` says that.
+pub fn parse_usage(text: &str, base: &Usage) -> Option<Usage> {
+    let mut u = base.clone();
     let mut found = false;
     for line in text.lines() {
         let toks: Vec<&str> = line.split_whitespace().collect();
@@ -678,12 +695,6 @@ pub fn parse_usage(text: &str) -> Option<Usage> {
                     u.output_tokens = c;
                     found = true;
                 }
-            }
-        }
-        if toks.starts_with(&["background", "tasks:"]) {
-            if let Some(Ok(n)) = toks.get(2).map(|t| t.parse::<usize>()) {
-                u.background_tasks = n;
-                found = true;
             }
         }
         if toks.first() == Some(&"context:") {
@@ -761,6 +772,20 @@ mod tests {
         let s = "é".repeat(OUTPUT_CAP);
         let out = cap_output(s);
         assert!(out.starts_with('é') && out.ends_with('é'));
+    }
+
+    #[test]
+    fn a_call_wizard_marks_stopped_reads_as_interrupted() {
+        let u = serde_json::json!({
+            "toolCallId": "t", "title": "spawn_subagent", "status": "failed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "gave up midway"}}],
+            "_meta": {"wizard": {"interrupted": true}},
+        });
+        let mut call = tool_from_update(&u);
+        apply_tool_update(&mut call, &u);
+        let out = call.output.unwrap();
+        assert!(agent_core::interrupted(&out), "{out}");
+        assert!(out.starts_with("gave up midway"), "{out}");
     }
 
     #[test]
@@ -925,5 +950,23 @@ mod rewind_tests {
         // a turn nobody typed (wizard's own) shifts the rows, but this text is there once
         let list = "  3 — b\n  2 — wizard's own\n  1 — a";
         assert_eq!(turn(0, &["a", "b"], list), Some(1));
+    }
+
+    #[test]
+    fn a_moved_command_is_told_to_a_person_not_the_model() {
+        let note = "one\n[still running after 2s; moved to background task #1. \
+                    task_output(1, wait=true) blocks until it lands; task_kill(1) stops it.]";
+        let update = serde_json::json!({
+            "toolCallId": "a",
+            "title": "execute: sleep 40",
+            "kind": "execute",
+            "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": note}}],
+        });
+        let said = tool_from_update(&update).output.unwrap();
+        assert_eq!(
+            said,
+            "one\nstill running after 2s, so it moved to the background as task 1"
+        );
     }
 }

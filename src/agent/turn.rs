@@ -26,6 +26,7 @@
 //! prompt assembly, the compactor, the tool registry, usage recording, stays
 //! in [`super`] and its siblings.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -37,21 +38,23 @@ use tokio::sync::mpsc;
 
 use crate::agent::dispatch::DispatchOutcome;
 use crate::agent::images::ImageStore;
+use crate::agent::session::Session;
 use crate::ext::hooks::PromptSubmit;
 use crate::llm::provider::LlmProvider;
 use crate::llm::refusal::is_refusal;
 use crate::llm::{
-    CacheTokens, ChatMessage, ChatOptions, ChatRequest, ContentBlock, Image, Role, ThinkingBlock,
-    ToolCall, ToolResultBlock, ToolSpec, TruncatedToolCall, is_length_cutoff,
+    CONTEXT_PRESSURE_HEADING, CacheTokens, ChatMessage, ChatOptions, ChatRequest, ContentBlock,
+    Image, Role, TIME_BUDGET_HEADING, TOOL_IMAGES_PREFIX, ThinkingBlock, ToolCall, ToolResultBlock,
+    ToolSpec, TruncatedToolCall, is_length_cutoff,
 };
 use crate::platform::logging::timing::{self, Kind};
 use crate::tools::{ToolContext, ToolOutput};
 
-use super::budget::{self, TimeBudget};
+use super::budget::TimeBudget;
 use super::{
-    Agent, AgentEvent, CONTEXT_PRESSURE_HEADING, DoneReason, EMPTY_COMPLETION_NUDGE, ImageSource,
-    LoopControl, PressureLevel, absorb_images, breaker, clear_loop_control, completion_is_empty,
-    context, drafts, emit, parse_json_tool_call, read_loop_control, retry, ultra,
+    Agent, AgentEvent, DoneReason, EMPTY_COMPLETION_NUDGE, ImageSource, LoopControl, PressureLevel,
+    absorb_images, breaker, clear_loop_control, completion_is_empty, context, drafts, emit,
+    parse_json_tool_call, read_loop_control, retry, sample, ultra,
 };
 
 /// Where a running loop reports what it is doing.
@@ -76,7 +79,13 @@ pub(crate) enum Sink {
         run: u64,
         name: String,
         events: Option<mpsc::Sender<AgentEvent>>,
+        /// Whether its errors and retries are told on `events`, as notices.
+        /// Nobody else would say why a run being waited on has gone quiet.
+        heard: bool,
     },
+    /// One `wizard sample` request: only the reply's deltas and the waits
+    /// between attempts have anywhere to go.
+    Sample(mpsc::UnboundedSender<sample::Update>),
 }
 
 impl Sink {
@@ -87,6 +96,17 @@ impl Sink {
         match self {
             Sink::Turn(events) => Some(events),
             Sink::Run { events, .. } => events.as_ref(),
+            Sink::Sample(_) => None,
+        }
+    }
+
+    /// The ladder is about to sit out `delay` because of `err`.
+    pub(super) fn retrying(&self, delay: Duration, err: String) {
+        if let Sink::Sample(updates) = self {
+            let _ = updates.send(sample::Update::Retry {
+                in_secs: delay.as_secs_f64(),
+                error: err,
+            });
         }
     }
 
@@ -106,6 +126,7 @@ impl Sink {
                 }
                 true
             }
+            Sink::Sample(_) => true,
         }
     }
 
@@ -117,6 +138,14 @@ impl Sink {
         match self {
             Sink::Turn(events) => emit(events, event).await,
             Sink::Run { .. } => true,
+            Sink::Sample(updates) => {
+                let update = match event {
+                    AgentEvent::TextDelta(text) => sample::Update::Text(text),
+                    AgentEvent::ThinkingDelta(text) => sample::Update::Thinking(text),
+                    _ => return true,
+                };
+                updates.send(update).is_ok()
+            }
         }
     }
 
@@ -141,7 +170,7 @@ impl Sink {
     /// nothing.
     async fn step_text(&self, text: &str) -> bool {
         match self {
-            Sink::Turn(_) => true,
+            Sink::Turn(_) | Sink::Sample(_) => true,
             Sink::Run { run, .. } => {
                 self.emit(AgentEvent::SubagentRunText {
                     run: *run,
@@ -155,6 +184,7 @@ impl Sink {
     /// A tool call is about to run.
     pub(crate) async fn tool_started(&self, name: &str, args: &Value) -> bool {
         match self {
+            Sink::Sample(_) => true,
             Sink::Turn(_) => {
                 self.emit(AgentEvent::ToolStarted {
                     name: name.to_string(),
@@ -187,6 +217,7 @@ impl Sink {
     /// A tool call answered.
     pub(crate) async fn tool_finished(&self, name: &str, output: &ToolOutput) -> bool {
         match self {
+            Sink::Sample(_) => true,
             Sink::Turn(_) => {
                 self.emit(AgentEvent::ToolFinished {
                     name: name.to_string(),
@@ -208,6 +239,7 @@ impl Sink {
     /// One step is over.
     async fn step_completed(&self, step: u32) -> bool {
         match self {
+            Sink::Sample(_) => true,
             Sink::Turn(_) => self.emit(AgentEvent::StepCompleted { step }).await,
             Sink::Run { run, .. } => {
                 self.emit(AgentEvent::SubagentRunStep { run: *run, step })
@@ -219,14 +251,32 @@ impl Sink {
     /// Tokens this call was billed for. A run reports them on the same event a
     /// turn does, they bill the same parent, and the status bar has to add
     /// them up, rather than on a run-scoped one.
-    pub(super) async fn usage(&self, tokens: crate::llm::usage::TurnTokens) -> bool {
-        self.emit(AgentEvent::Usage {
-            prompt_tokens: tokens.prompt,
-            completion_tokens: tokens.completion,
-            cache_read_tokens: tokens.cache_read,
-            cache_write_tokens: tokens.cache_write,
-        })
-        .await
+    pub(super) async fn usage(
+        &self,
+        tokens: crate::llm::usage::TurnTokens,
+        billed_by: Option<crate::llm::usage::Billing>,
+        api_ms: u64,
+    ) -> bool {
+        let billed_by = billed_by.map(Box::new);
+        let reasoning = (tokens.reasoning > 0).then(|| AgentEvent::Reasoning {
+            tokens: tokens.reasoning,
+            billed_by: billed_by.clone(),
+        });
+        let heard = self
+            .emit(AgentEvent::Usage {
+                prompt_tokens: tokens.prompt,
+                completion_tokens: tokens.completion,
+                cache_read_tokens: tokens.cache_read,
+                cache_write_tokens: tokens.cache_write,
+                cache_write_1h_tokens: tokens.cache_write_1h,
+                billed_by,
+                api_ms,
+            })
+            .await;
+        match reasoning {
+            Some(reasoning) => self.emit(reasoning).await,
+            None => heard,
+        }
     }
 
     /// Something worth telling the user, which for a run is a log line: the
@@ -238,6 +288,7 @@ impl Sink {
                 emit(events, AgentEvent::Notice(text)).await;
             }
             Sink::Run { name, .. } => tracing::info!("subagent '{name}': {text}"),
+            Sink::Sample(_) => tracing::info!("sample: {text}"),
         }
     }
 
@@ -247,20 +298,38 @@ impl Sink {
             Sink::Turn(events) => {
                 emit(events, AgentEvent::Error(text)).await;
             }
-            Sink::Run { name, .. } => tracing::warn!("subagent '{name}': {text}"),
+            Sink::Run {
+                name,
+                events,
+                heard,
+                ..
+            } => {
+                tracing::warn!("subagent '{name}': {text}");
+                if let (true, Some(events)) = (heard, events) {
+                    emit(events, AgentEvent::Notice(text)).await;
+                }
+            }
+            Sink::Sample(_) => tracing::warn!("sample: {text}"),
         }
     }
 
     /// Take custody of images this run produced and announce them where they
     /// belong, see [`absorb_images`], which does the keeping; this decides
     /// which event carries the news.
-    async fn absorb(
+    pub(super) async fn absorb(
         &self,
         images: Vec<Image>,
         store: Option<&Arc<ImageStore>>,
         source: ImageSource,
     ) -> Vec<Image> {
         match self {
+            Sink::Sample(_) => {
+                absorb_images(images, store, None, |images| AgentEvent::Images {
+                    source,
+                    images,
+                })
+                .await
+            }
             Sink::Turn(events) => {
                 absorb_images(images, store, Some(events), |images| AgentEvent::Images {
                     source,
@@ -305,8 +374,6 @@ pub(super) struct Policy {
     /// The same cap as something to say: the per-step time note, when this run
     /// has a deadline. `None` leaves every request exactly as it was.
     pub time_budget: Option<TimeBudget>,
-    /// Opt-in usage note, independent of the deadline and pressure signals.
-    resource_meter: Option<ResourceMeter>,
     /// The interrupt this run observes, between tool calls and inside the
     /// retry ladder's waits.
     pub cancel: Option<super::CancelHandle>,
@@ -373,12 +440,10 @@ impl Policy {
             max_steps: agent.config.max_steps.last_step(),
             deadline: agent.deadline,
             time_budget: agent.time_budget.clone(),
-            resource_meter: (std::env::var("WIZARD_RESOURCE_METER").as_deref() == Ok("1"))
-                .then(|| ResourceMeter::new(agent)),
             cancel: Some(agent.cancel.clone()),
             model: agent.model.clone(),
             native_tools: agent.native_tools,
-            temperature: agent.mode.temperature(),
+            temperature: super::GENIE_TEMPERATURE,
             reasoning_effort: agent
                 .config
                 .reasoning_effort
@@ -387,7 +452,9 @@ impl Policy {
             // In continuous mode the breaker is the *only* thing that shapes
             // the ladder, which is why the budget is `None` there. The same
             // goes for any other run nobody is watching.
-            retry_budget: if agent.config.continuous || agent.unattended {
+            retry_budget: if let Some(limit) = agent.retry_limit {
+                Some(limit)
+            } else if agent.config.continuous || agent.unattended {
                 None
             } else {
                 Some(RETRY_ATTEMPTS)
@@ -399,8 +466,7 @@ impl Policy {
             // minutes, silently. 30s is two or three tries at the shipped 5s
             // base, and `Retry-After` waits are not counted, so a 429 that
             // names its deadline is still waited out.
-            retry_patience: (agent.print && !agent.config.continuous && !agent.unattended)
-                .then_some(PRINT_RETRY_PATIENCE),
+            retry_patience: agent.retry_patience(),
             // A standing mission outlives any one outage: the breaker's job
             // there is to space the retries out, not to end the run. So does
             // a one-shot run started by a timer or a script, which would
@@ -409,7 +475,7 @@ impl Policy {
             // being told the provider is down beats a silent quarter-hour.
             wait_out_outage: agent.config.continuous || agent.unattended,
             // A turn is the last thing that will catch a cutoff: nothing above
-            // it is positioned to try again, and in sovereign mode the failure
+            // it is positioned to try again, and when headless the failure
             // is the end of the run.
             recover_truncation: true,
             retry_base_secs: agent.config.retry_base_secs,
@@ -419,7 +485,7 @@ impl Policy {
             prune_after_tokens: agent.config.prune_after_tokens,
             auto_compact: agent.config.auto_compact,
             background_drain: true,
-            operator_control: agent.mode == crate::config::Mode::Sovereign,
+            operator_control: agent.unattended || agent.config.continuous,
             pressure_signal: true,
             last_step_notice: false,
             finish_ends_background: agent.print,
@@ -454,14 +520,10 @@ impl Policy {
             // own timeout from the outside, and a clock the parent owns is not
             // a clock this run can act on.
             time_budget: None,
-            // Session totals belong to the parent, not the delegated run.
-            resource_meter: None,
             cancel: None,
             model,
             native_tools,
-            // A delegated run is autonomous by construction, whatever the
-            // parent's mode is.
-            temperature: crate::config::Mode::Sovereign.temperature(),
+            temperature: 0.6,
             reasoning_effort,
             breaker,
             retry_budget: Some(RETRY_ATTEMPTS),
@@ -496,7 +558,7 @@ impl Policy {
             // not the parent's transcript.
             background_drain: true,
             // Declined: `.wizard/loop-control` is the operator's handle on the
-            // session's sovereign run. A `skip` written for the parent would be
+            // session's headless run. A `skip` written for the parent would be
             // eaten by whichever of N concurrent sub-runs happened to look
             // first, and the parent would never see it.
             operator_control: false,
@@ -519,7 +581,7 @@ impl Policy {
 pub(super) const RETRY_ATTEMPTS: u32 = 6;
 
 /// Backoff a print-mode run spends on one model call before giving up.
-const PRINT_RETRY_PATIENCE: Duration = Duration::from_secs(30);
+pub(super) const PRINT_RETRY_PATIENCE: Duration = Duration::from_secs(30);
 
 /// How long a completion stream may produce *nothing at all* before the loop gives up on
 /// it and lets the retry ladder open a fresh one.
@@ -548,6 +610,8 @@ pub(super) struct StepUsage {
     /// What the provider billed for the call, when it says. See
     /// [`crate::llm::ChatChunk::billed_ticks`].
     pub billed_ticks: Option<u64>,
+    /// From the request to the end of the reply.
+    pub waited_ms: u64,
 }
 
 impl StepUsage {
@@ -562,6 +626,7 @@ impl StepUsage {
             completion: self.completion.unwrap_or(0),
             cache_read: self.cache.read,
             cache_write: self.cache.write,
+            cache_write_1h: self.cache.write_1h,
             reasoning: self.reasoning.unwrap_or(0),
         }
     }
@@ -600,13 +665,19 @@ pub(super) trait Host: Send {
     /// Append a message that is part of the record.
     fn push(&mut self, message: ChatMessage);
 
+    /// The file [`Host::push`] writes to, for a reply that is dropped with the turn.
+    fn record(&self) -> Option<&Session> {
+        None
+    }
+
     /// The last prompt size the backend *reported*, which is what decides when
     /// this run compacts.
     fn last_prompt(&self) -> Option<u64>;
 
     /// Account for one model call. Takes `&self` because it is called from
     /// inside the retry ladder, which bills an attempt before judging it.
-    async fn record_usage(&self, usage: &StepUsage, sink: &Sink);
+    /// `model` is the one the reply names, when it does.
+    async fn record_usage(&self, usage: &StepUsage, model: Option<String>, sink: &Sink);
 
     /// Cut the history down, unconditionally, the loop has already decided
     /// that it is time. The anchor, the note, and who is told all belong to
@@ -748,20 +819,77 @@ fn running_work(ctx: &ToolContext) -> Vec<String> {
 /// subagent finished, a monitor printed, or the user wrote. The next step's
 /// drain hands it over.
 async fn background_news(ctx: &ToolContext) {
-    let tasks = ctx.tasks.changed();
-    let subagents = ctx.subagents.changed();
-    tokio::pin!(tasks, subagents);
-    tasks.as_mut().enable();
-    subagents.as_mut().enable();
-    if ctx.tasks.has_news() || ctx.subagents.has_news() {
-        return;
-    }
-    tokio::select! {
-        () = tasks => {}
-        () = subagents => {}
-        () = ctx.inbox.user_wrote() => {}
+    loop {
+        let tasks = ctx.tasks.changed();
+        let subagents = ctx.subagents.changed();
+        tokio::pin!(tasks, subagents);
+        tasks.as_mut().enable();
+        subagents.as_mut().enable();
+        if ctx.tasks.has_news() || ctx.subagents.has_news() {
+            return;
+        }
+        tokio::select! {
+            // a command that only started is nothing to wake for
+            () = tasks => if !ctx.tasks.any_running() {
+                return;
+            },
+            () = subagents => return,
+            () = ctx.inbox.user_wrote() => return,
+        }
     }
 }
+
+/// What the model reads for a call the interrupt kept from starting.
+pub const NOT_RUN_INTERRUPTED: &str = "(not executed — interrupted by user)";
+
+/// What the model reads for a call never started, and what the screen says.
+pub(super) const INTERRUPTED_SKIP: [&str; 2] = [NOT_RUN_INTERRUPTED, "not run: interrupted"];
+const ENDED_SKIP: [&str; 2] = [
+    "(not executed — turn ended early)",
+    "not run: the turn ended",
+];
+const CUT_IN_SHOWN: &str = "not run: your message went first";
+
+/// Whether a failed result says the user's interrupt, or the end of the run, cut the call off
+/// rather than that it went wrong. Built from the texts those are written with, so a live call
+/// and a replayed one say the same.
+pub fn cut_off(tool: &str, content: &str) -> bool {
+    let content = content.strip_prefix("Error: ").unwrap_or(content);
+    let stopped_run = || {
+        let stopped = super::subagent::SubagentStop::Cancelled { steps_used: 0 };
+        content
+            .strip_prefix(&format!("tool '{tool}' failed: {stopped}"))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+    };
+    INTERRUPTED_SKIP.contains(&content)
+        || content == super::session::INTERRUPTED_TOOL_RESULT
+        || content.starts_with(&format!(
+            "tool '{tool}' failed: {}",
+            crate::tools::shell::INTERRUPTED
+        ))
+        || (tool == "spawn_subagent" && stopped_run())
+}
+
+/// A stored call result as it read while the turn ran, for a surface replaying
+/// the conversation.
+pub fn shown_result(content: &str, failed: bool) -> &str {
+    if !failed {
+        return content;
+    }
+    for [told, shown] in [INTERRUPTED_SKIP, ENDED_SKIP, [CUT_IN_RESULT, CUT_IN_SHOWN]] {
+        if content.strip_prefix("Error: ").unwrap_or(content) == told {
+            return shown;
+        }
+    }
+    match content.strip_prefix("Error: ") {
+        Some(rest) if super::permissions::denial(rest).is_some() => rest,
+        _ => content,
+    }
+}
+
+/// The result of a call left unstarted because the user cut in.
+const CUT_IN_RESULT: &str = "(not executed: the user sent a message and asked for it to be read \
+    now; call this again if it is still wanted)";
 
 const SKIP_NOTICE: &str = "Operator control: skip the current sub-task and move on to the next \
     part of the task.";
@@ -771,9 +899,6 @@ const STOP_HOOK_PREFIX: &str = "Stop hook feedback: ";
 
 /// Opens each tool result under the JSON tool protocol ([`tool_feedback`]).
 const TOOL_RESULT_PREFIX: &str = "Tool result for `";
-
-/// Opens the user message a tool's images ride back on.
-const TOOL_IMAGES_PREFIX: &str = "Image(s) returned by `";
 
 /// Whether `text`, found on a user-role message, is something this loop wrote
 /// rather than something the user said: a nudge, or tool output riding the
@@ -793,6 +918,7 @@ pub(super) fn is_loop_text(text: &str) -> bool {
             TOOL_RESULT_PREFIX,
             TOOL_IMAGES_PREFIX,
             STILL_RUNNING_PREFIX,
+            super::session::INTERRUPTED_REPLY,
         ]
         .iter()
         .any(|prefix| text.starts_with(prefix))
@@ -914,21 +1040,20 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                 context::MIN_RECLAIM_CHARS,
             );
         }
-        let notes = attach_notes(host, policy, &reading, step);
+        let notes = attach_notes(host, policy, &reading);
 
         let completion = completion(host, policy, sink).await;
         detach_notes(host, notes);
         let completion = match completion {
             Err(err) if crate::llm::error_is_context_overflow(&err) => {
-                recover_overflow(host, policy, sink, step, err).await
+                recover_overflow(host, policy, sink, err).await
             }
             other => other,
         };
 
         let streamed = match completion {
-            // Cancelled mid-stream: the partial completion is discarded (it
-            // never entered history), so nothing dangles.
-            Ok(retry::Climbed::Cancelled) => {
+            Ok(retry::Climbed::Cancelled(partial)) => {
+                keep_interrupted(host, partial);
                 return Ok(Ran::ended(cancelled_reason(policy), steps_used, last_text));
             }
             Ok(retry::Climbed::Done(streamed)) => streamed,
@@ -943,9 +1068,10 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                     Ok(truncated) => return Err(truncated.into()),
                     Err(err) => return Err(err),
                 };
-                match recover_truncated(host, policy, sink, step, &truncated).await? {
-                    Some(retried) => retried,
-                    None => {
+                match recover_truncated(host, policy, sink, &truncated).await? {
+                    retry::Climbed::Done(retried) => retried,
+                    retry::Climbed::Cancelled(partial) => {
+                        keep_interrupted(host, partial);
                         return Ok(Ran::ended(cancelled_reason(policy), steps_used, last_text));
                     }
                 }
@@ -966,9 +1092,10 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             && !is_refusal(streamed.done_reason.as_deref())
         {
             empty_retries += 1;
-            match nudge_once(host, policy, sink, step).await? {
-                Some(retried) => streamed = retried,
-                None => {
+            match nudge_once(host, policy, sink).await? {
+                retry::Climbed::Done(retried) => streamed = retried,
+                retry::Climbed::Cancelled(partial) => {
+                    keep_interrupted(host, partial);
                     return Ok(Ran::ended(cancelled_reason(policy), steps_used, last_text));
                 }
             }
@@ -1027,17 +1154,12 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             .absorb(images, host.ctx().images.as_ref(), ImageSource::Assistant)
             .await;
 
-        let mut assistant =
-            ChatMessage::assistant_turn(content.clone(), images, tool_calls.clone());
-        // Reasoning goes in front of the text and the calls it produced, which
-        // is the order the model emitted it in and the order every provider
-        // that accepts reasoning back wants it replayed in. It rides on the
-        // assistant message, so a turn persists it and gets it back on
-        // `/resume` like everything else.
-        assistant
-            .content
-            .splice(0..0, reasoning.into_iter().map(ContentBlock::Thinking));
-        host.push(assistant);
+        host.push(assistant_message(
+            content.clone(),
+            images,
+            tool_calls.clone(),
+            reasoning,
+        ));
 
         // A call written out as JSON is not something the model said, so only
         // the prose in front of it goes on to a pane or a report.
@@ -1052,6 +1174,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         };
 
         if tool_calls.is_empty() {
+            sink.turn_event(AgentEvent::ReplyEnded).await;
             if policy.operator_control
                 && continuations < CONTINUE_LIMIT
                 && let Some(nudge) = unfinished_nudge(done_reason.as_deref())
@@ -1155,12 +1278,17 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                 .as_ref()
                 .is_some_and(super::CancelHandle::is_cancelled)
             {
-                answer_skipped_calls(
-                    &mut results,
-                    &tool_calls[index..],
-                    "(not executed — interrupted by user)",
-                );
+                let [told, shown] = INTERRUPTED_SKIP;
+                answer_skipped_calls(&mut results, &tool_calls[index..], told);
+                show_skipped_calls(sink, &tool_calls[index..], shown).await;
                 ended = Some(cancelled_reason(policy));
+                break;
+            }
+            // A message they asked to have read now goes with this step's results, so
+            // nothing more is started in front of it.
+            if host.ctx().inbox.urged() {
+                answer_skipped_calls(&mut results, &tool_calls[index..], CUT_IN_RESULT);
+                show_skipped_calls(sink, &tool_calls[index..], CUT_IN_SHOWN).await;
                 break;
             }
             let mut outcome = match host.intercept(call, sink).await {
@@ -1202,11 +1330,9 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             if let Some(reason) = outcome.done {
                 // The rest of the batch never ran, but it still has to be
                 // answered or the assistant message carries dangling tool_use.
-                answer_skipped_calls(
-                    &mut results,
-                    &tool_calls[index + 1..],
-                    "(not executed — turn ended early)",
-                );
+                let [told, shown] = ENDED_SKIP;
+                answer_skipped_calls(&mut results, &tool_calls[index + 1..], told);
+                show_skipped_calls(sink, &tool_calls[index + 1..], shown).await;
                 ended = Some(reason);
                 break;
             }
@@ -1408,67 +1534,6 @@ async fn measure(host: &impl Host, policy: &Policy) -> super::ContextPressure {
     )
 }
 
-const RESOURCE_METER_HEADING: &str = "[resource meter]";
-
-struct ResourceMeter {
-    started: Instant,
-    provider: crate::config::ProviderConfig,
-    usage: Arc<crate::llm::usage::UsageTracker>,
-}
-
-impl ResourceMeter {
-    fn new(agent: &Agent) -> Self {
-        Self {
-            started: Instant::now(),
-            provider: agent.config.active(),
-            usage: Arc::clone(&agent.usage),
-        }
-    }
-
-    fn signal_line(&self, policy: &Policy, step: u32, reading: &super::ContextPressure) -> String {
-        use crate::llm::usage::{PriceInputs, PriceSource, TurnTokens, estimate_cost, self_hosted};
-
-        let steps = match policy.max_steps {
-            u32::MAX => step.to_string(),
-            cap => format!("{step}/{cap}"),
-        };
-        let context = match reading.window {
-            Some(window) => format!("{}/{window} ({:.0}%)", reading.tokens, reading.fill * 100.0),
-            None => format!("{} tokens (window unknown)", reading.tokens),
-        };
-        let (prompt, completion) = self.usage.session_totals();
-        let (cache_read, cache_write) = self.usage.session_cache_totals();
-        // Session totals may span model changes. Quote an estimate at current
-        // rates, never the fallback used for budget enforcement.
-        let price = estimate_cost(
-            TurnTokens {
-                prompt,
-                completion,
-                cache_read,
-                cache_write,
-                reasoning: self.usage.session_reasoning_tokens(),
-            },
-            &PriceInputs {
-                model: &policy.model,
-                endpoint: &self.provider.base_url,
-                usd_per_mtok_in: self.provider.usd_per_mtok_in,
-                usd_per_mtok_out: self.provider.usd_per_mtok_out,
-                self_hosted: self_hosted(&self.provider.kind),
-            },
-        );
-        let cost = if price.source == PriceSource::Fallback {
-            String::new()
-        } else {
-            format!(" · est. ${:.4}", price.usd)
-        };
-        let elapsed = self.started.elapsed().as_secs();
-        format!(
-            "{RESOURCE_METER_HEADING} step {steps} · context {context} · session {prompt} in + \
-             {completion} out tokens{cost} · turn elapsed {elapsed}s"
-        )
-    }
-}
-
 /// Push the ephemeral notes the next completion rides with and report how many went on.
 ///
 /// Each is a **user** message at the very end of the history, and that is
@@ -1483,18 +1548,8 @@ impl ResourceMeter {
 /// move.
 ///
 /// By default a run with no deadline and comfortable headroom pushes nothing.
-fn attach_notes(
-    host: &mut impl Host,
-    policy: &Policy,
-    reading: &super::ContextPressure,
-    step: u32,
-) -> usize {
+fn attach_notes(host: &mut impl Host, policy: &Policy, reading: &super::ContextPressure) -> usize {
     let mut pushed = 0;
-    if let Some(meter) = &policy.resource_meter {
-        let line = meter.signal_line(policy, step, reading);
-        host.history_mut().push(ChatMessage::user(line));
-        pushed += 1;
-    }
     if policy.pressure_signal && reading.level != PressureLevel::Ok {
         host.history_mut()
             .push(ChatMessage::user(reading.signal_line()));
@@ -1521,9 +1576,8 @@ fn detach_notes(host: &mut impl Host, pushed: usize) {
         let history = host.history_mut();
         let last_is_note = history.last().is_some_and(|message| {
             message.role == Role::User
-                && (message.text().starts_with(RESOURCE_METER_HEADING)
-                    || message.text().starts_with(CONTEXT_PRESSURE_HEADING)
-                    || message.text().starts_with(budget::TIME_BUDGET_HEADING))
+                && (message.text().starts_with(CONTEXT_PRESSURE_HEADING)
+                    || message.text().starts_with(TIME_BUDGET_HEADING))
         });
         debug_assert!(
             last_is_note,
@@ -1548,31 +1602,53 @@ fn cancelled_reason(policy: &Policy) -> DoneReason {
     }
 }
 
+/// Keep what the model had said when an interrupt cut its reply off, with a
+/// note that it is unfinished. The user has read it, and may ask about it.
+///
+/// Calls go, since none of them will run, and so does reasoning the provider
+/// cannot take back for want of a signature. A reply with nothing to read in it
+/// leaves nothing.
+fn keep_interrupted(host: &mut impl Host, partial: Option<Streamed>) {
+    for message in partial.and_then(interrupted).into_iter().flatten() {
+        host.push(message);
+    }
+}
+
+fn interrupted(partial: Streamed) -> Option<[ChatMessage; 2]> {
+    if partial.content.trim().is_empty() {
+        return None;
+    }
+    let reasoning = partial
+        .reasoning
+        .into_iter()
+        .filter(|block| block.signature.is_some() || block.data.is_some())
+        .collect();
+    Some([
+        assistant_message(partial.content, Vec::new(), Vec::new(), reasoning),
+        ChatMessage::user(super::session::INTERRUPTED_REPLY),
+    ])
+}
+
 /// Re-ask after a completion came back with nothing in it, in memory only
-/// so neither the nudge nor the discarded reply reaches the record. `None` when
-/// the retry was cancelled.
+/// so neither the nudge nor the discarded reply reaches the record.
 async fn nudge_once(
     host: &mut impl Host,
     policy: &Policy,
     sink: &Sink,
-    step: u32,
-) -> Result<Option<Streamed>> {
+) -> Result<retry::Climbed<Streamed>> {
     timing::reasked();
     let reading = measure(host, policy).await;
-    let notes = attach_notes(host, policy, &reading, step);
+    let notes = attach_notes(host, policy, &reading);
     host.history_mut()
         .push(ChatMessage::user(EMPTY_COMPLETION_NUDGE));
     let retried = completion(host, policy, sink).await;
     host.history_mut().pop();
     detach_notes(host, notes);
-    Ok(match retried? {
-        retry::Climbed::Done(streamed) => Some(streamed),
-        retry::Climbed::Cancelled => None,
-    })
+    retried
 }
 
 /// Recover once from a reply the provider cut off while the model was still
-/// writing a tool call. `None` when the retry was cancelled.
+/// writing a tool call.
 ///
 /// [`retry::Ladder`] is right not to retry this on its own: the provider
 /// answered, the answer was just unusable, and re-sending the identical request
@@ -1606,9 +1682,8 @@ async fn recover_truncated(
     host: &mut impl Host,
     policy: &Policy,
     sink: &Sink,
-    step: u32,
     truncated: &TruncatedToolCall,
-) -> Result<Option<Streamed>> {
+) -> Result<retry::Climbed<Streamed>> {
     timing::reasked();
     let overflowed = crate::llm::is_context_overflow(&truncated.reason);
     sink.error(format!(
@@ -1626,7 +1701,7 @@ async fn recover_truncated(
         host.compact(sink, None).await;
     }
     let reading = measure(host, policy).await;
-    let notes = attach_notes(host, policy, &reading, step);
+    let notes = attach_notes(host, policy, &reading);
     let nudge = if overflowed {
         super::CONTEXT_OVERFLOW_NUDGE.to_string()
     } else {
@@ -1636,10 +1711,7 @@ async fn recover_truncated(
     let retried = completion(host, policy, sink).await;
     host.history_mut().pop();
     detach_notes(host, notes);
-    Ok(match retried? {
-        retry::Climbed::Done(streamed) => Some(streamed),
-        retry::Climbed::Cancelled => None,
-    })
+    retried
 }
 
 /// Times one step compacts and asks again after the provider refuses its
@@ -1669,12 +1741,18 @@ async fn recover_overflow(
     host: &mut impl Host,
     policy: &Policy,
     sink: &Sink,
-    step: u32,
     mut refusal: anyhow::Error,
 ) -> Result<retry::Climbed<Streamed>> {
     for _ in 0..OVERFLOW_RETRIES {
         let before = crate::llm::estimate_history_tokens(host.history());
         host.compact(sink, Some(before)).await;
+        if policy
+            .cancel
+            .as_ref()
+            .is_some_and(super::CancelHandle::is_cancelled)
+        {
+            return Ok(retry::Climbed::Cancelled(None));
+        }
         if crate::llm::estimate_history_tokens(host.history()) >= before {
             return Err(refusal.context(format!(
                 "the provider refused the prompt as too long and compaction could not make it \
@@ -1682,7 +1760,7 @@ async fn recover_overflow(
             )));
         }
         let reading = measure(host, policy).await;
-        let notes = attach_notes(host, policy, &reading, step);
+        let notes = attach_notes(host, policy, &reading);
         let retried = completion(host, policy, sink).await;
         detach_notes(host, notes);
         match retried {
@@ -1712,6 +1790,7 @@ pub(super) fn request(
         let note = super::prompts::working_directory_note(cwd);
         first.content.insert(0, ContentBlock::text(note));
     }
+    join_interrupt_notes(&mut messages);
     ChatRequest {
         model: policy.model.clone(),
         messages,
@@ -1726,6 +1805,24 @@ pub(super) fn request(
             num_ctx: None,
             reasoning_effort: policy.reasoning_effort.clone(),
         }),
+    }
+}
+
+/// Send each [`INTERRUPTED_REPLY`](super::session::INTERRUPTED_REPLY) note at
+/// the head of what the user said next. Some chat templates refuse two user
+/// messages in a row.
+fn join_interrupt_notes(messages: &mut Vec<ChatMessage>) {
+    let mut at = 0;
+    while at + 1 < messages.len() {
+        if messages[at].role == Role::User
+            && messages[at + 1].role == Role::User
+            && messages[at].text() == super::session::INTERRUPTED_REPLY
+        {
+            let note = format!("{}\n\n", super::session::INTERRUPTED_REPLY);
+            messages.remove(at);
+            messages[at].content.insert(0, ContentBlock::text(note));
+        }
+        at += 1;
     }
 }
 
@@ -1756,16 +1853,80 @@ pub(super) async fn completion(
         cancel: policy.cancel.as_ref(),
         sink,
     };
+    climb(
+        &ladder,
+        host.client(),
+        &request,
+        sink,
+        policy.cancel.as_ref(),
+        policy.native_tools,
+        host.record(),
+        |usage, model| async move { host.record_usage(&usage, model, sink).await },
+    )
+    .await
+}
+
+/// `request` to `client` on the retry ladder, the one place that dials a model.
+/// `billed` hears what each attempt that got a reply cost.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn climb<F, Fut>(
+    ladder: &retry::Ladder<'_>,
+    client: &Arc<dyn LlmProvider>,
+    request: &ChatRequest,
+    sink: &Sink,
+    cancel: Option<&super::CancelHandle>,
+    native_tools: bool,
+    record: Option<&Session>,
+    billed: F,
+) -> Result<retry::Climbed<Streamed>>
+where
+    F: Fn(StepUsage, Option<String>) -> Fut,
+    Fut: Future<Output = ()>,
+{
     ladder
         .climb(|| async {
-            let Some(streamed) = stream(host.client(), request.clone(), sink, policy).await? else {
-                // A cancelled completion is a user interrupt, not a provider
-                // outcome, and the ladder keeps it off the breaker.
-                return Ok(retry::Climbed::Cancelled);
+            // A cancelled completion is a user interrupt, not a provider
+            // outcome, and the ladder keeps it off the breaker.
+            let began = std::time::Instant::now();
+            let mut reply = Underway {
+                streamed: Streamed::default(),
+                gate: (!native_tools).then(CallGate::default),
+                record,
             };
+            let read = stream(client, request.clone(), sink, cancel, &mut reply).await;
+            reply.record = None;
+            let mut streamed = match read? {
+                retry::Climbed::Done(streamed) => streamed,
+                cut => {
+                    // The prompt of an interrupted reply was read all the same.
+                    // So was the time spent on it, whether or not the
+                    // backend had said what it cost yet.
+                    if let retry::Climbed::Cancelled(None) = &cut {
+                        // stopped before the reply began, and waited all the same
+                        let usage = StepUsage {
+                            waited_ms: since(began),
+                            ..StepUsage::default()
+                        };
+                        billed(usage, None).await;
+                    } else if let retry::Climbed::Cancelled(Some(partial)) = &cut {
+                        let mut usage = partial.usage;
+                        // A backend that had said what the prompt cost
+                        // says what the reply did only at its end, which
+                        // never came.
+                        if usage.prompt.is_some() && usage.completion.is_none() {
+                            let chars = partial.content.chars().count() + partial.thought;
+                            usage.completion = Some(crate::llm::estimate_tokens_from_chars(chars));
+                        }
+                        usage.waited_ms = since(began);
+                        billed(usage, partial.model.clone()).await;
+                    }
+                    return Ok(cut);
+                }
+            };
+            streamed.usage.waited_ms = since(began);
             // Bill the attempt before judging it: those tokens were spent
             // whatever the finish reason turns out to be.
-            host.record_usage(&streamed.usage, sink).await;
+            billed(streamed.usage, streamed.model.clone()).await;
             // A reply the provider cut off at its output-token ceiling while
             // the model was still writing a tool call is refused here: every
             // decoder turns half-written arguments into `{}` or a bare string,
@@ -1778,6 +1939,44 @@ pub(super) async fn completion(
             }
         })
         .await
+}
+
+fn since(began: std::time::Instant) -> u64 {
+    u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// A reply as it comes in. Dropped half way, as when the terminal closes or a client goes away in
+/// the middle of a turn, what the user had read of it is saved as an interrupt saves it.
+struct Underway<'a> {
+    streamed: Streamed,
+    gate: Option<CallGate>,
+    /// The session to save it in. `None` once the reply is over or was given up on.
+    record: Option<&'a Session>,
+}
+
+impl Underway<'_> {
+    /// Take what was shown. What the gate holds was not, and may be a call.
+    fn shown(&mut self) -> Streamed {
+        let mut streamed = std::mem::take(&mut self.streamed);
+        if let Some(gate) = &self.gate {
+            let shown = streamed.content.len().saturating_sub(gate.held.len());
+            streamed.content.truncate(shown);
+        }
+        streamed
+    }
+}
+
+impl Drop for Underway<'_> {
+    fn drop(&mut self) {
+        let Some(session) = self.record.take() else {
+            return;
+        };
+        for message in interrupted(self.shown()).into_iter().flatten() {
+            if let Err(err) = session.append(&message) {
+                tracing::warn!("saving an unfinished reply: {err:#}");
+            }
+        }
+    }
 }
 
 /// One completed model call: what the model said, what it asked to run, what it
@@ -1796,25 +1995,49 @@ pub(super) struct Streamed {
     /// multi-step run from the reasoning it already did instead of deriving it
     /// again on the next request, and being billed for it again.
     pub reasoning: Vec<ThinkingBlock>,
+    /// Characters of thinking shown, for the estimate of an interrupted reply.
+    pub thought: usize,
     /// The provider's finish reason, verbatim. Load-bearing: see
     /// [`truncated_tool_call`].
     pub done_reason: Option<String>,
     /// The model that answered in place of the one asked for, if one did.
     pub served_by: Option<String>,
+    /// The model the reply names.
+    pub model: Option<String>,
     pub usage: StepUsage,
 }
 
+/// The assistant message one reply leaves in history.
+///
+/// Reasoning goes in front of the text and the calls it produced, which is the
+/// order the model emitted it in and the order every provider that accepts
+/// reasoning back wants it replayed in. It rides on the assistant message, so a
+/// turn persists it and gets it back on `/resume` like everything else.
+pub(super) fn assistant_message(
+    content: String,
+    images: Vec<Image>,
+    tool_calls: Vec<ToolCall>,
+    reasoning: Vec<ThinkingBlock>,
+) -> ChatMessage {
+    let mut message = ChatMessage::assistant_turn(content, images, tool_calls);
+    message
+        .content
+        .splice(0..0, reasoning.into_iter().map(ContentBlock::Thinking));
+    message
+}
+
 /// Stream one completion, reporting deltas on `sink` and collecting everything
-/// the reply carried. `None` when the run's interrupt landed mid-stream.
+/// the reply carried. When the run's interrupt lands mid-stream, what had
+/// arrived comes back as [`retry::Climbed::Cancelled`].
 async fn stream(
     client: &Arc<dyn LlmProvider>,
     request: ChatRequest,
     sink: &Sink,
-    policy: &Policy,
-) -> Result<Option<Streamed>> {
-    let cancel = policy.cancel.as_ref();
+    cancel: Option<&super::CancelHandle>,
+    reply: &mut Underway<'_>,
+) -> Result<retry::Climbed<Streamed>> {
     if cancel.is_some_and(super::CancelHandle::is_cancelled) {
-        return Ok(None);
+        return Ok(retry::Climbed::Cancelled(None));
     }
     // Raced from the first byte of the request, not the first byte of the
     // reply: a provider that accepts the connection and then says nothing
@@ -1824,14 +2047,13 @@ async fn stream(
     let mut phase = timing::span(Kind::FirstByte, "");
     let mut stream = tokio::select! {
         biased;
-        () = super::cancelled(cancel) => return Ok(None),
+        () = super::cancelled(cancel) => return Ok(retry::Climbed::Cancelled(None)),
         started = client.chat_stream(request) => started.context("starting chat completion")?,
     };
     phase.advance(Kind::FirstToken, "");
     let mut waiting = true;
 
-    let mut streamed = Streamed::default();
-    let mut gate = (!policy.native_tools).then(CallGate::default);
+    let Underway { streamed, gate, .. } = reply;
     loop {
         let next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next());
         let chunk = tokio::select! {
@@ -1839,7 +2061,9 @@ async fn stream(
             // The deadline lands here too: it raises this same handle (see
             // [`Agent::turn_inner`]), so a reply still streaming when
             // `--max-hours` runs out is dropped rather than finished and acted on.
-            () = super::cancelled(cancel) => return Ok(None),
+            () = super::cancelled(cancel) => {
+                return Ok(retry::Climbed::Cancelled(Some(reply.shown())));
+            }
             chunk = next => match chunk {
                 // A stream that has gone silent is not a stream that ended:
                 // raise it as a transport failure so the ladder redials
@@ -1867,6 +2091,9 @@ async fn stream(
         if chunk.served_by.is_some() {
             streamed.served_by = chunk.served_by;
         }
+        if chunk.model.is_some() {
+            streamed.model = chunk.model;
+        }
         if let Some(notice) = chunk.notice {
             sink.notice(notice).await;
         }
@@ -1884,6 +2111,7 @@ async fn stream(
                 if chunk.thinking {
                     // Reasoning is surfaced to the UI but never becomes part
                     // of the assistant message.
+                    streamed.thought += delta.chars().count();
                     sink.thinking_delta(delta).await;
                 } else {
                     streamed.content.push_str(&delta);
@@ -1913,6 +2141,10 @@ async fn stream(
                 }
             }
         }
+        if let Some((prompt, cache)) = chunk.opening {
+            streamed.usage.prompt = Some(prompt);
+            streamed.usage.cache = cache;
+        }
         if chunk.prompt_eval_count.is_some() {
             streamed.usage.prompt = chunk.prompt_eval_count;
         }
@@ -1934,14 +2166,14 @@ async fn stream(
     }
     // What the gate held turned out not to be a call, so it was prose all
     // along.
-    if let Some(gate) = gate
+    if let Some(gate) = gate.take()
         && !gate.held.is_empty()
         && (!streamed.tool_calls.is_empty() || parse_json_tool_call(&streamed.content).is_none())
     {
         sink.text_delta(gate.held).await;
     }
     phase.end(true);
-    Ok(Some(streamed))
+    Ok(retry::Climbed::Done(std::mem::take(streamed)))
 }
 
 /// Holds back the part of a JSON-protocol reply that may be a tool call, so a
@@ -2197,6 +2429,17 @@ pub(super) fn answer_skipped_calls(
     }));
 }
 
+/// Put calls that were left out on the surface too, which otherwise never
+/// hears of them. `shown` is for a person; the model reads its own note.
+async fn show_skipped_calls(sink: &Sink, calls: &[ToolCall], shown: &str) {
+    for call in calls {
+        sink.tool_started(&call.function.name, &call.function.arguments)
+            .await;
+        sink.tool_finished(&call.function.name, &ToolOutput::error(shown))
+            .await;
+    }
+}
+
 /// The one message a batch's results feed back on: a `tool`-role message with
 /// one `tool_result` block per call when the model has native tool calling, and
 /// a single user message spelling the results out in text when it does not.
@@ -2269,40 +2512,67 @@ impl Host for TurnHost<'_> {
         self.agent.push(message);
     }
 
+    fn record(&self) -> Option<&Session> {
+        Some(self.agent.session())
+    }
+
     fn last_prompt(&self) -> Option<u64> {
         self.agent.usage.last_prompt_tokens()
     }
 
     /// The turn's own tokens: they move the context meter, which is what
     /// decides when this history compacts.
-    async fn record_usage(&self, usage: &StepUsage, sink: &Sink) {
+    async fn record_usage(&self, usage: &StepUsage, model: Option<String>, sink: &Sink) {
         if !usage.reported() {
+            // nothing to bill, but the reply was still waited for
+            sink.usage(Default::default(), None, usage.waited_ms).await;
             return;
         }
-        self.agent.usage.record(usage.prompt, usage.completion);
-        // The cached split of the prompt this call was billed for. Kept out of
-        // `record` because it is a subset of what that just took, not more
-        // tokens: `record` moves the context meter and the session totals, this
-        // only changes what those tokens *cost*. An adapter that reports no
-        // split leaves this at zero and the turn prices as all-fresh, which is
-        // the conservative reading and the one every backend without a prompt
-        // cache deserves.
-        self.agent
-            .usage
-            .record_cache(usage.cache.read, usage.cache.write);
-        self.agent
-            .usage
-            .record_reasoning(usage.reasoning.unwrap_or(0));
-        if let Some(ticks) = usage.billed_ticks {
-            self.agent.usage.record_billed(ticks);
+        // The history is still the one this call was sent.
+        if let Some(prompt) = usage.prompt {
+            self.agent.note_prompt_size(prompt);
         }
-        sink.usage(usage.tokens()).await;
+        let billing = self.agent.billing().answered(model.as_deref());
+        // A fast call costs more than the turn's others may have, so it gets a
+        // line of its own in the usage log and in `/cost`.
+        if crate::llm::usage::fast_of(&billing.model).is_some() {
+            self.agent
+                .usage
+                .record_apart(billing.clone(), usage.tokens(), usage.billed_ticks);
+            self.agent.usage.note_prompt(usage.prompt);
+        } else {
+            self.agent.usage.record(usage.prompt, usage.completion);
+            // The cached split of the prompt this call was billed for. Kept out of
+            // `record` because it is a subset of what that just took, not more
+            // tokens: `record` moves the context meter and the session totals, this
+            // only changes what those tokens *cost*. An adapter that reports no
+            // split leaves this at zero and the turn prices as all-fresh, which is
+            // the conservative reading and the one every backend without a prompt
+            // cache deserves.
+            self.agent.usage.record_cache(usage.cache);
+            self.agent
+                .usage
+                .record_reasoning(usage.reasoning.unwrap_or(0));
+            if let Some(ticks) = usage.billed_ticks {
+                self.agent.usage.record_billed(ticks);
+            }
+            *self.agent.turn_billing() = Some(billing.clone());
+        }
+        sink.usage(usage.tokens(), Some(billing), usage.waited_ms)
+            .await;
     }
 
     async fn compact(&mut self, sink: &Sink, refused: Option<u64>) {
-        let outcome = self.agent.compact_with(&|_, _| {}, "auto", refused).await;
+        let began = std::time::Instant::now();
+        let (outcome, used) = self.agent.compact_with(&|_, _| {}, "auto", refused).await;
+        // Before `ContextSize`: a meter reads a `Usage` prompt as the size of
+        // the conversation, and this one was the summarizer's.
+        if let Some((used, billing)) = used {
+            sink.usage(used, Some(billing), since(began)).await;
+        }
         match &outcome {
-            super::CompactOutcome::Nothing => return,
+            // The turn stopping says so itself.
+            super::CompactOutcome::Nothing | super::CompactOutcome::Cancelled => return,
             // Success is informational; only a truncation (the summary LLM
             // genuinely failed) is an error.
             super::CompactOutcome::Summarized(_) | super::CompactOutcome::Evicted(_) => {
@@ -2328,15 +2598,13 @@ impl Host for TurnHost<'_> {
     ) -> Option<String> {
         let hooks = &self.agent.hooks;
         if !stop_hook_active && !last_text.trim().is_empty() {
-            hooks
-                .message_display(last_text, self.agent.mode, sink.channel())
-                .await;
+            hooks.message_display(last_text, sink.channel()).await;
         }
         if !hooks.listens(crate::ext::hooks::event::HookEvent::Stop) {
             return None;
         }
         hooks
-            .stop(last_text, stop_hook_active, self.agent.mode, sink.channel())
+            .stop(last_text, stop_hook_active, sink.channel())
             .await
     }
 
@@ -2367,11 +2635,7 @@ impl Host for TurnHost<'_> {
                 },
             )
             .collect();
-        Some(
-            hooks
-                .post_tool_batch(&batch, self.agent.mode, sink.channel())
-                .await,
-        )
+        Some(hooks.post_tool_batch(&batch, sink.channel()).await)
     }
 
     async fn dispatch(&mut self, call: &ToolCall, sink: &Sink) -> DispatchOutcome {
@@ -2450,6 +2714,8 @@ impl Agent {
         // first failing command.
         self.dispatcher.reset_failures();
         self.usage.begin_turn();
+        *self.turn_billing() = None;
+        self.ctx.billing = Some(Arc::new(self.billing()));
         self.turn_routing = None;
         // Republish to the plugin host bridge now that the turn's event
         // channel exists, so a plugin's `wizard.ui.notify` lands in *this*
@@ -2460,35 +2726,38 @@ impl Agent {
                 let _ = emit(&events, AgentEvent::Done { reason }).await;
                 Ok(reason)
             }
-            Err(err) => {
+            Err(mut err) => {
                 let detail = format!("{err:#}");
                 self.hooks
-                    .stop_failure(
-                        stop_failure_kind(&detail),
-                        &detail,
-                        self.mode,
-                        Some(&events),
+                    .stop_failure(stop_failure_kind(&detail), &detail, Some(&events))
+                    .await;
+                if self.print {
+                    err = crate::config::providers::advise_shell(err, &self.config.active());
+                }
+                let said = crate::llm::plain_error(&err);
+                let shown = match crate::config::providers::advice(&err, &self.config.active()) {
+                    Some(advice) if !self.print => format!("{said}\n{advice}"),
+                    _ => said,
+                };
+                // A caller with something else to try says what failed itself,
+                // and the turn is not the end of anything.
+                if self.retry_limit.is_none() {
+                    let _ = emit(&events, AgentEvent::Error(shown)).await;
+                    let _ = emit(
+                        &events,
+                        AgentEvent::Done {
+                            reason: DoneReason::Stopped,
+                        },
                     )
                     .await;
-                let shown = match crate::config::providers::advice(&err) {
-                    Some(advice) => format!("{detail}\n{advice}"),
-                    None => detail,
-                };
-                let _ = emit(&events, AgentEvent::Error(shown)).await;
-                let _ = emit(
-                    &events,
-                    AgentEvent::Done {
-                        reason: DoneReason::Stopped,
-                    },
-                )
-                .await;
+                }
                 Err(err)
             }
         };
         // However the turn ended, ultra's guidance goes with it.
         self.drop_ultra_guidance();
         // turn_end hooks: observational, fired however the turn ended.
-        self.hooks.turn_end(self.mode, Some(&events)).await;
+        self.hooks.turn_end(Some(&events)).await;
         self.record_turn_usage();
         // And the turn's event channel comes back out of the host bridge.
         //
@@ -2529,7 +2798,11 @@ impl Agent {
                 &result_body(output),
             )));
         }
-        let reason = outcome.done.unwrap_or(DoneReason::Completed);
+        // no model step follows to notice a stop, and a stopped command is not a finished turn
+        let reason = outcome.done.unwrap_or(match self.cancel.is_cancelled() {
+            true => DoneReason::Stopped,
+            false => DoneReason::Completed,
+        });
         emit(&events, AgentEvent::Done { reason }).await;
         Ok(reason)
     }
@@ -2545,7 +2818,7 @@ impl Agent {
         // extra context to it.
         let input = match self
             .hooks
-            .user_prompt_submit_with_prompt(input, self.mode, Some(events))
+            .user_prompt_submit_with_prompt(input, Some(events))
             .await
         {
             PromptSubmit::Block(reason) => {
@@ -2588,6 +2861,9 @@ impl Agent {
                 }
             }
         }
+        // What a candidate is shown as history. The request, and the note
+        // routing may add behind it, both come after.
+        let before_request = self.history.len();
         if attachments.is_empty() {
             self.push(ChatMessage::user(input.clone()));
         } else {
@@ -2615,7 +2891,7 @@ impl Agent {
                 &input,
                 // The history as it stood *before* this request: it is already
                 // pushed, and a candidate must not read its own brief twice.
-                &self.history[..self.history.len() - 1],
+                &self.history[..before_request],
                 &self.client,
                 &self.model,
                 self.dispatcher.registry(),
@@ -2688,7 +2964,7 @@ impl Agent {
         match ran {
             Ok(ran) => Ok(ran.reason),
             // Endpoint breaker open: end the turn as a circuit breaker (rolled
-            // back and clean in sovereign) rather than a hard error.
+            // back and clean when headless) rather than a hard error.
             Err(err) if err.is::<breaker::LlmBreakerOpen>() => Ok(DoneReason::CircuitBreaker),
             Err(err) => Err(err),
         }
@@ -2715,18 +2991,13 @@ impl Agent {
             ),
             Some(list @ Selection::List { .. }) => list.apply(&mut self.history),
             Some(forget) => {
-                if self
-                    .hooks
-                    .pre_compact("auto", None, self.mode, None)
-                    .await
-                    .is_some()
-                {
+                if self.hooks.pre_compact("auto", None, None).await.is_some() {
                     ToolOutput::error("Nothing forgotten: blocked by PreCompact hook.")
                 } else {
                     let output = forget.apply(&mut self.history);
                     if !output.is_error {
                         self.usage.clear_last_prompt();
-                        self.hooks.post_compact("auto", "", self.mode, None).await;
+                        self.hooks.post_compact("auto", "", None).await;
                         sink.turn_event(AgentEvent::ContextSize {
                             tokens: self.context_tokens(),
                         })
@@ -2760,9 +3031,14 @@ impl Agent {
             ));
         }
 
-        let outcome = self.compact_now().await;
+        let began = std::time::Instant::now();
+        let (outcome, used) = self.compact_with(&|_, _| {}, "auto", None).await;
+        if let Some((used, billing)) = used {
+            sink.usage(used, Some(billing), since(began)).await;
+        }
         let pressure = self.context_pressure().await;
         let body = match &outcome {
+            crate::agent::CompactOutcome::Cancelled => outcome.describe(),
             crate::agent::CompactOutcome::Nothing => {
                 format!(
                     "{}; {}",
@@ -2799,7 +3075,7 @@ impl Agent {
             crate::agent::CompactOutcome::Truncated { .. } => {
                 sink.error(outcome.describe()).await;
             }
-            crate::agent::CompactOutcome::Nothing => {}
+            crate::agent::CompactOutcome::Nothing | crate::agent::CompactOutcome::Cancelled => {}
         }
         if outcome != crate::agent::CompactOutcome::Nothing {
             sink.turn_event(AgentEvent::ContextSize {
@@ -2849,6 +3125,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::agent::budget;
     use crate::agent::session::Session;
     use crate::config::Config;
     use crate::ext::hooks::HookEngine;
@@ -3386,18 +3663,18 @@ mod tests {
         }]
     }
 
-    fn sovereign_agent(
+    fn unattended_agent(
         root: &std::path::Path,
         provider: Arc<ScriptedProvider>,
         registry: ToolRegistry,
     ) -> Agent {
         let mut agent = test_agent(root, provider, registry);
-        agent.set_mode(crate::config::Mode::Sovereign);
+        agent.set_unattended(true);
         agent
     }
 
     #[tokio::test]
-    async fn a_sovereign_reply_cut_off_by_length_is_told_to_go_on() {
+    async fn an_unattended_reply_cut_off_by_length_is_told_to_go_on() {
         let dir = tempfile::tempdir().expect("tempdir");
         let provider = Arc::new(ScriptedProvider::new(vec![
             stopped_with("The cause is", "length"),
@@ -3405,7 +3682,7 @@ mod tests {
                 "the null check. Fixed.",
             ))],
         ]));
-        let mut agent = sovereign_agent(dir.path(), Arc::clone(&provider), ToolRegistry::new());
+        let mut agent = unattended_agent(dir.path(), Arc::clone(&provider), ToolRegistry::new());
 
         let (tx, _rx) = mpsc::channel(256);
         let reason = agent.run_turn("fix it", tx).await.expect("turn ok");
@@ -3416,7 +3693,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sovereign_tool_stop_with_no_call_is_asked_for_the_call() {
+    async fn an_unattended_tool_stop_with_no_call_is_asked_for_the_call() {
         let dir = tempfile::tempdir().expect("tempdir");
         let provider = Arc::new(ScriptedProvider::new(vec![
             stopped_with("Deleting the temp file.", "tool_calls"),
@@ -3426,7 +3703,7 @@ mod tests {
         let dispatches = Arc::new(AtomicUsize::new(0));
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(CountingTool(Arc::clone(&dispatches))));
-        let mut agent = sovereign_agent(dir.path(), Arc::clone(&provider), registry);
+        let mut agent = unattended_agent(dir.path(), Arc::clone(&provider), registry);
 
         let (tx, _rx) = mpsc::channel(256);
         let reason = agent.run_turn("delete it", tx).await.expect("turn ok");
@@ -3442,74 +3719,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let cut = || stopped_with("and then", "length");
         let provider = Arc::new(ScriptedProvider::new(vec![cut(), cut(), cut(), cut()]));
-        let mut agent = sovereign_agent(dir.path(), Arc::clone(&provider), ToolRegistry::new());
+        let mut agent = unattended_agent(dir.path(), Arc::clone(&provider), ToolRegistry::new());
 
         let (tx, _rx) = mpsc::channel(256);
         let reason = agent.run_turn("go", tx).await.expect("turn ok");
         assert_eq!(reason, DoneReason::Completed);
         assert_eq!(provider.requests().len(), 1 + CONTINUE_LIMIT as usize);
-    }
-
-    #[tokio::test]
-    async fn resource_meter_tracks_usage_without_growing_history_or_moving_the_clock() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let provider = Arc::new(ScriptedProvider::with_window(vec![], 200_000));
-        let mut agent = test_agent(dir.path(), provider, ToolRegistry::new());
-        agent.push(ChatMessage::user("go"));
-        let mut policy = Policy::turn(&agent);
-        policy.max_steps = 5;
-        let mut meter = ResourceMeter::new(&agent);
-        meter.provider.usd_per_mtok_in = Some(1.0);
-        meter.provider.usd_per_mtok_out = Some(2.0);
-        policy.resource_meter = Some(meter);
-        let mut host = TurnHost { agent: &mut agent };
-        let prefix = serde_json::to_string(host.history()).unwrap();
-        let reading = measure(&host, &policy).await;
-        let count = attach_notes(&mut host, &policy, &reading, 1);
-        assert_eq!(count, 1);
-        let first = host.history().last().unwrap();
-        assert_eq!(first.role, Role::User);
-        assert!(first.text().starts_with("[resource meter] step 1/5"));
-        detach_notes(&mut host, count);
-
-        host.agent.usage.record(Some(120_000), Some(500));
-        policy.time_budget = Some(TimeBudget::new(
-            Instant::now(),
-            Duration::from_secs(3600),
-            budget::DEFAULT_WRAP_UP_AT,
-            budget::DEFAULT_FINISH_AT,
-        ));
-        let reading = measure(&host, &policy).await;
-        let count = attach_notes(&mut host, &policy, &reading, 2);
-        assert_eq!(count, 3);
-        let (kept, notes) = host.history().split_at(host.history().len() - count);
-        assert_eq!(serde_json::to_string(kept).unwrap(), prefix);
-        let text = notes[0].text();
-        assert!(text.contains("step 2/5 · context 120000/200000 (60%)"));
-        assert!(text.contains("session 120000 in + 500 out tokens · est. $0.1210"));
-        assert!(text.contains("turn elapsed"));
-        assert!(notes[1].text().starts_with(CONTEXT_PRESSURE_HEADING));
-        assert!(notes[2].text().starts_with(budget::TIME_BUDGET_HEADING));
-        detach_notes(&mut host, count);
-        assert_eq!(serde_json::to_string(host.history()).unwrap(), prefix);
-    }
-
-    #[test]
-    fn resource_meter_omits_unknown_rates_and_unlimited_cap() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let provider = Arc::new(ScriptedProvider::new(vec![]));
-        let agent = test_agent(dir.path(), provider, ToolRegistry::new());
-        let mut policy = Policy::turn(&agent);
-        policy.max_steps = u32::MAX;
-        policy.model = "unpriced-meter-test".into();
-        let mut meter = ResourceMeter::new(&agent);
-        meter.provider.kind = crate::config::ProviderKind::OPENAI;
-        meter.provider.usd_per_mtok_in = None;
-        meter.provider.usd_per_mtok_out = None;
-        let reading = context::measure(&agent.history, Some(42), None, 100_000);
-        let text = meter.signal_line(&policy, 7, &reading);
-        assert!(text.contains("step 7 · context 42 tokens (window unknown)"));
-        assert!(!text.contains('$'));
     }
 
     /// The cached-prefix invariant, stated against two real requests.
@@ -3540,13 +3755,12 @@ mod tests {
 
         let (tx, _rx) = mpsc::channel(64);
         let sink = Sink::Turn(tx);
-        let mut policy = Policy::turn(&agent);
-        policy.resource_meter = None;
+        let policy = Policy::turn(&agent);
         let mut host = TurnHost { agent: &mut agent };
 
         // First request: comfortable headroom, so there is no note to add.
         let reading = measure(&host, &policy).await;
-        let injected = attach_notes(&mut host, &policy, &reading, 1);
+        let injected = attach_notes(&mut host, &policy, &reading);
         assert_eq!(injected, 0, "a fresh session with no deadline adds nothing");
         completion(&host, &policy, &sink)
             .await
@@ -3556,7 +3770,7 @@ mod tests {
         // prompt filling 60% of the window, which is the elevated band.
         host.agent.usage.record(Some(120_000), Some(1));
         let reading = measure(&host, &policy).await;
-        let injected = attach_notes(&mut host, &policy, &reading, 1);
+        let injected = attach_notes(&mut host, &policy, &reading);
         assert_eq!(injected, 1, "60% of the window must raise the signal");
         completion(&host, &policy, &sink)
             .await
@@ -3674,7 +3888,7 @@ mod tests {
                 let text = message.text();
                 message.role == Role::User
                     && (text.starts_with(CONTEXT_PRESSURE_HEADING)
-                        || text.starts_with(budget::TIME_BUDGET_HEADING))
+                        || text.starts_with(TIME_BUDGET_HEADING))
             };
             request.messages.iter().rev().take_while(is_note).count()
         };
@@ -3731,7 +3945,7 @@ mod tests {
             provider.requests()[0]
                 .messages
                 .iter()
-                .all(|message| !message.text().starts_with(budget::TIME_BUDGET_HEADING)),
+                .all(|message| !message.text().starts_with(TIME_BUDGET_HEADING)),
             "no --max-hours, no note"
         );
     }
@@ -3775,7 +3989,7 @@ mod tests {
             agent
                 .history
                 .iter()
-                .all(|message| !message.text().starts_with(budget::TIME_BUDGET_HEADING)),
+                .all(|message| !message.text().starts_with(TIME_BUDGET_HEADING)),
             "the note is ephemeral"
         );
     }
@@ -4169,7 +4383,11 @@ mod tests {
             let rel = path.strip_prefix(&root).expect("under src");
             for (number, line) in without_tests(&source).lines().enumerate() {
                 if is_a_step_loop(line) {
-                    loops.push(format!("{}:{}", rel.display(), number + 1));
+                    loops.push(format!(
+                        "{}:{}",
+                        crate::platform::paths::slashed(rel),
+                        number + 1
+                    ));
                 }
             }
         }
@@ -4232,12 +4450,9 @@ mod tests {
         for path in &files {
             let source = std::fs::read_to_string(path).expect("read a source file");
             if without_tests(&source).contains(needle) {
-                callers.push(
-                    path.strip_prefix(&root)
-                        .expect("under src")
-                        .display()
-                        .to_string(),
-                );
+                callers.push(crate::platform::paths::slashed(
+                    path.strip_prefix(&root).expect("under src"),
+                ));
             }
         }
         assert_eq!(
@@ -4269,12 +4484,9 @@ mod tests {
         for path in &files {
             let source = std::fs::read_to_string(path).expect("read a source file");
             if without_tests(&source).contains(needle) {
-                callers.push(
-                    path.strip_prefix(&root)
-                        .expect("under src")
-                        .display()
-                        .to_string(),
-                );
+                callers.push(crate::platform::paths::slashed(
+                    path.strip_prefix(&root).expect("under src"),
+                ));
             }
         }
         callers.sort();
@@ -4334,7 +4546,6 @@ mod tests {
             pressure_signal,
             last_step_notice,
             time_budget,
-            resource_meter,
             finish_ends_background,
         } = policy;
         assert!(auto_compact, "a sub-run keeps its own context in bounds");
@@ -4351,14 +4562,13 @@ mod tests {
         assert_eq!(byte_threshold, 48_000);
         assert_eq!(max_context_tokens, 150_000);
         assert_eq!(prune_after_tokens, 32_000);
-        assert_eq!(temperature, crate::config::Mode::Sovereign.temperature());
+        assert_eq!(temperature, 0.6);
 
         // What it declines, and why. The deadline and the interrupt are not
         // missing: `spawn` races the whole loop against both, which also ends a
         // run parked inside a model call, where a between-steps check would
         // not fire until the call returned.
         assert!(deadline.is_none(), "spawn owns the deadline");
-        assert!(resource_meter.is_none());
         assert!(
             time_budget.is_none(),
             "a clock the parent owns is not one a sub-run can act on"
@@ -4406,11 +4616,9 @@ mod tests {
         assert!(turn.background_drain);
         assert!(turn.pressure_signal);
         assert!(turn.cancel.is_some());
-        // Operator control is sovereign-only on a turn too, so it is asserted
-        // where the mode is, not here.
         assert_eq!(
             turn.operator_control,
-            agent.mode == crate::config::Mode::Sovereign
+            agent.unattended || agent.config.continuous
         );
     }
 

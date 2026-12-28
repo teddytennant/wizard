@@ -192,6 +192,76 @@ fn a_steer_the_turn_never_read_is_the_next_prompt_even_after_a_cancel() {
 }
 
 #[test]
+fn steers_a_turn_never_read_are_one_prompt_in_order() {
+    let mut run = ready();
+    run.request(Request::Prompt("first".into()));
+    run.request(Request::Steer("one".into()));
+    run.request(Request::Steer("two".into()));
+    run.request(Request::Cancel);
+    let id = last_id(&run, "session/prompt");
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"cancelled"}}));
+    let asked = prompt_texts(&run)
+        .into_iter()
+        .filter(|t| t != "/status")
+        .collect::<Vec<_>>();
+    assert_eq!(asked, ["first", "one\n\ntwo"]);
+    assert_eq!(
+        steered(&run).last(),
+        Some(&("one\n\ntwo".to_string(), true))
+    );
+}
+
+#[test]
+fn a_cancel_while_a_model_loads_stops_the_wait_and_keeps_what_was_typed() {
+    let mut run = ready();
+    run.line(&json!({"jsonrpc":"2.0","method":"_wizard/loading",
+        "params":{"text":"pulling qwen","start":true}}));
+    assert!(run.events.contains(&Event::Loading("pulling qwen".into())));
+    run.request(Request::Cancel);
+    assert_eq!(run.sent.last().unwrap()["method"], "_wizard/stop_loading");
+    assert!(!run.sent.iter().any(|m| m["method"] == "session/cancel"));
+}
+
+#[test]
+fn answers_of_commands_typed_in_a_row_are_apart() {
+    let mut run = ready();
+    run.request(Request::Prompt("/model".into()));
+    for text in ["already on fake", "configured providers:"] {
+        run.line(
+            &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1",
+            "update":{"sessionUpdate":"agent_message_chunk",
+                "content":{"type":"text","text":text},"_meta":{"wizard":{"answer":true}}}}}),
+        );
+    }
+    let id = last_id(&run, "session/prompt");
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+    let said: Vec<&str> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Notice { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, ["already on fake", "configured providers:"]);
+}
+
+#[test]
+fn a_message_stopped_before_the_session_opened_is_named() {
+    let mut run = common::Run::new("/work/proj", None);
+    run.request(Request::Prompt("fix the test\nplease".into()));
+    run.request(Request::Cancel);
+    assert!(run.events.contains(&Event::Notice {
+        level: agent_core::NoticeLevel::Info,
+        text: "Interrupted before it was sent: \u{201c}fix the test\u{201d}".into(),
+    }));
+    assert_eq!(
+        run.events.last(),
+        Some(&Event::TurnEnd(agent_core::StopReason::Cancelled))
+    );
+}
+
+#[test]
 fn a_steer_with_no_model_turn_to_read_it_is_a_prompt() {
     let mut run = ready();
     run.request(Request::Steer("hello".into()));
@@ -336,7 +406,7 @@ fn prompt_error_becomes_notice_and_error_turn_end() {
 }
 
 #[test]
-fn a_turn_error_that_repeats_what_was_said_is_only_the_label() {
+fn a_turn_error_that_repeats_what_was_said_adds_nothing() {
     let mut run = ready();
     drain(&mut run);
     run.request(Request::Prompt("hi".into()));
@@ -355,10 +425,59 @@ fn a_turn_error_that_repeats_what_was_said_is_only_the_label() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        notices,
-        ["401 bad key\nReplace it.", "Authentication required"]
-    );
+    assert_eq!(notices, ["401 bad key\nReplace it."]);
+}
+
+#[test]
+fn a_failed_call_that_was_said_is_not_said_again() {
+    let mut run = ready();
+    drain(&mut run);
+    run.request(Request::Prompt("hi".into()));
+    let id = last_id(&run, "session/prompt");
+    run.line(&chunk(
+        "s1",
+        "agent_message_chunk",
+        "[wizard] out of credit",
+    ));
+    run.line(&json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Internal error","data":"out of credit"}}));
+    let notices: Vec<_> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Notice { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices, ["out of credit"]);
+    assert!(run.events.contains(&Event::TurnEnd(StopReason::Error)));
+}
+
+#[test]
+fn a_background_task_that_ends_is_said_and_leaves_the_count() {
+    let mut run = ready();
+    drain(&mut run);
+    let tasks = |running: u64, ended: serde_json::Value| {
+        json!({"jsonrpc":"2.0","method":"_wizard/tasks",
+               "params":{"sessionId":"s1","running":running,"ended":ended}})
+    };
+    run.line(&tasks(1, json!([])));
+    run.line(&tasks(
+        0,
+        json!([{"id":1,"command":"make\nmake check","status":"exit 2"}]),
+    ));
+    let counts: Vec<usize> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Usage(u) => Some(u.background_tasks),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(counts, [1, 0]);
+    assert!(run.events.contains(&Event::Notice {
+        level: NoticeLevel::Info,
+        text: "background task 1 ended: exit 2 · make".into()
+    }));
 }
 
 /// An elision line is a notice, an error is a warning: the chunk's `_meta.wizard.level` says which,
@@ -443,7 +562,7 @@ fn only_a_pick_is_saved_as_the_default() {
         (Request::UseModel("xai/grok-4.6".into()), &json!(null)),
         (Request::SetEffort("low".into()), &save),
         (Request::UseEffort("low".into()), &json!(null)),
-        (Request::SetMode("chat".into()), &json!(null)),
+        (Request::SetPermissionMode("auto".into()), &json!(null)),
     ] {
         run.request(request.clone());
         let params = &run.sent.last().unwrap()["params"];
@@ -639,6 +758,30 @@ fn a_permission_request_waits_for_the_frontend_and_always_takes_the_offered_rule
     );
 }
 
+/// wizard reads `_meta.feedback` beside a "no" and a plan's answer only, so what is typed
+/// beside a "yes" to a tool has to reach the running turn as a message.
+#[test]
+fn a_note_beside_a_yes_reaches_the_turn() {
+    let mut run = ready();
+    run.request(Request::Prompt("first".into()));
+    run.line(&json!({"jsonrpc":"2.0","id":78,"method":"session/request_permission","params":{"sessionId":"s1",
+        "toolCall":{"toolCallId":"c9","title":"execute: rm -rf build","kind":"execute","rawInput":{"command":"rm -rf build"}},
+        "options":[{"optionId":"allow","name":"Yes","kind":"allow_once"},
+            {"optionId":"reject","name":"No","kind":"reject_once"}]}}));
+    run.request(Request::Decide {
+        id: "78".into(),
+        allow: true,
+        scope: DecideScope::Once,
+        note: "then run the tests".into(),
+    });
+    let sent = &run.sent[run.sent.len() - 2..];
+    // before the answer, so it is there when the step after this call starts
+    assert_eq!(sent[0]["method"], "_wizard/steer");
+    assert_eq!(sent[0]["params"]["text"], "then run the tests");
+    assert_eq!(sent[1]["result"]["outcome"]["optionId"], "allow");
+    assert_eq!(steered(&run), [("then run the tests".to_string(), false)]);
+}
+
 #[test]
 fn acp_diff_blocks_fill_file_diff() {
     let mut run = ready();
@@ -682,9 +825,7 @@ fn refresh_replays_cached_commands_and_config() {
     drain(&mut run);
     run.request(Request::Refresh);
     assert!(matches!(&run.events[0], Event::Commands(c) if c.len() == 3));
-    assert!(
-        matches!(&run.events[1], Event::ConfigChanged(c) if c.effort == "low" && c.mode == "genie")
-    );
+    assert!(matches!(&run.events[1], Event::ConfigChanged(c) if c.effort == "low"));
 }
 
 #[test]
@@ -715,20 +856,74 @@ fn rfc3339_parses_offsets_and_garbage() {
 
 #[test]
 fn usage_parser_reads_status_and_cost_text() {
-    let u = wire::parse_usage("usage: 27821 prompt + 196 completion tokens\ncontext: 9377 tokens")
-        .unwrap();
+    let none = Default::default();
+    let u = wire::parse_usage(
+        "usage: 27821 prompt + 196 completion tokens\ncontext: 9377 tokens",
+        &none,
+    )
+    .unwrap();
     assert_eq!(
         (u.input_tokens, u.output_tokens, u.context_tokens),
         (27821, 196, 9377)
     );
-    assert!(wire::parse_usage("model: x").is_none());
+    assert!(wire::parse_usage("model: x", &none).is_none());
+}
+
+fn background_count(run: &common::Run) -> Option<usize> {
+    run.events.iter().rev().find_map(|e| match e {
+        Event::Usage(u) => Some(u.background_tasks),
+        _ => None,
+    })
+}
+
+fn one_command_in_the_background(run: &mut common::Run) {
+    run.line(&json!({"jsonrpc":"2.0","method":"_wizard/tasks",
+        "params":{"sessionId":"s1","running":1,"ended":[]}}));
+}
+
+/// What the printed answer does not say, the count of background commands above all, stays as
+/// the protocol reported it.
+#[test]
+fn printed_usage_keeps_the_background_count() {
+    let mut run = ready();
+    one_command_in_the_background(&mut run);
+    run.line(
+        &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1",
+        "update":{"sessionUpdate":"available_commands_update",
+                  "availableCommands":[{"name":"cost","description":""}]}}}),
+    );
+    drain(&mut run);
+    run.request(Request::Prompt("/cost".into()));
+    let id = last_id(&run, "session/prompt");
+    run.line(&chunk(
+        "s1",
+        "agent_message_chunk",
+        "session usage: 3 prompt + 4 completion tokens",
+    ));
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+    assert_eq!(background_count(&run), Some(1));
 }
 
 #[test]
-fn usage_parser_counts_the_background_shells() {
-    let u = wire::parse_usage("usage: 1 prompt + 2 completion tokens\nbackground tasks: 3 running")
-        .unwrap();
-    assert_eq!(u.background_tasks, 3);
+fn a_new_session_keeps_the_background_count() {
+    let mut run = ready();
+    one_command_in_the_background(&mut run);
+    drain(&mut run);
+    run.request(Request::NewSession);
+    let id = last_id(&run, "session/new");
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"sessionId":"s2","configOptions":[]}}));
+    assert_eq!(background_count(&run), Some(1));
+    // the old session's command ends, and is said
+    drain(&mut run);
+    run.line(&json!({"jsonrpc":"2.0","method":"_wizard/tasks",
+        "params":{"sessionId":"s1","running":0,
+                  "ended":[{"id":1,"command":"sleep 9","status":"exit 0"}]}}));
+    assert_eq!(background_count(&run), Some(0));
+    assert!(run
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::Notice { text, .. }
+        if text.starts_with("background task 1 ended"))));
 }
 
 #[test]
@@ -1065,7 +1260,7 @@ fn a_setting_changed_mid_turn_is_made_before_the_next_message() {
     let from = run.sent.len();
     run.request(Request::SetEffort("low".into()));
     run.request(Request::SetEffort("high".into()));
-    run.request(Request::SetMode("chat".into()));
+    run.request(Request::SetPermissionMode("auto".into()));
     run.request(Request::Prompt("two".into()));
     assert!(sent_methods(&run, from).is_empty(), "not while it runs");
     assert!(!drain(&mut run)
@@ -1089,7 +1284,7 @@ fn a_setting_changed_mid_turn_is_made_before_the_next_message() {
     );
     assert_eq!(
         sent_methods(&run, from),
-        ["thought_level=high", "wizard_mode=chat", "prompt two"]
+        ["thought_level=high", "permission_mode=auto", "prompt two"]
     );
     let evs = drain(&mut run);
     let refused =
@@ -1133,4 +1328,53 @@ fn an_extensions_message_reaches_the_frontend_as_a_message() {
         })
         .collect();
     assert_eq!(said, ["run the tests again"]);
+}
+
+#[test]
+fn a_sign_in_is_waited_on_until_cancel_ends_it() {
+    let mut run = ready();
+    let session = run.core.session_id().expect("a session").to_string();
+    run.line(&json!({"jsonrpc":"2.0","method":"_wizard/sign_in","params":
+        {"sessionId": session, "methodId": "chatgpt-oauth", "force": false}}));
+    let id = last_id(&run, "authenticate");
+    let asked = run.sent.last().expect("authenticate");
+    assert_eq!(asked["params"]["_meta"]["sessionId"], session.as_str());
+    assert_eq!(asked["params"]["_meta"]["force"], false);
+    assert!(drain(&mut run).contains(&Event::SigningIn(true)));
+
+    run.request(Request::Cancel);
+    let sent = run.sent.last().expect("a cancel");
+    assert_eq!(sent["method"], "_wizard/cancel_sign_in");
+    assert!(drain(&mut run).contains(&Event::SigningIn(false)));
+    // the answer to the wait that was given up says nothing
+    run.line(&json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"cancelled"}}));
+    assert!(drain(&mut run).is_empty());
+}
+
+#[test]
+fn a_reply_that_was_cut_off_replays_as_interrupted() {
+    let mut run = common::Run::new("/work/proj", Some("s1"));
+    run.out(&json!({"id": 1, "method": "initialize"}));
+    run.inbound(&json!({"jsonrpc":"2.0","id":1,"result":{}}));
+    let id = last_id(&run, "session/load");
+    run.line(
+        &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
+        "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It was a"},
+        "_meta":{"wizard":{"interrupted":true}}},"_meta":{"isReplay":true}}}),
+    );
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"configOptions":[]}}));
+    let Some(Event::History { items, .. }) = run
+        .events
+        .iter()
+        .find(|e| matches!(e, Event::History { .. }))
+    else {
+        panic!("{:?}", run.events)
+    };
+    assert_eq!(
+        items,
+        &vec![
+            HistoryItem::Assistant("It was a".into()),
+            HistoryItem::Interrupted
+        ]
+    );
 }

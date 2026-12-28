@@ -1,0 +1,10 @@
+L 1 ann S 105 10
+L 2 bob S 104 5
+L 3 ann B 101 7
+S 4 cat B 104 3
+L 5 cat B 104 8
+D 3
+Q 1
+A 3 101 4
+L 6 dan S 101 6 FOK
+X ann

@@ -18,7 +18,6 @@ pub const LOCAL: &[(&str, &str)] = &[
     ("model", "switch model"),
     ("provider", "switch provider"),
     ("effort", "how hard the model thinks"),
-    ("mode", "wizard's mode"),
     ("status", "the session, its model and its context"),
     ("help", "what the keys do"),
     ("copy", "copy the last reply"),
@@ -68,6 +67,7 @@ pub fn take_queued(app: &mut App) -> bool {
     };
     let q = app.pastes.collapse(&q);
     app.editor.set_text(&q);
+    app.taken_back = true;
     true
 }
 
@@ -76,13 +76,16 @@ fn press(app: &mut App, mut key: KeyEvent) {
         return;
     }
     app.typed_at = Instant::now();
+    if app.editor.is_empty() {
+        app.taken_back = false;
+    }
     if app.vim.enabled && key.code == KeyCode::Char('[') && key.modifiers == KeyModifiers::CONTROL {
         key = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
     }
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-    if !(ctrl && matches!(key.code, KeyCode::Char('c'))) {
+    if !(ctrl && matches!(key.code, KeyCode::Char('c' | 'd'))) {
         app.quit_armed = None;
     }
     if std::mem::take(&mut app.status) && key.code == KeyCode::Esc {
@@ -110,6 +113,13 @@ fn press(app: &mut App, mut key: KeyEvent) {
     if crate::modal::key(app, key) {
         return;
     }
+    // a wait for a model comes before the turn behind it, which has not begun
+    if app.loading.is_some() && (key.code == KeyCode::Esc || ctrl && key.code == KeyCode::Char('c'))
+    {
+        app.loading = None;
+        app.send(agent_core::Request::Cancel);
+        return;
+    }
     match key.code {
         KeyCode::Char('c') if ctrl => {
             // while a turn runs, ctrl+c stops it, first and whatever else is on screen
@@ -129,12 +139,20 @@ fn press(app: &mut App, mut key: KeyEvent) {
             return;
         }
         KeyCode::Char('d') if ctrl && app.editor.is_empty() => {
-            app.quit = true;
+            // with something to kill, it asks once, the way ctrl+c does
+            if app.kills_on_quit().is_some() && app.quit_armed.is_none() {
+                app.quit_armed = Some(Instant::now());
+            } else {
+                app.quit = true;
+            }
             return;
         }
         KeyCode::Esc => {
             if app.stoppable() {
                 app.interrupt();
+            } else if app.signing_in {
+                app.signing_in = false;
+                app.send(agent_core::Request::Cancel);
             } else if app
                 .esc_at
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(600))
@@ -267,6 +285,10 @@ pub fn on_found(app: &mut App, found: crate::finder::Found) {
         if let Some(item) = m.selected().cloned() {
             app.menu = None;
             choose(app, Kind::Files, item, enter);
+        } else if enter {
+            // no such file: the Enter that was waiting sends the message
+            app.menu = None;
+            on_key(app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         }
     }
 }
@@ -294,7 +316,6 @@ pub fn refresh_menu(app: &mut App) {
                 | Kind::Providers
                 | Kind::Field
                 | Kind::Efforts
-                | Kind::Modes
         )
     );
     if keep_other {
@@ -399,8 +420,27 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
                 }
                 app.menu = None;
                 // nothing matched: Enter means what it always means
-                return !enter || kind != Kind::Slash;
+                return !enter || !matches!(kind, Kind::Slash | Kind::Files);
             };
+            if enter && kind == Kind::Slash {
+                use agent_core::commands::{menu_enter, MenuEnter};
+                let moved = m.sel != 0;
+                let typed = app.editor.text()[1..].to_string();
+                let listed = m.all.iter().any(|i| i.value.eq_ignore_ascii_case(&typed));
+                match menu_enter(&typed, &item.value, moved, listed) {
+                    MenuEnter::Chosen => {}
+                    MenuEnter::Typed => {
+                        app.menu = None;
+                        let text = app.take_draft();
+                        app.submit(text);
+                        return true;
+                    }
+                    MenuEnter::Complete => {
+                        choose(app, kind, item, false);
+                        return true;
+                    }
+                }
+            }
             choose(app, kind, item, enter);
             true
         }
@@ -419,12 +459,7 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Char(c)
             if matches!(
                 kind,
-                Kind::Models
-                    | Kind::Sessions
-                    | Kind::Rewind
-                    | Kind::Providers
-                    | Kind::Efforts
-                    | Kind::Modes
+                Kind::Models | Kind::Sessions | Kind::Rewind | Kind::Providers | Kind::Efforts
             ) && !ctrl =>
         {
             let q = format!("{}{c}", m.query);
@@ -434,12 +469,7 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Backspace
             if matches!(
                 kind,
-                Kind::Models
-                    | Kind::Sessions
-                    | Kind::Rewind
-                    | Kind::Providers
-                    | Kind::Efforts
-                    | Kind::Modes
+                Kind::Models | Kind::Sessions | Kind::Rewind | Kind::Providers | Kind::Efforts
             ) =>
         {
             let mut q = m.query.clone();
@@ -486,20 +516,8 @@ fn choose(app: &mut App, kind: Kind, item: menu::Item, enter: bool) {
         Kind::Models => {
             app.set(Setting::Model, &item.value);
         }
-        Kind::Sessions => {
-            if app.turn.is_some() || app.hold.is_some() {
-                app.flash(match app.hold {
-                    Some(_) => "the session is still loading",
-                    None => "finish or stop the turn first (esc)",
-                });
-                return;
-            }
-            app.land_payout();
-            app.hold = Some(crate::app::Hold::Switch);
-            app.send(Request::LoadSession(item.value.clone()));
-        }
+        Kind::Sessions => app.open_session(item.value.clone()),
         Kind::Efforts => app.set(Setting::Effort, &item.value),
-        Kind::Modes => app.set(Setting::Mode, &item.value),
         Kind::History => {
             app.editor.set_text(&item.value);
         }
@@ -893,5 +911,48 @@ impl App {
                 self.land_payout();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::termcap::Caps;
+
+    /// `ping @nobody` with the file list open over `@nobody`.
+    fn asking() -> App {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Caps::from_lookup(&|_| None), std::env::temp_dir(), tx);
+        app.editor.set_text("ping @nobody");
+        let mut list = List::files(5);
+        list.query = "nobody".to_string();
+        app.menu = Some(list);
+        app
+    }
+
+    fn nothing() -> crate::finder::Found {
+        crate::finder::Found {
+            query: "nobody".to_string(),
+            complete: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn one_enter_sends_a_message_whose_at_word_matches_no_file() {
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        // the search is over
+        let mut app = asking();
+        on_found(&mut app, nothing());
+        on_key(&mut app, enter);
+        assert!(app.editor.is_empty(), "{}", app.editor.text());
+        assert!(app.menu.is_none());
+        // Enter comes first
+        let mut app = asking();
+        on_key(&mut app, enter);
+        assert_eq!(app.editor.text(), "ping @nobody");
+        on_found(&mut app, nothing());
+        assert!(app.editor.is_empty(), "{}", app.editor.text());
+        assert!(app.menu.is_none());
     }
 }

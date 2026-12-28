@@ -1,8 +1,8 @@
-//! `wizard fleet`, parallel sovereign workers over git worktrees.
+//! `wizard fleet`, parallel workers over git worktrees.
 //!
 //! `fleet run -n <N> -p "<mission>"` runs one in-process planning turn that
 //! decomposes the mission into independent tasks, then spawns up to N
-//! headless `wizard --mode sovereign` children, each in its own git worktree
+//! headless `wizard -p` children, each in its own git worktree
 //! on its own `fleet/<i>-<slug>` branch. The coordinator claims tasks for
 //! workers (atomic rename from `queue/` into `claimed/`), supervises the
 //! children (watchdog, heartbeat, stop sentinel, ctrl-c), records one result
@@ -34,6 +34,7 @@ mod plugin;
 
 pub use plugin::FleetPlugin;
 
+use crate::platform::lockfile;
 use crate::platform::text::clip;
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -463,7 +464,7 @@ fn describe_exit(result: &TaskResult) -> String {
 // Workers: argv, claiming, spawning
 // ---------------------------------------------------------------------------
 
-/// Argv (after the binary itself) of one worker child: a headless sovereign
+/// Argv (after the binary itself) of one worker child: a headless
 /// run in the slot's worktree emitting one final JSON summary on stdout.
 ///
 /// `max_minutes` rides along as `--max-hours` so the worker knows the cap it
@@ -473,8 +474,6 @@ fn describe_exit(result: &TaskResult) -> String {
 /// no idea any limit existed is what this avoids.
 pub fn worker_args(prompt: &str, worktree: &Path, max_minutes: u64) -> Vec<String> {
     let mut args = vec![
-        "--mode".to_string(),
-        "sovereign".to_string(),
         "-p".to_string(),
         prompt.to_string(),
         "--cwd".to_string(),
@@ -488,6 +487,41 @@ pub fn worker_args(prompt: &str, worktree: &Path, max_minutes: u64) -> Vec<Strin
         args.push(((max_minutes as f64) / 60.0).to_string());
     }
     args
+}
+
+/// Move `from` to `to` so that only one of several callers succeeds.
+///
+/// A Windows rename opens the file first and moves what it opened, so two at
+/// once can both succeed. Making a second name fails when it is there already.
+fn take_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if cfg!(windows) {
+        when_let_go(|| std::fs::hard_link(from, to))?;
+        return match when_let_go(|| std::fs::remove_file(from)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        };
+    }
+    std::fs::rename(from, to)
+}
+
+/// `act` on a file others may be taking too. While one of them has it open or
+/// is deleting it, Windows denies access, and only then says that it is gone.
+fn when_let_go(act: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    const SHARING_VIOLATION: i32 = 32;
+    let mut tries = 0;
+    loop {
+        match act() {
+            Err(err)
+                if tries < 100
+                    && (err.kind() == std::io::ErrorKind::PermissionDenied
+                        || err.raw_os_error() == Some(SHARING_VIOLATION)) =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            done => return done,
+        }
+    }
 }
 
 /// Atomically claim the next queued task: rename `queue/<id>.json` into
@@ -508,7 +542,7 @@ pub fn claim_next(queue: &Path, claimed: &Path) -> Result<Option<FleetTask>> {
     for name in names {
         let from = queue.join(&name);
         let to = claimed.join(&name);
-        match std::fs::rename(&from, &to) {
+        match take_file(&from, &to) {
             Ok(()) => {
                 let raw = std::fs::read_to_string(&to)
                     .with_context(|| format!("reading {}", to.display()))?;
@@ -517,7 +551,11 @@ pub fn claim_next(queue: &Path, claimed: &Path) -> Result<Option<FleetTask>> {
                 return Ok(Some(task));
             }
             // Another claimant renamed it first, try the next one.
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::AlreadyExists
+                ) => {}
             Err(err) => {
                 return Err(err).context(format!("claiming {}", from.display()));
             }
@@ -790,7 +828,7 @@ impl FleetReporter {
 async fn stop_all(slots: &mut [Slot], dirs: &FleetDirs, reporter: &FleetReporter) {
     for slot in slots.iter_mut() {
         if let Some(mut worker) = slot.running.take() {
-            worker.child.kill().await.ok();
+            end_worker(&mut worker.child).await;
             reporter.println(format!("✗ killed task '{}' on shutdown", worker.task.id));
             if let Err(err) = write_result(
                 dirs,
@@ -804,6 +842,31 @@ async fn stop_all(slots: &mut [Slot], dirs: &FleetDirs, reporter: &FleetReporter
             }
         }
     }
+}
+
+/// How long a worker may run before the watchdog kills it; `max_minutes = 0`
+/// means no cap, as it does for the worker itself.
+fn watchdog_age(max_minutes: u64) -> Option<Duration> {
+    (max_minutes > 0).then(|| Duration::from_secs(max_minutes.saturating_mul(60)) + WATCHDOG_GRACE)
+}
+
+/// Ask a worker to stop, so it can take down the commands it started (they run
+/// in their own process groups), then kill it if it has not.
+async fn end_worker(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // SAFETY: the child has not been reaped, so the pid is still its own.
+        unsafe {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+        if tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+    }
+    child.kill().await.ok();
 }
 
 /// The real supervision loop around [`tick`]. Returns `true` when the queue
@@ -832,7 +895,7 @@ async fn supervise_loop(
     // The worker carries `--max-hours max_minutes` and stops itself inside
     // it, so this is the backstop for a child that did not. Same shape as the
     // scheduler daemon's `max_hours + KILL_GRACE`.
-    let max_age = Duration::from_secs(max_minutes.saturating_mul(60)) + WATCHDOG_GRACE;
+    let max_age = watchdog_age(max_minutes);
     loop {
         touch_heartbeat(dirs);
 
@@ -848,7 +911,9 @@ async fn supervise_loop(
                         worker.exit = exit.code();
                         SlotStatus::Exited
                     }
-                    Ok(None) if worker.started.elapsed() >= max_age => SlotStatus::Overdue,
+                    Ok(None) if max_age.is_some_and(|max| worker.started.elapsed() >= max) => {
+                        SlotStatus::Overdue
+                    }
                     Ok(None) => SlotStatus::Running,
                     Err(err) => {
                         tracing::warn!("try_wait failed for '{}': {err}", worker.task.id);
@@ -896,7 +961,7 @@ async fn supervise_loop(
                 TickAction::Kill(i) => {
                     let slot = &mut slots[i];
                     if let Some(mut worker) = slot.running.take() {
-                        worker.child.kill().await.ok();
+                        end_worker(&mut worker.child).await;
                         write_result(
                             dirs,
                             &worker.task,
@@ -987,15 +1052,26 @@ struct TurnText {
     text: String,
     /// Length of `text` at the last completed step: what a retry may not undo.
     committed: usize,
+    /// Where the last complete reply stops. Text from there on starts a
+    /// paragraph of its own, again after a retry took it back.
+    reply_end: usize,
 }
 
 impl TurnText {
     fn handle(&mut self, event: AgentEvent) {
         match event {
             AgentEvent::TextDelta(delta) => {
+                if self.reply_end > 0 && self.text.len() == self.reply_end {
+                    println!("\n");
+                    self.text.push_str("\n\n");
+                }
                 print!("{delta}");
                 let _ = std::io::Write::flush(&mut std::io::stdout());
                 self.text.push_str(&delta);
+            }
+            AgentEvent::ReplyEnded => {
+                self.committed = self.text.len();
+                self.reply_end = self.text.len();
             }
             AgentEvent::ToolStarted { name, .. } => println!("\n→ {name}"),
             AgentEvent::ToolFinished { name, output } => {
@@ -1036,11 +1112,13 @@ impl TurnText {
             | AgentEvent::HookFired { .. }
             | AgentEvent::OmakaseProceeding { .. }
             | AgentEvent::Usage { .. }
+            | AgentEvent::Reasoning { .. }
             | AgentEvent::ServedBy(_)
             | AgentEvent::ContextSize { .. }
             | AgentEvent::UltraGuidance { .. }
             | AgentEvent::TodoUpdated(_)
             | AgentEvent::UserMessageRead(_)
+            | AgentEvent::ToolOutputTail(_)
             | AgentEvent::TaskStarted { .. }
             | AgentEvent::TaskFinished { .. }
             | AgentEvent::SubagentStarted { .. }
@@ -1377,6 +1455,17 @@ fn reset_run_dirs(dirs: &FleetDirs) -> Result<()> {
     Ok(())
 }
 
+/// Held for the whole run: a second `fleet run` here would wipe the first
+/// one's queue and remove its worktrees.
+fn lock_run(dirs: &FleetDirs) -> Result<Option<lockfile::Guard>> {
+    dirs.ensure()?;
+    let lock = lockfile::exclusive(&dirs.root.join("lock"), Duration::ZERO);
+    if lock.is_none() && lockfile::SUPPORTED {
+        bail!("a fleet is already running in this project; stop it with `wizard fleet stop`");
+    }
+    Ok(lock)
+}
+
 /// `wizard fleet run -n N -p "<mission>"`: plan → spawn → supervise →
 /// synthesize. See the module docs for the lifecycle.
 async fn run_fleet(n: usize, mission: String) -> Result<i32> {
@@ -1393,6 +1482,7 @@ async fn run_fleet(n: usize, mission: String) -> Result<i32> {
     let config = Config::load()?;
 
     let dirs = FleetDirs::new(&root);
+    let _lock = lock_run(&dirs)?;
     reset_run_dirs(&dirs)?;
     let mut state = FleetState {
         mission: mission.clone(),
@@ -1416,6 +1506,13 @@ async fn run_fleet(n: usize, mission: String) -> Result<i32> {
         std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     }
     println!("fleet: {} task(s) queued", tasks.len());
+    if dirs.stop_requested() {
+        let _ = std::fs::remove_file(dirs.stop_path());
+        state.status = "stopped".to_string();
+        save_state(&dirs.state_path(), &state)?;
+        println!("fleet: stopped during planning");
+        return Ok(1);
+    }
 
     // 2. Worker slots: one worktree + branch per slot, at most N.
     let mission_slug = slug(&mission);
@@ -1636,8 +1733,6 @@ mod tests {
         assert_eq!(
             args,
             vec![
-                "--mode",
-                "sovereign",
                 "-p",
                 "do the thing",
                 "--cwd",
@@ -1693,8 +1788,14 @@ mod tests {
     #[test]
     fn claim_race_exactly_one_wins() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let queue = dir.path().join("queue");
-        let claimed = dir.path().join("claimed");
+        for round in 0..50 {
+            race_for_one(&dir.path().join(round.to_string()));
+        }
+    }
+
+    fn race_for_one(dir: &Path) {
+        let queue = dir.join("queue");
+        let claimed = dir.join("claimed");
         std::fs::create_dir_all(&queue).unwrap();
         std::fs::create_dir_all(&claimed).unwrap();
         std::fs::write(
@@ -1703,8 +1804,8 @@ mod tests {
         )
         .unwrap();
 
-        let barrier = Arc::new(Barrier::new(2));
-        let handles: Vec<_> = (0..2)
+        let barrier = Arc::new(Barrier::new(4));
+        let handles: Vec<_> = (0..4)
             .map(|_| {
                 let queue = queue.clone();
                 let claimed = claimed.clone();
@@ -2156,5 +2257,22 @@ mod tests {
             gate,
         });
         assert_eq!(answers.try_recv().expect("interview answered"), None);
+    }
+
+    #[test]
+    fn no_minute_cap_means_no_watchdog() {
+        assert_eq!(watchdog_age(0), None);
+        assert_eq!(watchdog_age(1), Some(Duration::from_secs(90)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_run_cannot_start_over_a_live_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = FleetDirs::new(tmp.path());
+        let held = lock_run(&dirs).unwrap();
+        assert!(lock_run(&dirs).is_err());
+        drop(held);
+        assert!(lock_run(&dirs).is_ok());
     }
 }

@@ -3,7 +3,7 @@
 //! A first run is one screen ([`run`]): how do you want to run Wizard, four
 //! answers, then straight into the TUI with every other setting at its
 //! default. The full wizard ([`run_full`], in [`full`]) still asks everything
-//! (provider, model, gateway, mode, interface, web search, Claude import) and
+//! (provider, model, gateway, interface, web search, Claude import) and
 //! writes `~/.wizard/config.toml`; `wizard --onboard`, `wizard setup` and the
 //! `/setup` menu run it. [`widgets`] holds the screens both draw with.
 //!
@@ -22,18 +22,20 @@ use anyhow::{Context, Result};
 use crate::claude::import::ImportSelection;
 use crate::config::providers::{
     CHECK_TIMEOUT, Check, KeyProvider, OPENAI_BASE_URL, OPENAI_KEY_ENV, XAI_MODELS, key_providers,
-    rejection, server_models, url_host,
+    rejection, server_models, status_of, url_host,
 };
 use crate::config::{
-    Config, Credentials, GatewayConfig, GatewayKind, Mode, ProviderConfig, ProviderKind,
+    Config, Credentials, GatewayConfig, GatewayKind, ProviderConfig, ProviderKind,
 };
+use crate::llm::oauth_callback::Left;
+use crate::llm::providers::claude_code::setup::NotSignedIn;
 use crate::platform::hardware::{self, GgufModel};
 use crate::tui::skin::Skin;
 use crate::tui::theme;
 
 use widgets::{
     Interrupted, Opt, Tui, confirm, notice, restore_terminal_best_effort, secret_input, select,
-    setup_terminal, text_input,
+    setup_terminal, text_again, text_input,
 };
 
 /// The collected answers from the wizard. Converting this into a [`Config`]
@@ -67,8 +69,6 @@ pub struct Answers {
     /// the gateway's `is_authorized`). Leaving this empty ships a gateway
     /// that refuses every message, not one that answers everyone.
     pub gateway_allowed_chat_ids: Vec<i64>,
-    /// Personality mode.
-    pub mode: Mode,
     /// Which coding agent's terminal chrome the TUI wears. Cosmetic: it
     /// changes glyphs, framing and wording, never the commands or the model.
     /// `None` when the question was never asked (a first run), so the config
@@ -106,7 +106,6 @@ impl Answers {
             gateway_kind: GatewayKind::None,
             gateway_token_env: None,
             gateway_allowed_chat_ids: Vec::new(),
-            mode: Mode::Genie,
             skin: None,
             web_search_backend: crate::config::AUTO_SEARCH_BACKEND.to_string(),
             web_search_api_key: None,
@@ -116,7 +115,7 @@ impl Answers {
     }
 
     /// Build a [`Config`] from the answers: one configured provider (set
-    /// active), the chosen mode, the `[gateway]` section, and, for an Ollama
+    /// active), the `[gateway]` section, and, for an Ollama
     /// choice, the legacy `model` / `ollama_host` fields mirrored for
     /// back-compat with pre-`providers` config readers.
     pub fn into_config(self) -> Config {
@@ -152,7 +151,6 @@ impl Answers {
 
         config.providers = vec![provider];
         config.active_provider = Some(self.provider_name);
-        config.mode = self.mode;
         // Written even when it is the default, because it was answered: a key
         // that is present means "this was chosen", and `/ui` rewrites the same
         // key when it is chosen again.
@@ -256,9 +254,11 @@ const XAI_BASE_URL: &str = crate::llm::xai_oauth::DEFAULT_BASE_URL;
 /// does.
 pub async fn run() -> Result<Option<(Config, FirstRun)>> {
     let mut screen: Option<Screen> = None;
-    let mut retry: Option<String> = None;
+    let mut retry: Option<Rejection> = None;
+    // What the first screen says above its rows.
+    let mut said = CHANGE_LATER;
     let outcome = loop {
-        let reason = retry.take();
+        let rejected = retry.take();
         let taken = screen.take();
         let (mut opened, pick) = tokio::task::spawn_blocking(move || {
             let mut opened = match taken {
@@ -271,33 +271,57 @@ pub async fn run() -> Result<Option<(Config, FirstRun)>> {
                     }
                 }
             };
-            let pick = collect_first_run(&mut opened.terminal, reason);
+            let pick = collect_first_run(&mut opened.terminal, said, rejected);
             Ok((opened, pick))
         })
         .await
         .context("onboarding task panicked")??;
         let pick = match pick {
             Ok(Some(pick)) => pick,
-            Ok(None) => break Ok(None),
-            Err(err) => break Err(err),
+            // Leaving is leaving the terminal as it was found, so the screen
+            // goes to the close below.
+            Ok(None) => {
+                screen = Some(opened);
+                break Ok(None);
+            }
+            Err(err) => {
+                screen = Some(opened);
+                break Err(err);
+            }
         };
         match finish_first_run(&mut opened, pick).await {
-            Ok(Finished::Rejected(reason)) => {
-                retry = Some(reason);
+            Ok(Finished::Rejected(rejection)) => {
+                retry = Some(rejection);
                 screen = Some(opened);
             }
-            Ok(Finished::Saved {
+            Ok(Finished::Ready {
                 config,
                 notice,
                 login,
             }) => {
                 opened.close();
                 if let Some(login) = login {
-                    sign_in(login).await?;
+                    match sign_in(login).await {
+                        Ok(()) => config.save().context("saving config from onboarding")?,
+                        // Back to the choice of provider, on a new screen.
+                        Err(err) if err.is::<Left>() => continue,
+                        Err(err) if err.is::<NotInstalled>() => {
+                            said = NOT_INSTALLED;
+                            continue;
+                        }
+                        Err(err) if err.is::<NotSignedIn>() => {
+                            said = NOT_SIGNED_IN;
+                            continue;
+                        }
+                        Err(err) => return Err(err),
+                    }
                 }
                 return Ok(Some((*config, FirstRun { notice })));
             }
-            Err(err) => break Err(err),
+            Err(err) => {
+                screen = Some(opened);
+                break Err(err);
+            }
         }
     };
     if let Some(opened) = screen {
@@ -350,15 +374,44 @@ impl Screen {
 
 /// What a pass over the screens came to.
 enum Finished {
-    /// Saved, the key checked where there was one to check.
-    Saved {
+    /// The key checked where there was one to check, and the config saved
+    /// unless a sign-in still has to work first.
+    Ready {
         config: Box<Config>,
         notice: Option<String>,
         login: Option<Login>,
     },
-    /// A pasted key the provider refused; nothing saved. The text is the key
-    /// list's subtitle.
-    Rejected(String),
+    /// A pasted key the provider refused, or one the user would not save
+    /// unchecked. Nothing is saved.
+    Rejected(Rejection),
+}
+
+/// Which key to ask for again, and what the screen says about why.
+struct Rejection {
+    again: Again,
+    reason: String,
+}
+
+/// The key screen a refused key came from. A key is only ever asked for again
+/// for the server that refused it: typed into another row's screen it would
+/// be sent to that provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Again {
+    /// A row of the key list, by provider name.
+    Listed(String),
+    /// Another OpenAI-compatible endpoint, with what was already answered.
+    Endpoint { base_url: String, model: String },
+}
+
+fn again_for(answers: &ProviderAnswers) -> Again {
+    if answers.provider_name == COMPAT_PROVIDER {
+        Again::Endpoint {
+            base_url: answers.base_url.clone(),
+            model: answers.model.clone(),
+        }
+    } else {
+        Again::Listed(answers.provider_name.clone())
+    }
 }
 
 /// What the first screen resolved to.
@@ -377,7 +430,8 @@ enum Login {
 }
 
 /// One pass over the screens. `retry` carries a rejected key's reason and
-/// starts at the key list; Esc there goes back to the first screen.
+/// starts at that provider's key; Esc there goes to the key list, and Esc
+/// again to the first screen.
 ///
 /// The first screen's rows, before `installed` narrows them. `local` is what
 /// the local row would do on this machine, so its size is on the row.
@@ -496,15 +550,40 @@ fn local_plan() -> Option<LocalPlan> {
     .clone()
 }
 
-fn collect_first_run(terminal: &mut Tui, retry: Option<String>) -> Result<Option<FirstRunPick>> {
+/// Under the first question. `/setup` is a menu in one TUI only, and the look
+/// that opens after it just names commands, so this names one that works
+/// from anywhere.
+const CHANGE_LATER: &str = "Change anything later with `wizard setup` in a shell.";
+
+const NOT_SIGNED_IN: &str = "Claude Code is not signed in, so nothing was saved.";
+const NOT_INSTALLED: &str =
+    "Claude Code was not installed. Choose it again to run the installer, or pick another.";
+
+/// The person said no to the Claude Code installer.
+#[derive(Debug)]
+struct NotInstalled;
+
+impl std::fmt::Display for NotInstalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Claude Code was not installed")
+    }
+}
+
+impl std::error::Error for NotInstalled {}
+
+fn collect_first_run(
+    terminal: &mut Tui,
+    said: &str,
+    retry: Option<Rejection>,
+) -> Result<Option<FirstRunPick>> {
     let installed = crate::llm::registry::kinds();
     let choices = first_run_choices(
         &installed,
         local_plan().as_ref(),
         &crate::config::providers::process_env,
     );
-    if let Some(reason) = retry
-        && let Some(pick) = first_api_key(terminal, Some(&reason))?
+    if let Some(rejected) = retry
+        && let Some(pick) = first_api_key(terminal, Some(&rejected))?
     {
         return Ok(Some(pick));
     }
@@ -517,7 +596,7 @@ fn collect_first_run(terminal: &mut Tui, retry: Option<String>) -> Result<Option
         let index = match select(
             terminal,
             "How do you want to run Wizard?",
-            "Change anything later with /setup.",
+            said,
             &options,
             selected,
         )? {
@@ -695,12 +774,15 @@ fn first_api_key_row(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
 /// model id and a key it may not need.
 const COMPAT_ROW: &str = "Another OpenAI-compatible endpoint";
 
+/// What that endpoint is called in `config.toml`.
+const COMPAT_PROVIDER: &str = "custom";
+
 /// Where such a server usually listens.
 const COMPAT_DEFAULT_URL: &str = "http://127.0.0.1:8080/v1";
 
-/// The key list, then the paste. `reason` is a rejected key's verdict, shown
-/// over the list. `Ok(None)` (Esc) goes back to the first screen.
-fn first_api_key(terminal: &mut Tui, reason: Option<&str>) -> Result<Option<FirstRunPick>> {
+/// The key list, then the paste. `retry` is a refused key, asked for again
+/// before the list is shown. `Ok(None)` (Esc) goes back to the first screen.
+fn first_api_key(terminal: &mut Tui, retry: Option<&Rejection>) -> Result<Option<FirstRunPick>> {
     let rows = key_providers(&crate::llm::registry::kinds());
     let env: Vec<Option<String>> = rows.iter().map(|row| exported(row.key_env)).collect();
     let preselected = preselected_key_provider(&env);
@@ -726,22 +808,68 @@ fn first_api_key(terminal: &mut Tui, reason: Option<&str>) -> Result<Option<Firs
             "vLLM, LM Studio, llama-server, any /v1",
         ));
     }
-    let index = match select(
-        terminal,
-        "Which provider?",
-        reason.unwrap_or(""),
-        &options,
-        preselected.unwrap_or(0),
-    )? {
-        Some(index) => index,
-        None => return Ok(None),
-    };
-    if Some(index) == compat_row {
-        return first_compat(terminal);
+    let mut start = preselected.unwrap_or(0);
+    if let Some(Rejection { again, reason }) = retry {
+        let (row, pick) = match again {
+            Again::Listed(name) => {
+                // No such row, so no list: its cursor would be on someone else.
+                let Some(index) = rows.iter().position(|row| row.name == name) else {
+                    return Ok(None);
+                };
+                let value = env[index].as_deref();
+                (index, key_for(terminal, &rows[index], value, Some(reason))?)
+            }
+            Again::Endpoint { base_url, model } => {
+                let Some(index) = compat_row else {
+                    return Ok(None);
+                };
+                (index, compat_again(terminal, base_url, model, reason)?)
+            }
+        };
+        if pick.is_some() {
+            return Ok(pick);
+        }
+        start = row;
     }
-    let row = &rows[index];
-    let env_value = env[index].as_deref();
+    list_then(
+        terminal,
+        start,
+        |terminal, start| select(terminal, "Which provider?", "", &options, start),
+        |terminal, index| {
+            if Some(index) == compat_row {
+                first_compat(terminal)
+            } else {
+                key_for(terminal, &rows[index], env[index].as_deref(), None)
+            }
+        },
+    )
+}
 
+/// A list and the screens behind its rows: Esc there comes back to the list, on the row it
+/// left, and Esc on the list leaves.
+fn list_then<C, T>(
+    context: &mut C,
+    mut start: usize,
+    mut pick: impl FnMut(&mut C, usize) -> Result<Option<usize>>,
+    mut ask: impl FnMut(&mut C, usize) -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    while let Some(index) = pick(context, start)? {
+        if let Some(answer) = ask(context, index)? {
+            return Ok(Some(answer));
+        }
+        start = index;
+    }
+    Ok(None)
+}
+
+/// One provider's key screen (and, for Cloudflare, the account id before it).
+/// `reason` is why the last key was not taken.
+fn key_for(
+    terminal: &mut Tui,
+    row: &KeyProvider,
+    env_value: Option<&str>,
+    reason: Option<&str>,
+) -> Result<Option<FirstRunPick>> {
     let base_url = if row.kind == ProviderKind::CLOUDFLARE {
         let account_id = match text_input(
             terminal,
@@ -764,14 +892,24 @@ fn first_api_key(terminal: &mut Tui, reason: Option<&str>) -> Result<Option<Firs
             key_glimpse(value)
         ),
         None => format!(
-            "Stored in ~/.wizard/credentials.toml (0600); empty uses ${}.",
+            "Stored in {} (0600); empty uses ${}.",
+            crate::platform::paths::shown("credentials.toml"),
             row.key_env
         ),
     };
+    let mut subtitle = reason.map_or(subtitle, str::to_string);
     let title = format!("{} API key", row.label);
-    let pasted = match secret_input(terminal, &title, &subtitle)? {
-        Some(value) => Some(value.trim().to_string()).filter(|key| !key.is_empty()),
-        None => return Ok(None),
+    let pasted = loop {
+        let Some(value) = secret_input(terminal, &title, &subtitle, "")? else {
+            return Ok(None);
+        };
+        let key = Some(value.trim().to_string()).filter(|key| !key.is_empty());
+        if key.is_some() || env_value.is_some() {
+            break key;
+        }
+        // Empty means the variable, and there is none: going on would open
+        // the app with no model.
+        subtitle = format!("${} is not set. Paste a key, or esc.", row.key_env);
     };
 
     Ok(Some(FirstRunPick {
@@ -784,40 +922,127 @@ fn first_api_key(terminal: &mut Tui, reason: Option<&str>) -> Result<Option<Firs
 /// The compat row: base URL, then a key the server may not want (enter skips it),
 /// then the model, picked from what the server lists under `/models` as `/provider
 /// add` does, or typed when it lists none. The same one-request check runs against
-/// that URL; a 200 from `/models` passes, key or no key. Esc at any step goes back
-/// to the list.
+/// that URL; a 200 from `/models` passes, key or no key. Esc goes back a step, with what
+/// was typed there, and from the URL to the list.
 fn first_compat(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
-    let base_url = match text_input(
+    let skip = format!(
+        "Enter to skip if the server takes none. Stored in {} (0600).",
+        crate::platform::paths::shown("credentials.toml")
+    );
+    // Said on the key screen in place of `skip`, after a server refused one.
+    let refused = std::cell::RefCell::new(None);
+    // The address with `/v1` added, when that is where the server answers.
+    let mut moved = None;
+    let picked = endpoint_steps(
         terminal,
-        "Base URL",
-        "The server's /v1 root.",
-        COMPAT_DEFAULT_URL,
-    )? {
-        Some(value) => value.trim_end_matches('/').to_string(),
-        None => return Ok(None),
-    };
-    let title = "Endpoint API key".to_string();
-    let pasted = match secret_input(
-        terminal,
-        &title,
-        "Enter to skip if the server takes none. Stored in ~/.wizard/credentials.toml (0600).",
-    )? {
-        Some(value) => Some(value.trim().to_string()).filter(|key| !key.is_empty()),
-        None => return Ok(None),
-    };
-    let Some(model) = pick_endpoint_model(terminal, &base_url, pasted.as_deref())? else {
-        return Ok(None);
-    };
-    Ok(Some(FirstRunPick {
-        answers: endpoint_answers(base_url, model, pasted),
-        login: None,
-        title,
+        |terminal, typed| {
+            let mut about = "The server's /v1 root.".to_string();
+            loop {
+                let Some(typed) =
+                    text_again(terminal, "Base URL", &about, COMPAT_DEFAULT_URL, typed)?
+                else {
+                    return Ok(None);
+                };
+                match crate::config::providers::with_scheme(&typed) {
+                    Ok(url) => return Ok(Some(url)),
+                    Err(why) => about = why,
+                }
+            }
+        },
+        |terminal, typed| {
+            let about = refused.borrow_mut().take().unwrap_or_else(|| skip.clone());
+            Ok(secret_input(terminal, ENDPOINT_KEY_TITLE, &about, typed)?
+                .map(|key| key.trim().to_string()))
+        },
+        |terminal, base_url, key| {
+            let key = Some(key).filter(|key| !key.is_empty());
+            let (picked, at) = pick_endpoint_model(terminal, base_url, key)?;
+            moved = at;
+            Ok(match picked {
+                EndpointModel::Picked(model) => Step::Next(model),
+                EndpointModel::Cancelled => Step::Back,
+                EndpointModel::Refused(reason) => {
+                    *refused.borrow_mut() = Some(match key {
+                        Some(_) => format!("{reason}. Paste it again, or esc."),
+                        None => format!("{} wants a key. Paste it, or esc.", url_host(base_url)),
+                    });
+                    Step::Again
+                }
+            })
+        },
+    )?;
+    Ok(picked.map(|(base_url, key, model)| {
+        let base_url = moved.unwrap_or(base_url);
+        endpoint_pick(base_url, model, Some(key).filter(|key| !key.is_empty()))
     }))
+}
+
+/// What the model step of [`endpoint_steps`] came to.
+enum Step {
+    Next(String),
+    Back,
+    /// The key would not do: ask for another, from nothing.
+    Again,
+}
+
+/// URL, key, model: each handed what was typed there before, and Esc (`None`,
+/// [`Step::Back`]) going one screen back. `None` once it goes back past the URL.
+fn endpoint_steps<T>(
+    terminal: &mut T,
+    mut url: impl FnMut(&mut T, &str) -> Result<Option<String>>,
+    mut key: impl FnMut(&mut T, &str) -> Result<Option<String>>,
+    mut model: impl FnMut(&mut T, &str, &str) -> Result<Step>,
+) -> Result<Option<(String, String, String)>> {
+    let (mut base_url, mut pasted) = (String::new(), String::new());
+    'url: loop {
+        let Some(typed) = url(terminal, &base_url)? else {
+            return Ok(None);
+        };
+        base_url = typed;
+        loop {
+            let Some(typed) = key(terminal, &pasted)? else {
+                continue 'url;
+            };
+            pasted = typed;
+            match model(terminal, &base_url, &pasted)? {
+                Step::Next(model) => return Ok(Some((base_url, pasted, model))),
+                Step::Back => {}
+                Step::Again => pasted.clear(),
+            }
+        }
+    }
+}
+
+/// A refused endpoint key, asked for again. The URL and model stand.
+fn compat_again(
+    terminal: &mut Tui,
+    base_url: &str,
+    model: &str,
+    reason: &str,
+) -> Result<Option<FirstRunPick>> {
+    let pasted = endpoint_key(terminal, reason)?;
+    Ok(pasted.map(|key| endpoint_pick(base_url.to_string(), model.to_string(), key)))
+}
+
+const ENDPOINT_KEY_TITLE: &str = "Endpoint API key";
+
+/// The endpoint's key screen: `None` on Esc, `Some(None)` when skipped.
+fn endpoint_key(terminal: &mut Tui, subtitle: &str) -> Result<Option<Option<String>>> {
+    Ok(secret_input(terminal, ENDPOINT_KEY_TITLE, subtitle, "")?
+        .map(|value| Some(value.trim().to_string()).filter(|key| !key.is_empty())))
+}
+
+fn endpoint_pick(base_url: String, model: String, api_key: Option<String>) -> FirstRunPick {
+    FirstRunPick {
+        answers: endpoint_answers(base_url, model, api_key),
+        login: None,
+        title: ENDPOINT_KEY_TITLE.to_string(),
+    }
 }
 
 fn endpoint_answers(base_url: String, model: String, api_key: Option<String>) -> ProviderAnswers {
     ProviderAnswers {
-        provider_name: "custom".to_string(),
+        provider_name: COMPAT_PROVIDER.to_string(),
         kind: ProviderKind::OPENAI,
         base_url,
         model,
@@ -827,17 +1052,27 @@ fn endpoint_answers(base_url: String, model: String, api_key: Option<String>) ->
     }
 }
 
+/// How asking for the endpoint's model came out.
+enum EndpointModel {
+    Picked(String),
+    Cancelled,
+    /// The server would not list its models to this key.
+    Refused(String),
+}
+
 /// The endpoint's model: one of the server's own, or an id typed in.
 fn pick_endpoint_model(
     terminal: &mut Tui,
     base_url: &str,
     key: Option<&str>,
-) -> Result<Option<String>> {
+) -> Result<(EndpointModel, Option<String>)> {
+    let picked =
+        |model: Option<String>| model.map_or(EndpointModel::Cancelled, EndpointModel::Picked);
     let provider = Answers::first_run(endpoint_answers(base_url.to_string(), String::new(), None))
         .into_config()
         .active();
     let name = provider.name.clone();
-    let models = while_waiting(
+    let (models, moved) = while_waiting(
         terminal,
         "Model id",
         &format!("reading the model list from {}…", url_host(base_url)),
@@ -845,32 +1080,38 @@ fn pick_endpoint_model(
         key,
         async move { server_models(&provider).await },
     )?;
+    let models = match models {
+        Ok(models) => models,
+        Err(reason) => return Ok((EndpointModel::Refused(reason), moved)),
+    };
+    let listed = match &moved {
+        Some(url) => format!("The server answers at {url}, so that is the address used."),
+        None => "As the server lists it under /models.".to_string(),
+    };
     if !models.is_empty() {
         let mut options: Vec<Opt> = models.iter().map(|id| Opt::new(id, "")).collect();
         options.push(Opt::new("Another model id…", "type it"));
-        return match select(
-            terminal,
-            "Model id",
-            "As the server lists it under /models.",
-            &options,
-            0,
-        )? {
-            Some(at) if at < models.len() => Ok(Some(models[at].clone())),
-            Some(_) => typed_model(terminal),
-            None => Ok(None),
-        };
+        let mut at = 0;
+        loop {
+            let Some(chosen) = select(terminal, "Model id", &listed, &options, at)? else {
+                return Ok((EndpointModel::Cancelled, moved));
+            };
+            if let Some(model) = models.get(chosen) {
+                return Ok((EndpointModel::Picked(model.clone()), moved));
+            }
+            at = chosen;
+            if let Some(model) = typed_model(terminal, &listed)? {
+                return Ok((EndpointModel::Picked(model), moved));
+            }
+        }
     }
-    typed_model(terminal)
+    let model = typed_model(terminal, &listed)?;
+    Ok((picked(model), moved))
 }
 
-fn typed_model(terminal: &mut Tui) -> Result<Option<String>> {
+fn typed_model(terminal: &mut Tui, about: &str) -> Result<Option<String>> {
     loop {
-        match text_input(
-            terminal,
-            "Model id",
-            "As the server lists it under /models.",
-            "",
-        )? {
+        match text_input(terminal, "Model id", about, "")? {
             Some(value) if !value.trim().is_empty() => return Ok(Some(value.trim().to_string())),
             Some(_) => continue,
             None => return Ok(None),
@@ -906,14 +1147,14 @@ fn while_waiting<T: Send + 'static>(
 /// Check the credential, then save. The pasted key is staged in memory for
 /// the check and written only once the provider has not refused it, so a
 /// rejected key never reaches the disk and a write that fails is reported
-/// as that. The config is saved before a sign-in, so an abandoned one leaves
-/// `wizard --login` as the only step left.
+/// as that.
 async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Finished> {
     let FirstRunPick {
         answers,
         login,
         title,
     } = pick;
+    let again = again_for(&answers);
     let answers = Answers::first_run(answers);
     let name = answers.provider_name.clone();
     let pasted = answers.provider_api_key.clone();
@@ -931,7 +1172,7 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
         Plan::Skip => {}
         Plan::NoKey(var) => {
             notice = Some(format!(
-                "no key for {name}: export {var} and start again, or paste one with /setup"
+                "no key for {name}: export {var} and start again, or paste one in `wizard setup`"
             ));
         }
         Plan::Check => {
@@ -948,12 +1189,29 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
             match verdict {
                 Check::Ok => {}
                 Check::Rejected(reason) => {
-                    return Ok(Finished::Rejected(format!(
-                        "{reason}: paste another, or esc."
-                    )));
+                    return Ok(Finished::Rejected(Rejection {
+                        again,
+                        reason: format!("{reason}. Paste it again, or esc."),
+                    }));
                 }
                 Check::Unreachable(reason) => {
-                    notice = Some(format!("{reason}; the key is saved unchecked"));
+                    let (saves, again_how) = match pasted.is_some() || exported {
+                        true => ("the key is not checked", "Paste the key again"),
+                        false => ("it is not checked", "Enter to try again"),
+                    };
+                    // Said here, where it can be acted on: the TUI that opens
+                    // next may not be the one that draws this notice.
+                    let question = format!("{reason}, so {saves}. Enter saves it anyway.");
+                    if !confirm(&mut screen.terminal, &question)? {
+                        return Ok(Finished::Rejected(Rejection {
+                            again,
+                            reason: format!("{reason}. {again_how}, or esc."),
+                        }));
+                    }
+                    notice = Some(match pasted {
+                        Some(_) => format!("{reason}; the key is saved unchecked"),
+                        None => format!("{reason}; saved unchecked"),
+                    });
                 }
             }
         }
@@ -961,22 +1219,47 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
     if let Some(key) = &pasted {
         crate::platform::credentials::store(&name, key).context("saving the API key")?;
     }
-    config.save().context("saving config from onboarding")?;
-    Ok(Finished::Saved {
+    // With a sign-in to come, nothing is written until it has worked: a saved
+    // config would skip this screen next time and open signed out.
+    if login.is_none() {
+        config.save().context("saving config from onboarding")?;
+    }
+    Ok(Finished::Ready {
         config: Box::new(config),
         notice,
         login,
     })
 }
 
+/// `ensure_ready`'s answer: `false` is the installer declined.
+fn installed(ready: bool) -> Result<()> {
+    if ready {
+        Ok(())
+    } else {
+        Err(NotInstalled.into())
+    }
+}
+
 /// The browser sign-in, on the plain terminal.
 async fn sign_in(login: Login) -> Result<()> {
     let paste = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        crate::llm::oauth_callback::PasteChannel::Stdin
+        crate::llm::oauth_callback::PasteChannel::Keys
     } else {
         crate::llm::oauth_callback::PasteChannel::Disabled
     };
-    let report = |line: &str| println!("{line}");
+    // The reader of keys has the terminal raw while the later lines print.
+    let report = |line: &str| println!("{}\r", line.replace('\n', "\r\n"));
+    if paste.accepts_paste() {
+        match login {
+            // `claude` has the terminal and reads its own keys: only the
+            // signal Ctrl-C sends can be told from them.
+            Login::ClaudeCode if cfg!(unix) => {
+                println!("Ctrl-C at the sign-in goes back to the choice of provider.");
+            }
+            Login::ClaudeCode => {}
+            Login::Xai | Login::ChatGpt => println!("Esc goes back to the choice of provider."),
+        }
+    }
     let (name, outcome) = match login {
         Login::ClaudeCode => (
             "claude",
@@ -984,7 +1267,7 @@ async fn sign_in(login: Login) -> Result<()> {
                 .await
                 .context("Claude Code setup panicked")
                 .and_then(|ready| ready)
-                .and_then(|ready| ready.then_some(()).context("Claude Code was not installed")),
+                .and_then(installed),
         ),
         Login::Xai => (
             "xai",
@@ -996,10 +1279,7 @@ async fn sign_in(login: Login) -> Result<()> {
         ),
     };
     outcome.with_context(|| {
-        format!(
-            "sign-in failed; the config is saved, so run `wizard --login {name}` and \
-             then `wizard`"
-        )
+        format!("sign-in to {name} failed and nothing was saved. Run `wizard` to choose again")
     })
 }
 
@@ -1071,7 +1351,7 @@ async fn check_credential(screen: &mut Screen, config: &Config, title: &str, sho
     };
     let verdict = match outcome {
         Ok(Ok(())) => Check::Ok,
-        Ok(Err(err)) => rejection(&host, &err),
+        Ok(Err(err)) => not_found_at(&provider, &err).unwrap_or_else(|| rejection(&host, &err)),
         Err(_) => Check::Unreachable(format!(
             "{host} did not answer in {} seconds",
             CHECK_TIMEOUT.as_secs()
@@ -1087,6 +1367,17 @@ async fn check_credential(screen: &mut Screen, config: &Config, title: &str, sho
         started.elapsed().as_secs_f64()
     );
     verdict
+}
+
+/// A 404 from an OpenAI-compatible server is most often its address, so say
+/// what that should be.
+fn not_found_at(provider: &crate::config::ProviderConfig, err: &anyhow::Error) -> Option<Check> {
+    (provider.kind == ProviderKind::OPENAI && status_of(err) == Some(404)).then(|| {
+        Check::Unreachable(format!(
+            "{}/models answered HTTP 404 (the address is the server's /v1 root)",
+            provider.base_url.trim_end_matches('/')
+        ))
+    })
 }
 
 /// One row of the provider menu.
@@ -1124,7 +1415,7 @@ struct ProviderAnswers {
 /// `path` with the home directory written as `~`.
 fn tilde(path: &Path) -> String {
     let shown = path.display().to_string();
-    match dirs::home_dir().map(|home| home.display().to_string()) {
+    match crate::platform::paths::home_dir().map(|home| home.display().to_string()) {
         Some(home) if shown.starts_with(&home) => format!("~{}", &shown[home.len()..]),
         _ => shown,
     }
@@ -1304,6 +1595,76 @@ mod tests {
     };
     use crate::llm::xai_oauth::DEFAULT_KEY_ENV as XAI_KEY_ENV;
 
+    #[test]
+    fn declining_the_installer_goes_back_to_the_list_rather_than_out() {
+        let err = installed(false)
+            .with_context(|| "sign-in to claude failed")
+            .expect_err("declined");
+        assert!(err.is::<NotInstalled>(), "{err:#}");
+        assert!(installed(true).is_ok());
+    }
+
+    /// Esc on an endpoint screen goes one back, and each screen is handed
+    /// what was typed on it.
+    #[test]
+    fn esc_behind_the_endpoint_url_goes_back_one_step() {
+        let mut seen = Vec::new();
+        let mut urls = [Some("http://a/v1"), Some("http://b/v1")].into_iter();
+        let mut keys = [Some("sk-1"), None, Some("sk-1"), Some("sk-1")].into_iter();
+        let mut models = [Step::Back, Step::Next("m".into())].into_iter();
+        let picked = endpoint_steps(
+            &mut seen,
+            |seen: &mut Vec<String>, typed| {
+                seen.push(format!("url:{typed}"));
+                Ok(urls.next().flatten().map(str::to_string))
+            },
+            |seen, typed| {
+                seen.push(format!("key:{typed}"));
+                Ok(keys.next().flatten().map(str::to_string))
+            },
+            |seen, url, _| {
+                seen.push(format!("model:{url}"));
+                Ok(models.next().expect("a model step"))
+            },
+        )
+        .expect("no terminal to fail");
+        assert_eq!(
+            picked,
+            Some(("http://b/v1".into(), "sk-1".into(), "m".into()))
+        );
+        assert_eq!(
+            seen,
+            [
+                "url:",
+                "key:",
+                "model:http://a/v1",
+                "key:sk-1",
+                "url:http://a/v1",
+                "key:sk-1",
+                "model:http://b/v1",
+            ]
+        );
+    }
+
+    #[test]
+    fn esc_behind_a_list_row_comes_back_to_the_list_on_that_row() {
+        // the list: row 2, row 1, then Esc; the screen behind row 2 is left with Esc
+        let mut shown = Vec::new();
+        let mut picks = [Some(2), Some(1)].into_iter();
+        let answer = list_then(
+            &mut shown,
+            0,
+            |shown, start| {
+                shown.push(start);
+                Ok(picks.next().flatten())
+            },
+            |_, index| Ok((index == 1).then_some("a key")),
+        )
+        .expect("no terminal to fail");
+        assert_eq!(answer, Some("a key"));
+        assert_eq!(shown, [0, 2]);
+    }
+
     pub(super) fn base_answers() -> Answers {
         Answers {
             provider_name: "local".to_string(),
@@ -1316,7 +1677,6 @@ mod tests {
             gateway_kind: GatewayKind::None,
             gateway_token_env: None,
             gateway_allowed_chat_ids: Vec::new(),
-            mode: Mode::Genie,
             skin: Some(Skin::Wizard),
             web_search_backend: "duckduckgo".to_string(),
             web_search_api_key: None,
@@ -1341,7 +1701,6 @@ mod tests {
         assert_eq!(config.model, "qwen3.5:9b");
         assert_eq!(config.ollama_host, "http://10.0.0.5:11434");
         assert_eq!(config.gateway.kind, GatewayKind::None);
-        assert_eq!(config.mode, Mode::Genie);
     }
 
     #[test]
@@ -1404,7 +1763,6 @@ mod tests {
             base_url: ANTHROPIC_BASE_URL.to_string(),
             model: "claude-fable-5".to_string(),
             api_key_env: Some(ANTHROPIC_KEY_ENV.to_string()),
-            mode: Mode::Sovereign,
             ..base_answers()
         };
         let defaults = Config::default();
@@ -1418,7 +1776,6 @@ mod tests {
         // Legacy fields untouched (still defaults) since this isn't an Ollama choice.
         assert_eq!(config.model, defaults.model);
         assert_eq!(config.ollama_host, defaults.ollama_host);
-        assert_eq!(config.mode, Mode::Sovereign);
     }
 
     #[test]
@@ -1664,7 +2021,6 @@ mod tests {
             gateway_kind: GatewayKind::Telegram,
             gateway_token_env: Some("TELEGRAM_BOT_TOKEN".to_string()),
             gateway_allowed_chat_ids: vec![-100123, 42],
-            mode: Mode::Sovereign,
             web_search_backend: "tavily".to_string(),
             ..base_answers()
         };
@@ -1684,7 +2040,6 @@ mod tests {
             Some("TELEGRAM_BOT_TOKEN")
         );
         assert_eq!(reloaded.gateway.allowed_chat_ids, vec![-100123, 42]);
-        assert_eq!(reloaded.mode, Mode::Sovereign);
         assert_eq!(reloaded.web.search_backend, "tavily");
     }
 
@@ -1801,6 +2156,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_plan_falls_back_to_a_fresh_llamacpp_download() {
         let plan = plan_local_auto(
@@ -1828,6 +2184,7 @@ mod tests {
     /// `kind = "llamacpp"` on a build that cannot serve one. The row is
     /// offered because Ollama is present, so what it resolves to has to be
     /// Ollama.
+    #[cfg(unix)]
     #[test]
     fn the_one_click_local_pick_skips_a_backend_this_build_lacks() {
         let dir = Path::new("/m");
@@ -1913,7 +2270,6 @@ mod tests {
         .into_config();
         assert_eq!(config.active_provider.as_deref(), Some("xai"));
         assert_eq!(config.active().kind, ProviderKind::XAI_OAUTH);
-        assert_eq!(config.mode, Mode::Genie);
         assert_eq!(config.gateway.kind, GatewayKind::None);
         assert_eq!(config.web.search_backend, "auto");
         // Never asked, so never written: `WIZARD_SKIN` keeps working.
@@ -1964,6 +2320,19 @@ mod tests {
                 "Run a model locally",
             ]
         );
+    }
+
+    /// The first run says to change things later with `wizard setup`, so its
+    /// menu has to offer every sign-in the first screen does.
+    #[test]
+    fn setup_offers_every_sign_in_the_first_run_does() {
+        let installed = all_shipped_kinds();
+        let setup = super::full::offered_kinds(&installed);
+        for choice in first_run_choices(&installed, None, &|_| None) {
+            for kind in choice.kinds {
+                assert!(setup.contains(&kind), "{}: {kind}", choice.label);
+            }
+        }
     }
 
     /// The label on a sign-in row names the model that lands in config.toml.

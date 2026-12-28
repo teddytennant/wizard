@@ -14,6 +14,7 @@ pub mod resume;
 pub mod session;
 pub mod session_flags;
 pub mod settings;
+pub mod settings_problems;
 pub mod statusline;
 pub mod stream;
 pub mod subcommands;

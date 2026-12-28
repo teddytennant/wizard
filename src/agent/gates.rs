@@ -1,7 +1,7 @@
-//! Quality gates: the commands a sovereign run must pass before it is allowed
+//! Quality gates: the commands a headless run must pass before it is allowed
 //! to call itself finished.
 //!
-//! Sovereign mode already has brakes. The circuit breakers stop a run that is
+//! The circuit breakers stop a run that is
 //! failing the same way over and over, `--max-hours` and `max_steps` stop one
 //! that is taking too long, and `max_consecutive_failures` stops a perpetual
 //! run whose setup is broken. Every one of those answers the question "should
@@ -37,7 +37,6 @@
 //! evidence, which is the entire thing gates exist to prevent.
 
 use std::collections::HashMap;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -45,7 +44,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
 use crate::agent::{AgentEvent, DoneReason};
-use crate::config::{Config, Mode};
+use crate::claude::trust;
+use crate::config::Config;
 use crate::tools::ToolContext;
 
 /// Process exit code for a run that ended with a gate still failing.
@@ -202,6 +202,11 @@ impl Gates {
             last_failure: HashMap::new(),
             verdict: GateVerdict::Unverified,
         })
+    }
+
+    /// A new request from the user gets its own attempts.
+    pub fn new_request(&mut self) {
+        self.attempts = 0;
     }
 
     /// Gate command lines, in run order.
@@ -394,16 +399,14 @@ pub fn exit_code(reason: DoneReason, gates: Option<&Gates>) -> i32 {
 /// The gate command lines for this run: config, then the project's own, then
 /// `--gate` flags, in that order, with duplicates and blanks dropped.
 ///
-/// Genie mode gets none of them, whatever is configured. A gate is a
-/// substitute for a human looking at the result, and in genie mode there is a
-/// human looking at the result: they can see the tests run, they can see the
-/// claim, and they will say so. Running the suite behind their back at the end
-/// of every turn would be a slow surprise, not a safeguard.
+/// Every headless run gets them, whatever its mode: `wizard --gate ... -p ...
+/// && deploy` is a script asking whether the work is verified. The terminal UI
+/// never builds a gate set.
 pub fn gate_commands(config: &Config, cli_gates: &[String], project_root: &Path) -> Vec<String> {
-    if config.mode != Mode::Sovereign {
-        return Vec::new();
-    }
-    let project = project_gates(project_root);
+    let project = match skipped_project_gates(config, project_root) {
+        Some(_) => Vec::new(),
+        None => project_gates(project_root),
+    };
     let mut commands: Vec<String> = Vec::new();
     for command in config.gates.iter().chain(&project).chain(cli_gates) {
         let command = command.trim();
@@ -413,6 +416,28 @@ pub fn gate_commands(config: &Config, cli_gates: &[String], project_root: &Path)
         commands.push(command.to_string());
     }
     commands
+}
+
+/// Why the project's gate file is being left alone, or `None` when it may run.
+///
+/// Its lines are shell commands that arrived with the checkout. Only continuous
+/// runs opt in without project trust. A plain `wizard -p` does not.
+pub fn skipped_project_gates(config: &Config, project_root: &Path) -> Option<String> {
+    if config.continuous || project_gates(project_root).is_empty() {
+        return None;
+    }
+    let trusted = match trust::status(project_root) {
+        trust::Status::Trusted => true,
+        trust::Status::Denied => false,
+        trust::Status::Unknown => trust::env_trust(),
+    };
+    (!trusted).then(|| {
+        format!(
+            "{} not run: this project is not trusted. Set {}=1, or pass its commands with --gate",
+            project_root.join(".wizard").join("gates.toml").display(),
+            trust::TRUST_ENV,
+        )
+    })
 }
 
 /// Gates declared by the project in `<project>/.wizard/gates.toml`. A missing
@@ -576,7 +601,7 @@ async fn git_fingerprint(root: &Path) -> Option<String> {
     hasher.update(&status);
     hasher.update([0]);
     for path in split_nul(&tracked).chain(split_nul(&untracked)) {
-        let absolute = root.join(std::ffi::OsStr::from_bytes(path));
+        let absolute = root.join(crate::platform::git::path_from_bytes(path));
         stamp(&mut hasher, &absolute, path);
     }
     Some(format!("{:x}", hasher.finalize()))
@@ -624,10 +649,10 @@ fn walk(root: &Path, dir: &Path, hasher: &mut Sha256, budget: &mut usize) -> Opt
         let relative = path.strip_prefix(root).unwrap_or(&path).as_os_str();
         if path.is_dir() {
             hasher.update(b"dir\0");
-            hasher.update(relative.as_bytes());
+            hasher.update(relative.as_encoded_bytes());
             walk(root, &path, hasher, budget)?;
         } else {
-            stamp(hasher, &path, relative.as_bytes());
+            stamp(hasher, &path, relative.as_encoded_bytes());
         }
     }
     Some(())
@@ -668,17 +693,10 @@ mod tests {
             .expect("valid args")
     }
 
-    fn sovereign() -> Config {
-        Config {
-            mode: Mode::Sovereign,
-            ..Config::default()
-        }
-    }
-
     /// A `Gates` over `root` with everything but the command lines defaulted.
     fn runner(root: &Path, commands: &[&str]) -> Gates {
         Gates::for_run(
-            &sovereign(),
+            &Config::default(),
             &cli(&commands
                 .iter()
                 .flat_map(|command| ["--gate", command])
@@ -715,7 +733,7 @@ mod tests {
     }
 
     /// An initialized repo with one committed file, which is the shape a
-    /// sovereign run works in.
+    /// continuous run works in.
     fn repo() -> tempfile::TempDir {
         let tmp = tempfile::tempdir().expect("tempdir");
         git(tmp.path(), &["init", "-q", "-b", "main"]);
@@ -744,6 +762,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_failing_gate_produces_another_turn() {
         let project = repo();
@@ -779,6 +798,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn an_unchanged_workspace_does_not_rerun_a_failed_gate() {
         let project = repo();
@@ -792,7 +812,7 @@ mod tests {
         // about where it gives up.
         let config = Config {
             gate_max_attempts: 0,
-            ..sovereign()
+            ..Config::default()
         };
         let mut gates = Gates::for_run(
             &config,
@@ -862,7 +882,7 @@ mod tests {
         let project = repo();
         let config = Config {
             gate_max_attempts: 2,
-            ..sovereign()
+            ..Config::default()
         };
         let mut gates = Gates::for_run(
             &config,
@@ -909,7 +929,7 @@ mod tests {
     }
 
     #[test]
-    fn genie_mode_ignores_gates_entirely() {
+    fn only_continuous_runs_take_untrusted_project_gates() {
         let project = repo();
         std::fs::create_dir_all(project.path().join(".wizard")).expect("mkdir");
         std::fs::write(
@@ -917,27 +937,22 @@ mod tests {
             "gates = [\"cargo test\"]\n",
         )
         .expect("write");
-        let genie = Config {
-            mode: Mode::Genie,
+        let one_shot = Config {
             gates: vec!["cargo fmt --check".to_string()],
             ..Config::default()
         };
         let flags = cli(&["--gate", "cargo clippy"]);
-        assert!(
-            gate_commands(&genie, &flags.gate, project.path()).is_empty(),
-            "a human is watching; the suite must not run behind their back"
-        );
-        assert!(
-            Gates::for_run(&genie, &flags.gate, project.path(), &ToolContext::new(".")).is_none()
-        );
+        let commands = gate_commands(&one_shot, &flags.gate, project.path());
+        assert_eq!(commands.first().unwrap(), "cargo fmt --check");
+        assert_eq!(commands.last().unwrap(), "cargo clippy");
 
-        // The same three sources, in sovereign mode, all arrive.
-        let sovereign = Config {
-            mode: Mode::Sovereign,
-            ..genie
+        // A continuous run takes the project's own, trusted or not.
+        let continuous = Config {
+            continuous: true,
+            ..one_shot
         };
         assert_eq!(
-            gate_commands(&sovereign, &flags.gate, project.path()),
+            gate_commands(&continuous, &flags.gate, project.path()),
             vec!["cargo fmt --check", "cargo test", "cargo clippy"],
             "config, then the project's own, then the flags"
         );
@@ -948,7 +963,7 @@ mod tests {
         let project = repo();
         let config = Config {
             gates: vec!["cargo test".to_string(), "  ".to_string()],
-            ..sovereign()
+            ..Config::default()
         };
         assert_eq!(
             gate_commands(
@@ -966,7 +981,7 @@ mod tests {
         let project = repo();
         let config = Config {
             gate_timeout_secs: 1,
-            ..sovereign()
+            ..Config::default()
         };
         let mut gates = Gates::for_run(
             &config,
@@ -1088,7 +1103,7 @@ mod tests {
         let command = format!("test -f {}", flag.display());
         let config = Config {
             gate_max_attempts: 2,
-            ..sovereign()
+            ..Config::default()
         };
         let mut gates = Gates::for_run(
             &config,

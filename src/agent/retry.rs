@@ -22,7 +22,8 @@ use std::time::Duration;
 use anyhow::Result;
 
 use crate::llm::{
-    MALFORMED_STREAM_TRIES, ProviderError, RetryAfter, TruncatedToolCall, retry_delay,
+    MALFORMED_STREAM_TRIES, ProviderError, RETRY_AFTER_JITTER, RetryAfter, TruncatedToolCall,
+    retry_delay,
 };
 
 use super::turn::Sink;
@@ -131,6 +132,10 @@ impl Ladder<'_> {
     /// waiting instead of ending is that somebody can tell the difference.
     async fn waiting_out(&self, retry_after: Duration) {
         let secs = retry_after.as_secs();
+        self.sink.retrying(
+            retry_after,
+            "the provider keeps failing; circuit breaker open".to_string(),
+        );
         self.sink
             .error(format!(
                 "LLM circuit breaker open; provider unavailable — waiting {secs}s then probing \
@@ -165,15 +170,20 @@ impl Ladder<'_> {
         asked: Option<Duration>,
     ) {
         let secs = delay.as_secs_f64();
+        // Our own backoff outgrows a short `Retry-After`; said as such, or the
+        // two numbers read as a mistake.
         let source = match asked {
+            Some(asked) if delay > asked + RETRY_AFTER_JITTER => format!(
+                " (backing off longer than the {}s the server asked for)",
+                asked.as_secs_f64()
+            ),
             Some(asked) => format!(" (the server asked for {}s)", asked.as_secs_f64()),
             None => String::new(),
         };
         // The whole error goes to the log. The line below is read at a glance
         // and replaced by the next attempt's, so it says only what kind of
         // failure this was; a climb that gives up hands the error itself back.
-        // Its shape is read by other programs: `--fallback-model` counts the
-        // lines that start "LLM unavailable", and the looks find "then
+        // Its shape is read by other programs: the looks find "then
         // retrying" and "(attempt N)" in it.
         tracing::warn!("model call failed, retry {attempt} in {secs:.1}s: {err:#}");
         // The retry re-generates the response from the top; tell consumers to
@@ -181,6 +191,7 @@ impl Ladder<'_> {
         // also takes this as "the error that follows is a retry notice", and
         // shows only the latest one.
         self.sink.turn_event(AgentEvent::StreamRetrying).await;
+        self.sink.retrying(delay, format!("{err:#}"));
         self.sink
             .error(format!(
                 "LLM unavailable ({}); sleeping {secs:.1}s{source} then retrying \
@@ -200,14 +211,47 @@ fn brief(err: &anyhow::Error) -> String {
             status: Some(status),
             ..
         }) => return format!("HTTP {status}"),
-        Some(provider) => provider.message.clone(),
-        None => err.to_string(),
+        Some(_) => crate::llm::plain_error(err),
+        // the failure itself, not the layer that was doing something when it happened
+        None => err.root_cause().to_string(),
     };
     let line = text.lines().next().unwrap_or_default();
-    match line.char_indices().nth(MAX) {
-        Some((cut, _)) => format!("{}…", &line[..cut]),
-        None => line.to_string(),
+    let fits = |text: &str| text.chars().count() <= MAX;
+    if fits(line) {
+        return line.to_string();
     }
+    // The reason is the part to keep, so a long address gives way first.
+    if let Some((url, reason)) = line
+        .strip_prefix("cannot reach ")
+        .and_then(|rest| rest.rsplit_once(": "))
+    {
+        let host = reqwest::Url::parse(url)
+            .ok()
+            .map(|url| url.origin().ascii_serialization());
+        let reason = reason.split(" (os error").next().unwrap_or(reason);
+        let short = host.map(|host| format!("cannot reach {host}: {reason}"));
+        return short
+            .filter(|short| fits(short))
+            .unwrap_or_else(|| format!("cannot reach the server: {reason}"));
+    }
+    // Cut where a reader would: after the first clause, then without an aside
+    // in brackets, then between words.
+    let mut short = line.split("; ").next().unwrap_or(line).to_string();
+    if !fits(&short)
+        && let Some(open) = short.find(" (")
+        && let Some(close) = short[open..].find(')')
+    {
+        short.replace_range(open..=open + close, "");
+    }
+    if fits(&short) {
+        return short;
+    }
+    let cut = short
+        .char_indices()
+        .nth(MAX)
+        .map_or(short.len(), |(at, _)| at);
+    let words = short[..cut].rfind(' ').unwrap_or(cut);
+    format!("{}…", &short[..words])
 }
 
 /// Sleep out a retry delay, timed as waiting rather than as loop overhead.
@@ -226,8 +270,8 @@ pub(super) enum Climbed<T> {
     /// The user interrupted, either during the call or during a wait. Not an
     /// error and not a provider outcome: it must never reach the breaker, or
     /// a user who interrupts often enough takes the endpoint down for
-    /// themselves.
-    Cancelled,
+    /// themselves. A reply that was streaming comes along as far as it got.
+    Cancelled(Option<T>),
 }
 
 impl Ladder<'_> {
@@ -296,13 +340,13 @@ impl Ladder<'_> {
                 waited += open.retry_after;
                 tokio::select! {
                     biased;
-                    () = cancelled(self.cancel) => return Ok(Climbed::Cancelled),
+                    () = cancelled(self.cancel) => return Ok(Climbed::Cancelled(None)),
                     () = backoff(open.retry_after) => {}
                 }
                 continue;
             }
             match call().await {
-                Ok(Climbed::Cancelled) => return Ok(Climbed::Cancelled),
+                Ok(cut @ Climbed::Cancelled(_)) => return Ok(cut),
                 Ok(done) => {
                     self.breaker.record(breaker::Outcome::Success);
                     return Ok(done);
@@ -379,7 +423,7 @@ impl Ladder<'_> {
                     waited += delay;
                     tokio::select! {
                         biased;
-                        () = cancelled(self.cancel) => return Ok(Climbed::Cancelled),
+                        () = cancelled(self.cancel) => return Ok(Climbed::Cancelled(None)),
                         () = backoff(delay) => {}
                     }
                     // Saturating because a run that waits out a long outage
@@ -405,6 +449,7 @@ mod tests {
             run: 1,
             name: "test".to_string(),
             events: None,
+            heard: false,
         }
     }
 
@@ -619,7 +664,7 @@ mod tests {
             .climb(|| async { Ok(Climbed::<()>::Done(())) })
             .await
             .expect("cancellation is not an error");
-        assert!(matches!(outcome, Climbed::Cancelled));
+        assert!(matches!(outcome, Climbed::Cancelled(None)));
     }
 
     /// Patience is not infinite, and it must not be.
@@ -709,6 +754,43 @@ mod tests {
         }
     }
 
+    /// A wait that is the server's own, give or take the jitter, is not
+    /// called backoff.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_the_server_chose_is_said_as_its() {
+        use tokio::sync::mpsc;
+        let breaker = breaker::LlmBreaker::new();
+        let (events, mut seen) = mpsc::channel(8);
+        let sink = Sink::Turn(events);
+        let ladder = Ladder {
+            base_secs: 1,
+            max_secs: 1,
+            ..ladder(&breaker, Some(1), &sink)
+        };
+        ladder
+            .climb(|| async {
+                Err::<Climbed<()>, _>(crate::llm::http_error_with_retry_after(
+                    429,
+                    "slow down",
+                    Some(Duration::from_secs(60)),
+                ))
+            })
+            .await
+            .expect_err("the budget ends the climb");
+        let notices: Vec<String> = std::iter::from_fn(|| seen.try_recv().ok())
+            .filter_map(|event| match event {
+                AgentEvent::Error(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            notices
+                .iter()
+                .any(|text| text.contains("s (the server asked for 60s) then retrying")),
+            "{notices:?}"
+        );
+    }
+
     /// The stated wait is a floor and never a ceiling: with a ladder that has
     /// not climbed yet the server's two seconds win, and with a longer ladder
     /// the ladder does, but the sleep is never under what the server asked
@@ -751,7 +833,7 @@ mod tests {
                 notice = text;
             }
         }
-        assert!(notice.contains("the server asked for 2s"), "{notice}");
+        assert!(notice.contains("the 2s the server asked for"), "{notice}");
         assert!(!notice.contains("server-stated"), "{notice}");
         // One short line: the status, not the response body or the error chain.
         // The sleep is the 5s ladder plus up to a second of random jitter, so
@@ -764,7 +846,9 @@ mod tests {
             .unwrap_or_else(|| panic!("{notice}"));
         assert!((5.0..=6.0).contains(&slept), "{notice}");
         assert!(
-            notice.ends_with("s (the server asked for 2s) then retrying (attempt 1)"),
+            notice.ends_with(
+                "s (backing off longer than the 2s the server asked for) then retrying (attempt 1)"
+            ),
             "{notice}"
         );
         assert!(!notice.contains("slow down"), "{notice}");
@@ -792,6 +876,11 @@ mod tests {
             ProviderError::transport(format!("{}\nsecond line", "x".repeat(200))).into();
         assert_eq!(brief(&long).chars().count(), 81);
         assert_eq!(brief(&anyhow::anyhow!("not signed in")), "not signed in");
+        let gone = anyhow::anyhow!("claude exited before finishing the reply");
+        assert_eq!(
+            brief(&gone.context("starting chat completion")),
+            "claude exited before finishing the reply"
+        );
     }
 
     /// A cancelled call is the user's decision, not the provider's, so it
@@ -801,10 +890,10 @@ mod tests {
         let breaker = breaker::LlmBreaker::new();
         let sink = sink();
         let outcome = ladder(&breaker, Some(6), &sink)
-            .climb(|| async { Ok(Climbed::<()>::Cancelled) })
+            .climb(|| async { Ok(Climbed::<()>::Cancelled(None)) })
             .await
             .expect("cancellation is not an error");
-        assert!(matches!(outcome, Climbed::Cancelled));
+        assert!(matches!(outcome, Climbed::Cancelled(None)));
         assert_eq!(breaker.state(), breaker::BreakerState::Closed);
     }
 
@@ -826,5 +915,39 @@ mod tests {
         assert!(format!("{err:#}").contains("nope"));
         assert_eq!(*calls.lock().unwrap(), 1, "a 401 is never retried");
         assert_eq!(breaker.state(), breaker::BreakerState::Closed);
+    }
+
+    /// The reason is at the end, where the cut used to fall.
+    #[test]
+    fn a_long_address_gives_way_to_the_reason() {
+        let gone = |url: &str| {
+            let message = format!("cannot reach {url}: Connection refused (os error 111)");
+            brief(&anyhow::anyhow!("{message}"))
+        };
+        let path = "http://gpu.internal.example.com:8000/openai/deployments/large/v1/chat";
+        assert_eq!(
+            gone(path),
+            "cannot reach http://gpu.internal.example.com:8000: Connection refused"
+        );
+        let host = format!("http://{}.example.com/v1", "h".repeat(70));
+        assert_eq!(gone(&host), "cannot reach the server: Connection refused");
+    }
+
+    #[test]
+    fn a_long_reason_is_cut_between_clauses_and_not_inside_one() {
+        let cut = |what: &str| brief(&crate::llm::stream_ended_early(what));
+        assert_eq!(
+            cut("the xAI response stream"),
+            "the xAI response stream ended before the model finished (no completion marker)"
+        );
+        assert_eq!(
+            cut("the ChatGPT Responses stream"),
+            "the ChatGPT Responses stream ended before the model finished"
+        );
+        let words = brief(&anyhow::anyhow!("{}", "several words ".repeat(20)));
+        assert!(
+            words.ends_with("words…") || words.ends_with("several…"),
+            "{words}"
+        );
     }
 }

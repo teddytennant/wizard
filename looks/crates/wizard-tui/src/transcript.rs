@@ -376,6 +376,20 @@ pub fn mark_quiet(head: &mut Line, word: &str, cols: usize) {
     head.push(span(format!("  {word}"), style::dim()));
 }
 
+/// What the user typed when they turned a call down, under its header.
+pub fn reason_rows(reason: &str, cols: usize) -> Vec<Line> {
+    crate::text::clean(reason)
+        .lines()
+        .flat_map(|l| {
+            let row = Line::new(vec![
+                plain(" ".repeat(INDENT + 2)),
+                span(l.to_string(), style::dim()),
+            ]);
+            crate::text::wrap(&row, cols, INDENT + 2)
+        })
+        .collect()
+}
+
 /// The one header row of a call: glyph, label, target, facts, time.
 pub fn tool_header(
     call: &ToolCall,
@@ -393,10 +407,15 @@ pub fn tool_header(
     l.push(span(label(call), style::bold()));
     l.push(plain("  "));
     let t = near_target(call, cwd);
-    let mut tail: Vec<text::Span> = Vec::new();
-    for f in facts(call) {
-        tail.push(f);
+    // the call returned and the command did not: its time would read as how long it took
+    let moved = agent_core::in_background(call);
+    let elapsed = elapsed.filter(|_| moved.is_none());
+    let mut tail: Vec<text::Span> = moved.map(|m| span(m, style::bold())).into_iter().collect();
+    let facts = facts(call);
+    if !tail.is_empty() && !facts.is_empty() {
+        tail.push(plain("  "));
     }
+    tail.extend(facts);
     if children > 0 {
         if !tail.is_empty() {
             tail.push(plain(" "));
@@ -523,6 +542,39 @@ pub fn tail_rows(output: &str, cols: usize, max: usize) -> Vec<Line> {
     rows
 }
 
+/// A call's output as a person wants it: without the labels written for the
+/// model. The header already says that it failed and with what status.
+fn as_said(out: &str, failed: bool) -> String {
+    let mut out = out.strip_prefix("stderr:\n").unwrap_or(out);
+    if failed {
+        // a reopened session says `Error: ` before the same words
+        out = out.strip_prefix("Error: ").unwrap_or(out);
+        if let Some(rest) = out
+            .strip_prefix("tool '")
+            .and_then(|rest| rest.split_once("' failed: "))
+        {
+            out = rest.1;
+        }
+        let status = |line: &str| exit_code(line).is_some() && line.trim().len() < 24;
+        if let Some((first, rest)) = out.split_once('\n') {
+            if status(first) {
+                out = rest;
+            }
+        }
+        out = out.trim_end();
+        match out.rsplit_once('\n') {
+            Some((rest, last)) if status(last) => out = rest,
+            None if status(out) => out = "",
+            _ => {}
+        }
+        // the row says `stopped`
+        out = out
+            .strip_suffix(agent_core::STOPPED_BY_USER)
+            .map_or(out, str::trim_end);
+    }
+    out.to_string()
+}
+
 /// How much of one name a fold shows, so that the rest of it fits too.
 const FOLD_NAME: usize = 40;
 
@@ -603,6 +655,17 @@ pub fn fold_text(calls: &[ToolCall], now: bool, cwd: &Path) -> String {
     said.join(", ")
 }
 
+/// Whether output says, in one of the ways a long one is cut short on its way
+/// here, that it is not all of what was printed.
+fn was_cut(out: &str) -> bool {
+    out.ends_with("… (truncated)")
+        || out.lines().any(|line| {
+            line.starts_with("... [output truncated]")
+                || line.starts_with("(Omitted ") && line.contains(" bytes here.")
+                || line.starts_with('[') && line.ends_with(" bytes) hidden]")
+        })
+}
+
 /// The rows that hang under a finished call in the scrollback: a few lines of output, or the
 /// diff. `full` shows everything (for the pop-out).
 pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
@@ -625,18 +688,7 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
         ])];
     }
     let out = text::clean(raw);
-    // the exit code is on the header already
-    let out = if failed {
-        let mut it = out.splitn(2, '\n');
-        let first = it.next().unwrap_or("");
-        if exit_code(first).is_some() && first.trim().len() < 24 {
-            it.next().unwrap_or("").to_string()
-        } else {
-            out.clone()
-        }
-    } else {
-        out
-    };
+    let out = as_said(&out, failed);
     let lines: Vec<&str> = out
         .lines()
         .filter(|l| !l.trim().is_empty() || full)
@@ -661,7 +713,12 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
     let more = Line::new(vec![
         plain(" ".repeat(pad)),
         span(
-            format!("… +{}", count(hidden, "line", "lines")),
+            format!(
+                "… +{}{}",
+                count(hidden, "line", "lines"),
+                // the count is of what was kept
+                if was_cut(raw) { ", and more cut" } else { "" }
+            ),
             style::dim(),
         ),
     ]);
@@ -682,6 +739,9 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
         ]);
         if full {
             rows.extend(wrap(&line, cols, pad));
+        } else if failed && call.kind != ToolKind::Execute {
+            // wizard's own error is one long line with the reason at its end
+            rows.extend(wrap(&line, cols, pad).into_iter().take(FAILED_ROWS));
         } else {
             rows.push(line.truncate(cols));
         }
@@ -1228,6 +1288,53 @@ mod tests {
             "{rows:?}"
         );
         assert!(!rows.iter().any(|r| r.contains("(truncated)")), "{rows:?}");
+    }
+
+    #[test]
+    fn a_count_of_hidden_lines_says_when_there_were_more() {
+        let body = |output: String| {
+            let call = ToolCall {
+                kind: ToolKind::Execute,
+                status: ToolStatus::Completed,
+                output: Some(output),
+                ..Default::default()
+            };
+            let rows = tool_body(&call, 100, false);
+            rows.iter().map(Line::text).collect::<Vec<_>>().join("\n")
+        };
+        let lines = "1\n2\n3\n4\n5\n6\n7\n8\n";
+        let whole = body(lines.to_string());
+        assert!(whole.contains("lines") && !whole.contains("cut"), "{whole}");
+        for marker in [
+            "… (truncated)",
+            "... [output truncated] 900 bytes omitted from the middle; rerun ...\n9",
+            "(Omitted 105154 bytes here. The tool's full result is at /tmp/x.)",
+        ] {
+            let cut = body(format!("{lines}{marker}"));
+            assert!(cut.contains("lines, and more cut"), "{marker}: {cut}");
+        }
+    }
+
+    #[test]
+    fn output_is_shown_without_the_models_labels() {
+        assert_eq!(
+            as_said("stderr:\nsh: no such command\nexit code: 127", true),
+            "sh: no such command"
+        );
+        assert_eq!(
+            as_said(
+                "tool 'execute' failed: interrupted before it finished",
+                true
+            ),
+            "interrupted before it finished"
+        );
+        assert_eq!(
+            as_said("Error: tool 'execute' failed: interrupted", true),
+            "interrupted"
+        );
+        assert_eq!(as_said("exit code: 3", true), "");
+        assert_eq!(as_said("stderr:\n   Compiling x", false), "   Compiling x");
+        assert_eq!(as_said("ok\nexit code: 0", false), "ok\nexit code: 0");
     }
 
     #[test]

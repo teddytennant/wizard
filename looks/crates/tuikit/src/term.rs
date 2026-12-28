@@ -11,9 +11,9 @@ use crossterm::event::{
     KeyboardEnhancementFlags, MouseEvent, PopKeyboardEnhancementFlags,
     PushKeyboardEnhancementFlags,
 };
-use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
-};
+#[cfg(not(windows))]
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{execute, queue};
 use futures_util::{Stream, StreamExt};
 use ratatui::backend::CrosstermBackend;
@@ -99,6 +99,8 @@ const F_WHEEL: u16 = 4096;
 const F_PROGRESS: u16 = 8192;
 /// Mode 1003: every movement of the pointer, asked for on top of the wheel's modes.
 const F_MOTION: u16 = 16384;
+/// win32-input-mode, for a Windows terminal without the kitty protocol.
+const F_WIN32: u16 = 32768;
 static ACTIVE: AtomicU16 = AtomicU16::new(0);
 static KBD_SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
@@ -113,6 +115,7 @@ fn keyboard_enhancement_supported() -> bool {
 /// the middle) cost at every start, with whatever was typed meanwhile thrown away.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
+#[cfg(unix)]
 mod sys {
     use std::ffi::c_void;
     use std::os::raw::c_int;
@@ -202,12 +205,74 @@ pub fn cluster_widths_of(columns: &[usize]) -> Option<bool> {
 /// answers anything gives, or `timeout`. Raw mode must be on and nothing else may be reading
 /// the terminal yet.
 fn ask(query: &[u8], timeout: Duration) -> Vec<u8> {
-    use std::os::fd::{FromRawFd, IntoRawFd};
     let mut out = io::stdout();
     let sent = out.write_all(query).and_then(|()| out.write_all(b"\x1b[c"));
     if sent.is_err() || out.flush().is_err() {
         return Vec::new();
     }
+    let got = answer(timeout);
+    let mut typed = TYPED.lock().unwrap_or_else(|e| e.into_inner());
+    typed.extend(without_replies(&got));
+    got
+}
+
+/// What was typed before the terminal answered [`ask`], for whoever reads the keys next.
+static TYPED: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn take_typed() -> Vec<u8> {
+    std::mem::take(&mut *TYPED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// `b` minus the answers in it: `CSI ? … c`, `CSI ? … u` and `CSI row ; column R`. The last
+/// would read as F3 with a modifier.
+fn without_replies(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if let Some(body) = b[i..].strip_prefix(b"\x1b[") {
+            let len = body
+                .iter()
+                .take_while(|c| c.is_ascii_digit() || matches!(c, b';' | b'?'))
+                .count();
+            let asked = body.first() == Some(&b'?');
+            let reply = match body.get(len) {
+                Some(b'c' | b'u') => asked,
+                Some(b'R') => !asked && body[..len].contains(&b';'),
+                _ => false,
+            };
+            if reply {
+                i += 2 + len + 1;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+#[cfg(windows)]
+fn answer(timeout: Duration) -> Vec<u8> {
+    use crate::console::{Read, Reader};
+    let end = std::time::Instant::now() + timeout;
+    let mut got = Vec::new();
+    let Ok(mut reader) = Reader::open() else {
+        return got;
+    };
+    while !parse_keyboard_replies(&got).0 {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        match reader.read(None, Some(left)) {
+            Ok(Read::Bytes(b)) => got.extend(b),
+            Ok(Read::Resized) => {}
+            _ => break,
+        }
+    }
+    got
+}
+
+#[cfg(unix)]
+fn answer(timeout: Duration) -> Vec<u8> {
+    use std::os::fd::{FromRawFd, IntoRawFd};
     let (fd, opened) = if unsafe { sys::isatty(0) } == 1 {
         (0, false)
     } else {
@@ -283,6 +348,32 @@ pub fn motion(on: bool) {
     flag_set(F_MOTION, on);
 }
 
+/// Write `command` as its escape sequence. On Windows `queue!` would call the console instead for
+/// some, which undoes [`crate::console::raw`] or fails.
+fn ansi(w: &mut impl Write, command: impl crossterm::Command) -> io::Result<()> {
+    let mut text = String::new();
+    let _ = command.write_ansi(&mut text);
+    w.write_all(text.as_bytes())
+}
+
+/// Raw mode, with the mouse left to the program when it asked for it.
+fn raw_mode(mouse: bool) -> io::Result<()> {
+    #[cfg(windows)]
+    return crate::console::raw(mouse);
+    #[cfg(not(windows))]
+    {
+        let _ = mouse;
+        enable_raw_mode()
+    }
+}
+
+fn cooked_mode() {
+    #[cfg(windows)]
+    crate::console::cooked();
+    #[cfg(not(windows))]
+    let _ = disable_raw_mode();
+}
+
 /// Write the escape sequences that undo `flags`. Order matters: leave the alternate screen last
 /// so the cursor lands where the user's shell expects it.
 fn write_leave(w: &mut impl Write, flags: u16) -> io::Result<()> {
@@ -307,8 +398,11 @@ fn write_leave(w: &mut impl Write, flags: u16) -> io::Result<()> {
     if flags & F_MOK != 0 {
         w.write_all(b"\x1b[>4;0m")?;
     }
+    if flags & F_WIN32 != 0 {
+        w.write_all(b"\x1b[?9001l")?;
+    }
     if flags & F_KBD != 0 {
-        queue!(w, PopKeyboardEnhancementFlags)?;
+        ansi(w, PopKeyboardEnhancementFlags)?;
     }
     if flags & F_FOCUS != 0 {
         queue!(w, DisableFocusChange)?;
@@ -317,7 +411,7 @@ fn write_leave(w: &mut impl Write, flags: u16) -> io::Result<()> {
         queue!(w, DisableBracketedPaste)?;
     }
     if flags & F_MOUSE != 0 {
-        queue!(w, DisableMouseCapture)?;
+        ansi(w, DisableMouseCapture)?;
     }
     if flags & F_MOTION != 0 {
         w.write_all(b"\x1b[?1003l")?;
@@ -369,7 +463,7 @@ pub fn restore_terminal() {
     let mut out = io::stdout();
     let _ = write_leave(&mut out, flags);
     if flags & F_RAW != 0 {
-        let _ = disable_raw_mode();
+        cooked_mode();
     }
     // Panic messages from other threads were held back while the screen was ours.
     let held = std::mem::take(&mut *HELD_PANICS.lock().unwrap_or_else(|e| e.into_inner()));
@@ -462,6 +556,17 @@ fn install_hooks() {
                 prev(info);
             }
         }));
+        #[cfg(windows)]
+        {
+            fn leave() {
+                LEAVING.store(true, Ordering::SeqCst);
+                restore_terminal();
+                crate::status::clear();
+                agent_core::procs::kill_all();
+            }
+            crate::console::on_close(leave);
+            let _ = agent_core::parent::BEFORE_LEAVING.set(leave);
+        }
         #[cfg(unix)]
         crate::crash::install();
         #[cfg(unix)]
@@ -507,7 +612,7 @@ impl TermGuard {
         install_hooks();
         #[cfg(unix)]
         crate::crash::remember();
-        enable_raw_mode()?;
+        raw_mode(opts.mouse || opts.wheel)?;
         flag_set(F_RAW, true);
         let mut guard = Self {
             opts,
@@ -532,13 +637,18 @@ impl TermGuard {
                 flag_set(F_FOCUS, true);
             }
             if opts.keyboard_enhancement && keyboard_enhancement_supported() {
-                execute!(
-                    out,
+                ansi(
+                    &mut out,
                     PushKeyboardEnhancementFlags(
-                        KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                    )
+                        KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES,
+                    ),
                 )?;
+                out.flush()?;
                 flag_set(F_KBD, true);
+            } else if cfg!(windows) && opts.keyboard_enhancement {
+                out.write_all(b"\x1b[?9001h")?;
+                out.flush()?;
+                flag_set(F_WIN32, true);
             }
             if opts.keyboard_enhancement {
                 // `CSI > 4 ; 1 m`: shift+enter and friends reach us as `CSI u` in tmux and xterm,
@@ -638,9 +748,13 @@ impl TermGuard {
         }
         let mut out = io::stdout();
         if on {
-            execute!(out, EnableMouseCapture)?;
+            raw_mode(true)?;
+            ansi(&mut out, EnableMouseCapture)?;
+            out.flush()?;
         } else {
-            execute!(out, DisableMouseCapture)?;
+            ansi(&mut out, DisableMouseCapture)?;
+            out.flush()?;
+            raw_mode(self.opts.wheel)?;
         }
         flag_set(F_MOUSE, on);
         self.mouse_on = on;
@@ -921,6 +1035,13 @@ mod tests {
 
     fn key(c: char) -> CtEvent {
         CtEvent::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn what_is_typed_before_the_terminal_answers_is_kept() {
+        let got = b"hi \x1b[A\x1b[?0u\x1b[1;3R\x1b[?62;22c there\r";
+        assert_eq!(without_replies(got), b"hi \x1b[A there\r");
+        assert_eq!(without_replies(b"\x1b[?0u\x1b[?62c"), b"");
     }
 
     #[test]

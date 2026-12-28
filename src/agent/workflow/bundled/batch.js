@@ -57,6 +57,8 @@ const results = await pipeline(
   (edit, u) => edit && agent(
     `A worker applied "${INSTRUCTION}" to this unit and says it is done. Check its work against the instruction; do not take its summary on trust.\n\nUnit: ${u.title}\nFiles it owned: ${u.files.join(', ')}\nIntended change: ${u.change}\nWorker summary: ${edit.summary}\nWorker ran the check: ${edit.checked ? 'yes' : 'no'}${edit.problems ? `\nWorker reported: ${edit.problems}` : ''}\n\n${edit.worktree ? `Its worktree is ${edit.worktree}; look at what it committed (git -C that path show HEAD) and at anything uncommitted (git -C that path diff).` : 'Its worktree is gone, so it changed nothing.'} Say it is acceptable only if the diff does what the instruction asks in those files, changes nothing else, and does not break the build. List concrete issues otherwise.\n\nStructured output only.`,
     { label: `review:${u.title.slice(0, 40)}`, phase: 'Review', schema: REVIEW, disallowedTools: ['Write', 'Edit'] })
+    // A review that fails must not take the edit and its worktree with it.
+    .catch(() => null)
     .then(review => ({ unit: u.title, files: u.files, edit, review })))
 
 const done = results.filter(Boolean)

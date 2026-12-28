@@ -1,0 +1,5 @@
+(define (build n) (define l ()) (while (> n 0) (set! l (cons (list n n n) l)) (set! n (- n 1))) l)
+(define keep (build SIZE))
+(define (churn n) (while (> n 0) (list n n n n n n n n) (set! n (- n 1))))
+(churn 300000)
+(print (length keep))

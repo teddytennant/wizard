@@ -11,10 +11,13 @@ use serde::{Deserialize, Serialize};
 
 pub mod claude_env;
 pub mod defaults;
+mod edit;
 pub mod fast;
 pub mod flag_env;
 mod permission_mode;
 pub mod providers;
+mod unknown;
+pub(crate) use unknown::edit_distance;
 pub mod usersettings;
 
 use crate::llm::provider::LlmProvider;
@@ -44,52 +47,17 @@ pub(crate) fn use_full_prompt() {
     FULL_PROMPT.set(true);
 }
 
-/// Personality mode. Genie and sovereign share tools and model and differ in
-/// prompting, temperature, step budget, and confirmation behavior; chat keeps
-/// only the web tools (`docs/modes.md`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
-#[serde(rename_all = "lowercase")]
-#[clap(rename_all = "lowercase")]
-pub enum Mode {
-    /// Interactive TUI. Bypass-permissions: auto-approves tool calls and acts
-    /// without per-action prompts.
-    #[default]
-    Genie,
-    /// Autonomous agent. Works continuously without human intervention;
-    /// self-directing and self-improving.
-    Sovereign,
-    /// Plain conversation. No project tools: only web search and fetch, plus
-    /// X search when the active provider is xAI.
-    Chat,
-}
-
-impl Mode {
-    /// Sampling temperature for this mode (genie 0.8, sovereign 0.6, chat 0.7).
-    pub fn temperature(self) -> f32 {
-        match self {
-            Mode::Genie => 0.8,
-            Mode::Sovereign => 0.6,
-            Mode::Chat => 0.7,
-        }
-    }
-
-    /// The name `--mode`, `/mode` and the ACP `wizard_mode` option use.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Mode::Genie => "genie",
-            Mode::Sovereign => "sovereign",
-            Mode::Chat => "chat",
-        }
-    }
-
-    /// Parse a mode name, as typed after `/mode` or sent as an ACP option.
-    pub fn parse(name: &str) -> Option<Self> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "genie" => Some(Mode::Genie),
-            "sovereign" => Some(Mode::Sovereign),
-            "chat" => Some(Mode::Chat),
-            _ => None,
-        }
+// Older installs saved a personality. Chat had no local tools, so silently
+// treating it as a coding session would grant access the user never chose.
+fn legacy_mode<'de, D: serde::Deserializer<'de>>(de: D) -> Result<(), D::Error> {
+    match String::deserialize(de)?.as_str() {
+        "genie" | "sovereign" => Ok(()),
+        "chat" => Err(serde::de::Error::custom(
+            "Chat mode is no longer available. Remove `mode` from config.toml to use Genie with project and shell tools.",
+        )),
+        _ => Err(serde::de::Error::custom(
+            "Unknown mode. Remove `mode` from config.toml.",
+        )),
     }
 }
 
@@ -97,7 +65,7 @@ impl Mode {
 ///
 /// Zero, the default, means *unlimited*: the turn ends when the model stops
 /// calling tools, or when something else stops it (interrupt, time limit,
-/// circuit breaker, sovereign loop-control file). A positive value re-imposes a
+/// circuit breaker, headless loop-control file). A positive value re-imposes a
 /// ceiling; the turn then ends in [`DoneReason::MaxSteps`] when it is reached.
 ///
 /// [`DoneReason::MaxSteps`]: crate::agent::DoneReason::MaxSteps
@@ -108,11 +76,6 @@ pub struct StepBudget(u32);
 impl StepBudget {
     /// No ceiling: the turn runs until the work is done.
     pub const UNLIMITED: Self = Self(0);
-
-    /// Floor on a *finite* budget in sovereign mode. Nobody is waiting at a
-    /// prompt to say "continue", so a hand-set budget below this is raised to
-    /// it. An unlimited budget is already more permissive and is left alone.
-    const SOVEREIGN_FLOOR: u32 = 100;
 
     /// A budget of `steps` steps. Zero is [`Self::UNLIMITED`].
     pub const fn new(steps: u32) -> Self {
@@ -131,17 +94,6 @@ impl StepBudget {
         match self.cap() {
             Some(cap) => cap,
             None => u32::MAX,
-        }
-    }
-
-    /// This budget as `mode` needs it: sovereign lifts a finite budget to
-    /// [`Self::SOVEREIGN_FLOOR`]; everything else is returned unchanged.
-    pub fn for_mode(self, mode: Mode) -> Self {
-        match (mode, self.cap()) {
-            (Mode::Sovereign, Some(cap)) if cap < Self::SOVEREIGN_FLOOR => {
-                Self(Self::SOVEREIGN_FLOOR)
-            }
-            _ => self,
         }
     }
 }
@@ -164,12 +116,6 @@ impl fmt::Display for StepBudget {
             Some(cap) => write!(f, "{cap} steps"),
             None => write!(f, "no step limit"),
         }
-    }
-}
-
-impl fmt::Display for Mode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 
@@ -600,8 +546,9 @@ pub struct ShellConfig {
     /// on either way.
     pub timeout_secs: u64,
     /// The shell every command line runs through (`execute`, background
-    /// tasks, hooks, MCP stdio servers). Unset means `sh` from `PATH`, or on
-    /// Android `$SHELL` and then `/system/bin/sh`; see
+    /// tasks, hooks, MCP stdio servers). Unset means `sh` from `PATH`, on
+    /// Android `$SHELL` and then `/system/bin/sh`, and on Windows `pwsh` or
+    /// else Windows PowerShell; see
     /// [`crate::platform::shell`]. Unlike the budget above this is not
     /// `execute`'s alone, because two shells in one process is the bug that
     /// module exists to rule out.
@@ -764,7 +711,7 @@ pub const DEFAULT_WRAP_UP_AT: f64 = 0.6;
 /// Fraction of the budget spent before the note says to stop changing things.
 ///
 /// The last seventh of a run is one or two model calls at the latencies a
-/// sovereign run actually sees, which is room to save and say where it is and
+/// headless run actually sees, which is room to save and say where it is and
 /// not much else.
 pub const DEFAULT_FINISH_AT: f64 = 0.85;
 
@@ -831,9 +778,6 @@ pub struct DecisionsConfig {
     pub timeout_ms: u64,
     /// A skill scored at or above this has its body loaded into the prompt.
     pub skill_min: f64,
-    /// A conditional prompt section scored at or above this is kept. Lower
-    /// than `skill_min` because a missing rule costs more than a spare one.
-    pub section_min: f64,
 }
 
 impl Default for DecisionsConfig {
@@ -845,7 +789,6 @@ impl Default for DecisionsConfig {
             api_key_env: None,
             timeout_ms: 2000,
             skill_min: 0.6,
-            section_min: 0.4,
         }
     }
 }
@@ -925,7 +868,9 @@ pub struct ProviderConfig {
     /// anthropic `https://api.anthropic.com`; openrouter
     /// `https://openrouter.ai/api/v1`; xai / xaioauth
     /// `https://api.x.ai/v1`; cloudflare
-    /// `https://api.cloudflare.com/client/v4/accounts/<id>/ai/v1`.
+    /// `https://api.cloudflare.com/client/v4/accounts/<id>/ai/v1`. Left out
+    /// for the backends that are a program on this machine.
+    #[serde(default)]
     pub base_url: String,
     /// Model tag.
     pub model: String,
@@ -983,6 +928,25 @@ impl Default for ProviderConfig {
 }
 
 impl ProviderConfig {
+    /// `base_url` as the tail of a line that names a model: ` @ <url>`, or
+    /// nothing for a subscription, which has no address of its own.
+    pub(crate) fn at_url(base_url: &str) -> String {
+        match base_url {
+            "" => String::new(),
+            url => format!(" @ {url}"),
+        }
+    }
+
+    /// The configured rates, without the zeros that tell `/cost` a
+    /// subscription pays: a budget and a reported cost go by list price.
+    pub fn list_rates(&self) -> (Option<f64>, Option<f64>) {
+        let rates = (self.usd_per_mtok_in, self.usd_per_mtok_out);
+        if rates == (Some(0.0), Some(0.0)) && !crate::llm::usage::self_hosted(&self.kind) {
+            return (None, None);
+        }
+        rates
+    }
+
     /// Most models a picker offers from this provider, so an aggregator's
     /// catalog of hundreds does not bury the configured ones. Cursor is not
     /// capped: it lists every model in each effort and `-fast` variant, oldest
@@ -1157,6 +1121,10 @@ impl ProviderConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// `(as the file said, with the environment applied)`, for `save`.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub env_overrides: Option<Box<(Config, Config)>>,
     /// Model tag for the synthesized local provider (default `qwen3.6:27b`).
     pub model: String,
     /// Base URL of the Ollama server, only used by explicitly configured
@@ -1169,8 +1137,9 @@ pub struct Config {
     /// used when Wizard spawns `llama-server` itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gguf_path: Option<String>,
-    /// Default personality mode.
-    pub mode: Mode,
+    #[doc(hidden)]
+    #[serde(rename = "mode", skip_serializing, deserialize_with = "legacy_mode")]
+    pub legacy_mode: (),
     /// Reasoning effort forwarded to models that support a `reasoning_effort`
     /// request field (xAI Grok 4.x, OpenAI o-series / gpt-5); set with
     /// `/effort`. `None` leaves the provider default.
@@ -1178,10 +1147,9 @@ pub struct Config {
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Agent loop limit per turn, on every surface, TUI, headless, gateway,
     /// GUI. `0` (the default) is unlimited: a turn runs until the model stops
-    /// calling tools. A positive value caps the turn; sovereign raises a cap
-    /// below its floor, since no one is at the prompt.
+    /// calling tools. A positive value caps the turn.
     pub max_steps: StepBudget,
-    /// Perpetual sovereign operation: keep working/self-directing/self-improving
+    /// Perpetual operation: keep working/self-directing/self-improving
     /// until stopped.
     pub continuous: bool,
     /// Start every session in plan mode (the `--plan` flag sets this for one
@@ -1241,10 +1209,10 @@ pub struct Config {
     pub idle_backoff_secs: u64,
     /// Cap on the idle backoff ladder, in seconds. Default 900 (15 minutes).
     pub idle_backoff_max_secs: u64,
-    /// Quality gates: commands that must exit zero before a sovereign or
-    /// continuous run is allowed to finish (see [`crate::agent::gates`] and
+    /// Quality gates: commands that must exit zero before a headless
+    /// run is allowed to finish (see [`crate::agent::gates`] and
     /// `docs/modes.md`). Merged with `--gate` flags and the project's own
-    /// `.wizard/gates.toml`; never applied in genie mode.
+    /// `.wizard/gates.toml`; never applied in the TUI.
     ///
     /// Here as well as on the command line because a gate is a standing rule,
     /// not a per-invocation one. A user who has to remember `--gate 'cargo
@@ -1454,7 +1422,7 @@ impl Default for Config {
             ollama_host: "http://127.0.0.1:11434".to_string(),
             llamacpp_host: DEFAULT_LLAMACPP_HOST.to_string(),
             gguf_path: None,
-            mode: Mode::Genie,
+            legacy_mode: (),
             reasoning_effort: None,
             max_steps: StepBudget::UNLIMITED,
             continuous: false,
@@ -1477,6 +1445,7 @@ impl Default for Config {
             review_model: None,
             self_check: false,
             token_profile: None,
+            env_overrides: None,
             compact_threshold_bytes: 48_000,
             auto_compact: true,
             time_wrap_up_at: default_wrap_up_at(),
@@ -1521,6 +1490,29 @@ impl Config {
     /// `~/.wizard/config.toml`
     pub fn path() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("config.toml"))
+    }
+
+    /// Whether there is a config file. Not being able to tell is an error that
+    /// says why, so a state directory that is a file or locked away is not
+    /// taken for a first run.
+    pub fn exists() -> Result<bool> {
+        let dir = Self::wizard_dir()?;
+        if dir.exists() && !dir.is_dir() {
+            anyhow::bail!(
+                "{} is a file, and Wizard keeps its state in a directory there: \
+                 move the file, or point WIZARD_HOME at a directory",
+                dir.display()
+            );
+        }
+        let path = Self::path()?;
+        path.try_exists().with_context(|| {
+            format!(
+                "cannot read {}: check the permissions of {}, or point WIZARD_HOME \
+                 at another directory",
+                path.display(),
+                dir.display()
+            )
+        })
     }
 
     /// `~/.wizard/mcp.toml`, MCP server declarations.
@@ -1643,21 +1635,29 @@ impl Config {
         } else {
             Self::default()
         };
-        config.apply_wizard_settings_model();
-        config.apply_env();
+        config.override_with(|config| {
+            config.apply_wizard_settings_model();
+            config.apply_env_from(|name| std::env::var(name).ok());
+        });
         if let Some(program) = config.shell.program.as_deref().filter(|p| !p.is_empty()) {
             crate::platform::shell::set_program(program);
         }
 
-        if let Some(name) = config.active_provider_mismatch() {
-            tracing::warn!(
-                "active_provider '{name}' does not match any configured provider; \
-                 using '{}' instead",
-                config.active().name
-            );
+        if let Some(warning) = config.active_provider_warning() {
+            tracing::warn!("{warning}");
         }
 
         Ok(config)
+    }
+
+    /// What to say about keys in the config file that nothing reads; see
+    /// [`unknown`].
+    pub fn unknown_keys() -> Vec<String> {
+        Self::path()
+            .ok()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|raw| unknown::keys::<Self>(&raw))
+            .unwrap_or_default()
     }
 
     /// Parse a config file. Unknown keys are ignored; missing keys take the
@@ -1778,6 +1778,21 @@ impl Config {
         }
     }
 
+    /// What to tell the user about an [`active_provider`](Self::active_provider)
+    /// that names nobody, `None` when it resolves.
+    pub fn active_provider_warning(&self) -> Option<String> {
+        let name = self.active_provider_mismatch()?;
+        let known: Vec<&str> = self.providers.iter().map(|p| p.name.as_str()).collect();
+        let known = match known.is_empty() {
+            true => "none are configured".to_string(),
+            false => format!("there are: {}", known.join(", ")),
+        };
+        Some(format!(
+            "active_provider \"{name}\" is not a provider in config.toml, using \"{}\" ({known})",
+            self.active().name
+        ))
+    }
+
     /// The effective fusion config: the explicit `[fusion]` block if set,
     /// otherwise a default derived from `providers` (panel = first two, the
     /// first as synthesizer). `None` when no providers are configured.
@@ -1811,10 +1826,45 @@ impl Config {
         self.ultra.clone().unwrap_or_default()
     }
 
-    /// Apply environment-variable overrides on top of file/default config.
-    /// Empty values are ignored.
-    fn apply_env(&mut self) {
-        self.apply_env_from(|name| std::env::var(name).ok());
+    /// Let `settings.json` and the environment go over the file, keeping what
+    /// they replaced so that [`save`](Self::save) does not write them into it.
+    fn override_with(&mut self, overrides: impl FnOnce(&mut Self)) {
+        let file = self.clone();
+        overrides(self);
+        self.env_overrides = Some(Box::new((file, self.clone())));
+    }
+
+    /// The config to write: a value [`override_with`](Self::override_with) set goes back to what
+    /// the file said, unless it has been changed since.
+    fn without_env(&self) -> Self {
+        let mut out = self.clone();
+        let Some((file, env)) = out.env_overrides.take().map(|pair| *pair) else {
+            return out;
+        };
+        macro_rules! restore {
+            ($($field:ident),*) => {$(
+                if out.$field == env.$field {
+                    out.$field = file.$field.clone();
+                }
+            )*};
+        }
+        restore!(model, ollama_host, llamacpp_host, gguf_path, code_mode);
+        for provider in &mut out.providers {
+            let named = |list: &[ProviderConfig]| {
+                list.iter()
+                    .find(|p| p.name == provider.name)
+                    .map(|p| (p.model.clone(), p.gguf_path.clone()))
+            };
+            if let (Some(before), Some(after)) = (named(&file.providers), named(&env.providers)) {
+                if provider.model == after.0 {
+                    provider.model = before.0;
+                }
+                if provider.gguf_path == after.1 {
+                    provider.gguf_path = before.1;
+                }
+            }
+        }
+        out
     }
 
     /// Testable core of `apply_env`: `lookup` supplies the value of an
@@ -1874,11 +1924,11 @@ impl Config {
     }
 
     /// Persist config to `~/.wizard/config.toml`, creating the directory if
-    /// needed.
+    /// needed. A file already there is edited, not rewritten: see [`edit`].
     ///
     /// Through the scratch-file-and-rename primitive, not `fs::write`, which
     /// truncates the target and then fills it. That window is short but this
-    /// runs constantly, `/settings`, `/mode`, `/vim`, every provider change,
+    /// runs constantly, `/settings`, `/vim`, every provider change,
     /// every onboarding step, and what it truncates is the file wizard needs
     /// to start. A crash, a full disk or a `kill -9` inside it left a
     /// config.toml that does not parse, and the next launch refused to run
@@ -1886,7 +1936,21 @@ impl Config {
     /// reader sees the whole old file or the whole new one.
     pub fn save(&self) -> Result<()> {
         let path = Self::path()?;
-        let raw = toml::to_string_pretty(self).context("serializing config")?;
+        // the file itself when it is a link, so the link stays one
+        let path = crate::platform::paths::canonicalize(&path).unwrap_or(path);
+        let new = self.without_env();
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(old) => {
+                let raw = edit::merged(&old, &new)?;
+                if raw == old {
+                    return Ok(());
+                }
+                raw
+            }
+            // only what differs from the defaults
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => edit::merged("", &new)?,
+            Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
+        };
         crate::platform::secrets::write_atomic(&path, raw.as_bytes())
             .with_context(|| format!("writing {}", path.display()))?;
         crate::ext::hooks::broadcast_detached(

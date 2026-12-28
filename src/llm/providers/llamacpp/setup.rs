@@ -48,8 +48,8 @@ pub async fn download_gguf(tier: &GgufModel, dest: &Path, progress: &dyn Progres
     let mut offset = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
 
     progress.status(&format!(
-        "downloading {} ({}) — several GB, one-time…",
-        tier.file, tier.name
+        "downloading {} ({}), about {} GB, one-time…",
+        tier.file, tier.name, tier.approx_gb
     ));
 
     let http = reqwest::Client::builder()
@@ -216,11 +216,12 @@ impl Drop for InterruptScope {
 /// binary that cannot start.
 pub async fn install_llama_server(progress: &dyn Progress) -> Result<PathBuf> {
     if crate::platform::is_termux() {
+        let bin = crate::platform::paths::shown("bin");
         bail!(
             "Termux cannot use the prebuilt llama-server releases (they target \
              Ubuntu glibc, not Android/Bionic). Install a Termux-native build \
              yourself, e.g. build llama.cpp from source inside Termux and put \
-             `llama-server` on PATH or in ~/.wizard/bin — then re-run. \
+             `llama-server` on PATH or in {bin} — then re-run. \
              Cloud providers work without a local runtime."
         );
     }
@@ -450,6 +451,8 @@ fn make_executable(path: &Path) -> Result<()> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
             .with_context(|| format!("chmod {}", path.display()))?;
     }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 
@@ -493,6 +496,7 @@ mod tests {
     /// A one-shot HTTP server that sends `total` bytes with a
     /// `Content-Length`, one small chunk every few milliseconds, so a
     /// download of it is in flight long enough to be interrupted.
+    #[cfg(unix)]
     fn slow_server(total: usize) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
@@ -521,7 +525,9 @@ mod tests {
         format!("http://{addr}/model.gguf")
     }
 
+    #[cfg(unix)]
     struct Quiet;
+    #[cfg(unix)]
     impl Progress for Quiet {
         fn status(&self, _line: &str) {}
         fn bytes(
@@ -540,6 +546,7 @@ mod tests {
 
     /// Both SIGINT tests raise the signal at this process, so they share one
     /// lock: a raise while the other test holds SIG_DFL would kill the run.
+    #[cfg(unix)]
     static SIGINT_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[cfg(unix)]
@@ -678,6 +685,7 @@ mod tests {
         assert!(find_file(dir.path(), "missing").is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn copy_tree_copies_files_and_preserves_executable_bits() {
         let dir = tempfile::tempdir().expect("tempdir");

@@ -1,4 +1,4 @@
-//! Genie-mode entry point: the terminal event loop that drives [`App`],
+//! Interactive entry point: the terminal event loop that drives [`App`],
 //! starts agent turns, and drains queued messages and agent commands.
 
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use crate::agent::{
     SideQuestionContext,
 };
 use crate::commands::SlashCommand;
-use crate::config::{Config, Credentials, StepBudget};
+use crate::config::{Config, Credentials};
 use crate::ext::mcp::{McpConfig, McpManager};
 use crate::llm::provider::LlmProvider;
 use crate::tui::event::{Event, EventLoop};
@@ -43,8 +43,9 @@ use super::term::{
     run_setup_suspended, setup_terminal,
 };
 use super::{AgentRebuild, App, AppAction, INTERRUPT_GRACE};
+use crate::tui::skin::handoff::Overlay;
 
-/// Genie-mode entry point: set up the terminal (raw mode + alternate
+/// Interactive entry point: set up the terminal (raw mode + alternate
 /// screen), build the agent stack (LLM provider, registry with scripted +
 /// MCP tools, skills, session), pre-fill `cli.prompt` if given, and drive
 /// the [`EventLoop`](crate::tui::event::EventLoop) until quit. Restores the
@@ -66,8 +67,13 @@ pub async fn run_tui(
         anyhow::bail!("wizard needs a terminal for the TUI; pass -p \"task\" to run headless");
     }
 
-    // Back from a full look: its model and mode, plan mode, and its conversation below.
-    let handed_over = handoff.as_ref().map(|handoff| handoff.overlay(&mut config));
+    // Back from a full look: its model, plan mode, and its conversation below.
+    let file = crate::config::Config::load().ok();
+    if let Some(handoff) = &handoff {
+        handoff.apply(&mut config);
+    }
+    // neither the handed values nor this run's flags belong in config.toml
+    let handed_over = file.map(|file| Overlay::between(file, config.clone()));
     let handed_plan = handoff.as_ref().is_some_and(|handoff| handoff.plan);
     let handed_omakase = handoff.as_ref().is_some_and(|handoff| handoff.omakase);
     let resume = match handoff.and_then(|handoff| handoff.session) {
@@ -149,10 +155,6 @@ pub async fn run_tui(
         agent.set_omakase(true);
     }
 
-    // Genie-mode max_steps as configured, used when switching back from
-    // sovereign in-session.
-    let genie_max_steps = config.max_steps;
-
     // Identity for this session's dashboard heartbeat.
     let session_id = agent_slot
         .as_ref()
@@ -177,9 +179,12 @@ pub async fn run_tui(
     app.plan_mode |= handed_plan || handed_omakase;
     app.omakase |= handed_omakase;
     app.handed_over = handed_over;
+    if let Some(line) = crate::cli::terminal::ignored_notice(std::env::args_os()) {
+        app.notice(format!("wizard: {line}"));
+    }
     app.project_root = project_root.clone();
-    if let Some(home) = std::env::var_os("HOME") {
-        app.load_claude_input(std::path::Path::new(&home), &project_root);
+    if let Some(home) = crate::platform::paths::home_dir() {
+        app.load_claude_input(&home, &project_root);
     }
     app.announce_interrupted_goal();
     if let Ok(dir) = crate::config::Config::sessions_dir() {
@@ -234,7 +239,7 @@ pub async fn run_tui(
         app.first_run_summary = Some(first_run_line());
         app.first_run_notice = first_run.notice;
     }
-    // No startup notice: the welcome screen already shows the model, mode,
+    // No startup notice: the welcome screen already shows the model,
     // and help pointers until the first message arrives.
 
     // ...except this one. The project ships hooks that are not going to run,
@@ -243,6 +248,20 @@ pub async fn run_tui(
     // conversation, so it survives the first draw and scrolls with history.
     if let Some(why) = trust_refusal {
         app.notice(format!("wizard: {why}"));
+    }
+    if let Some(warning) = app.config.active_provider_warning() {
+        app.notice(format!("wizard: {warning}"));
+    }
+    for problem in crate::agent::permissions::problems(&app.config, &project_root) {
+        app.notice(format!("wizard: {problem}"));
+    }
+    if let Some(dormant) =
+        crate::agent::permissions::dormant_rules_once(&app.config, &project_root, "session")
+    {
+        app.notice(format!("wizard: {dormant}"));
+    }
+    for key in crate::config::Config::unknown_keys() {
+        app.notice(format!("wizard: config.toml: {key}"));
     }
 
     // session_start hooks fire before the first draw; their activity (and
@@ -332,7 +351,7 @@ pub async fn run_tui(
     if missing_key {
         let var = active.key_env_name().unwrap_or_default();
         app.provider_health_error = Some(format!(
-            "no API key for {}: export ${var}, or paste one with /setup",
+            "no API key for {}: export ${var}, or paste one in `wizard setup`",
             active.name
         ));
     } else if active_is_cloud {
@@ -473,7 +492,6 @@ pub async fn run_tui(
         skills,
         project_root,
         mcp_path,
-        genie_max_steps,
         failed_rebuilds: 0,
     };
     let s = &mut session;
@@ -589,6 +607,13 @@ pub async fn run_tui(
     if let Some(agent) = session.agent_slot.as_ref() {
         agent.fire_session_end(None).await;
     }
+    // A turn still running holds the agent, and `main` exits without
+    // dropping the task it is in. Dropped here, it ends its background work
+    // and says so in the session.
+    if let Some(turn) = session.agent_task.take() {
+        turn.abort();
+        let _ = tokio::time::timeout(Duration::from_secs(2), turn).await;
+    }
 
     // Drop this session's heartbeat so it leaves the dashboard immediately.
     session_registry::remove(&session.app.session_id);
@@ -613,7 +638,6 @@ pub async fn run_tui(
         session: Some(agent.session().id.clone()),
         provider: session.app.config.active().name,
         model: agent.model().to_string(),
-        mode: agent.mode(),
         effort: session.app.config.reasoning_effort,
         plan: agent.plan_mode(),
         omakase: agent.omakase(),
@@ -647,9 +671,6 @@ struct Session {
     skills: Vec<Skill>,
     project_root: std::path::PathBuf,
     mcp_path: std::path::PathBuf,
-    /// Genie-mode `max_steps` as configured, for switching back from
-    /// sovereign in-session.
-    genie_max_steps: StepBudget,
     /// Consecutive background rebuilds that came back empty-handed. Reset on
     /// the first one that produces an agent.
     failed_rebuilds: u32,
@@ -666,7 +687,6 @@ impl Session {
             skills: &mut self.skills,
             project_root: &self.project_root,
             mcp_path: &self.mcp_path,
-            genie_max_steps: self.genie_max_steps,
             events: &self.events,
         }
     }
@@ -965,7 +985,12 @@ impl Session {
             self.fork_snapshot = Some(agent.fork_context());
             self.agent_slot = Some(agent);
         }
-        if was_compacting && restored_agent && self.app.compact_before > 0 {
+        // A cancelled pass changed nothing, so its own words stand.
+        let cancelled = self
+            .agent_slot
+            .as_ref()
+            .is_some_and(|agent| agent.cancel_handle().is_cancelled());
+        if was_compacting && restored_agent && !cancelled && self.app.compact_before > 0 {
             let after = self.app.status.context_tokens;
             self.app.notice(format!(
                 "compacted {} → {}",
@@ -1048,6 +1073,10 @@ impl Session {
     /// The completion review came back: accept the claim or queue the rework.
     fn completion_reviewed(&mut self, verdict: crate::agent::critic::ReviewVerdict) {
         self.app.review_inflight = false;
+        // Cleared, resumed or rewound since the review started.
+        if self.app.review_request.is_none() {
+            return;
+        }
         match crate::agent::critic::plan_after_review(
             crate::agent::critic::Claim::Finished(
                 self.app.review_request.as_deref().unwrap_or_default(),
@@ -1141,9 +1170,18 @@ impl Session {
                         // did nothing at all would be the worse failure.)
                         (None, None) => self.interrupt_at = Some(Instant::now()),
                     }
+                } else if self.app.compacting
+                    && let Some(cancel) = &self.agent_cancel
+                {
+                    // `/compact` holds the agent; the handle ends its summary
+                    // call and the agent comes back with its history whole.
+                    cancel.cancel();
                 }
             }
             AppAction::Background => {
+                if let Some(inbox) = &self.app.steer {
+                    inbox.urge();
+                }
                 if let Some(cancel) = &self.agent_cancel {
                     cancel.background();
                 }
@@ -1199,6 +1237,7 @@ impl Session {
     fn start_compact(&mut self) {
         match self.agent_slot.take() {
             Some(mut agent) => {
+                self.agent_cancel = Some(agent.cancel_handle());
                 self.app.compacting = true;
                 self.app.compact_before = self.app.status.context_tokens;
                 self.app.compact_done = 0;
@@ -1728,7 +1767,7 @@ fn first_run_line() -> String {
     let path = Config::path()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| "~/.wizard/config.toml".to_string());
-    let home = dirs::home_dir().map(|home| home.display().to_string());
+    let home = crate::platform::paths::home_dir().map(|home| home.display().to_string());
     format!(
         "saved {} · /setup changes it",
         tilde(&path, home.as_deref())

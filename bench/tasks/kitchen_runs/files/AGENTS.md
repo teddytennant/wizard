@@ -1,0 +1,3 @@
+- Issue stock by earliest use-by date first, regardless of source. Never open a new batch while usable stock remains.
+- Use-by dates are inclusive. Shelf life counts calendar days with completion as day one.
+- Count lead backwards from completion, skipping Sundays (day 0 is Monday). Zero lead always means same day, even on Sunday.

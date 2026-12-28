@@ -55,6 +55,8 @@ enum Pending {
         pages: u16,
     },
     SetConfig,
+    /// `authenticate`, waiting on a browser.
+    SignIn(&'static str),
     Prompt,
     /// A command that runs while a turn does; see [`Core::request_during_turn`].
     Command,
@@ -131,6 +133,8 @@ impl Replay {
 }
 
 pub struct Core {
+    /// The `authenticate` being waited on, if a sign-in is.
+    signing_in: Option<u64>,
     cwd: String,
     resume: Option<String>,
     backend: String,
@@ -146,6 +150,10 @@ pub struct Core {
     tools: HashMap<String, ToolCall>,
     turn: Option<Turn>,
     probe: Option<String>,
+    /// The last `/status` answer, which a change in background commands updates.
+    usage: agent_core::Usage,
+    /// Background commands running, by session, as `_wizard/tasks` last said.
+    tasks_running: std::collections::HashMap<String, usize>,
     /// A session switch asked for while the hidden usage probe ran: made once it ends.
     /// `Some(None)` is a new session.
     switch_after_probe: Option<Option<String>>,
@@ -160,6 +168,8 @@ pub struct Core {
     /// Texts handed to the running turn (`_wizard/steer`) that it has not read yet. The
     /// ones still here when it ends are sent as prompts, before the queue.
     steers: VecDeque<String>,
+    /// Wizard is getting something ready that a cancel can stop.
+    loading: bool,
     subagents: Vec<Subagent>,
     session_cwds: HashMap<String, String>,
     /// This one only lists the sessions, and opens none.
@@ -185,6 +195,7 @@ impl Core {
     pub fn new(cwd: String, resume: Option<String>, backend: String) -> Self {
         Core {
             cwd,
+            signing_in: None,
             resume,
             backend,
             next_id: 1,
@@ -192,6 +203,8 @@ impl Core {
             session: None,
             options: Vec::new(),
             served_by: None,
+            usage: Default::default(),
+            tasks_running: Default::default(),
             commands: Vec::new(),
             custom: Vec::new(),
             tools: HashMap::new(),
@@ -203,6 +216,7 @@ impl Core {
             replay: None,
             queue: VecDeque::new(),
             steers: VecDeque::new(),
+            loading: false,
             subagents: Vec::new(),
             session_cwds: HashMap::new(),
             lists: false,
@@ -303,7 +317,7 @@ impl Core {
                 "protocolVersion": 1,
                 "clientCapabilities": {},
                 "clientInfo": {"name": "wizard", "version": env!("CARGO_PKG_VERSION")},
-                "_meta": {"wizard": {"unknownCommands": self.answer_unknown, "subagents": true, "questions": true}},
+                "_meta": {"wizard": {"unknownCommands": self.answer_unknown, "subagents": true, "questions": true, "tasks": true, "signIn": true}},
             }),
             Pending::Initialize,
         );
@@ -408,14 +422,33 @@ impl Core {
                     self.pump();
                 }
             }
+            // a cancel while the session waits for a model is for that wait, and what was
+            // typed meanwhile still goes once the session is there
+            Request::Cancel if self.loading => {
+                self.loading = false;
+                self.notify("_wizard/stop_loading", json!({}));
+            }
             Request::Cancel => {
                 // ACP: a cancel answers every open question as cancelled
                 for (_, (rpc, _)) in std::mem::take(&mut self.asks) {
                     self.answer_permission(rpc, None, "");
                 }
                 // those prompts are already in the transcript, so say they will not be answered
-                let dropped = std::mem::take(&mut self.queue).len();
-                if dropped > 0 {
+                let waiting = std::mem::take(&mut self.queue);
+                let dropped = waiting.len();
+                if dropped > 0 && self.turn.is_none() {
+                    // the frontend shows these as sent, not as queued: say which they are
+                    let which: Vec<String> = waiting
+                        .iter()
+                        .map(|(text, _)| {
+                            format!("\u{201c}{}\u{201d}", text.lines().next().unwrap_or(""))
+                        })
+                        .collect();
+                    self.notice(
+                        NoticeLevel::Info,
+                        format!("Interrupted before it was sent: {}", which.join(", ")),
+                    );
+                } else if dropped > 0 {
                     self.notice(
                         NoticeLevel::Info,
                         format!(
@@ -433,6 +466,10 @@ impl Core {
                     if let Some(sid) = self.session.clone() {
                         self.notify("session/cancel", json!({"sessionId": sid}));
                     }
+                } else if self.signing_in.take().is_some() {
+                    self.notify("_wizard/cancel_sign_in", json!({}));
+                    self.notice(NoticeLevel::Info, "Sign-in cancelled.");
+                    self.emit(Event::SigningIn(false));
                 }
             }
             Request::NewSession => {
@@ -458,7 +495,6 @@ impl Core {
             }
             Request::SetEffort(v) => self.set_option("thought_level", v, true),
             Request::UseEffort(v) => self.set_option("thought_level", v, false),
-            Request::SetMode(v) => self.set_option("wizard_mode", v, false),
             Request::SetPermissionMode(v) => self.set_option("permission_mode", v, false),
             Request::Refresh => {
                 if !self.commands.is_empty() {
@@ -486,7 +522,16 @@ impl Core {
                         (true, DecideScope::Once) => of("allow_once").or_else(|| of("allow")),
                     };
                     let pick = pick.map(|o| str_of(o, "optionId").to_string());
-                    self.answer_permission(rpc, pick, &note);
+                    // wizard reads a note beside a "no" or a plan's answer. Beside a "yes"
+                    // to a tool it has nowhere to go, so it is sent as a message to the turn.
+                    let plan = options.iter().any(|o| str_of(o, "optionId") == "approve");
+                    if allow && !plan && !note.trim().is_empty() {
+                        let steer = self.on_request(Request::Steer(note.trim().to_string()));
+                        self.out.extend(steer);
+                        self.answer_permission(rpc, pick, "");
+                    } else {
+                        self.answer_permission(rpc, pick, &note);
+                    }
                 }
             }
             // The running turn reads it at the top of its next step. Only a model turn can,
@@ -619,7 +664,8 @@ impl Core {
             return;
         }
         // a steer the last turn ended too soon to read (or was stopped to make way for)
-        if let Some(text) = self.steers.pop_front() {
+        if !self.steers.is_empty() {
+            let text = Vec::from(std::mem::take(&mut self.steers)).join("\n\n");
             self.emit(Event::Steered {
                 text: text.clone(),
                 read: true,
@@ -789,18 +835,11 @@ impl Core {
             });
             // What "always" would allow: the rule out of wizard's sentence, `git commit:*` from
             // "Yes, and don't ask again for git commit:* commands in /proj".
-            let rule = options
+            let (rule, kept) = options
                 .iter()
                 .find(|o| str_of(o, "kind") == "allow_always")
-                .map(|o| str_of(o, "name"))
-                .map(
-                    |name| match name.strip_prefix("Yes, and don't ask again for ") {
-                        Some(rule) => rule.split(" commands ").next().unwrap_or(rule),
-                        None => name.strip_prefix("Yes, ").unwrap_or(name),
-                    },
-                )
-                .unwrap_or_default()
-                .to_string();
+                .map(|o| always_rule(str_of(o, "name")))
+                .unwrap_or_default();
             self.asks.insert(key.clone(), (id, options));
             // every look shows what an edit or a write would do to its file
             let diff = agent_core::permit::proposed(&tool, &input, Path::new(&self.cwd)).0;
@@ -812,6 +851,7 @@ impl Core {
                 input,
                 diff,
                 rule,
+                kept,
             }));
             return;
         }
@@ -830,6 +870,10 @@ impl Core {
                 self.subagents = wire::subagents(&params);
                 self.emit(Event::Subagents(self.subagents.clone()));
             }
+            // of every session: a command goes on after `/clear`, and quitting ends it too
+            "_wizard/tasks" => {
+                self.on_tasks(&params);
+            }
             // a pi extension called `sendUserMessage`
             "_wizard/message" if self.session.as_deref() == Some(str_of(&params, "sessionId")) => {
                 let text = str_of(&params, "text");
@@ -837,11 +881,76 @@ impl Core {
                     self.emit(Event::UserMessage(text.to_string()));
                 }
             }
+            "_wizard/sign_in" if self.session.as_deref() == Some(str_of(&params, "sessionId")) => {
+                let method = str_of(&params, "methodId");
+                let who = if method == "chatgpt-oauth" {
+                    "ChatGPT"
+                } else {
+                    "xAI"
+                };
+                // Wizard ends a wait already running when the next one starts.
+                let id = self.request(
+                    "authenticate",
+                    json!({
+                        "methodId": method,
+                        "_meta": {"sessionId": params["sessionId"], "force": params["force"]},
+                    }),
+                    Pending::SignIn(who),
+                );
+                self.signing_in = Some(id);
+                self.notice(
+                    NoticeLevel::Info,
+                    format!("Signing in to {who}; your browser should open."),
+                );
+                self.emit(Event::SigningIn(true));
+            }
+            "_wizard/loading" => {
+                let text = str_of(&params, "text").to_string();
+                self.loading = !text.is_empty();
+                if params.get("start").and_then(Value::as_bool) == Some(true) {
+                    self.notice(NoticeLevel::Info, text.clone());
+                }
+                self.emit(Event::Loading(text));
+            }
             "_wizard/auth_url" => {
                 let url = str_of(&params, "url");
                 self.notice(NoticeLevel::Warn, format!("Sign in to continue: {url}"));
             }
             _ => {}
+        }
+    }
+
+    /// Tell a frontend that started a session over what still runs from the ones before.
+    fn recount_tasks(&mut self) {
+        if self.usage.background_tasks > 0 {
+            self.emit(Event::Usage(self.usage.clone()));
+        }
+    }
+
+    /// The session's background commands changed: the count to show, and a line for each
+    /// that ended.
+    fn on_tasks(&mut self, params: &Value) {
+        for task in params
+            .get("ended")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let id = task.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let command = str_of(task, "command").lines().next().unwrap_or("");
+            let status = str_of(task, "status");
+            self.notice(
+                NoticeLevel::Info,
+                format!("background task {id} ended: {status} · {command}"),
+            );
+        }
+        let running = params.get("running").and_then(Value::as_u64).unwrap_or(0) as usize;
+        self.tasks_running
+            .insert(str_of(params, "sessionId").to_string(), running);
+        self.usage.background_tasks = self.tasks_running.values().sum();
+        // the status answer that is on its way counts them too
+        if self.probe.is_none() {
+            self.emit(Event::Usage(self.usage.clone()));
         }
     }
 
@@ -852,6 +961,28 @@ impl Core {
         let err = msg.get("error");
         let result = msg.get("result").cloned().unwrap_or(Value::Null);
         match p {
+            // Not the one being waited for: cancelled, or replaced by a newer one.
+            Pending::SignIn(_) if self.signing_in != Some(id) => {}
+            Pending::SignIn(who) => {
+                self.signing_in = None;
+                self.emit(Event::SigningIn(false));
+                match err {
+                    Some(e) => self.notice(
+                        NoticeLevel::Error,
+                        match e["data"].as_str() {
+                            Some(why) => format!("{who} sign-in failed: {why}"),
+                            None => format!("{who} sign-in failed: {}", wire::rpc_error_text(e)),
+                        },
+                    ),
+                    None => match result["_meta"]["wizard"]["switchError"].as_str() {
+                        Some(why) => self.notice(
+                            NoticeLevel::Warn,
+                            format!("Signed in to {who}, but could not switch to it: {why}"),
+                        ),
+                        None => self.notice(NoticeLevel::Info, format!("Signed in to {who}.")),
+                    },
+                }
+            }
             Pending::Initialize => {
                 if let Some(e) = err {
                     return self.fatal(format!("initialize failed: {}", wire::rpc_error_text(e)));
@@ -891,6 +1022,7 @@ impl Core {
                 let (session_id, config) =
                     (self.session.clone().unwrap_or_default(), self.config());
                 self.emit(Event::Ready { session_id, config });
+                self.recount_tasks();
                 self.pump();
             }
             Pending::LoadSession { id, startup } => {
@@ -937,6 +1069,7 @@ impl Core {
                     session_id: id,
                     config,
                 });
+                self.recount_tasks();
                 if let Some(text) = rewound {
                     self.notice(NoticeLevel::Info, text);
                 }
@@ -1093,7 +1226,8 @@ impl Core {
             Pending::Probe => {
                 let text = self.probe.take().unwrap_or_default();
                 if err.is_none() {
-                    if let Some(u) = wire::parse_usage(&text) {
+                    if let Some(u) = wire::parse_usage(&text, &self.usage) {
+                        self.usage = u.clone();
                         self.emit(Event::Usage(u));
                     }
                 }
@@ -1104,6 +1238,8 @@ impl Core {
 
     fn enter_session(&mut self, result: &Value) {
         self.served_by = None;
+        self.usage = Default::default();
+        self.usage.background_tasks = self.tasks_running.values().sum();
         self.prompts.clear();
         self.rewind_turns.clear();
         if let Some(o) = result.get("configOptions").and_then(Value::as_array) {
@@ -1136,15 +1272,17 @@ impl Core {
                     .strip_prefix(label)
                     .and_then(|data| data.strip_prefix(": "))
                     .is_some_and(|data| turn.said.iter().any(|said| said.contains(data)));
-                let shown = if repeats { label.to_string() } else { text };
-                self.notice(NoticeLevel::Error, shown);
+                if !repeats {
+                    self.notice(NoticeLevel::Error, text);
+                }
                 StopReason::Error
             }
             None => wire::stop_reason(str_of(result, "stopReason")),
         };
         self.emit(Event::TurnEnd(reason));
         if matches!(command.as_deref(), Some("status" | "cost")) {
-            if let Some(u) = wire::parse_usage(&text) {
+            if let Some(u) = wire::parse_usage(&text, &self.usage) {
+                self.usage = u.clone();
                 self.emit(Event::Usage(u));
             }
         }
@@ -1275,6 +1413,14 @@ impl Core {
             {
                 self.notice(NoticeLevel::Info, chunk_text());
             }
+            "agent_message_chunk"
+                if update
+                    .pointer("/_meta/wizard/answer")
+                    .and_then(Value::as_bool)
+                    == Some(true) =>
+            {
+                self.on_answer(chunk_text());
+            }
             "agent_message_chunk" => self.on_text(
                 chunk_text(),
                 update
@@ -1345,6 +1491,30 @@ impl Core {
         }
     }
 
+    /// One command's whole answer. It can be another command's than the turn's: one typed
+    /// right after, which wizard answered first.
+    fn on_answer(&mut self, text: String) {
+        // the hidden runs collect theirs, and a `[wizard]` line is a notice already
+        if self.rewind.is_some()
+            || self.probe.is_some()
+            || wire::wizard_notice(&text, None).is_some()
+        {
+            return self.on_text(text, None);
+        }
+        let own = self
+            .turn
+            .as_ref()
+            .is_some_and(|t| self.command_of(&t.text).is_some());
+        let Some(turn) = self.turn.as_mut().filter(|_| own) else {
+            return self.notice(NoticeLevel::Info, text);
+        };
+        // the last one is held, for the usage a `/cost` turn reads out of it
+        let before = std::mem::replace(&mut turn.buf, text);
+        if !before.trim().is_empty() {
+            self.notice(NoticeLevel::Info, before.trim_end().to_string());
+        }
+    }
+
     fn on_text(&mut self, text: String, level: Option<&str>) {
         if let Some((level, t)) = wire::wizard_notice(&text, level) {
             if let Some(turn) = self.turn.as_mut() {
@@ -1379,7 +1549,13 @@ impl Core {
             .unwrap_or("");
         match kind {
             "user_message_chunk" => r.text(ReplayKind::User, text),
-            "agent_message_chunk" => r.text(ReplayKind::Assistant, text),
+            "agent_message_chunk" => {
+                r.text(ReplayKind::Assistant, text);
+                if u.pointer("/_meta/wizard/interrupted") == Some(&Value::Bool(true)) {
+                    r.flush();
+                    r.items.push(HistoryItem::Interrupted);
+                }
+            }
             "agent_thought_chunk" => r.text(ReplayKind::Thought, text),
             "tool_call" => {
                 r.flush();
@@ -1409,4 +1585,26 @@ impl Core {
         self.fatal(detail.to_string());
         self.take()
     }
+}
+
+/// The rule in wizard's "don't ask again" option and how long it lasts:
+/// `git commit:*` and `saved in ...` out of "Yes, and don't ask again for git
+/// commit:* commands in /proj (saved in ...)".
+fn always_rule(name: &str) -> (String, String) {
+    let (name, saved) = match name.split_once(" (saved in ") {
+        Some((name, file)) => (name, format!("saved in {}", file.trim_end_matches(')'))),
+        None => (name, String::new()),
+    };
+    let Some(rule) = name.strip_prefix("Yes, and don't ask again for ") else {
+        return (
+            name.strip_prefix("Yes, ").unwrap_or(name).to_string(),
+            saved,
+        );
+    };
+    let kept = match saved.is_empty() && rule.ends_with(" during this session") {
+        true => "this session".to_string(),
+        false => saved,
+    };
+    let rule = rule.split(" commands ").next().unwrap_or(rule);
+    (rule.to_string(), kept)
 }

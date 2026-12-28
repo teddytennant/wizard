@@ -26,6 +26,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("undo", "rewind", ""),
     ("checkpoint", "rewind", ""),
     ("config", "settings", ""),
+    ("setup", "settings", ""),
     ("stats", "usage", ""),
     ("checkup", "doctor", ""),
     ("tasks", "bashes", ""),
@@ -325,10 +326,12 @@ pub async fn run<S: CommandSurface + Send + ?Sized>(name: &str, args: &str, surf
     let root = surface.project_root();
     let args = args.trim();
     match name {
-        "permissions" => match super::views::permissions(&surface.snapshot(), &root, args) {
-            Ok(text) => surface.notice(text),
-            Err(message) => surface.error(message),
-        },
+        "permissions" => {
+            match super::views::permissions(&surface.snapshot(), surface.policy(), &root, args) {
+                Ok(text) => surface.notice(text),
+                Err(message) => surface.error(message),
+            }
+        }
         "hooks" => surface.notice(super::views::hooks(&root)),
         "loop" => match super::loop_cmd::run(args, &root) {
             Ok(text) => surface.notice(text),
@@ -367,11 +370,7 @@ pub async fn run<S: CommandSurface + Send + ?Sized>(name: &str, args: &str, surf
         "privacy-settings" => surface.notice(super::misc::privacy()),
         other if super::cloud::handles(other) => super::cloud::run(other, args, surface).await,
         other if super::misc::not_available(other).is_some() => {
-            surface.notice(
-                super::misc::not_available(other)
-                    .unwrap_or_default()
-                    .to_string(),
-            );
+            surface.notice(super::misc::not_available(other).unwrap_or_default());
         }
         "context" => {
             let text = context_report(&surface.snapshot(), &root);
@@ -502,7 +501,10 @@ fn mcp_report(root: &Path) -> String {
         out.push_str(&format!("  {name:<18} skipped: SSE or malformed entry\n"));
     }
     if configured.is_empty() && found.servers.is_empty() && found.pending.is_empty() {
-        out.push_str("  none; add them to ~/.wizard/mcp.toml or a project .mcp.json\n");
+        out.push_str(&format!(
+            "  none; add them to {} or a project .mcp.json\n",
+            crate::platform::paths::shown("mcp.toml")
+        ));
     }
     out.push_str("\n/mcp reload reconnects.");
     out
@@ -521,8 +523,10 @@ fn release_notes() -> String {
 fn skills_report() -> String {
     let skills = crate::agent::load_skills();
     if skills.is_empty() {
-        return "no skills; put SKILL.md folders in ~/.wizard/skills, ~/.claude/skills or .claude/skills"
-            .to_string();
+        return format!(
+            "no skills; put SKILL.md folders in {}, ~/.claude/skills or .claude/skills",
+            crate::platform::paths::shown("skills")
+        );
     }
     let mut out = format!("skills ({})\n", skills.len());
     for skill in &skills {

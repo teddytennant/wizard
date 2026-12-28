@@ -40,7 +40,7 @@ use super::{
 };
 use crate::agent::{RewindCandidate, RewindWhat};
 use crate::claude::import::ImportSelection;
-use crate::config::{Config, Mode, ProviderKind, ReasoningEffort, StepBudget, UltraConfig};
+use crate::config::{Config, ProviderKind, ReasoningEffort, StepBudget, UltraConfig};
 use crate::tools::tasks::Task;
 
 /* ---------------------------------------------------------------------- */
@@ -103,8 +103,6 @@ impl Surface {
 pub enum Chooser {
     /// `/model`: the installed models.
     Model,
-    /// `/mode`: genie or sovereign.
-    Mode,
     /// `/effort`: the reasoning levels.
     Effort,
     /// `/rewind`: the turns there is something to go back to.
@@ -134,19 +132,19 @@ impl Chooser {
     /// `None` for a chooser that *is* the command (a session list, a settings
     /// menu, the roster of installed subagents), where naming an argument
     /// would answer a question nobody asked.
-    fn usage(self) -> Option<&'static str> {
+    fn usage(self) -> Option<String> {
+        let edit = |what: &str, table: &str, then: &str| {
+            format!(
+                "`/{then} config` is an interactive editor; set the {what} under [{table}] in {}, \
+                 then /{then} to turn it on",
+                crate::platform::paths::shown("config.toml")
+            )
+        };
         match self {
-            Chooser::Model => Some("usage: /model <tag> — or pick one from the model menu"),
-            Chooser::Mode => Some("usage: /mode <genie|sovereign|chat>"),
-            Chooser::Effort => Some("usage: /effort <low|medium|high|xhigh|default>"),
-            Chooser::FusionPanel => Some(
-                "`/fusion config` is an interactive editor; set the panel under [fusion] in \
-                 ~/.wizard/config.toml, then /fusion to turn it on",
-            ),
-            Chooser::UltraRoster => Some(
-                "`/ultra config` is an interactive editor; set the roster under [ultra] in \
-                 ~/.wizard/config.toml, then /ultra to turn it on",
-            ),
+            Chooser::Model => Some("usage: /model <tag> — or pick one from the model menu".into()),
+            Chooser::Effort => Some("usage: /effort <low|medium|high|xhigh|default>".into()),
+            Chooser::FusionPanel => Some(edit("panel", "fusion", "fusion")),
+            Chooser::UltraRoster => Some(edit("roster", "ultra", "ultra")),
             Chooser::Rewind
             | Chooser::Resume
             | Chooser::ResumeClaude
@@ -253,7 +251,6 @@ pub struct SessionSnapshot {
     pub provider_name: String,
     pub provider_kind: ProviderKind,
     pub provider_base_url: String,
-    pub mode: Mode,
     pub effort: Option<ReasoningEffort>,
     /// The step budget a turn runs under, when the surface tracks one.
     pub max_steps: Option<StepBudget>,
@@ -261,14 +258,18 @@ pub struct SessionSnapshot {
     pub session: Option<String>,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
-    /// `(cache_read, cache_write)` prompt tokens, both subsets of
+    /// The cached prompt tokens, subsets of
     /// `prompt_tokens`, when the surface can see them.
     ///
     /// `None` where a surface genuinely cannot know, the terminal mid-turn,
     /// where the agent is out of its slot and only the status bar's mirror of
     /// the flat totals survives. `/cost` prices `None` as all-fresh input,
     /// which overstates it; it is the fallback answer when this is `None`.
-    pub cache_tokens: Option<(u64, u64)>,
+    pub cache_tokens: Option<crate::llm::CacheTokens>,
+    /// The part of those counts billed as something other than `model`.
+    pub apart: Vec<(crate::llm::usage::Billing, crate::llm::usage::TurnTokens)>,
+    /// The counts start at a resume, not at the start of the session.
+    pub resumed: bool,
     /// Completion tokens the model spent reasoning, a subset of
     /// `completion_tokens`. `None` on the surfaces that cannot see it, for the
     /// same reason `cache_tokens` is; 0 on a backend that reports no split.
@@ -324,6 +325,12 @@ pub trait CommandSurface {
     /// The session as `/status` and `/cost` describe it.
     fn snapshot(&self) -> SessionSnapshot;
 
+    /// The permission policy the session runs under, or `None` where the
+    /// surface cannot reach it, and `/permissions` reads it from disk.
+    fn policy(&self) -> Option<crate::agent::permissions::Policy> {
+        None
+    }
+
     /// Whether plan mode (and omakase) are on right now.
     fn plan(&self) -> PlanState;
 
@@ -339,10 +346,6 @@ pub trait CommandSurface {
     /// `/model <tag>`. Reporting is the surface's: one rebuilds in the
     /// background and answers when it lands, the other swaps in place.
     async fn set_model(&mut self, tag: String);
-
-    /// `/mode <genie|sovereign>`. `false` when the surface refused and has
-    /// already said why (a turn is running, the agent is rebuilding).
-    async fn set_mode(&mut self, mode: Mode) -> bool;
 
     /// `/effort <level>`; `None` clears back to the provider default.
     async fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool;
@@ -468,8 +471,7 @@ pub trait CommandSurface {
         let _ = config;
         let message = Chooser::UltraRoster
             .usage()
-            .expect("the roster editor names the file to edit instead")
-            .to_string();
+            .expect("the roster editor names the file to edit instead");
         self.error(message);
     }
 
@@ -565,13 +567,6 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
             match settings.refuse_model(&tag) {
                 Some(why) => surface.error(why),
                 None => surface.set_model(tag).await,
-            }
-        }
-
-        SlashCommand::Mode(None) => choose(surface, Chooser::Mode, spec).await,
-        SlashCommand::Mode(Some(mode)) => {
-            if surface.set_mode(mode).await {
-                surface.notice(format!("switched to {mode} mode"));
             }
         }
 
@@ -755,11 +750,10 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
 
         SlashCommand::Server(action) => surface.server(action).await,
 
-        // The one supported sign-in, checked here so both surfaces refuse an
-        // unknown one in the same words.
-        SlashCommand::Login { provider, .. } if provider != "xai" => {
+        // Checked here so every surface refuses an unknown one in the same words.
+        SlashCommand::Login { provider, .. } if !matches!(provider.as_str(), "xai" | "chatgpt") => {
             surface.error(format!(
-                "unknown login provider '{provider}' (supported: xai)"
+                "unknown login provider '{provider}' (supported: xai, chatgpt)"
             ));
         }
         SlashCommand::Login { provider, force } => surface.login(provider, force).await,
@@ -792,7 +786,7 @@ async fn choose<S: CommandSurface + Send + ?Sized>(
         return;
     }
     let message = match chooser.usage() {
-        Some(usage) => usage.to_string(),
+        Some(usage) => usage,
         None => elsewhere(spec.name, surface.surface()),
     };
     surface.error(message);
@@ -871,9 +865,22 @@ fn unavailable(name: &str, surface: Surface) -> String {
                                     and the client keeps this thread under the old one: start a \
                                     new thread instead"
             .to_string(),
-        (Surface::Acp, "resume" | "resume-claude") => format!(
-            "'/{name}' opens a session picker; reopen a past session from the client's thread \
-             history instead"
+        (Surface::Acp, "resume") => "'/resume' opens a session picker; reopen a past session from \
+                                     the client's thread history instead"
+            .to_string(),
+        (Surface::Acp, "resume-claude") => "`wizard resume --claude` in a shell lists this \
+                                            directory's Claude Code conversations and continues \
+                                            the one you pick"
+            .to_string(),
+        (Surface::Acp, "dashboard") => {
+            "`wizard agents` in a shell shows every running Wizard session on this machine"
+                .to_string()
+        }
+        // The whole menu is in the interface this process draws itself.
+        (Surface::Acp, "settings") => format!(
+            "/provider, /model, /effort and /ui change their setting and save it. `wizard \
+             setup` in a shell asks about all of them, and they are kept in {}",
+            crate::platform::paths::shown("config.toml")
         ),
         (Surface::Acp, "quit" | "exit") => {
             "'/quit' exits the terminal app. The client ends this server by closing the connection"
@@ -884,10 +891,7 @@ fn unavailable(name: &str, surface: Surface) -> String {
                                                            run it in the terminal, or use the \
                                                            Plugins page in Wizard GUI"
             .to_string(),
-        (Surface::Acp, "login") => "'/login' waits for a browser sign-in on this machine; run it \
-                                    in the terminal"
-            .to_string(),
-        (Surface::Acp, "vim" | "view" | "dashboard" | "settings") => {
+        (Surface::Acp, "vim" | "view") => {
             format!("'/{name}' is part of the terminal UI; the client draws this session")
         }
         (_, other) => format!("'/{other}' does not run on this surface"),
@@ -970,12 +974,11 @@ fn status_report(session: &SessionSnapshot) -> String {
         .map(|effort| effort.to_string())
         .unwrap_or_else(|| "default".to_string());
     let mut text = format!(
-        "model: {}\nprovider: {} ({} @ {})\nmode: {}\neffort: {effort}",
+        "model: {}\nprovider: {} ({}{})\neffort: {effort}",
         session.model,
         session.provider_name,
         session.provider_kind,
-        session.provider_base_url,
-        session.mode,
+        crate::config::ProviderConfig::at_url(&session.provider_base_url),
     );
     if let Some(steps) = session.max_steps {
         text.push_str(&format!("\nsteps: {steps}"));
@@ -1007,35 +1010,87 @@ fn status_report(session: &SessionSnapshot) -> String {
 }
 
 /// `/cost`: session token totals, with an estimate when the active provider
-/// carries rates and the line that explains how to configure them when it does
-/// not.
+/// carries rates or the model has a list price, and the line that explains how
+/// to configure rates when neither.
 fn cost_report(session: &SessionSnapshot) -> String {
     let mut text = format!(
-        "session usage: {} prompt + {} completion tokens",
-        session.prompt_tokens, session.completion_tokens
+        "session usage{}: {} prompt + {} completion tokens",
+        if session.resumed {
+            " since you resumed"
+        } else {
+            ""
+        },
+        session.prompt_tokens,
+        session.completion_tokens
     );
     // Only when there is one. Every provider without a reasoning mode would
     // otherwise get a "0 reasoning" that says nothing.
     if let Some(reasoning) = session.reasoning_tokens.filter(|count| *count > 0) {
         let _ = write!(text, " ({reasoning} of them reasoning)");
     }
-    let (cache_read, cache_write) = session.cache_tokens.unwrap_or((0, 0));
-    match crate::llm::usage::cost_usd(
-        crate::llm::usage::TurnTokens {
-            prompt: session.prompt_tokens,
-            completion: session.completion_tokens,
-            cache_read,
-            cache_write,
-            reasoning: 0,
-        },
-        session.usd_per_mtok_in,
-        session.usd_per_mtok_out,
-    ) {
+    let cache = session.cache_tokens.unwrap_or_default();
+    let mut tokens = crate::llm::usage::TurnTokens {
+        prompt: session.prompt_tokens,
+        completion: session.completion_tokens,
+        cache_read: cache.read,
+        cache_write: cache.write,
+        cache_write_1h: cache.write_1h,
+        reasoning: 0,
+    };
+    // Calls billed as something else are priced as that, below.
+    let mut others = Some(0.0);
+    for (billing, used) in &session.apart {
+        tokens.prompt = tokens.prompt.saturating_sub(used.prompt);
+        tokens.completion = tokens.completion.saturating_sub(used.completion);
+        tokens.cache_read = tokens.cache_read.saturating_sub(used.cache_read);
+        tokens.cache_write = tokens.cache_write.saturating_sub(used.cache_write);
+        tokens.cache_write_1h = tokens.cache_write_1h.saturating_sub(used.cache_write_1h);
+        let (input, output) = billing.list_rates();
+        let priced = crate::llm::usage::estimate_cost(
+            *used,
+            &crate::llm::usage::PriceInputs {
+                usd_per_mtok_in: input,
+                usd_per_mtok_out: output,
+                ..billing.inputs()
+            },
+        );
+        // A subscription's configured zeros mean no money moves, as for the
+        // session's own model below.
+        let usd = if billing.usd_per_mtok_in == Some(0.0) && billing.usd_per_mtok_out == Some(0.0) {
+            Some(0.0)
+        } else {
+            (priced.source != crate::llm::usage::PriceSource::Fallback).then_some(priced.usd)
+        };
+        others = others.zip(usd).map(|(sum, usd)| sum + usd);
+    }
+    let set =
+        crate::llm::usage::cost_usd(tokens, session.usd_per_mtok_in, session.usd_per_mtok_out);
+    // With no rates set, a model on the price list is priced from it, as
+    // `-p` prices the same session.
+    let listed = || {
+        let priced = crate::llm::usage::estimate_cost(
+            tokens,
+            &crate::llm::usage::PriceInputs {
+                model: &session.model,
+                endpoint: &session.provider_base_url,
+                usd_per_mtok_in: None,
+                usd_per_mtok_out: None,
+                self_hosted: crate::llm::usage::self_hosted(&session.provider_kind),
+            },
+        );
+        (priced.source == crate::llm::usage::PriceSource::Table).then_some(priced.usd)
+    };
+    match set
+        .or_else(listed)
+        .zip(others)
+        .map(|(own, others)| own + others)
+    {
         Some(cost) => text.push_str(&format!(" · est. ${cost:.4}")),
         None => text.push_str(&format!(
             "\nset usd_per_mtok_in / usd_per_mtok_out on provider '{}' in \
-             ~/.wizard/config.toml for cost estimates",
-            session.provider_name
+             {} for cost estimates",
+            session.provider_name,
+            crate::platform::paths::shown("config.toml")
         )),
     }
     text
@@ -1144,12 +1199,12 @@ fn rewind_detail(candidate: &RewindCandidate) -> String {
 }
 
 /// `/goal`: the standing mission for this workspace
-/// (`<project_root>/.wizard/mission.toml`), which drives sovereign runs.
+/// (`<project_root>/.wizard/mission.toml`), which drives continuous runs.
 fn goal_report(project_root: &Path) -> String {
     match crate::agent::mission::Mission::load(project_root) {
         Err(err) => format!("could not read mission: {err:#}"),
         Ok(None) => "no standing goal set — use `/goal <text>` to set one \
-                     (drives sovereign/continuous mode); `/goal clear` drops one"
+                     (drives continuous mode); `/goal clear` drops one"
             .to_string(),
         Ok(Some(mission)) => {
             let age = crate::agent::mission::age_label(mission.since(), chrono::Utc::now());
@@ -1258,12 +1313,13 @@ mod tests {
                 provider_name: "p".to_string(),
                 provider_kind: ProviderKind::OLLAMA,
                 provider_base_url: "u".to_string(),
-                mode: Mode::Genie,
                 effort: None,
                 max_steps: None,
                 session: None,
                 prompt_tokens: 0,
                 cache_tokens: None,
+                apart: Vec::new(),
+                resumed: false,
                 reasoning_tokens: None,
                 completion_tokens: 0,
                 context_tokens: None,
@@ -1290,10 +1346,6 @@ mod tests {
         }
         async fn set_model(&mut self, _tag: String) {
             self.verb("set_model");
-        }
-        async fn set_mode(&mut self, _mode: Mode) -> bool {
-            self.verb("set_mode");
-            true
         }
         async fn set_effort(&mut self, _effort: Option<ReasoningEffort>) -> bool {
             self.verb("set_effort");
@@ -1663,9 +1715,6 @@ mod tests {
             async fn set_model(&mut self, tag: String) {
                 self.0.set_model(tag).await;
             }
-            async fn set_mode(&mut self, mode: Mode) -> bool {
-                self.0.set_mode(mode).await
-            }
             async fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool {
                 self.0.set_effort(effort).await
             }
@@ -1748,12 +1797,58 @@ mod tests {
         assert!(!status.contains("steps:"), "not invented: {status}");
         assert!(!status.contains("ultra:"), "not invented: {status}");
 
+        let subscription = status_report(&SessionSnapshot {
+            provider_base_url: String::new(),
+            ..Recorder::default().snapshot()
+        });
+        assert!(
+            subscription.contains("provider: p (ollama)\n"),
+            "{subscription}"
+        );
+
         let cost = cost_report(&snapshot);
         assert!(cost.contains("0 prompt + 0 completion tokens"));
         assert!(cost.contains("usd_per_mtok_in"), "how to price it: {cost}");
+
+        // A hand-written entry with no rates, on a model with a list price.
+        let listed = cost_report(&SessionSnapshot {
+            model: "claude-sonnet-5-5".into(),
+            provider_kind: ProviderKind::CLAUDE_CODE,
+            prompt_tokens: 1_000_000,
+            ..Recorder::default().snapshot()
+        });
+        assert!(listed.contains("est. $"), "{listed}");
         assert!(
             !cost.contains("reasoning"),
             "a backend that reports no reasoning gets no reasoning line: {cost}"
+        );
+    }
+
+    #[test]
+    fn cost_prices_another_models_calls_as_its_own() {
+        use crate::llm::usage::{Billing, TurnTokens};
+        let used = TurnTokens {
+            prompt: 1_000_000,
+            ..TurnTokens::default()
+        };
+        let review = Billing::default().with_model("claude-haiku-4-5");
+        let report = cost_report(&SessionSnapshot {
+            model: "claude-sonnet-5-5".into(),
+            provider_kind: ProviderKind::CLAUDE_CODE,
+            prompt_tokens: 2_000_000,
+            apart: vec![(review, used)],
+            ..Recorder::default().snapshot()
+        });
+        // $2 of Sonnet and $1 of Haiku.
+        assert!(report.contains("est. $3.0000"), "{report}");
+
+        let resumed = cost_report(&SessionSnapshot {
+            resumed: true,
+            ..Recorder::default().snapshot()
+        });
+        assert!(
+            resumed.starts_with("session usage since you resumed: 0 prompt + 0 completion"),
+            "{resumed}"
         );
     }
 

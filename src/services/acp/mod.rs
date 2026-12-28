@@ -12,7 +12,7 @@
 //! replays its transcript as updates, and continues it, so an editor's thread
 //! history reaches every Wizard conversation, from any surface, and a client
 //! that restarted this process picks the conversation up where it left off.
-//! Every session advertises `model`, `thought_level`, and `wizard_mode` config
+//! Every session advertises `model`, `thought_level`, and `search_backend` config
 //! options, plus `permission_mode` while permissions are on (setting it turns them on), and
 //! `session/set_config_option` changes them for that session alone; see
 //! [`models`]. It also advertises the slash commands this surface
@@ -40,7 +40,7 @@
 //!
 //! `wizard acp` calls [`run`].
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -75,7 +75,9 @@ use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::ext::mcp::McpManager;
 use crate::llm::{self, ChatMessage, Role};
 use crate::tools::CommandDispatch;
+use crate::tools::compat::alias::{presented_args, presented_name, presented_output};
 use crate::tools::subagent_tasks::{FROM_USER, Inbox};
+use crate::tools::tasks::TaskRegistry;
 
 mod auth;
 mod command;
@@ -104,6 +106,10 @@ pub fn forget_cached_models(names: &[String]) {
 /// command output does not flood the transcript.
 const TOOL_OUTPUT_CAP: usize = 8_192;
 
+/// The longest leaving waits for what the sessions run to end. Under the 5 seconds the
+/// looks give `wizard acp` before they kill it.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// How long a sign-in waits for the new provider's model list.
 const CATALOG_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -131,6 +137,8 @@ pub async fn run(config: Config) -> Result<()> {
         config: std::sync::RwLock::new(Arc::new(config)),
         handoff: std::sync::Mutex::new(Handoff::from_env()),
         sign_in: std::sync::Mutex::new(None),
+        setting: Arc::new(Mutex::new(())),
+        loading: std::sync::Mutex::new(None),
         mcp: OnceCell::new(),
         sessions: Mutex::new(HashMap::new()),
         next_call_id: Arc::new(AtomicU64::new(0)),
@@ -138,8 +146,12 @@ pub async fn run(config: Config) -> Result<()> {
         catalog_ready,
         connection: std::sync::Mutex::new(None),
         answer_unknown: std::sync::atomic::AtomicBool::new(false),
+        signs_in: std::sync::atomic::AtomicBool::new(false),
         subagent_rows: std::sync::atomic::AtomicBool::new(false),
         questions: std::sync::atomic::AtomicBool::new(false),
+        told_config_problems: std::sync::atomic::AtomicBool::new(false),
+        task_news: std::sync::atomic::AtomicBool::new(false),
+        ui_asked: Arc::default(),
         prompting: std::sync::Mutex::new(None),
     });
     if refresh_due {
@@ -202,8 +214,14 @@ pub async fn run(config: Config) -> Result<()> {
                     .answer_unknown
                     .store(asked("unknownCommands"), Ordering::Relaxed);
                 init_state
+                    .signs_in
+                    .store(asked("signIn"), Ordering::Relaxed);
+                init_state
                     .subagent_rows
                     .store(asked("subagents"), Ordering::Relaxed);
+                init_state
+                    .task_news
+                    .store(asked("tasks"), Ordering::Relaxed);
                 if asked("questions") && !init_state.questions.swap(true, Ordering::Relaxed) {
                     listen_to_extensions(Arc::clone(&init_state));
                 }
@@ -239,7 +257,20 @@ pub async fn run(config: Config) -> Result<()> {
                 cx.spawn(async move {
                     let result = sign_in(&state, &args, &connection).await;
                     match result {
-                        Ok(()) => responder.respond(AuthenticateResponse::default()),
+                        Ok(()) => {
+                            // Signed in for a session: move it to the provider.
+                            let asking = args.meta.as_ref().and_then(|meta| meta.get("sessionId"));
+                            let mut response = AuthenticateResponse::default();
+                            if let Some(id) = asking.and_then(Value::as_str)
+                                && let Err(err) = switch_provider(&state, id, &connection).await
+                            {
+                                let why = err.data.unwrap_or_else(|| err.message.into());
+                                let error = serde_json::json!({ "switchError": why });
+                                response.meta =
+                                    Some(Meta::from_iter([("wizard".to_string(), error)]));
+                            }
+                            responder.respond(response)
+                        }
                         Err(err) => responder.respond_with_error(err),
                     }
                 })?;
@@ -253,14 +284,22 @@ pub async fn run(config: Config) -> Result<()> {
                         cx: ConnectionTo<Client>| {
                 let cwd = args.cwd.clone();
                 new_session_state.keep_connection(&cx);
-                match open_session(&new_session_state, args).await {
-                    Ok(response) => {
-                        let id = response.session_id.clone();
-                        responder.respond(response)?;
-                        advertise_commands(&cx, id, &cwd)
+                // Off the dispatch loop: a local model may be downloading in
+                // here, and the client has to be able to stop that.
+                let state = Arc::clone(&new_session_state);
+                let connection = cx.clone();
+                cx.spawn(async move {
+                    match watched(&state, &connection, true, open_session(&state, args)).await {
+                        Ok(response) => {
+                            let id = response.session_id.clone();
+                            responder.respond(response)?;
+                            tell_config_problems(&state, &connection, &id, &cwd)?;
+                            advertise_commands(&state, &connection, id, &cwd)
+                        }
+                        Err(err) => responder.respond_with_error(err),
                     }
-                    Err(err) => responder.respond_with_error(err),
-                }
+                })?;
+                Ok(())
             },
             acp::on_receive_request!(),
         )
@@ -286,24 +325,43 @@ pub async fn run(config: Config) -> Result<()> {
                 let id = args.session_id.clone();
                 let cwd = args.cwd.clone();
                 load_session_state.keep_connection(&cx);
-                match load_session(&load_session_state, args, &cx).await {
-                    Ok(response) => {
-                        responder.respond(response)?;
-                        advertise_commands(&cx, id, &cwd)
+                let state = Arc::clone(&load_session_state);
+                let connection = cx.clone();
+                cx.spawn(async move {
+                    let load = load_session(&state, args, &connection);
+                    match watched(&state, &connection, true, load).await {
+                        Ok(response) => {
+                            responder.respond(response)?;
+                            tell_config_problems(&state, &connection, &id, &cwd)?;
+                            advertise_commands(&state, &connection, id, &cwd)
+                        }
+                        Err(err) => responder.respond_with_error(err),
                     }
-                    Err(err) => responder.respond_with_error(err),
-                }
+                })?;
+                Ok(())
             },
             acp::on_receive_request!(),
         )
         .on_receive_request(
             async move |args: SetSessionConfigOptionRequest,
                         responder: Responder<SetSessionConfigOptionResponse>,
-                        _cx| {
-                match set_config_option(&config_state, args).await {
-                    Ok(response) => responder.respond(response),
-                    Err(err) => responder.respond_with_error(err),
-                }
+                        cx| {
+                // Taken here, so that a prompt right behind it is behind it.
+                let first = Arc::clone(&config_state.setting).try_lock_owned().ok();
+                let state = Arc::clone(&config_state);
+                let connection = cx.clone();
+                cx.spawn(async move {
+                    let _held = match first {
+                        Some(held) => held,
+                        None => Arc::clone(&state.setting).lock_owned().await,
+                    };
+                    let change = set_config_option(&state, args);
+                    match watched(&state, &connection, false, change).await {
+                        Ok(response) => responder.respond(response),
+                        Err(err) => responder.respond_with_error(err),
+                    }
+                })?;
+                Ok(())
             },
             acp::on_receive_request!(),
         )
@@ -357,6 +415,24 @@ pub async fn run(config: Config) -> Result<()> {
                     if let (Some(text), Some(inbox)) = (text, steer) {
                         inbox.push(FROM_USER, text);
                     }
+                } else if message.method == STOP_LOADING_METHOD {
+                    let stop = steer_state
+                        .loading
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take();
+                    if let Some(stop) = stop {
+                        stop.notify_one();
+                    }
+                } else if message.method == CANCEL_SIGN_IN_METHOD {
+                    let waiting = steer_state
+                        .sign_in
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take();
+                    if let Some(waiting) = waiting {
+                        waiting.cancel();
+                    }
                 } else if message.method == BACKGROUND_METHOD
                     && let Some(entry) = steer_state
                         .sessions
@@ -364,6 +440,10 @@ pub async fn run(config: Config) -> Result<()> {
                         .await
                         .get(id.unwrap_or_default())
                 {
+                    // before the command lets go, so the step sees it
+                    if let Some(inbox) = &entry.steer {
+                        inbox.urge();
+                    }
                     entry.cancel.background();
                 }
                 Ok(())
@@ -380,6 +460,8 @@ pub async fn run(config: Config) -> Result<()> {
         result = serve => result.context("acp stdio loop"),
         () = terminated() => Ok(()),
     };
+    // `serve` is gone, and with it any turn that was still running.
+    stop_sessions(&exit_state).await;
     discard_unused_sessions(&exit_state).await;
     outcome
 }
@@ -402,6 +484,30 @@ async fn terminated() {
         }
     }
     std::future::pending::<()>().await
+}
+
+/// End what every session left running: its background commands and subagents.
+/// The process exits next, and nothing would own them.
+async fn stop_sessions(state: &State) {
+    let agents: Vec<_> = {
+        let sessions = state.sessions.lock().await;
+        for entry in sessions.values() {
+            entry.cancel.cancel();
+        }
+        sessions.values().map(|e| Arc::clone(&e.agent)).collect()
+    };
+    let stop = async {
+        futures_util::future::join_all(agents.iter().map(async |agent| {
+            let mut agent = agent.lock().await;
+            // the process exits without dropping the agent, so say so here
+            agent.leave_background();
+            agent.stop_background().await;
+        }))
+        .await;
+        // a moment for what was only told to stop: a subagent's own subagents
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    let _ = tokio::time::timeout(STOP_WAIT, stop).await;
 }
 
 /// Delete the session files this connection created and never prompted.
@@ -433,10 +539,44 @@ async fn sign_in(
     if let Some(previous) = previous {
         previous.cancel();
     }
-    let config = auth::authenticate(args, connection, &state.config(), cancel).await?;
+    // From the file, so this run's flags are not saved with the sign-in.
+    let saved = Config::load().map_err(internal)?;
+    let mut config = auth::authenticate(args, connection, &saved, cancel).await?;
+    if let Some(cli) = crate::cli::run_flags::cli() {
+        let mut cli = cli.clone();
+        // the provider just signed in to is the person's pick
+        cli.claude.model = None;
+        config.apply_cli(&cli);
+    }
     refresh_catalog(state, &config).await;
     *state.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(config);
     Ok(())
+}
+
+/// Move `session` to the provider a sign-in just made active, once no turn
+/// holds its agent.
+async fn switch_provider(
+    state: &State,
+    session: &str,
+    connection: &ConnectionTo<Client>,
+) -> Result<(), acp::Error> {
+    let agent = match state.sessions.lock().await.get(session) {
+        Some(entry) => Arc::clone(&entry.agent),
+        None => return Ok(()),
+    };
+    drop(agent.lock().await);
+    let active = state.config().active();
+    let session = SessionId::new(session.to_string());
+    let pick = SetSessionConfigOptionRequest::new(
+        session.clone(),
+        models::MODEL_OPTION,
+        format!("{}/{}", active.name, active.model).as_str(),
+    );
+    let response = set_config_option(state, pick).await?;
+    connection.send_notification(SessionNotification::new(
+        session,
+        SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(response.config_options)),
+    ))
 }
 
 /// List the models of `config`'s providers again, bounded like a first `session/new`, so a
@@ -466,6 +606,11 @@ struct State {
     /// What the look `/ui` came from ran on, for this one's sessions to start
     /// on instead of the defaults. A default picked here replaces its part.
     handoff: std::sync::Mutex<Option<Handoff>>,
+    /// Held while a setting changes, which prompts and other changes wait for: a change of
+    /// model can take as long as a download.
+    setting: Arc<Mutex<()>>,
+    /// Stops what is being waited for in [`watched`].
+    loading: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// Cancels the OAuth sign-in in flight, if any, so a newer one can bind
     /// the callback port.
     sign_in: std::sync::Mutex<Option<llm::oauth_callback::Canceller>>,
@@ -486,8 +631,17 @@ struct State {
     /// The client asked, in `initialize`'s `_meta` (`wizard.unknownCommands`), for a `/name`
     /// nothing runs to be answered as unknown. Other clients send it to the model as before.
     answer_unknown: std::sync::atomic::AtomicBool,
+    /// The client asked (`wizard.signIn`) to be the one that waits out a
+    /// browser sign-in a command starts; see [`SIGN_IN`].
+    signs_in: std::sync::atomic::AtomicBool,
     /// The client asked the same way (`wizard.subagents`) to be told about subagent runs.
     subagent_rows: std::sync::atomic::AtomicBool,
+    /// [`tell_config_problems`] has run.
+    told_config_problems: std::sync::atomic::AtomicBool,
+    /// The client asked (`wizard.tasks`) to be told when background commands start and end.
+    task_news: std::sync::atomic::AtomicBool,
+    /// The look a `/ui` asked about before ending background work, until something else is sent.
+    ui_asked: Arc<std::sync::Mutex<Option<crate::tui::skin::Skin>>>,
     /// The client asked (`wizard.questions`) to be put the `interview` tool's
     /// questions and pi extensions' dialogs. Other clients have them declined.
     questions: std::sync::atomic::AtomicBool,
@@ -564,6 +718,77 @@ impl State {
             .get_or_insert_with(|| connection.clone());
     }
 
+    /// Watch the background commands of the session's agent, if the client asked. Called
+    /// wherever a session may have got another agent or registry: a new or loaded session,
+    /// a model switch, `/clear`.
+    async fn watch_tasks_of(&self, id: &str) {
+        if !self.task_news.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(connection) = self
+            .connection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return;
+        };
+        let mut sessions = self.sessions.lock().await;
+        let Some(entry) = sessions.get_mut(id) else {
+            return;
+        };
+        // a turn holds the agent; the registry it had before the turn still holds
+        let Ok(agent) = entry.agent.try_lock() else {
+            return;
+        };
+        let registry = agent.view().tasks;
+        drop(agent);
+        let replaced = match &entry.tasks {
+            Some(watch) if Arc::ptr_eq(&watch.registry, &registry) => return,
+            watch => watch.is_some(),
+        };
+        let tell = move |params: Value| {
+            let sent = UntypedMessage::new(TASKS_METHOD, params)
+                .and_then(|message| connection.send_notification(message));
+            if let Err(err) = &sent {
+                tracing::warn!("acp: task update failed: {err}");
+            }
+            sent.is_ok()
+        };
+        entry.tasks = Some(TaskWatch::start(registry, id.to_string(), replaced, tell));
+    }
+
+    /// For `/ui` in session `id`, which is `replying` or not: whether the client is a look (it
+    /// asked for task news), and what the other sessions have running.
+    async fn look(&self, id: &str, mut replying: bool) -> Option<command::Look> {
+        if !self.task_news.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut others = (0, 0);
+        for (other, entry) in self.sessions.lock().await.iter() {
+            if other == id {
+                continue;
+            }
+            // a turn holds the agent; what it had as the turn began is near enough
+            let view = match entry.agent.try_lock() {
+                Ok(agent) => Some(agent.view()),
+                Err(_) => {
+                    replying = true;
+                    entry.busy.view.clone()
+                }
+            };
+            if let Some(view) = view {
+                others.0 += view.running_tasks();
+                others.1 += view.subagents.pending_count();
+            }
+        }
+        Some(command::Look {
+            replying,
+            others,
+            asked: Arc::clone(&self.ui_asked),
+        })
+    }
+
     /// Send every open session its options again, after a model list landed.
     async fn tell_sessions(&self) {
         let Some(connection) = self
@@ -596,7 +821,7 @@ struct SessionEntry {
     cwd: PathBuf,
     /// The session file, for the same rebuild.
     session: Session,
-    /// The model, effort, and mode this session runs with.
+    /// The model, effort, and permissions this session runs with.
     selection: Selection,
     /// Set while a session this connection created has never been prompted:
     /// its file is removed when the connection ends.
@@ -615,6 +840,8 @@ struct SessionEntry {
     board: Arc<subagents::Board>,
     /// What the commands typed during a turn use; see [`Busy`].
     busy: Busy,
+    /// Tells the client about the agent's background commands; see [`State::watch_tasks_of`].
+    tasks: Option<TaskWatch>,
 }
 
 /// What a session keeps for the commands typed while a turn holds its agent.
@@ -629,12 +856,87 @@ struct Busy {
 
 /// The notification a client sends with what the user typed while a turn runs.
 const STEER_METHOD: &str = "_wizard/steer";
+/// What a session that is being opened or changes its model waits for, `{"text", "start"}`; an
+/// empty text ends it.
+const LOADING_METHOD: &str = "_wizard/loading";
+/// The user will not wait for it.
+const STOP_LOADING_METHOD: &str = "_wizard/stop_loading";
+/// The extension notification that ends the sign-in wait in flight.
+const CANCEL_SIGN_IN_METHOD: &str = "_wizard/cancel_sign_in";
+/// The extension notification that asks the client to sign in:
+/// `{"sessionId": ..., "methodId": ..., "force": ...}`.
+const SIGN_IN: &str = "_wizard/sign_in";
 /// The notification (`{"sessionId"}`) for the user's Ctrl+B: every foreground command the turn is
 /// waiting on becomes a background task, and the turn goes on.
 const BACKGROUND_METHOD: &str = "_wizard/background";
 /// What a pi extension's `sendUserMessage` is sent as: the client takes the text as a message
 /// the user typed, queued behind a running turn as in the terminal.
 const MESSAGE_METHOD: &str = "_wizard/message";
+/// How many background commands a session is running and which have just ended:
+/// `{"sessionId", "running": 1, "ended": [{"id": 1, "command": "make", "status": "exit 0"}]}`.
+const TASKS_METHOD: &str = "_wizard/tasks";
+
+/// The watcher of one session's [`TaskRegistry`]. Dropping it ends it.
+struct TaskWatch {
+    registry: Arc<TaskRegistry>,
+    _task: tokio::task::JoinSet<()>,
+}
+
+impl TaskWatch {
+    /// `replaced`: the session had another registry before, so the count is told even if
+    /// it is zero.
+    fn start(
+        registry: Arc<TaskRegistry>,
+        session: String,
+        replaced: bool,
+        tell: impl FnMut(Value) -> bool + Send + 'static,
+    ) -> Self {
+        let mut task = tokio::task::JoinSet::new();
+        task.spawn(watch_tasks(Arc::clone(&registry), session, replaced, tell));
+        Self {
+            registry,
+            _task: task,
+        }
+    }
+}
+
+/// Tell the client about a session's background commands as they change, until `tell` fails.
+/// Nothing else reaches a client between turns, so it would go on showing one that had ended.
+/// It sleeps until the registry wakes it.
+async fn watch_tasks(
+    tasks: Arc<TaskRegistry>,
+    session: String,
+    replaced: bool,
+    mut tell: impl FnMut(Value) -> bool,
+) {
+    let mut ran = if replaced { usize::MAX } else { 0 };
+    let mut told = HashSet::new();
+    loop {
+        // armed before the list is read, so a change in between still wakes
+        let changed = tasks.changed();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let all = tasks.list();
+        let running = all.iter().filter(|t| !t.status.is_finished()).count();
+        let ended: Vec<Value> = all
+            .iter()
+            .filter(|t| t.status.is_finished() && told.insert(t.id))
+            .map(|t| {
+                serde_json::json!({"id": t.id, "command": t.command,
+                                   "status": t.status.describe()})
+            })
+            .collect();
+        if running != ran || !ended.is_empty() {
+            ran = running;
+            if !tell(serde_json::json!(
+                {"sessionId": session, "running": running, "ended": ended}
+            )) {
+                return;
+            }
+        }
+        changed.await;
+    }
+}
 
 /// Send a session's subagent rows; see [`subagents`].
 fn send_rows(connection: &ConnectionTo<Client>, session: &SessionId, rows: Value) {
@@ -646,19 +948,104 @@ fn send_rows(connection: &ConnectionTo<Client>, session: &SessionId, rows: Value
     }
 }
 
+/// Say what is wrong with `config.toml` (a provider that does not exist, keys
+/// nothing reads), once, in the first session, before anything is sent.
+fn tell_config_problems(
+    state: &State,
+    connection: &ConnectionTo<Client>,
+    id: &SessionId,
+    cwd: &Path,
+) -> Result<(), acp::Error> {
+    if state.told_config_problems.swap(true, Ordering::Relaxed) {
+        return Ok(());
+    }
+    if let Some(warning) = state.config().active_provider_warning() {
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            wizard_chunk(&warning, "warning"),
+        ))?;
+    }
+    let ignored = crate::cli::run_flags::args().and_then(crate::cli::terminal::ignored_notice);
+    if let Some(ignored) = ignored {
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            wizard_chunk(&ignored, "info"),
+        ))?;
+    }
+    for problem in crate::agent::permissions::problems(&state.config(), cwd) {
+        let level = match problem.stops_a_headless_run() {
+            true => "error",
+            false => "warning",
+        };
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            wizard_chunk(&problem.to_string(), level),
+        ))?;
+    }
+    if let Some(dormant) =
+        crate::agent::permissions::dormant_rules_once(&state.config(), cwd, "session")
+    {
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            wizard_chunk(&dormant, "warning"),
+        ))?;
+    }
+    for key in Config::unknown_keys() {
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            wizard_chunk(&format!("config.toml: {key}"), "info"),
+        ))?;
+    }
+    Ok(())
+}
+
 /// Tell the client which slash commands a session runs. Sent after the
 /// `session/new` or `session/load` answer, so the client knows the session id
 /// it belongs to.
 fn advertise_commands(
+    state: &State,
     connection: &ConnectionTo<Client>,
     id: SessionId,
     cwd: &Path,
 ) -> Result<(), acp::Error> {
-    let update = AvailableCommandsUpdate::new(command::available_commands(cwd));
+    let update = AvailableCommandsUpdate::new(command::available_commands(
+        cwd,
+        state.signs_in.load(Ordering::Relaxed),
+    ));
     connection.send_notification(SessionNotification::new(
         id,
         SessionUpdate::AvailableCommandsUpdate(update),
     ))
+}
+
+/// Run the opening of a session, or a change of its model, telling the client what it waits for.
+async fn watched<T>(
+    state: &State,
+    connection: &ConnectionTo<Client>,
+    opening: bool,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    let stop = Arc::new(tokio::sync::Notify::new());
+    *state.loading.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&stop));
+    let connection = connection.clone();
+    let report = Arc::new(move |text: &str, start: bool| {
+        let params = serde_json::json!({ "text": text, "start": start });
+        let sent = UntypedMessage::new(LOADING_METHOD, params)
+            .and_then(|message| connection.send_notification(message));
+        if let Err(err) = sent {
+            tracing::warn!("acp: loading update failed: {err}");
+        }
+    });
+    crate::platform::progress::WATCHER
+        .scope(
+            crate::platform::progress::Watcher {
+                report,
+                stop,
+                opening,
+            },
+            work,
+        )
+        .await
 }
 
 async fn open_session(
@@ -699,8 +1086,10 @@ async fn open_session(
             steer: None,
             board: Arc::default(),
             busy: Busy::default(),
+            tasks: None,
         },
     );
+    state.watch_tasks_of(&session_id).await;
     Ok(NewSessionResponse::new(session_id).config_options(options))
 }
 
@@ -727,7 +1116,7 @@ async fn build_session_agent(
     selection: &Selection,
     cwd: &Path,
     session: Session,
-    replacing: Option<&Agent>,
+    replacing: Option<&mut Agent>,
 ) -> Result<(Arc<Mutex<Agent>>, CancelHandle), acp::Error> {
     let mut config = selection.apply(&state.config());
     // Set up after this server started? `wizard computer setup` writes the
@@ -753,6 +1142,8 @@ async fn build_session_agent(
         // drop them while the client still shows them
         agent.set_plan_mode(old.plan_mode());
         agent.set_omakase(old.omakase());
+        // nor end what it left running
+        agent.take_background(old);
     }
     // a model switch rebuilds the agent from the config, which would put back
     // the permission mode the client had changed
@@ -767,7 +1158,7 @@ async fn build_session_agent(
 /// off and nothing is checked.
 fn permission_of(agent: &Agent) -> Option<PermissionMode> {
     let policy = agent.hooks().policy();
-    (!policy.is_inert()).then_some(policy.mode)
+    (!policy.is_inert()).then(|| policy.reported_mode())
 }
 
 /// Switch the policy to `mode`. Picking `default` means Claude Code's
@@ -781,7 +1172,7 @@ fn apply_permission(agent: &Agent, mode: PermissionMode) {
 }
 
 /// `session/set_config_option`: switch this session's model, reasoning
-/// effort, or mode. Effort and mode apply in place; a model switch rebuilds
+/// effort, or permissions. Effort and permissions apply in place; a model switch rebuilds
 /// the session's agent over its file, so the conversation carries over. The
 /// choice lasts as long as the session is open here, and a client re-applies
 /// it after `session/load`, unless the request asks for a model or effort to
@@ -831,7 +1222,8 @@ async fn set_config_option(
                 selection.provider = provider;
                 selection.model = model;
                 rebuilt = Some(
-                    build_session_agent(state, &selection, &cwd, session, Some(&agent)).await?,
+                    build_session_agent(state, &selection, &cwd, session, Some(&mut *agent))
+                        .await?,
                 );
             }
         }
@@ -840,11 +1232,6 @@ async fn set_config_option(
             pick = Some(DefaultPick::Effort(effort));
             selection.effort = effort;
             agent.set_reasoning_effort(effort);
-        }
-        models::MODE_OPTION => {
-            let mode = models::parse_mode(&value).ok_or_else(acp::Error::invalid_params)?;
-            selection.mode = mode;
-            agent.set_mode(mode);
         }
         models::PERMISSION_OPTION => {
             let mode = models::parse_permission(&value).ok_or_else(acp::Error::invalid_params)?;
@@ -874,6 +1261,7 @@ async fn set_config_option(
         }
         entry.selection = selection.clone();
     }
+    state.watch_tasks_of(&id).await;
     let saved = match pick.filter(|_| save) {
         Some(pick) => state.save_default(&pick),
         None => Ok(()),
@@ -904,6 +1292,20 @@ async fn load_session(
     let session = Session::open_by_id(&sessions_dir, &id)
         .map_err(internal)?
         .ok_or_else(|| acp::Error::resource_not_found(Some(id.clone())))?;
+    // Rebuilding under a running turn would orphan its cancel handle and put
+    // a second writer on the session file.
+    let live = match state.sessions.lock().await.get(&id) {
+        Some(entry) if entry.agent.try_lock().is_err() => {
+            return Err(acp::Error::invalid_request().data("a turn is running on this session"));
+        }
+        entry => entry.map(|entry| Arc::clone(&entry.agent)),
+    };
+    // Not open here, so whatever it left running ran in a process that is gone.
+    if live.is_none()
+        && let Err(err) = crate::agent::left::close(&session)
+    {
+        tracing::warn!("acp: closing what the session left running: {err:#}");
+    }
     // The whole conversation, for the replay below. The agent loads its own
     // context, which starts at the last compaction.
     let history = session.load_full_history().map_err(internal)?;
@@ -917,9 +1319,18 @@ async fn load_session(
     let (agent, cancel) =
         build_session_agent(state, &selection, &args.cwd, session.clone(), None).await?;
     selection.permission = permission_of(&*agent.lock().await);
+    // Opening it again, as a `/rewind` does, ends nothing it is running.
+    if let Some(old) = &live {
+        agent.lock().await.take_background(&mut *old.lock().await);
+    }
     let options = state.config_options(&selection).await;
-    state.sessions.lock().await.insert(
-        id,
+    let mut sessions = state.sessions.lock().await;
+    let (board, tasks) = match sessions.remove(&id) {
+        Some(old) => (old.board, old.tasks),
+        None => Default::default(),
+    };
+    sessions.insert(
+        id.clone(),
         SessionEntry {
             agent,
             cancel,
@@ -931,10 +1342,13 @@ async fn load_session(
             tools_generation: crate::ext::pi::ext::generation(),
             commands_generation: crate::ext::pi::ext::generation(),
             steer: None,
-            board: Arc::default(),
+            board,
             busy: Busy::default(),
+            tasks,
         },
     );
+    drop(sessions);
+    state.watch_tasks_of(&id).await;
 
     // `_meta.isReplay` lets a client that already holds the transcript (T3
     // Code, Zeron) drop these instead of painting the history twice.
@@ -950,27 +1364,24 @@ async fn load_session(
     Ok(LoadSessionResponse::new().config_options(options))
 }
 
-/// One page of saved sessions, newest first, for `session/list`. Files past
+/// One page of saved sessions, last written first, for `session/list`. Files past
 /// the cursor are not opened, and the page stops reading once it is full, so a
 /// page costs the same with ten thousand sessions on disk as with ten.
 fn list_sessions(args: &ListSessionsRequest) -> Result<ListSessionsResponse, acp::Error> {
     let dir = Config::sessions_dir().map_err(internal)?;
     let cursor = args.cursor.as_deref();
-    let files = session::files_newest_first(&dir)
+    let files = session::sessions_by_last_write(&dir)
         .into_iter()
-        .filter(|(id, _)| cursor.is_none_or(|cursor| id.as_str() < cursor));
-    let listed = files.filter_map(|(id, path)| {
+        .map(|(written, id, path)| (list_key(written, &id), written, id, path))
+        .filter(|(key, ..)| cursor.is_none_or(|cursor| key.as_str() < cursor));
+    let listed = files.filter_map(|(key, written, id, path)| {
         let summary = session::summarize(&id, &path)?;
-        let cwd = summary.cwd?;
-        let updated_at = std::fs::metadata(dir.join(format!("{}.jsonl", summary.id)))
-            .and_then(|meta| meta.modified())
-            .ok()
-            .map(|modified| chrono::DateTime::<chrono::Utc>::from(modified).to_rfc3339());
         Some(ListedSession {
+            key,
             id: summary.id,
-            cwd,
+            cwd: summary.cwd?,
             title: summary.summary,
-            updated_at,
+            updated_at: Some(chrono::DateTime::<chrono::Utc>::from(written).to_rfc3339()),
         })
     });
     let (sessions, next_cursor) =
@@ -978,17 +1389,27 @@ fn list_sessions(args: &ListSessionsRequest) -> Result<ListSessionsResponse, acp
     Ok(ListSessionsResponse::new(sessions).next_cursor(next_cursor))
 }
 
+/// A session's place in `session/list`, as text that sorts the way the
+/// sessions do. The cursor is one of these.
+fn list_key(written: std::time::SystemTime, id: &str) -> String {
+    let nanos = written
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    format!("{nanos:020}/{id}")
+}
+
 /// A saved session as `session/list` reports it.
 struct ListedSession {
+    key: String,
     id: String,
     cwd: String,
     title: String,
     updated_at: Option<String>,
 }
 
-/// Select one page from sessions sorted newest id first (ids are timestamps).
-/// The cursor is the last id of the previous page, so a session written
-/// between two requests shifts nothing already paged past. Sessions from
+/// Select one page from sessions sorted by [`list_key`], greatest first. The
+/// cursor is the last key of the previous page, so a session written between
+/// two requests moves to the front and shifts nothing still to come. Sessions from
 /// other working directories are left out when the client names one.
 fn session_list_page(
     sessions: impl IntoIterator<Item = ListedSession>,
@@ -998,10 +1419,10 @@ fn session_list_page(
     let mut matching = sessions
         .into_iter()
         .filter(|session| cwd.is_none_or(|cwd| Path::new(&session.cwd) == cwd))
-        .filter(|session| cursor.is_none_or(|cursor| session.id.as_str() < cursor));
+        .filter(|session| cursor.is_none_or(|cursor| session.key.as_str() < cursor));
     let page: Vec<ListedSession> = matching.by_ref().take(SESSION_LIST_PAGE).collect();
     let next_cursor = match (matching.next(), page.last()) {
-        (Some(_), Some(last)) => Some(last.id.clone()),
+        (Some(_), Some(last)) => Some(last.key.clone()),
         _ => None,
     };
     let infos = page
@@ -1040,13 +1461,43 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
     // `call-N` ids this connection mints for live turns.
     let call_id = |id: &str| ToolCallId::new(format!("history-{id}"));
     let mut updates = Vec::new();
+    let ended = crate::agent::left::ended_calls(messages);
+    let mut records = 0;
     for message in messages {
+        // Written for the model, not something the user typed. A client hears instead that
+        // the reply above was cut off.
+        if message.role == Role::User && message.text() == crate::agent::session::INTERRUPTED_REPLY
+        {
+            let reply = updates.iter_mut().rev().find_map(|update| match update {
+                SessionUpdate::AgentMessageChunk(chunk) => Some(chunk),
+                _ => None,
+            });
+            if let Some(chunk) = reply {
+                chunk.meta = interrupted_meta(true);
+            }
+            continue;
+        }
         // Only the summary of a compaction note: the rest repeats, for the
         // model, messages this replay has already sent.
         let shown = match crate::agent::note_summary(message) {
             Some(_) => &message.content[..1],
             None => &message.content[..],
         };
+        // A `!` command and its output are one message here. Replay them as
+        // the command and the call that ran it.
+        if message.role == Role::User
+            && let text = message.text()
+            && let Some((command, output)) = crate::agent::parse_bash_record(&text)
+        {
+            let shown = if ended.contains(&crate::agent::left::shell_call(records)) {
+                crate::agent::left::ended_output(output).into()
+            } else {
+                std::borrow::Cow::Borrowed(output)
+            };
+            records += 1;
+            updates.extend(shell_updates(command, &shown, updates.len()));
+            continue;
+        }
         for block in shown {
             let update = match (message.role, block) {
                 (Role::User, llm::ContentBlock::Text(text)) => SessionUpdate::UserMessageChunk(
@@ -1065,33 +1516,44 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
                     )))
                 }
                 (Role::Assistant, llm::ContentBlock::ToolUse(call)) => {
-                    let name = &call.function.name;
-                    let args = &call.function.arguments;
+                    let name = presented_name(&call.function.name);
+                    let args = presented_args(&call.function.name, &call.function.arguments);
                     SessionUpdate::ToolCall(
-                        ToolCall::new(call_id(&call.id), tool_title(name, args))
+                        ToolCall::new(call_id(&call.id), tool_title(name, &args))
                             .kind(tool_kind(name))
                             .status(ToolCallStatus::Completed)
-                            .raw_input(args.clone()),
+                            .raw_input(args),
                     )
                 }
                 (Role::Tool, llm::ContentBlock::ToolResult(result)) => {
                     // the stored flag; a record from before it existed falls back on the
-                    // prefix the turn gives a failed call's text
-                    let failed = result
-                        .is_error
-                        .unwrap_or_else(|| result.content.starts_with("Error: "));
+                    // prefix the turn gives a failed call's text, and a call that a
+                    // dead run never answered is marked the same way
+                    let failed = result.is_error.unwrap_or_else(|| {
+                        result.content.starts_with("Error: ")
+                            || result.content == crate::agent::session::INTERRUPTED_TOOL_RESULT
+                    });
                     let status = if failed {
                         ToolCallStatus::Failed
                     } else {
                         ToolCallStatus::Completed
                     };
+                    let mut shown = presented_output(
+                        &result.name,
+                        crate::agent::shown_result(&result.content, failed),
+                        failed,
+                    );
+                    if ended.contains(&result.tool_use_id) {
+                        shown = crate::agent::left::ended_output(&shown).into();
+                    }
                     let fields = ToolCallUpdateFields::new().status(status).content(vec![
-                        ToolCallContent::from(truncate(&result.content, TOOL_OUTPUT_CAP)),
+                        ToolCallContent::from(truncate(&shown, TOOL_OUTPUT_CAP)),
                     ]);
-                    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                        call_id(&result.tool_use_id),
-                        fields,
-                    ))
+                    let stopped = failed && agent::cut_off(&result.name, &result.content);
+                    SessionUpdate::ToolCallUpdate(
+                        ToolCallUpdate::new(call_id(&result.tool_use_id), fields)
+                            .meta(interrupted_meta(stopped)),
+                    )
                 }
                 _ => continue,
             };
@@ -1099,6 +1561,80 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
         }
     }
     updates
+}
+
+/// `_meta.wizard.interrupted` on the update of a call that was stopped, so a client need not
+/// know the words it was stopped with, and in a replay on a reply that was cut off.
+fn interrupted_meta(stopped: bool) -> Option<Meta> {
+    stopped.then(|| {
+        Meta::from_iter([(
+            "wizard".to_string(),
+            serde_json::json!({ "interrupted": true }),
+        )])
+    })
+}
+
+/// A call made by a Claude Code name goes out as the call of the tool it stands for, so a
+/// client draws `Write` as it draws `write_file`: with its diff, at the approval and after.
+fn presented(event: AgentEvent) -> AgentEvent {
+    match event {
+        AgentEvent::ToolStarted { name, args } => AgentEvent::ToolStarted {
+            args: presented_args(&name, &args),
+            name: presented_name(&name).to_string(),
+        },
+        AgentEvent::ToolFinished { name, mut output } => {
+            output.content = presented_output(&name, &output.content, output.is_error).into_owned();
+            AgentEvent::ToolFinished {
+                name: presented_name(&name).to_string(),
+                output,
+            }
+        }
+        AgentEvent::PermissionRequest {
+            tool,
+            args,
+            reason,
+            offer,
+            gate,
+        } => AgentEvent::PermissionRequest {
+            args: presented_args(&tool, &args),
+            tool: presented_name(&tool).to_string(),
+            reason,
+            offer,
+            gate,
+        },
+        other => other,
+    }
+}
+
+/// A saved `!` command as it showed while it ran. `n` keeps its call id apart.
+fn shell_updates(command: &str, output: &str, n: usize) -> [SessionUpdate; 3] {
+    let id = ToolCallId::new(format!("history-shell-{n}"));
+    let args = serde_json::json!({ "command": command });
+    let failed = output.starts_with("Error: ");
+    let status = if failed {
+        ToolCallStatus::Failed
+    } else {
+        ToolCallStatus::Completed
+    };
+    let shown = output.strip_prefix("Error: ").unwrap_or(output);
+    let fields = ToolCallUpdateFields::new()
+        .status(status)
+        .content(vec![ToolCallContent::from(truncate(
+            shown,
+            TOOL_OUTPUT_CAP,
+        ))]);
+    [
+        SessionUpdate::UserMessageChunk(ContentChunk::new(ContentBlock::from(format!(
+            "!{command}"
+        )))),
+        SessionUpdate::ToolCall(
+            ToolCall::new(id.clone(), tool_title("execute", &args))
+                .kind(tool_kind("execute"))
+                .status(ToolCallStatus::Completed)
+                .raw_input(args),
+        ),
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(id, fields)),
+    ]
 }
 
 /// pi extensions start with the first prompt rather than with `session/new`, before anything
@@ -1129,7 +1665,7 @@ async fn start_extensions(
         }
         entry.cwd.clone()
     };
-    advertise_commands(connection, session_id.clone(), &cwd)
+    advertise_commands(state, connection, session_id.clone(), &cwd)
 }
 
 async fn run_prompt(
@@ -1138,8 +1674,13 @@ async fn run_prompt(
     connection: &ConnectionTo<Client>,
 ) -> Result<PromptResponse, acp::Error> {
     let session_id = args.session_id.clone();
+    drop(state.setting.lock().await);
     *state.prompting.lock().unwrap_or_else(|e| e.into_inner()) = Some(session_id.clone());
     let mut text = prompt_text(&args.prompt);
+    // only an answer to the question goes ahead, not a `/ui` after other things
+    if !text.trim_start().starts_with("/ui ") {
+        *state.ui_asked.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
     start_extensions(state, &session_id, connection).await?;
     // `!cmd` typed in the client, marked `"_meta": {"wizard": {"shell": true}}`: run as the
     // user's own `execute` call, through the same permission rules and hooks as the model's.
@@ -1171,7 +1712,10 @@ async fn run_prompt(
         &provider,
         &crate::config::providers::process_env,
     );
-    if let Some(why) = blocked {
+    if let Some(mut why) = blocked {
+        if state.signs_in.load(Ordering::Relaxed) {
+            why = crate::config::providers::in_place(why);
+        }
         connection.send_notification(SessionNotification::new(
             session_id.clone(),
             SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(why))),
@@ -1251,6 +1795,7 @@ async fn run_prompt(
         ask: true,
         questions: state.questions.load(Ordering::Relaxed),
         asked: HashMap::new(),
+        reply_over: false,
     };
 
     // Pump session updates out while the turn runs, then respond. Closing the
@@ -1393,6 +1938,7 @@ async fn run_prompt(
     };
 
     let (result, ()) = tokio::join!(turn, pump);
+    let provider = agent.active_provider();
     drop(agent);
     // Typed while the turn ran and changing what the agent is built from: run now.
     let waiting = match state.sessions.lock().await.get_mut(session_id.0.as_ref()) {
@@ -1402,7 +1948,7 @@ async fn run_prompt(
     for (line, save) in waiting {
         run_slash_command(state, &session_id, &line, save, connection).await?;
     }
-    let reason = result.map_err(prompt_failed)?;
+    let reason = result.map_err(|err| prompt_failed(err, &provider))?;
     Ok(PromptResponse::new(stop_reason(
         reason,
         cancel.is_cancelled(),
@@ -1413,7 +1959,7 @@ async fn run_prompt(
 /// only, and answer with what it said. No turn and no model call, except for
 /// the commands whose whole point is one (`/btw`, `/compact`, `/evolve`).
 ///
-/// A change to the model, effort, or mode is also sent as a
+/// A change to the model, effort, or permissions is also sent as a
 /// `config_option_update`, so the client's pickers show what the session now
 /// runs. With `save`, a provider, model or effort it picked is the default too.
 async fn run_slash_command(
@@ -1437,6 +1983,7 @@ async fn slash_command(
     save: bool,
     connection: &ConnectionTo<Client>,
 ) -> Result<(PromptResponse, Option<String>), acp::Error> {
+    let line = &*crate::commands::short_provider(line, &state.config().providers);
     let id = session_id.0.to_string();
     let (agent_cell, selection, cwd, session, fusion) = {
         let sessions = state.sessions.lock().await;
@@ -1473,9 +2020,15 @@ async fn slash_command(
                     pick: None,
                     base_change: None,
                     goal_turn: None,
+                    signs_in: state.signs_in.load(Ordering::Relaxed),
+                    sign_in: None,
+                    look: state.look(&id, false).await,
                     out: String::new(),
                 };
                 crate::commands::surface::dispatch(parsed, &mut surface).await;
+                if let Some((provider, force)) = surface.sign_in.take() {
+                    ask_to_sign_in(connection, session_id, &provider, force)?;
+                }
                 if let Some(config) = surface.base_change.take() {
                     *state.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(config);
                     providers_changed = true;
@@ -1500,12 +2053,18 @@ async fn slash_command(
         let mut switched = next.clone();
         switched.provider = provider;
         switched.model = model;
-        let line = if switched == next {
+        // The same model on a provider that has a new key or address is another client.
+        let same = switched == next;
+        let line = if same && !providers_changed {
             format!("already on {}", next.model_id())
         } else {
-            match build_session_agent(state, &switched, &cwd, session, Some(&agent)).await {
+            let build = build_session_agent(state, &switched, &cwd, session, Some(&mut *agent));
+            match watched(state, connection, false, build).await {
                 Ok(built) => {
-                    let mut line = format!("switched to model {}", switched.model_id());
+                    let mut line = match same {
+                        true => "this conversation uses it from now on".to_string(),
+                        false => format!("switched to model {}", switched.model_id()),
+                    };
                     if fusion {
                         line.push_str(" (fusion off)");
                     }
@@ -1530,6 +2089,11 @@ async fn slash_command(
         };
     }
     let fusion = fusion && rebuilt.is_none();
+    // A `/compact` the client cancelled ends as a cancelled prompt.
+    let cancelled = matches!(
+        crate::commands::SlashCommand::parse(line),
+        Some(Ok(crate::commands::SlashCommand::Compact))
+    ) && agent.cancel_handle().is_cancelled();
     {
         let mut sessions = state.sessions.lock().await;
         if let Some(entry) = sessions.get_mut(&id) {
@@ -1542,6 +2106,7 @@ async fn slash_command(
         }
     }
     drop(agent);
+    state.watch_tasks_of(&id).await;
 
     if let Some(pick) = pick.filter(|_| save)
         && let Err(err) = state.save_default(&pick)
@@ -1549,9 +2114,15 @@ async fn slash_command(
         answer.push_str(&format!("\n\nerror: not saved as your default: {err:#}"));
     }
     if !answer.is_empty() {
+        // Marked as one whole answer, so that a client which has sent several
+        // commands does not run theirs together.
+        let mut meta = Meta::new();
+        meta.insert("wizard".into(), serde_json::json!({ "answer": true }));
         connection.send_notification(SessionNotification::new(
             session_id.clone(),
-            SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(answer))),
+            SessionUpdate::AgentMessageChunk(
+                ContentChunk::new(ContentBlock::from(answer)).meta(meta),
+            ),
         ))?;
     }
     if next != selection || providers_changed {
@@ -1564,7 +2135,31 @@ async fn slash_command(
             SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(options)),
         ))?;
     }
-    Ok((PromptResponse::new(StopReason::EndTurn), goal_turn))
+    let reason = match cancelled {
+        true => StopReason::Cancelled,
+        false => StopReason::EndTurn,
+    };
+    Ok((PromptResponse::new(reason), goal_turn))
+}
+
+/// Have the client send `authenticate` for `provider`: the wait is its to
+/// show and to end.
+fn ask_to_sign_in(
+    connection: &ConnectionTo<Client>,
+    session_id: &SessionId,
+    provider: &str,
+    force: bool,
+) -> Result<(), acp::Error> {
+    let method = match provider {
+        "chatgpt" => auth::CHATGPT_OAUTH,
+        _ => auth::XAI_OAUTH,
+    };
+    let params = serde_json::json!({
+        "sessionId": session_id,
+        "methodId": method,
+        "force": force,
+    });
+    connection.send_notification(UntypedMessage::new(SIGN_IN, params)?)
 }
 
 /// A `/command` typed while a turn holds the agent. The table in [`crate::commands`] says which
@@ -1628,6 +2223,7 @@ async fn run_during_turn(
                 selection,
                 session,
                 cwd,
+                look: state.look(&id, true).await,
                 out: String::new(),
             };
             crate::commands::surface::dispatch(command, &mut surface).await;
@@ -1825,16 +2421,9 @@ fn plan_verdict(
 ) -> PlanVerdict {
     match answer {
         Ok(response) => {
-            // The client may attach what the user typed, as `_meta.feedback`. On a turned down
-            // plan it is the reason; on an approved one it rides along with the approval.
-            let typed = response
-                .meta
-                .as_ref()
-                .and_then(|m| m.get("feedback"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|f| !f.is_empty())
-                .map(str::to_string);
+            // On a turned down plan the typed text is the reason; on an approved one it rides
+            // along with the approval.
+            let typed = typed_feedback(response.meta.as_ref());
             match response.outcome {
                 RequestPermissionOutcome::Selected(picked)
                     if picked.option_id.0.as_ref() == APPROVE_PLAN =>
@@ -1854,6 +2443,12 @@ fn plan_verdict(
     }
 }
 
+/// What the person typed beside their answer, which a client sends as `_meta.feedback`.
+fn typed_feedback(meta: Option<&Meta>) -> Option<String> {
+    let typed = meta?.get("feedback")?.as_str()?.trim();
+    (!typed.is_empty()).then(|| typed.to_string())
+}
+
 /// The client's answer to a tool approval. A client that errors cannot be
 /// asked, so the call is refused the way a headless run refuses it.
 fn tool_answer(
@@ -1864,7 +2459,10 @@ fn tool_answer(
             RequestPermissionOutcome::Selected(picked) => match picked.option_id.0.as_ref() {
                 ALLOW_ONCE => PermissionAnswer::Allow { remember: false },
                 ALLOW_ALWAYS => PermissionAnswer::Allow { remember: true },
-                _ => PermissionAnswer::Deny { feedback: None },
+                // With a reason the model reads it and goes on; without one the turn stops.
+                _ => PermissionAnswer::Deny {
+                    feedback: typed_feedback(response.meta.as_ref()),
+                },
             },
             _ => PermissionAnswer::Deny { feedback: None },
         },
@@ -1900,6 +2498,8 @@ struct Translator {
     /// Ids handed out to approval requests, per tool, for the `ToolStarted`
     /// that follows to reuse: the client sees one call, not two.
     asked: HashMap<String, VecDeque<String>>,
+    /// The last reply is complete: more text starts a paragraph of its own.
+    reply_over: bool,
 }
 
 impl Translator {
@@ -2001,8 +2601,14 @@ impl Translator {
     }
 
     fn handle(&mut self, event: AgentEvent) {
-        match event {
-            AgentEvent::TextDelta(text) => {
+        match presented(event) {
+            AgentEvent::ReplyEnded => self.reply_over = true,
+            AgentEvent::TextDelta(mut text) => {
+                // An editor appends chunks to one message until something
+                // else comes between, and nothing does between two replies.
+                if std::mem::take(&mut self.reply_over) {
+                    text.insert_str(0, "\n\n");
+                }
                 self.send(SessionUpdate::AgentMessageChunk(ContentChunk::new(
                     ContentBlock::from(text),
                 )));
@@ -2013,6 +2619,7 @@ impl Translator {
                 )));
             }
             AgentEvent::ToolStarted { name, args } => {
+                self.reply_over = false;
                 let id = match self.asked.get_mut(&name).and_then(VecDeque::pop_front) {
                     Some(id) => id,
                     None => self.alloc_call_id(),
@@ -2027,6 +2634,23 @@ impl Translator {
                         .status(ToolCallStatus::InProgress)
                         .raw_input(args),
                 ));
+            }
+            AgentEvent::ToolOutputTail(tail) => {
+                // Commands run one at a time, so the oldest open one is the one printing.
+                let running = self
+                    .open_calls
+                    .iter()
+                    .filter(|(name, _)| tool_kind(name) == ToolKind::Execute)
+                    .find_map(|(_, calls)| calls.front());
+                if let Some((id, _args)) = running {
+                    let fields = ToolCallUpdateFields::new().content(vec![ToolCallContent::from(
+                        truncate(&tail, TOOL_OUTPUT_CAP),
+                    )]);
+                    self.send(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                        ToolCallId::new(id.clone()),
+                        fields,
+                    )));
+                }
             }
             AgentEvent::ToolFinished { name, output } => {
                 // Pair to the matching start (FIFO per name); mint a fresh id if
@@ -2046,10 +2670,11 @@ impl Translator {
                 let fields = ToolCallUpdateFields::new()
                     .status(status)
                     .content(vec![ToolCallContent::from(text)]);
-                self.send(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                    ToolCallId::new(id),
-                    fields,
-                )));
+                let stopped = output.is_error && agent::cut_off(&name, &output.content);
+                self.send(SessionUpdate::ToolCallUpdate(
+                    ToolCallUpdate::new(ToolCallId::new(id), fields)
+                        .meta(interrupted_meta(stopped)),
+                ));
                 // exit_plan only succeeds by leaving plan mode, approved or by omakase. Say so
                 // the way `/plan` does, or a client that tracks plan mode from those notices
                 // keeps showing it while the agent writes.
@@ -2130,6 +2755,7 @@ impl Translator {
             | AgentEvent::HookFired { .. }
             | AgentEvent::OmakaseProceeding { .. }
             | AgentEvent::Usage { .. }
+            | AgentEvent::Reasoning { .. }
             | AgentEvent::ContextSize { .. }
             | AgentEvent::UltraGuidance { .. }
             | AgentEvent::TaskStarted { .. }
@@ -2224,19 +2850,23 @@ fn internal<E: std::fmt::Display>(err: E) -> acp::Error {
 }
 
 /// A turn that ended in error. The turn has already put its detail and what to
-/// do next in the transcript; a provider that refused the key is answered as
-/// the authentication failure it is, not as an internal one.
-fn prompt_failed(err: anyhow::Error) -> acp::Error {
-    let refused = err
-        .downcast_ref::<crate::llm::ProviderError>()
-        .is_some_and(|provider| matches!(provider.status, Some(401 | 403)));
-    if !refused {
+/// do next in the transcript, so a failed model call is answered in the same
+/// words, for a client to see that it says nothing new. A provider that refused
+/// the key is answered as the authentication failure it is, not as an internal
+/// one.
+fn prompt_failed(err: anyhow::Error, config: &crate::config::ProviderConfig) -> acp::Error {
+    let Some(provider) = err.downcast_ref::<crate::llm::ProviderError>() else {
         return internal(err);
+    };
+    tracing::warn!("acp: {err:#}");
+    let mut detail = crate::llm::plain_error(&err);
+    if let Some(advice) = crate::config::providers::advice(&err, config) {
+        detail = format!("{detail}\n{advice}");
     }
-    let advice = crate::config::providers::advice(&err).unwrap_or_default();
-    let detail = format!("{err:#}\n{advice}");
-    tracing::warn!("acp: {detail}");
-    acp::Error::auth_required().data(detail)
+    match provider.status {
+        Some(401 | 403) => acp::Error::auth_required().data(detail),
+        _ => acp::util::internal_error(detail),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2319,6 +2949,16 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_name_goes_out_as_the_tool_it_stands_for() {
+        let call = llm::ToolCall::new("Write", json!({ "file_path": "a.txt", "content": "a\n" }));
+        let message = ChatMessage::new(Role::Assistant, vec![llm::ContentBlock::ToolUse(call)]);
+        let sent = serde_json::to_value(history_updates(&[message])).unwrap();
+        assert_eq!(sent[0]["title"], "write_file: a.txt");
+        assert_eq!(sent[0]["kind"], "edit");
+        assert_eq!(sent[0]["rawInput"]["path"], "a.txt");
+    }
+
+    #[test]
     fn tool_kind_classifies_the_native_tools() {
         assert_eq!(tool_kind("read_file"), ToolKind::Read);
         assert_eq!(tool_kind("edit_file"), ToolKind::Edit);
@@ -2382,6 +3022,7 @@ mod tests {
             ask: true,
             questions: false,
             asked: HashMap::new(),
+            reply_over: false,
         };
         translator.handle(AgentEvent::StreamRetrying);
         let Ok(Outgoing::Update(notification)) = rx.try_recv() else {
@@ -2410,6 +3051,7 @@ mod tests {
             ask: true,
             questions: false,
             asked: HashMap::new(),
+            reply_over: false,
         };
         translator.handle(AgentEvent::ToolStarted {
             name: crate::tools::plan::EXIT_PLAN_TOOL_NAME.to_string(),
@@ -2455,6 +3097,7 @@ mod tests {
                 ask: true,
                 questions: asked,
                 asked: HashMap::new(),
+                reply_over: false,
             };
             let (gate, answers) = InterviewGate::open();
             let questions = vec![InterviewQuestion {
@@ -2506,6 +3149,7 @@ mod tests {
             ask: true,
             questions: false,
             asked: HashMap::new(),
+            reply_over: false,
         };
         let item = |content: &str, status, form: Option<&str>| TodoItem {
             content: content.to_string(),
@@ -2552,6 +3196,7 @@ mod tests {
             ask: true,
             questions: false,
             asked: HashMap::new(),
+            reply_over: false,
         };
         let mut texts = |output: crate::tools::ToolOutput| {
             translator.handle(AgentEvent::ToolStarted {
@@ -2581,6 +3226,34 @@ mod tests {
         assert!(texts(crate::tools::ToolOutput::error("the plan was not accepted")).is_empty());
     }
 
+    #[test]
+    fn a_running_commands_output_goes_to_its_call() {
+        let (updates, mut rx) = mpsc::unbounded_channel();
+        let mut translator = Translator {
+            session_id: SessionId::new("session-1"),
+            updates,
+            next_call_id: Arc::new(AtomicU64::new(1)),
+            open_calls: HashMap::new(),
+            ask: true,
+            questions: false,
+            asked: HashMap::new(),
+            reply_over: false,
+        };
+        translator.handle(AgentEvent::ToolStarted {
+            name: "execute".into(),
+            args: serde_json::json!({"command": "make"}),
+        });
+        translator.handle(AgentEvent::ToolOutputTail("cc -c a.c\n".into()));
+        let mut seen = Vec::new();
+        while let Ok(Outgoing::Update(n)) = rx.try_recv() {
+            seen.push(serde_json::to_value(n.update).unwrap());
+        }
+        assert_eq!(seen[1]["sessionUpdate"], "tool_call_update");
+        assert_eq!(seen[1]["toolCallId"], seen[0]["toolCallId"]);
+        assert_eq!(seen[1]["content"][0]["content"]["text"], "cc -c a.c\n");
+        assert!(seen[1]["status"].is_null(), "it is still running");
+    }
+
     /// A notice and an error share the `[wizard]` prefix; `_meta.wizard.level` is what tells a
     /// client which one it holds.
     #[test]
@@ -2594,6 +3267,7 @@ mod tests {
             ask: true,
             questions: false,
             asked: HashMap::new(),
+            reply_over: false,
         };
         translator.handle(AgentEvent::Notice("elided 2 results".into()));
         translator.handle(AgentEvent::Error("401 bad key".into()));
@@ -2636,6 +3310,23 @@ mod tests {
         };
         assert!(plan_verdict(pick(APPROVE_PLAN)).approved);
         assert!(!plan_verdict(pick(KEEP_PLANNING)).approved);
+
+        // A tool turned down with a reason hands the model that reason.
+        let mut denied = pick(REJECT_ONCE).unwrap();
+        denied.meta = Some(Meta::from_iter([(
+            "feedback".to_string(),
+            json!(" use trash "),
+        )]));
+        assert_eq!(
+            tool_answer(Ok(denied)),
+            PermissionAnswer::Deny {
+                feedback: Some("use trash".to_string())
+            }
+        );
+        assert_eq!(
+            tool_answer(pick(REJECT_ONCE)),
+            PermissionAnswer::Deny { feedback: None }
+        );
         let mut typed = pick(KEEP_PLANNING).unwrap();
         let mut meta = Meta::new();
         meta.insert("feedback".to_string(), json!(" use tabs "));
@@ -2712,6 +3403,29 @@ mod tests {
         assert_eq!(text(chunk), "It is empty.");
     }
 
+    #[test]
+    fn history_updates_replay_a_shell_command_as_it_showed() {
+        let history = vec![ChatMessage::user(
+            "<bash-input>echo hiya</bash-input>\n<bash-output>hiya</bash-output>",
+        )];
+        let updates = history_updates(&history);
+        let [
+            SessionUpdate::UserMessageChunk(said),
+            SessionUpdate::ToolCall(call),
+            SessionUpdate::ToolCallUpdate(result),
+        ] = &updates[..]
+        else {
+            panic!("expected the command, its call and its output: {updates:?}");
+        };
+        assert_eq!(said.content, ContentBlock::from("!echo hiya".to_string()));
+        assert_eq!(call.raw_input, Some(json!({ "command": "echo hiya" })));
+        assert_eq!(result.tool_call_id, call.tool_call_id);
+        assert_eq!(
+            result.fields.content,
+            Some(vec![ToolCallContent::from("hiya".to_string())])
+        );
+    }
+
     /// A call that worked and printed `Error: ` replays as completed: the
     /// stored flag decides, not the text.
     #[test]
@@ -2734,6 +3448,66 @@ mod tests {
         assert_eq!(update.fields.status, Some(ToolCallStatus::Completed));
     }
 
+    #[test]
+    fn history_updates_mark_a_reply_that_was_cut_off() {
+        let history = [
+            ChatMessage::user("hello"),
+            ChatMessage::assistant_turn("It was a dark and", Vec::new(), Vec::new()),
+            ChatMessage::user(crate::agent::session::INTERRUPTED_REPLY),
+        ];
+        let updates = serde_json::to_value(history_updates(&history)).expect("serialize");
+        let updates = updates.as_array().expect("updates");
+        assert_eq!(updates.len(), 2, "the note is for the model: {updates:?}");
+        assert_eq!(updates[1]["_meta"]["wizard"]["interrupted"], true);
+    }
+
+    /// The placeholder for a call a killed run never answered carries no flag.
+    #[test]
+    fn history_updates_mark_an_interrupted_call_failed() {
+        let mut call = llm::ToolCall::new("execute", json!({ "command": "sleep 600" }));
+        call.id = "toolu_4".to_string();
+        let mut history = vec![
+            ChatMessage::user("run it"),
+            ChatMessage::assistant_turn("", Vec::new(), vec![call]),
+        ];
+        crate::agent::session::repair_dangling_tool_calls(&mut history);
+        let updates = history_updates(&history);
+        let SessionUpdate::ToolCallUpdate(update) = &updates[2] else {
+            panic!("expected the tool result: {:?}", updates[2]);
+        };
+        assert_eq!(update.fields.status, Some(ToolCallStatus::Failed));
+    }
+
+    /// A stopped subagent is said to be stopped, not only worded as it: a client need not
+    /// know the words.
+    #[test]
+    fn history_updates_say_which_calls_were_stopped() {
+        for (said, stopped) in [
+            (
+                "Error: tool 'spawn_subagent' failed: cancelled: the last thing it reported was:\nhm",
+                true,
+            ),
+            ("Error: tool 'spawn_subagent' failed: cancelled", true),
+            (crate::agent::session::INTERRUPTED_TOOL_RESULT, true),
+            (
+                "Error: tool 'spawn_subagent' failed: subagent 'worker' chat failed",
+                false,
+            ),
+        ] {
+            let mut call = llm::ToolCall::new("spawn_subagent", json!({}));
+            call.id = "toolu_5".to_string();
+            let history = vec![
+                ChatMessage::assistant_turn("", Vec::new(), vec![call]),
+                ChatMessage::tool_result("toolu_5", "spawn_subagent", said),
+            ];
+            let updates = history_updates(&history);
+            let SessionUpdate::ToolCallUpdate(update) = updates.last().expect("a result") else {
+                panic!("expected the tool result: {updates:?}");
+            };
+            assert_eq!(update.meta, interrupted_meta(stopped), "{said}");
+        }
+    }
+
     /// A call that failed replays as failed, not as one that worked.
     #[test]
     fn history_updates_keep_a_failed_call_failed() {
@@ -2753,6 +3527,7 @@ mod tests {
 
     fn listed(id: &str, cwd: &str, title: &str) -> ListedSession {
         ListedSession {
+            key: id.to_string(),
             id: id.to_string(),
             cwd: cwd.to_string(),
             title: title.to_string(),
@@ -2812,6 +3587,14 @@ mod tests {
     }
 
     #[test]
+    fn session_list_keys_sort_by_last_write_then_id() {
+        let at = |secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        assert!(list_key(at(2), "2026-01-01") > list_key(at(1), "2026-02-02"));
+        assert!(list_key(at(10), "a") > list_key(at(9), "b"));
+        assert!(list_key(at(1), "x-002") > list_key(at(1), "x"));
+    }
+
+    #[test]
     fn session_titles_are_trimmed_and_capped() {
         assert_eq!(truncate_title("  fix the build \n"), "fix the build");
         let long = "é".repeat(SESSION_TITLE_CHARS + 5);
@@ -2868,7 +3651,12 @@ mod tests {
     #[test]
     fn a_refused_key_is_an_auth_error() {
         let refused: anyhow::Error = crate::llm::ProviderError::http(401, "bad key").into();
-        let err = prompt_failed(refused);
+        let provider = crate::config::ProviderConfig {
+            name: "fake".to_string(),
+            kind: crate::llm::registry::ProviderKind::OPENAI,
+            ..crate::config::ProviderConfig::default()
+        };
+        let err = prompt_failed(refused, &provider);
         assert_eq!(err.code, acp::ErrorCode::AuthRequired);
         let data = err.data.expect("detail rides in data").to_string();
         assert!(
@@ -2876,7 +3664,51 @@ mod tests {
             "{data}"
         );
 
-        let other = prompt_failed(anyhow::anyhow!("disk full"));
+        // out of credit: the server's words, not the layers and the body
+        let body = r#"402 Payment Required: {"error": {"message": "out of credit"}}"#;
+        let broke = anyhow::Error::from(crate::llm::ProviderError::http(402, body))
+            .context("starting chat completion");
+        let said = prompt_failed(broke, &provider)
+            .data
+            .expect("detail")
+            .to_string();
+        assert!(said.contains("out of credit"), "{said}");
+        assert!(
+            !said.contains("starting chat") && !said.contains("{"),
+            "{said}"
+        );
+
+        let other = prompt_failed(anyhow::anyhow!("disk full"), &provider);
         assert_eq!(other.code, acp::ErrorCode::InternalError);
+    }
+
+    #[tokio::test]
+    async fn a_task_is_told_once_and_the_watcher_ends_with_the_session() {
+        use crate::tools::tasks::TaskStatus;
+        let registry = Arc::new(TaskRegistry::new());
+        let (told, mut news) = mpsc::unbounded_channel();
+        let watch = TaskWatch::start(Arc::clone(&registry), "s".into(), false, move |params| {
+            told.send(params).is_ok()
+        });
+        tokio::task::yield_now().await;
+        assert!(news.try_recv().is_err(), "nothing to say yet");
+
+        // started and ended before the watcher runs again
+        let (id, _kill) = registry.add_virtual("true");
+        registry.finish_virtual(id, TaskStatus::Done(0));
+        let first = news.recv().await.expect("told");
+        assert_eq!(first["running"], 0);
+        assert_eq!(first["ended"].as_array().map(Vec::len), Some(1), "{first}");
+
+        // the next one wakes it: a start alone, without the first again
+        let _second = registry.add_virtual("sleep 9");
+        let second = news.recv().await.expect("told");
+        assert_eq!(second["running"], 1);
+        assert_eq!(second["ended"], serde_json::json!([]));
+
+        drop(watch);
+        // its end of the channel goes with it
+        assert!(news.recv().await.is_none());
+        assert_eq!(Arc::strong_count(&registry), 1);
     }
 }

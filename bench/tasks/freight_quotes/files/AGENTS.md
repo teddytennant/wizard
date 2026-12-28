@@ -1,0 +1,3 @@
+- Through freight (same carrier) needs neither handling time nor a handling fee. Storage limits still apply.
+- Departures must be at or after handling finishes but strictly before arrival plus the storage limit.
+- For tied quotes prefer the most recent inbound arrival, then the lower inbound leg ID.

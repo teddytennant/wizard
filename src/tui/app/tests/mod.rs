@@ -26,6 +26,7 @@ fn records(messages: Vec<crate::llm::ChatMessage>) -> Vec<crate::agent::session:
                 message,
                 system_note: false,
                 keeps: None,
+                sized: None,
             })
         })
         .collect()
@@ -277,7 +278,7 @@ fn slash_filters_suggestions_by_prefix() {
     let names: Vec<&str> = app.suggestions.iter().map(|s| s.name.as_str()).collect();
     // Prefix matches first, the shorter name before the longer (Claude Code's order), then the
     // rest ("me*mo*ry").
-    assert_eq!(&names[..2], ["mode", "model"]);
+    assert_eq!(names[0], "model");
     let first_substring = names
         .iter()
         .position(|name| !name.starts_with("mo"))
@@ -376,15 +377,14 @@ fn enter_on_partial_arg_command_completes_and_waits() {
 
 #[test]
 fn exactly_typed_command_wins_over_longer_completion() {
-    // "model" prefix-matches the typed "mode"; Enter must still run
-    // /mode itself, not complete to /model.
     let mut app = app();
-    type_str(&mut app, "/mode");
-    assert_eq!(app.suggestions[0].name, "mode");
+    app.custom_commands = vec![custom("models-report", "report", None)];
+    type_str(&mut app, "/model");
+    assert_eq!(app.suggestions[0].name, "model");
     let action = press(&mut app, KeyCode::Enter);
     assert!(matches!(
         action,
-        Some(AppAction::Command(SlashCommand::Mode(None)))
+        Some(AppAction::Command(SlashCommand::Model(None)))
     ));
 }
 
@@ -408,13 +408,13 @@ fn custom_commands_appear_in_suggestions_after_builtins() {
     )];
     type_str(&mut app, "/mo");
     let names: Vec<&str> = app.suggestions.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(&names[..2], ["mode", "model"]);
+    assert_eq!(names[0], "model");
     let at = names
         .iter()
         .position(|name| *name == "models-report")
         .expect("the custom command is suggested");
     assert!(
-        names[..at].contains(&"mode"),
+        names[..at].contains(&"model"),
         "built-ins come before custom commands: {names:?}"
     );
     let spec = &app.suggestions[at];
@@ -439,6 +439,7 @@ fn typed_custom_command_submits_the_expanded_prompt() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn unknown_slash_command_is_answered_here_and_a_path_is_still_a_prompt() {
     let mut app = app();
@@ -461,12 +462,12 @@ fn unknown_slash_command_is_answered_here_and_a_path_is_still_a_prompt() {
 #[test]
 fn builtin_command_with_bad_args_keeps_its_usage_notice() {
     let mut app = app();
-    type_str(&mut app, "/mode warlock");
+    type_str(&mut app, "/effort warlock");
     let action = press(&mut app, KeyCode::Enter);
     assert!(action.is_none());
     assert!(matches!(
         app.transcript.last(),
-        Some(TranscriptItem::Notice(text)) if text.contains("unknown mode")
+        Some(TranscriptItem::Notice(text)) if text.contains("unknown effort")
     ));
 }
 
@@ -715,6 +716,24 @@ fn load_transcript_replays_the_agents_system_notes_as_notices() {
         app.transcript.get(1),
         Some(TranscriptItem::Notice(text)) if text.starts_with("[note]")
     ));
+}
+
+#[test]
+fn load_transcript_says_a_cut_off_reply_was_stopped() {
+    let mut app = app();
+    replay(
+        &mut app,
+        vec![
+            crate::llm::ChatMessage::user("hello"),
+            crate::llm::ChatMessage::assistant_turn("It was a", Vec::new(), Vec::new()),
+            crate::llm::ChatMessage::user(crate::agent::session::INTERRUPTED_REPLY),
+        ],
+    );
+    let last = app.transcript.last();
+    assert!(
+        matches!(last, Some(TranscriptItem::Notice(text)) if text == "turn stopped"),
+        "{last:?}"
+    );
 }
 
 /// The session file does not record whether a tool call failed, so a reloaded
@@ -1102,6 +1121,22 @@ fn ctrl_c_idle_arms_then_exits() {
     assert!(app.should_quit, "second press exits");
 }
 
+/// `/compact` is not a turn, but its summary call is just as stoppable.
+#[test]
+fn ctrl_c_and_esc_interrupt_a_compaction() {
+    let mut app = app();
+    app.compacting = true;
+    assert!(matches!(
+        press(&mut app, KeyCode::Esc),
+        Some(AppAction::Interrupt)
+    ));
+    assert!(matches!(
+        press_ctrl(&mut app, 'c'),
+        Some(AppAction::Interrupt)
+    ));
+    assert!(!app.should_quit);
+}
+
 #[test]
 fn ctrl_c_busy_interrupts_then_exits() {
     let mut app = app();
@@ -1251,12 +1286,18 @@ fn usage_events_drive_session_totals_and_the_context_meter() {
         completion_tokens: 20,
         cache_read_tokens: 0,
         cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
+        billed_by: None,
+        api_ms: 0,
     });
     app.handle_agent_event(AgentEvent::Usage {
         prompt_tokens: 50,
         completion_tokens: 5,
         cache_read_tokens: 0,
         cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
+        billed_by: None,
+        api_ms: 0,
     });
     // Session lifetime still accumulates for /cost.
     assert_eq!(app.status.prompt_tokens, 150);
@@ -1891,9 +1932,6 @@ fn backtab_cycles_out_of_genie() {
     let mut app = app();
     let action = press(&mut app, KeyCode::BackTab);
     assert!(matches!(action, Some(AppAction::CycleMode)));
-
-    app.config.mode = crate::config::Mode::Sovereign;
-    assert!(press(&mut app, KeyCode::BackTab).is_none());
 }
 
 #[test]
@@ -1934,16 +1972,16 @@ fn ctrl_f_opens_find_and_escape_closes_it() {
 fn backtab_in_a_picker_still_navigates() {
     let mut app = app();
     app.picker = Some(Picker {
-        kind: PickerKind::Mode,
-        title: " select mode ".to_string(),
+        kind: PickerKind::Effort,
+        title: " select effort ".to_string(),
         items: vec![
             PickerItem {
-                value: "genie".to_string(),
+                value: "low".to_string(),
                 detail: String::new(),
                 current: true,
             },
             PickerItem {
-                value: "sovereign".to_string(),
+                value: "high".to_string(),
                 detail: String::new(),
                 current: false,
             },
@@ -2061,7 +2099,6 @@ fn agent_runnable_allows_self_config_and_info_commands() {
     for input in [
         "/effort high",
         "/model claude-sonnet-5",
-        "/mode sovereign",
         "/goal ship it",
         "/goal",
         "/status",
@@ -2095,7 +2132,6 @@ fn agent_runnable_refuses_pickers_and_dangerous_commands() {
     for input in [
         "/effort",   // interactive picker without an argument
         "/model",    // interactive picker without an argument
-        "/mode",     // interactive picker without an argument
         "/quit",     // ends the session
         "/clear",    // wipes the conversation
         "/rewind 2", // restores checkpoints
@@ -2265,9 +2301,9 @@ fn picker_home_and_end_go_to_the_ends() {
         current: false,
     };
     app.picker = Some(Picker {
-        kind: PickerKind::Mode,
-        title: " select mode ".to_string(),
-        items: vec![item("genie"), item("sovereign"), item("chat")],
+        kind: PickerKind::Effort,
+        title: " select effort ".to_string(),
+        items: vec![item("low"), item("medium"), item("high")],
         selected: 1,
         filter: String::new(),
     });
@@ -2281,10 +2317,10 @@ fn picker_home_and_end_go_to_the_ends() {
 fn picker_escape_cancels() {
     let mut app = app();
     app.picker = Some(Picker {
-        kind: PickerKind::Mode,
-        title: " select mode ".to_string(),
+        kind: PickerKind::Effort,
+        title: " select effort ".to_string(),
         items: vec![PickerItem {
-            value: "genie".to_string(),
+            value: "low".to_string(),
             detail: String::new(),
             current: true,
         }],
@@ -3607,6 +3643,21 @@ fn esc_from_a_pane_lands_in_the_composer_in_one_press() {
 }
 
 #[test]
+fn a_command_hidden_in_a_folded_paste_is_sent_as_text() {
+    for hidden in ["!touch x", "/clear"] {
+        let mut app = app();
+        let pasted = format!("{hidden}\n{}", "line\n".repeat(20));
+        app.handle_paste(&pasted);
+        assert!(app.input.starts_with("[Pasted"), "{}", app.input);
+        let Some(AppAction::Submit(prepared)) = press(&mut app, KeyCode::Enter) else {
+            panic!("{hidden} was not sent as a prompt");
+        };
+        assert!(!prepared.shell);
+        assert!(prepared.text.starts_with(hidden), "{}", prepared.text);
+    }
+}
+
+#[test]
 fn an_aborted_turn_closes_out_the_panes_it_left_running() {
     let mut app = app_with_panes(3);
     // The first run finished before the interrupt; the other two were still
@@ -3941,7 +3992,7 @@ fn welcome_hides_while_a_turn_is_in_flight_and_returns_after() {
 fn builtin_with_bad_args_still_dismisses_the_welcome_screen() {
     let mut app = app();
     assert!(app.welcome_visible());
-    type_str(&mut app, "/mode warlock");
+    type_str(&mut app, "/effort warlock");
     press(&mut app, KeyCode::Enter);
     assert!(
         !app.welcome_visible(),
@@ -3965,7 +4016,7 @@ use crate::tui::theme::{self, ColorDepth, Token};
 /// notices both plain and error, markdown (heading, prose, inline code, link,
 /// quote, list, fenced code), the todo band, the subagent rail in all three
 /// states, the `/diff` sidebar with all four line kinds, the composer, and a
-/// status bar carrying the sovereign warning.
+/// status bar.
 ///
 /// It is the fixture the per-theme snapshots render, so anything added to the
 /// UI belongs here too: a token that nothing paints is a token nobody tests.
@@ -3980,10 +4031,6 @@ fn themed_fixture() -> App {
     app.transcript.set_compact(false);
     app.welcome_dismissed = true;
     app.tick = 0;
-    // Sovereign is the mode the status bar renders as a warning.
-    app.status.mode = Mode::Sovereign;
-    app.config.mode = Mode::Sovereign;
-
     // The turn boundary and the prompt come in by the replay door, because a
     // `TurnMarker` only exists in a session file, the fixture is a session,
     // resumed, and then continued live, which is the pair of doors the whole
@@ -3999,6 +4046,7 @@ fn themed_fixture() -> App {
             message: ChatMessage::user("show me the theme"),
             system_note: false,
             keeps: None,
+            sized: None,
         }),
     ]);
 
@@ -4146,7 +4194,7 @@ fn the_low_color_fallback_paints_only_sixteen_color_values() {
     // What Windows ConHost gets. Every cell of a full frame, including the
     // syntax highlighter's own greys, has to land inside the 16-color palette:
     // one stray 24-bit escape and the whole screen fills with garbage.
-    for name in ["minimal", "codex"] {
+    for name in ["minimal", "wizard"] {
         let theme = theme::load(name)
             .expect("loads")
             .with_depth(ColorDepth::Ansi16);
@@ -4172,7 +4220,7 @@ fn a_theme_swap_repaints_the_next_frame() {
     let _pinned = theme::pin(theme::minimal());
     let app = themed_fixture();
     let before = palette(&screen(&app, 100, 40));
-    theme::set_active_by_name("codex").expect("swaps");
+    theme::set_active_by_name("wizard").expect("swaps");
     let after = palette(&screen(&app, 100, 40));
     assert_ne!(before, after, "the frame kept its old palette");
     assert!(
@@ -4797,8 +4845,8 @@ mod images;
 mod skins;
 mod slash_parse;
 
-/// A look hands over provider B in sovereign mode; changing effort here saves
-/// the effort and leaves the user's provider A and genie mode in the file.
+/// A look hands over provider B; changing effort here saves
+/// the effort and leaves the user's provider A in the file.
 #[test]
 fn a_handed_over_session_never_lands_in_config_toml() {
     let provider = |name: &str| crate::config::ProviderConfig {
@@ -4816,45 +4864,36 @@ fn a_handed_over_session_never_lands_in_config_toml() {
     let mut config = Config {
         providers: vec![provider("a"), provider("b")],
         active_provider: Some("a".into()),
-        mode: Mode::Genie,
         ..Config::default()
     };
     let handoff = crate::tui::skin::handoff::Handoff {
         session: Some("s1".into()),
         provider: "b".into(),
         model: "b-other".into(),
-        mode: Mode::Sovereign,
         effort: None,
         plan: false,
         omakase: false,
     };
-    let overlay = handoff.overlay(&mut config);
+    let file = config.clone();
+    handoff.apply(&mut config);
+    let overlay = crate::tui::skin::handoff::Overlay::between(file, config.clone());
     let mut app = App::new(config);
     app.handed_over = Some(overlay);
     assert_eq!(app.config.active().name, "b");
-    assert_eq!(app.config.mode, Mode::Sovereign);
 
     // what /effort high does before it saves
     app.config.reasoning_effort = Some(ReasoningEffort::High);
     let written = toml::to_string_pretty(&app.config_to_save()).expect("serializes");
     let saved: Config = toml::from_str(&written).expect("parses");
     assert_eq!(saved.active_provider.as_deref(), Some("a"));
-    assert_eq!(saved.mode, Mode::Genie);
     assert_eq!(saved.reasoning_effort, Some(ReasoningEffort::High));
     let b = saved.providers.iter().find(|p| p.name == "b").expect("b");
     assert_eq!(b.model, "b-model");
 
     // a provider the user picks here is theirs to keep
     app.config.active_provider = Some("a".into());
-    app.config.mode = Mode::Chat;
     let saved = app.config_to_save();
     assert_eq!(saved.active_provider.as_deref(), Some("a"));
-    assert_eq!(saved.mode, Mode::Chat);
-
-    // and so is the handed-over mode, once the user picks it here
-    app.config.mode = Mode::Sovereign;
-    app.keep(crate::tui::skin::handoff::Setting::Mode);
-    assert_eq!(app.config_to_save().mode, Mode::Sovereign);
 }
 
 /// Claude Code's shortcuts panel is not a mode: typing dismisses it and the

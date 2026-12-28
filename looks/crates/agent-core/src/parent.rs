@@ -7,22 +7,30 @@
 //! first thing, which polls for the parent and leaves when it is gone. That works on macOS,
 //! where there is no pdeathsig, and is not fooled by the spawning thread ending early.
 
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 extern "C" {
     fn getppid() -> i32;
     fn raise(sig: i32) -> i32;
     fn _exit(code: i32) -> !;
 }
 
+#[cfg(unix)]
 const SIGTERM: i32 = 15;
 
 /// The parent's pid, set in the environment of a child that should die with it.
 pub const ENV: &str = "WIZARD_PARENT_PID";
 
+/// What to do first when the parent is gone, where there is no signal to say so.
+pub static BEFORE_LEAVING: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
 /// How often the child looks at who its parent is.
+#[cfg(unix)]
 const POLL: Duration = Duration::from_millis(500);
 /// How long the child gets to leave once it has been told, before it is ended.
+#[cfg(unix)]
 const GRACE: Duration = Duration::from_secs(5);
 
 /// Child side: when the parent named in [`ENV`] is gone, SIGTERM this process so it leaves the
@@ -39,6 +47,23 @@ pub fn exit_with_parent() {
     let Some(parent) = raw.to_str().and_then(|raw| raw.parse::<i32>().ok()) else {
         return;
     };
+    #[cfg(unix)]
+    watch(parent);
+    #[cfg(windows)]
+    let _ = std::thread::Builder::new()
+        .name("parent-watch".into())
+        .spawn(move || {
+            crate::win::wait_for(parent as u32);
+            if let Some(first) = BEFORE_LEAVING.get() {
+                first();
+            }
+            crate::procs::kill_all();
+            std::process::exit(143);
+        });
+}
+
+#[cfg(unix)]
+fn watch(parent: i32) {
     // SAFETY: a plain getter.
     let orphaned = move || unsafe { getppid() } != parent;
     let leave = || {
@@ -60,6 +85,7 @@ pub fn exit_with_parent() {
         });
 }
 
+#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     use super::*;

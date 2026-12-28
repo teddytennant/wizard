@@ -11,8 +11,8 @@ curl -fsSL https://raw.githubusercontent.com/teddytennant/wizard/main/install.sh
 This works on Linux and macOS. The script:
 
 1. Detects your OS and CPU architecture.
-2. Downloads the release tarball from GitHub (or a [mirror](#the-download-mirror)), checks `checksums.txt` against its minisign signature and the tarball against `checksums.txt`, and aborts on any failure. The check needs `minisign`, an OpenSSL with ed25519 and blake2b, or `python3`; see [SECURITY.md](../SECURITY.md#release-signing).
-3. Installs `wizard` and the `wizard-ui-*` looks into `WIZARD_INSTALL_DIR`.
+2. Downloads the release tarball from GitHub (or a [mirror](#the-download-mirror)), checks `checksums.txt` against its minisign signature and the tarball against `checksums.txt`, and aborts on any failure. The check needs `minisign`, an OpenSSL with ed25519 and blake2b, or `python3`; see [SECURITY.md](SECURITY.md#release-signing).
+3. Installs `wizard` and its native terminal client, `wizard-tui`, into `WIZARD_INSTALL_DIR`.
 4. Writes the default loadout: `~/.wizard/mcp.toml` (Playwright browser MCP) and `~/.wizard/subagents/*.toml` (reviewer, researcher, tester, documenter), each file only if it isn't there yet.
 
 It installs no model and writes no `config.toml`. When no prebuilt asset runs on the machine, it builds from source instead.
@@ -47,17 +47,58 @@ pkg install rust git clang make pkg-config openssl curl
 curl -fsSL https://raw.githubusercontent.com/teddytennant/wizard/main/install.sh | bash
 ```
 
-The installer sets `WIZARD_INSTALL_DIR=$PREFIX/bin` (no `sudo`), clones the newest release tag, runs `cargo build --release` and installs the result. It skips the llama.cpp and Ollama installers, and `WIZARD_BYOM` or `WIZARD_USE_OLLAMA` install the binary only. Pick a cloud provider on first run, or put a Termux-built `llama-server` on `PATH` or in `~/.wizard/bin`. `wizard update` on Termux builds the new tag from source.
+The installer builds the newest release tag into `$PREFIX/bin` (no `sudo`). It skips the llama.cpp and Ollama installers even with `WIZARD_BYOM` or `WIZARD_USE_OLLAMA`. Pick a cloud provider on first run, or put a Termux-built `llama-server` on `PATH` or in `~/.wizard/bin`. `wizard update` on Termux builds the new tag from source.
 
 ### Build from source
 
 ```bash
 git clone https://github.com/teddytennant/wizard
-cd wizard && cargo build --release
-install -m755 target/release/wizard ~/.local/bin/wizard
+cd wizard
+cargo build --release
+cargo build --release --manifest-path looks/Cargo.toml -p wizard-tui
+mkdir -p ~/.local/bin
+install -m755 target/release/wizard looks/target/release/wizard-tui ~/.local/bin/
 ```
 
-This needs Rust 1.88 or newer. `WIZARD_BUILD_FROM_SOURCE=1` makes the installer do the same with the latest release tag.
+Use stable Rust (1.88 or newer) and put `~/.local/bin` on your `PATH`. The native `wizard-tui` is built separately from the agent. Without it, `wizard` uses its built-in terminal UI. `WIZARD_BUILD_FROM_SOURCE=1` tells the installer to build from the latest release tag.
+
+### Windows
+
+On Windows 10 or 11 x64, download `wizard-x86_64-pc-windows-msvc.tar.gz`, `checksums.txt` and `checksums.txt.minisig` from the [same release](https://github.com/teddytennant/wizard/releases/latest). Save [wizard-release.pub](https://raw.githubusercontent.com/teddytennant/wizard/main/wizard-release.pub) in the same folder.
+
+With [minisign](https://jedisct1.github.io/minisign/) on your `PATH`, open PowerShell in that folder. This checks the signature and the download before unpacking both programs:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $asset = 'wizard-x86_64-pc-windows-msvc.tar.gz'
+    minisign -Vm checksums.txt -p wizard-release.pub
+    if ($LASTEXITCODE) { throw 'Invalid release signature' }
+    $hash = (Get-FileHash $asset -Algorithm SHA256).Hash
+    if ((Get-Content checksums.txt) -notcontains "$hash  $asset") { throw 'Checksum mismatch' }
+    $dir = Join-Path $env:LOCALAPPDATA 'Programs\Wizard'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    tar.exe -xzf $asset -C $dir
+    if ($LASTEXITCODE) { throw 'Extraction failed' }
+    & "$dir\wizard.exe" --version
+}
+```
+
+Add `%LOCALAPPDATA%\Programs\Wizard` to your user `Path`, open a new terminal and run `wizard`. Keep `wizard.exe` and `wizard-tui.exe` together. Use `wizard update` for later releases. Neither install nor update needs Rust or Visual Studio.
+
+Start it from any shell. The agent's own commands run in PowerShell: `pwsh` when PowerShell 7 is installed, else the Windows PowerShell 5.1 that comes with Windows. The model is told which. To use another shell, name it in `~/.wizard/config.toml`:
+
+```toml
+[shell]
+program = "nu"
+```
+
+What differs from Linux and macOS:
+
+- `wizard gateway install` and `wizard scheduler install` need systemd or launchd ([Services](services.md)).
+- `wizard lab`, `wizard core` and `--harness` do not run.
+- `/ui` has `wizard` only. The looks modeled on other agents are not ported.
+- Ctrl+Z does not suspend Wizard, because Windows cannot suspend a program.
 
 ### Platforms
 
@@ -66,7 +107,7 @@ This needs Rust 1.88 or newer. `WIZARD_BUILD_FROM_SOURCE=1` makes the installer 
 | Linux x86_64, aarch64 | Prebuilt glibc and static musl binaries; NixOS gets musl |
 | macOS Apple silicon, Intel | Prebuilt binaries; the local stack uses a Metal `llama-server` |
 | Termux (Android) | Source build into `$PREFIX/bin`; no local model runtime from the installer |
-| Windows | Use WSL2 |
+| Windows 10, 11 x86_64 | [Prebuilt binaries](#windows); the default look only |
 
 ### Install flavors
 
@@ -78,7 +119,7 @@ The flavors are mutually exclusive; combining `WIZARD_LOCAL`, `WIZARD_MINIMAL` a
 | `WIZARD_LOCAL=1` | Default plus llama.cpp, a GGUF sized to your hardware, and `config.toml` ([details](byom.md#model-tiers)) |
 | `WIZARD_USE_OLLAMA=1` | Like `WIZARD_LOCAL=1`, but installs Ollama and pulls the tier's tag. Implies `WIZARD_LOCAL` |
 | `WIZARD_BYOM=1` | Default plus Ollama; you pick the model in onboarding ([details](byom.md#the-installers-byom-flavor)) |
-| `WIZARD_MINIMAL=1` | Binary only: no looks, no loadout |
+| `WIZARD_MINIMAL=1` | `wizard` and `wizard-tui`, no loadout |
 
 Set the variable on the `bash` side of the pipe: `curl -fsSL …/install.sh | WIZARD_LOCAL=1 bash`.
 
@@ -91,7 +132,7 @@ Set the variable on the `bash` side of the pipe: `curl -fsSL …/install.sh | WI
 | `WIZARD_LOCAL` | `0` | `1` preinstalls llama.cpp and a model |
 | `WIZARD_USE_OLLAMA` | `0` | `1` preinstalls Ollama and a model |
 | `WIZARD_BYOM` | `0` | `1` installs Ollama and leaves the model to onboarding |
-| `WIZARD_MINIMAL` | `0` | `1` installs the binary only. `WIZARD_BESPOKE=1` is a deprecated alias |
+| `WIZARD_MINIMAL` | `0` | `1` installs only `wizard` and `wizard-tui`. `WIZARD_BESPOKE=1` is a deprecated alias |
 | `WIZARD_MODEL` | detected | Local flavors: force a tier (`qwen3.6:35b`, `qwen3.6:27b`, `qwen3.5:9b`, `qwen3.5:4b`). With `WIZARD_BYOM=1`: pull this tag and write the config |
 | `WIZARD_SKIP_MODEL_PULL` | `0` | `1` skips the model download |
 | `WIZARD_SKIP_LLAMACPP_INSTALL` | `0` | `1` when `llama-server` is managed elsewhere |
@@ -118,9 +159,13 @@ WIZARD_MIRROR=https://dl.example.com wizard update
 
 Assets are read from `<mirror>/<tag>/<asset>`, for example `https://dl.example.com/v2026.11.30/wizard-x86_64-unknown-linux-gnu.tar.gz`. The tag always comes from GitHub, so a stale mirror can't hold you on an old release. Any mirror failure (DNS, a 404, a release it hasn't picked up) falls back to GitHub and says so. A mirror's files get the same signature and digest checks as GitHub's, and a file that fails them is refused outright rather than replaced from GitHub. There is no default mirror.
 
-## The GUI
+## Optional clients
 
-`wizard gui` opens Wizard GUI, the desktop app. Release binaries for Linux (glibc, x86_64 and aarch64) and Apple silicon carry it inside and unpack it to `~/.wizard/gui/` on first use; other builds start an installed copy from the `wizard-gui-<version>-<platform>` release assets. See [gui/README.md](../gui/README.md).
+Run `wizard gui` or `wizard ui pi` to fetch a missing client when a signed build is available for your platform. For source builds see [wizard-clients](https://github.com/teddytennant/wizard-clients):
+
+- **Desktop:** `wizard gui` opens the installed app. `wizard gui --path` prints its location.
+- **Android:** connect over SSH to run `wizard acp` on another machine. To run Wizard directly on Android, use [Termux](#termux-android).
+- **Terminal:** pick one of the [five optional looks](https://github.com/teddytennant/wizard-clients/blob/main/docs/ui-skins.md) and switch with `/ui <name>`. `/ui wizard` returns to the native TUI.
 
 ## First run
 
@@ -138,9 +183,9 @@ With no config, Wizard asks "How do you want to run Wizard?":
 
 Wizard writes `~/.wizard/config.toml` and opens the TUI. Esc goes back one screen; Ctrl-C quits without saving. While the transcript is empty, the card offers up to three starter prompts drawn from the directory: ↓ then Enter runs one.
 
-Everything else is under `/setup` (same as `/settings`) inside Wizard: providers, model, mode, interface, web search, the Telegram gateway and importing from Claude Code. `wizard --onboard` (or `wizard setup`) asks all of those questions from the shell, including the BYOM llama.cpp and Ollama providers.
+Inside Wizard, `/provider`, `/model`, `/effort` and `/ui` change their setting and save it. `wizard setup` (or `wizard --onboard`) asks about everything from the shell: providers, including the BYOM llama.cpp and Ollama ones, model, interface, web search, the Telegram gateway and importing from Claude Code.
 
-`wizard -p "<task>"`, piped input, `wizard acp` and `wizard mcp-serve` never open onboarding. Without a config they exit with ``no config yet: run `wizard` once to pick a provider``, unless the run names `--provider` or is a sovereign, chat or continuous `-p` job, which runs on the defaults and the `WIZARD_*` environment. See [Headless runs](headless.md).
+`wizard -p "<task>"`, piped input, `wizard acp` and `wizard mcp-serve` never open onboarding. Without a config they exit with ``no config yet: run `wizard` once to pick a provider``, unless the run names `--provider` or is a `-p` job, which runs on the defaults and the `WIZARD_*` environment. See [Headless runs](headless.md).
 
 To time the first run on your machine, `contrib/first-run-pty.py --bin target/release/wizard --out /tmp/screens` drives it under a pty with a fresh HOME. `--scenario oauth` times the xAI sign-in and `--scenario compat` a local endpoint; with `WIZARD_PTY_KEY` set it pastes that key, and without it the run is offline.
 
@@ -169,7 +214,7 @@ The same steps as commands, for scripts and for the looks without the list:
 ```
 /provider add openai sk-...            a name and its key
 /provider add openai                   uses $OPENAI_API_KEY when it is exported
-/provider add claude sk-ant-... claude-haiku-4-5
+/provider add claude sk-ant-... claude-haiku-5-5
 /provider add ollama                   the Ollama on this machine ($OLLAMA_HOST)
 /provider add http://127.0.0.1:8080/v1 any OpenAI-compatible server, key optional
 /provider add cloudflare <token> <account id>
@@ -216,6 +261,8 @@ Wizard opens the browser, catches the callback on localhost, stores the tokens i
 
 `wizard --login chatgpt` (or `/login chatgpt` in the TUI, or the "ChatGPT subscription" row of `/provider add`) signs in to OpenAI's Codex backend (not the public API), stores tokens in `~/.wizard/chatgpt_oauth.json` (mode 0600) and adds a `chatgptoauth` provider and switches to it. Once signed in, `/provider add` lists it as found. A 403 or a failed exchange usually means the plan isn't eligible.
 
+In the TUI the sign-in waits in the background: the URL is printed in case no browser opens, the session stays usable, and Esc or a second `/login` ends the wait. It gives up after five minutes. An editor that drives `wizard acp` cannot run it and is told to use `wizard --login chatgpt` in a shell. The same goes for xAI.
+
 ### Using a Claude subscription
 
 **Add provider… → Claude (subscription)** in `/provider` runs Wizard on a Claude Pro or Max plan. It needs [Claude Code](https://code.claude.com/docs/en/setup) 2.1.0 or newer, installed and signed in. If `claude` is missing, Wizard shows Anthropic's install command and asks before running it; if it's signed out, Wizard starts `claude auth login`. `wizard --login claude` repeats that.
@@ -251,7 +298,6 @@ Settings live in `~/.wizard/config.toml`. `WIZARD_HOME` moves the whole `~/.wiza
 
 ```toml
 active_provider = "local"
-mode = "genie"
 max_steps = 0
 
 [[providers]]
@@ -267,10 +313,9 @@ The keys most people change:
 | Key | What it does |
 |-----|--------------|
 | `active_provider` | Name of the `[[providers]]` entry to use. `/provider use <name>` sets it |
-| `mode` | `genie` (default), `sovereign` or `chat` ([Personality modes](modes.md)) |
 | `reasoning_effort` | `low`, `medium`, `high` or `xhigh`, sent to models that take one (Grok 4.x, OpenAI o-series and gpt-5, Anthropic thinking models). Unset uses the provider's default. `/effort` sets it |
 | `max_steps` | Model-to-tool round trips allowed per turn. `0` (default) means no limit |
-| `[ui] skin` | Terminal chrome: `wizard`, `codex` or `grok`. `/ui` sets it ([UI skins](ui-skins.md)) |
+| `[ui] skin` | Terminal client: `wizard` (default), `claude`, `codex`, `grok`, `opencode` or `pi`. `/ui` sets it ([UI skins](ui-skins.md)) |
 | `[ui] vim` | `true` starts the composer in vim mode |
 | `[ui] splash` | `false` turns off the hat that `wizard-tui` draws in an empty session. It plays once, only on a new session in a window with room, and holds still; the pointer can turn it and a click pokes it. `WIZARD_REDUCED_MOTION` shows the still and nothing else |
 | `[ui] spinner_verbs` | Words shown beside the busy spinner, one picked per turn, such as `["Pondering", "Musing"]` |
@@ -280,7 +325,7 @@ The keys most people change:
 
 ### Vim mode (`[ui]`)
 
-`/vim` (or `/settings → Vim mode`) toggles modal editing in the composer, and `vim = true` under `[ui]` makes it the default. The composer starts in INSERT; Esc switches to NORMAL, and the status bar shows the mode. Enter submits from INSERT or NORMAL. The keys follow Claude Code's:
+`/vim` toggles modal editing in the composer, and `vim = true` under `[ui]` makes it the default. The composer starts in INSERT; Esc switches to NORMAL, and the status bar shows the mode. Enter submits from INSERT or NORMAL. The keys follow Claude Code's:
 
 - Motions: `h j k l`, `w b e`, `W B E`, `0 ^ $`, `gg G`, `f F t T` with `;` and `,`, `%`, with counts.
 - Operators: `d c y` with a motion, doubled (`dd`), or a text object (`iw aw iW aW`, quotes, brackets).
@@ -319,7 +364,7 @@ wizard update --to v2026.11.30   # install a specific tag
 wizard update --rollback   # restore the previous binary from <name>.bak
 ```
 
-`wizard update` fetches `checksums.txt` and its minisign signature first, checks the signature against the key compiled into the binary and the tarball against `checksums.txt`, then swaps the binary in with an atomic rename. Any failure leaves the current binary alone, and there is no way to skip the check ([SECURITY.md](../SECURITY.md#release-signing)). The new version runs from the next launch. With `WIZARD_MIRROR` set it tries the [mirror](#the-download-mirror) first.
+`wizard update` fetches `checksums.txt` and its minisign signature first, checks the signature against the key compiled into the binary and the tarball against `checksums.txt`, then swaps the binary in with an atomic rename. Any failure leaves the current binary alone, and there is no way to skip the check ([SECURITY.md](SECURITY.md#release-signing)). The new version runs from the next launch. With `WIZARD_MIRROR` set it tries the [mirror](#the-download-mirror) first.
 
 If Homebrew, pacman or Nix installed the binary, `wizard update` prints that manager's command (`brew upgrade wizard`, `sudo pacman -Syu wizard-bin`, `nix profile upgrade wizard`) instead; `--force` updates anyway. When no published asset runs on the machine (Termux, for one), it builds the tag from source with `cargo build --release --locked`.
 
@@ -336,7 +381,7 @@ Re-running the installer also updates, and leaves `~/.wizard/config.toml` alone.
 ```bash
 kill "$(cat ~/.wizard/llama-server.pid)" 2>/dev/null   # a llama-server Wizard started
 cd /usr/local/bin   # or your WIZARD_INSTALL_DIR; rm needs sudo here
-rm -f wizard wizard.bak wizard.prev wizard.undone wizard-ui-* llama-server
+rm -f wizard wizard.bak wizard.prev wizard.undone wizard-tui llama-server
 rm -rf ~/.wizard    # config, credentials, sessions, models, llama.cpp
 ```
 

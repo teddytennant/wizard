@@ -1,4 +1,4 @@
-//! Sovereign headless runner: the surface that drives an [`Agent`] from the
+//! Headless runner: the surface that drives an [`Agent`] from the
 //! command line instead of a terminal UI.
 //!
 //! It lives outside `crate::agent` on purpose. The agent core is UI-agnostic:
@@ -26,6 +26,8 @@ use crate::cli::Cli;
 use crate::config::Config;
 use crate::headless::output::OutputFormat;
 
+#[cfg(unix)]
+pub mod harness;
 pub mod output;
 mod stream_input;
 mod support;
@@ -260,20 +262,14 @@ pub(crate) fn plan_recovery(
     why: &str,
     detail: &str,
     floor_secs: u64,
+    rolled_back: bool,
 ) -> Option<(String, Duration)> {
     let limit = config.max_consecutive_failures;
     if limit != 0 && streak >= limit {
         return None;
     }
     Some((
-        recovery_prompt(
-            goal,
-            cycles,
-            streak,
-            why,
-            detail,
-            config.rollback_failed_cycles,
-        ),
+        recovery_prompt(goal, cycles, streak, why, detail, rolled_back),
         failure_backoff(
             streak,
             config.retry_base_secs,
@@ -283,7 +279,9 @@ pub(crate) fn plan_recovery(
     ))
 }
 
-/// Git HEAD plus `status --porcelain`. `None` if this is not a git repo (or
+/// Git HEAD, `status --porcelain` and what each file it names looks like on
+/// disk, since a second edit to a modified file leaves git's answer as it was.
+/// `None` if this is not a git repo (or
 /// git is missing), so non-git projects do not get idle-backed-off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TreeStamp {
@@ -291,7 +289,7 @@ struct TreeStamp {
     porcelain: String,
 }
 
-fn git_output(root: &Path, args: &[&str]) -> Option<String> {
+fn git_output(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let output = std::process::Command::new("git")
         .args(args)
         .current_dir(root)
@@ -303,15 +301,53 @@ fn git_output(root: &Path, args: &[&str]) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    Some(output.stdout)
+}
+
+/// The NUL-separated output of `status --porcelain -z`, with each path's size,
+/// modification time and inode after it. Wizard's own untracked files are left
+/// out: a continuous run rewrites its mission every cycle.
+fn stamp_status(top: &Path, status: &[u8]) -> String {
+    use std::fmt::Write;
+
+    let mut stamp = String::new();
+    let mut fields = status.split(|byte| *byte == 0);
+    while let Some(entry) = fields.next() {
+        let Some((code, path)) = entry.split_at_checked(3) else {
+            continue;
+        };
+        let path = crate::platform::git::path_from_bytes(path);
+        if code.starts_with(b"??") && path.components().any(|part| part.as_os_str() == ".wizard") {
+            continue;
+        }
+        let _ = write!(stamp, "{}", String::from_utf8_lossy(entry));
+        if let Ok(meta) = std::fs::symlink_metadata(top.join(path)) {
+            let _ = write!(stamp, " {} {:?}", meta.len(), meta.modified().ok());
+            #[cfg(unix)]
+            let _ = write!(stamp, " {}", std::os::unix::fs::MetadataExt::ino(&meta));
+        }
+        stamp.push('\n');
+        // A rename or copy is followed by the path it came from.
+        if code.contains(&b'R') || code.contains(&b'C') {
+            fields.next();
+        }
+    }
+    stamp
 }
 
 fn tree_stamp(root: &Path) -> Option<TreeStamp> {
     // `status` failing is "not a git repo". `rev-parse HEAD` can fail in a
     // repo with no commits; treat that as empty HEAD so a brand-new repo
     // still participates in idle detection.
-    let porcelain = git_output(root, &["status", "--porcelain"])?;
-    let head = git_output(root, &["rev-parse", "HEAD"]).unwrap_or_default();
+    let status = git_output(
+        root,
+        &["status", "--porcelain", "-z", "--untracked-files=all"],
+    )?;
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+    // The paths are relative to the top of the repository, not to `root`.
+    let top = text(git_output(root, &["rev-parse", "--show-toplevel"])?);
+    let head = git_output(root, &["rev-parse", "HEAD"]).map_or_else(String::new, text);
+    let porcelain = stamp_status(Path::new(top.trim_end_matches('\n')), &status);
     Some(TreeStamp { head, porcelain })
 }
 
@@ -344,6 +380,26 @@ fn cycle_wait_secs(
     (wait, streak)
 }
 
+/// What to print and what to stamp for the pause after a cycle. A configured
+/// pause also follows cycles that did change the tree.
+fn pause_words(
+    before: Option<&TreeStamp>,
+    after: Option<&TreeStamp>,
+    wait_secs: u64,
+) -> (String, String) {
+    if matches!((before, after), (Some(a), Some(b)) if a == b) {
+        (
+            format!("nothing changed; waiting {wait_secs}s"),
+            format!("idle pause ({wait_secs}s)"),
+        )
+    } else {
+        (
+            format!("waiting {wait_secs}s"),
+            format!("pause ({wait_secs}s)"),
+        )
+    }
+}
+
 /// Record a failed cycle in the mission and decide whether a perpetual run
 /// survives it. `Some((prompt, wait))` continues; `None` gives up.
 ///
@@ -362,6 +418,8 @@ pub(crate) fn record_failed_cycle(
     why: &str,
     detail: &str,
     floor_secs: u64,
+    // Whether the failed cycle's edits really were restored.
+    rolled_back: bool,
 ) -> Option<(String, Duration)> {
     let cycles = match mission {
         Some(mission) => {
@@ -374,14 +432,23 @@ pub(crate) fn record_failed_cycle(
         }
         None => 0,
     };
-    plan_recovery(config, goal, cycles, streak, why, detail, floor_secs)
+    plan_recovery(
+        config,
+        goal,
+        cycles,
+        streak,
+        why,
+        detail,
+        floor_secs,
+        rolled_back,
+    )
 }
 
 /// The command line a self-evolve re-exec relaunches with, or `None` when so
 /// little wall clock is left that relaunching is pure waste.
 ///
 /// The relaunch must carry the terms the run was started under, not a fixed
-/// `--mode sovereign --continuous --cwd <root>`. A `--max-hours 8` run that
+/// `--continuous --cwd <root>`. A `--max-hours 8` run that
 /// evolved itself at hour one would otherwise come back with no deadline, an
 /// eight-hour job that never ends being the worst way to lose a machine
 /// overnight. A `--output-format json` consumer would get human prose in the
@@ -401,8 +468,6 @@ pub(crate) fn reexec_args(
         return None;
     }
     let mut args = vec![
-        "--mode".to_string(),
-        "sovereign".to_string(),
         "--continuous".to_string(),
         "--cwd".to_string(),
         project_root.display().to_string(),
@@ -503,7 +568,7 @@ pub(crate) fn persist(mission: &mission::Mission, project_root: &Path) {
 /// Ask the run to wind down at the next boundary when the process is signalled,
 /// and report the flag the cycle loop reads.
 ///
-/// A sovereign run is the one surface where a signal is routinely how the run
+/// A print run is the one surface where a signal is routinely how the run
 /// ends: `systemctl stop`, a terminal closing on a `nohup`'d mission (SIGHUP),
 /// a container shutting down, or an operator's Ctrl-C. The default disposition
 /// for all of them is to terminate the process outright, which drops everything
@@ -527,43 +592,86 @@ pub(crate) fn persist(mission: &mission::Mission, project_root: &Path) {
 /// disposition never comes back, so leaving the second one to the default
 /// handler would mean a second Ctrl-C does nothing at all.
 fn install_shutdown_signals(agent: &Agent) {
-    #[cfg(unix)]
-    {
-        let cancel = agent.cancel_handle();
-        let (tasks, subagents) = (agent.task_registry(), agent.subagent_registry());
-        tokio::spawn(async move {
-            use tokio::signal::unix::{SignalKind, signal};
-            // A failure to register is not worth ending the run over: it costs
-            // the graceful path, not the run.
-            let (Ok(mut int), Ok(mut term), Ok(mut hup)) = (
-                signal(SignalKind::interrupt()),
-                signal(SignalKind::terminate()),
-                signal(SignalKind::hangup()),
-            ) else {
-                tracing::warn!("could not listen for shutdown signals");
-                return;
-            };
-            loop {
-                let signo = tokio::select! {
-                    _ = int.recv() => libc::SIGINT,
-                    _ = term.recv() => libc::SIGTERM,
-                    _ = hup.recv() => libc::SIGHUP,
-                };
-                if SHUTDOWN.swap(true, Ordering::SeqCst) {
-                    crate::llm::providers::close_idle_children();
-                    std::process::exit(128 + signo);
-                }
-                SIGNAL.store(signo, Ordering::SeqCst);
-                cancel.cancel();
-                // Background work goes now, not at the end of the run: a
-                // second signal would exit before the end got to it.
-                tasks.kill_all();
-                subagents.kill_all();
+    let cancel = agent.cancel_handle();
+    let (tasks, subagents) = (agent.task_registry(), agent.subagent_registry());
+    tokio::spawn(async move {
+        // A failure to register is not worth ending the run over: it costs
+        // the graceful path, not the run.
+        let Ok(mut signals) = ShutdownSignals::listen() else {
+            tracing::warn!("could not listen for shutdown signals");
+            return;
+        };
+        loop {
+            let signo = signals.next().await;
+            if SHUTDOWN.swap(true, Ordering::SeqCst) {
+                crate::llm::providers::close_idle_children();
+                #[cfg(windows)]
+                crate::platform::process::kill_children();
+                std::process::exit(128 + signo);
             }
-        });
+            SIGNAL.store(signo, Ordering::SeqCst);
+            cancel.cancel();
+            // Background work goes now, not at the end of the run: a
+            // second signal would exit before the end got to it.
+            tasks.kill_all();
+            subagents.kill_all();
+        }
+    });
+}
+
+/// What asks a run to stop, by its signal number.
+#[cfg(unix)]
+struct ShutdownSignals([(tokio::signal::unix::Signal, i32); 3]);
+
+#[cfg(unix)]
+impl ShutdownSignals {
+    fn listen() -> std::io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self([
+            (signal(SignalKind::interrupt())?, libc::SIGINT),
+            (signal(SignalKind::terminate())?, libc::SIGTERM),
+            (signal(SignalKind::hangup())?, libc::SIGHUP),
+        ]))
     }
-    #[cfg(not(unix))]
-    let _ = agent;
+
+    async fn next(&mut self) -> i32 {
+        let [(int, a), (term, b), (hup, c)] = &mut self.0;
+        tokio::select! {
+            _ = int.recv() => *a,
+            _ = term.recv() => *b,
+            _ = hup.recv() => *c,
+        }
+    }
+}
+
+/// The console's Ctrl-C and Ctrl-Break, and its window closing, by the number
+/// of the signal each is elsewhere. Commands run off this console, so none of
+/// these reaches them and they have to be ended here.
+#[cfg(windows)]
+struct ShutdownSignals {
+    int: tokio::signal::windows::CtrlC,
+    stop: tokio::signal::windows::CtrlBreak,
+    hup: tokio::signal::windows::CtrlClose,
+}
+
+#[cfg(windows)]
+impl ShutdownSignals {
+    fn listen() -> std::io::Result<Self> {
+        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+        Ok(Self {
+            int: ctrl_c()?,
+            stop: ctrl_break()?,
+            hup: ctrl_close()?,
+        })
+    }
+
+    async fn next(&mut self) -> i32 {
+        tokio::select! {
+            _ = self.int.recv() => 2,
+            _ = self.stop.recv() => 15,
+            _ = self.hup.recv() => 1,
+        }
+    }
 }
 
 /// Raised once a shutdown signal has been seen. Process-global because the
@@ -647,6 +755,7 @@ enum Reviewed {
 async fn run_completion_review(
     agent: &Agent,
     claim: critic::Claim<'_>,
+    gates: &[String],
     rounds_used: u32,
     budget: Option<Duration>,
     events: &mpsc::Sender<AgentEvent>,
@@ -657,11 +766,16 @@ async fn run_completion_review(
     // Review runs after the turn's usage record has closed. Meter its calls
     // as they happen, without putting reviewer tools or text in the answer.
     let (tx, mut rx) = mpsc::channel(32);
-    let review = async move { agent.critique_context(Some(tx)).review(claim, budget).await };
+    let ctx = agent.critique_context(Some(tx)).with_gates(gates);
+    let review = async move { ctx.review(claim, budget).await };
     let meter = async {
         while let Some(event) = rx.recv().await {
-            if matches!(event, AgentEvent::Usage { .. }) {
-                let _ = events.send(event).await;
+            match event {
+                AgentEvent::Usage { .. } | AgentEvent::Reasoning { .. } => {
+                    let _ = events.send(event).await;
+                }
+                AgentEvent::Notice(said) => notice(format!("review: {said}")).await,
+                _ => {}
             }
         }
     };
@@ -671,7 +785,8 @@ async fn run_completion_review(
         Err(err) => {
             tracing::warn!("completion review could not run: {err:#}");
             notice(format!(
-                "review could not run ({err:#}); the claim of done was not checked"
+                "review could not run ({}); the claim of done was not checked",
+                crate::llm::plain_error(&err)
             ))
             .await;
             return Reviewed::NotRun;
@@ -767,14 +882,14 @@ pub(crate) fn rollback_failed_cycle(
     why: &str,
     // `None` in the structured output formats, where stdout is JSON-only.
     spinner: Option<&crate::platform::progress::TurnSpinner>,
-) {
+) -> bool {
     if !config.rollback_failed_cycles {
-        return;
+        return false;
     }
     match agent.checkpoints().restore_turns_from(first_turn) {
         Ok(restored) => {
             if restored.is_empty() {
-                return;
+                return false;
             }
             if let Some(spinner) = spinner {
                 spinner.println(&format!(
@@ -791,8 +906,12 @@ pub(crate) fn rollback_failed_cycle(
                     tracing::warn!("could not record rollback in mission.toml: {err:#}");
                 }
             }
+            true
         }
-        Err(err) => tracing::warn!("cycle rollback failed: {err:#}"),
+        Err(err) => {
+            tracing::warn!("cycle rollback failed: {err:#}");
+            false
+        }
     }
 }
 
@@ -803,7 +922,7 @@ enum Flow {
     Stop,
 }
 
-/// The state a sovereign run carries from cycle to cycle.
+/// The state a headless run carries from cycle to cycle.
 struct Run {
     agent: Agent,
     config: Config,
@@ -832,7 +951,8 @@ struct Run {
     failure_streak: u32,
     idle_streak: u32,
     fallbacks: std::collections::VecDeque<String>,
-    trip: support::Trip,
+    /// The next turn is the rework a gate or a review asked for.
+    rework: bool,
 }
 
 impl Run {
@@ -842,6 +962,7 @@ impl Run {
             return Flow::Stop;
         }
         let iteration = self.iteration;
+        self.rework = false;
 
         // First checkpoint turn of this cycle, for rollback_failed_cycles
         // (run_turn assigns the next id via begin_turn).
@@ -864,7 +985,6 @@ impl Run {
             turn_images,
             &self.tx,
             &mut self.fallbacks,
-            &self.trip,
         )
         .await
         {
@@ -892,7 +1012,7 @@ impl Run {
                         return Flow::Stop;
                     }
                     DoneReason::CircuitBreaker => {
-                        rollback_failed_cycle(
+                        let rolled_back = rollback_failed_cycle(
                             &self.config,
                             &self.agent,
                             self.mission_state.as_mut(),
@@ -922,6 +1042,7 @@ impl Run {
                             "a tripped circuit breaker",
                             detail,
                             BREAKER_COOLDOWN_SECS,
+                            rolled_back,
                         );
                         if recovery.is_none() {
                             self.final_reason = DoneReason::CircuitBreaker;
@@ -931,7 +1052,7 @@ impl Run {
                 }
             }
             Err(err) => {
-                rollback_failed_cycle(
+                let rolled_back = rollback_failed_cycle(
                     &self.config,
                     &self.agent,
                     self.mission_state.as_mut(),
@@ -960,6 +1081,7 @@ impl Run {
                     "a hard error",
                     &detail,
                     0,
+                    rolled_back,
                 );
                 if recovery.is_none() {
                     let failure_streak = self.failure_streak;
@@ -1068,7 +1190,7 @@ impl Run {
             }
         } else if self.max_iterations > 1 && self.text_mode {
             self.spinner.println(&format!(
-                "\n=== self.iteration {iteration}/{} ===",
+                "\n=== cycle {iteration}/{} ===",
                 self.max_iterations
             ));
         }
@@ -1128,6 +1250,7 @@ impl Run {
                     format!("cycle {iteration}: a quality gate failed"),
                 );
                 self.input = prompt;
+                self.rework = true;
             }
             crate::agent::gates::GateDecision::GiveUp => {
                 // The gates are still failing and there is no
@@ -1166,6 +1289,7 @@ impl Run {
                         format!("cycle {iteration}: the review sent it back"),
                     );
                     self.input = prompt;
+                    self.rework = true;
                 } else if self.config.continuous {
                     return self.critique(claim, recovery).await;
                 } else {
@@ -1206,6 +1330,7 @@ impl Run {
                 match run_completion_review(
                     &self.agent,
                     claim,
+                    self.gates.as_ref().map_or(&[], |gates| gates.commands()),
                     critic::REVIEW_MAX_ROUNDS + 1,
                     secs_left(self.deadline).map(Duration::from_secs),
                     &self.tx,
@@ -1255,6 +1380,7 @@ impl Run {
                     match run_completion_review(
                         &self.agent,
                         claim,
+                        self.gates.as_ref().map_or(&[], |gates| gates.commands()),
                         self.review_rounds,
                         secs_left(self.deadline).map(Duration::from_secs),
                         &self.tx,
@@ -1369,9 +1495,10 @@ impl Run {
                     &self.project_root,
                     &self.goal,
                     self.failure_streak,
-                    "the self.goal critic could not run",
+                    "the goal critic could not run",
                     &format!("{err:#}"),
                     0,
+                    false,
                 );
                 if recovery.is_none() {
                     let failure_streak = self.failure_streak;
@@ -1464,6 +1591,11 @@ impl Run {
             return Flow::Stop;
         }
 
+        // One answer is being waited for, and its rework is part of it.
+        if self.rework && !self.config.continuous {
+            return Flow::Next;
+        }
+
         let after_stamp = tree_stamp(&self.project_root);
         let (wait_secs, new_idle) = cycle_wait_secs(
             cycle_stamp.as_ref(),
@@ -1475,14 +1607,14 @@ impl Run {
         );
         self.idle_streak = new_idle;
         if wait_secs > 0 {
+            let (said, phase) = pause_words(cycle_stamp.as_ref(), after_stamp.as_ref(), wait_secs);
             if self.text_mode {
-                self.spinner
-                    .println(&format!("[nothing changed; waiting {wait_secs}s]"));
+                self.spinner.println(&format!("[{said}]"));
             }
             stamp(
                 self.mission_state.as_mut(),
                 &self.project_root,
-                format!("cycle {iteration}: idle pause ({wait_secs}s)"),
+                format!("cycle {iteration}: {phase}"),
             );
             match wait_awake(
                 &self.project_root,
@@ -1509,7 +1641,25 @@ impl Run {
     }
 }
 
-/// Sovereign-mode headless runner: builds an [`Agent`] and drives it in an
+/// The line for work that did not pass its checks. A structured format gets it
+/// in the `result`'s `errors` (`stream-json` as an `error` line too), and on
+/// stderr beside the exit code.
+async fn say_unverified(tx: &mpsc::Sender<AgentEvent>, text_mode: bool, line: String) {
+    if text_mode {
+        let _ = tx.send(AgentEvent::Notice(line)).await;
+    } else {
+        crate::headless::output::eprint_line(&format!("wizard: {line}"));
+        let _ = tx.send(AgentEvent::Error(line)).await;
+    }
+}
+
+fn mark_unverified(sink: &mut dyn crate::headless::output::EventSink) {
+    sink.annotate("subtype", serde_json::json!("error_during_execution"));
+    sink.annotate("is_error", serde_json::json!(true));
+    sink.annotate("stop_reason", serde_json::Value::Null);
+}
+
+/// Headless runner: builds an [`Agent`] and drives it in an
 /// outer loop. The goal comes from `cli.prompt`, or (on a self-evolve
 /// re-exec) from the persisted [`mission::Mission`]. With `--continuous` it
 /// runs perpetually, persisting a mission, self-directing the next action
@@ -1526,6 +1676,15 @@ impl Run {
 /// outcome (see [`crate::headless::output::exit_code`]).
 pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     let project_root = std::env::current_dir().context("determining project root")?;
+    if let Some(warning) = config.active_provider_warning() {
+        crate::headless::output::eprint_line(&format!("wizard: {warning}"));
+    }
+    for key in Config::unknown_keys() {
+        crate::headless::output::eprint_line(&format!("wizard: config.toml: {key}"));
+    }
+    for problem in crate::agent::permissions::check_unattended(&config, &project_root)? {
+        crate::headless::output::eprint_line(&format!("wizard: {problem}"));
+    }
 
     // `--input-format stream-json` is a conversation, not a goal.
     if cli.claude.print
@@ -1558,7 +1717,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // is what loads the project's hooks) and before anything else has taken
     // stdio over.
     //
-    // A sovereign run is headless, not necessarily unattended: `wizard -p
+    // A print run is headless, not necessarily unattended: `wizard -p
     // "..."` in a terminal has a human in front of it, and `Console::Owned` is
     // exactly the declaration for that. It is only permission, not a promise
     // that a terminal exists: `crate::claude::trust::can_ask` still requires a tty on
@@ -1622,17 +1781,19 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     let deadline = time_budget.as_ref().map(|budget| budget.deadline());
     agent.set_time_budget(time_budget);
     // Unattended is something the user said, not something read off the
-    // terminal: sovereign mode, a continuous mission, or a deadline. A plain
+    // terminal: a continuous mission, or a deadline. A plain
     // `--print` is somebody (or a script) waiting on one answer, and it keeps
     // the retry limit it always had.
-    let unattended =
-        config.mode == crate::config::Mode::Sovereign || config.continuous || deadline.is_some();
+    let unattended = cli.bg || config.continuous || deadline.is_some() || cli.legacy_headless();
     agent.set_unattended(unattended);
     agent.set_print(true);
     // Quality gates (`--gate`, the `gates` config key, the project's
     // `.wizard/gates.toml`). `None` when none are configured, which is the
     // default and must cost nothing. See [`crate::agent::gates`] for why a run that
     // finishes is not the same thing as a run that succeeded.
+    if let Some(line) = crate::agent::gates::skipped_project_gates(&config, &project_root) {
+        crate::headless::output::eprint_line(&format!("wizard: {line}"));
+    }
     let gates = crate::agent::gates::Gates::for_run(
         &config,
         &cli.gate,
@@ -1653,7 +1814,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     //
     // Every surface applies it: the TUI, the GUI and the gateway all call
     // `set_omakase`. Honouring only `plan_first` here would make
-    // `wizard --omakase "..."` in sovereign, headless and continuous run plain
+    // `wizard --omakase "..."` in headless and continuous run plain
     // plan mode with the flag doing nothing at all.
     if config.omakase {
         agent.set_omakase(true);
@@ -1688,7 +1849,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             },
             cwd: project_root.display().to_string(),
             model: model.clone(),
-            mode: "sovereign".to_string(),
+            mode: "genie".to_string(),
             state: crate::agent::session_registry::SessionState::Working,
             activity: format!("working: {headline}"),
             pid: std::process::id(),
@@ -1724,22 +1885,34 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // empty unless something went wrong, as with `claude -p` and `pi -p`. A run
     // nobody watches, or one that loops, has its progress on stderr to show for
     // itself, and `--verbose` asks for it.
-    let progress =
-        cli.claude.verbose || unattended || config.continuous || cli.loop_limit.unwrap_or(1) > 1;
+    let progress = cli.claude.verbose || unattended || cli.loop_limit.unwrap_or(1) > 1;
 
     let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
     // The sink consumes every agent event off the run loop; it is returned
     // so `finish` can emit the run summary once the outcome is known.
     let run_info = || {
-        crate::claude::stream::info::describe(
+        let mut info = crate::claude::stream::info::describe(
             &config,
             &project_root,
             &agent.session().id,
             &agent.tool_names(),
             agent.mcp_servers(),
             crate::claude::stream::info::StreamFlags::from_flags(&cli.claude),
-        )
+        );
+        info.name_mode(&agent.hooks().policy());
+        info
     };
+    if cli.claude.max_budget_usd.is_some() {
+        let info = run_info();
+        let meter = crate::claude::stream::meter::Meter::new(
+            &info.model,
+            info.price,
+            cli.claude.max_budget_usd,
+        );
+        if let Some(line) = meter.guess_warning() {
+            crate::headless::output::eprint_line(&format!("wizard: {line}"));
+        }
+    }
     let mut sink: Box<dyn crate::headless::output::EventSink> = match cli.output_format {
         crate::headless::output::OutputFormat::Text => {
             let text = Box::new(crate::headless::output::TextSink::new(
@@ -1769,10 +1942,6 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 .with_info(run_info(), Some(agent.cancel_handle())),
         ),
     };
-    let trip = support::Trip::new(agent.cancel_handle());
-    if !fallbacks.is_empty() {
-        sink = Box::new(support::TripSink::new(sink, trip.clone()));
-    }
     sink.start();
     let printer = tokio::spawn(async move {
         while let Some(event) = rx.recv().await {
@@ -1783,8 +1952,8 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
 
     if text_mode && progress {
         crate::headless::output::eprint_line(&format!(
-            "wizard {} — model {model} @ {endpoint} — task: {goal}",
-            config.mode
+            "wizard — model {model}{} — task: {goal}",
+            crate::config::ProviderConfig::at_url(&endpoint)
         ));
         if let Some(gates) = gates.as_ref() {
             crate::headless::output::eprint_line(&format!(
@@ -1846,16 +2015,13 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // Is the claim of done reviewed before the loop acts on it? Headless is
     // never the interactive surface, so this is the config key or the default
     // for an unattended run, which is yes.
-    // Chat mode has nothing to review: it answers a question and cannot write
-    // a file or run a command.
-    let review_on = config.mode != crate::config::Mode::Chat
-        && critic::review_enabled(config.completion_review, false);
+    let review_on = critic::review_enabled(config.completion_review, false);
     // Iterations spent on a review's rework, which extend the `--loop` bound
     // for the same reason gate remediation does: `--loop` is the budget for
     // the work, and a review with no turn to fix what it found is a review
     // that only slows the run down. Its own bound is `REVIEW_MAX_ROUNDS`.
     let review_iterations: u32 = 0;
-    let self_check_on = config.self_check && !review_on && config.mode != crate::config::Mode::Chat;
+    let self_check_on = config.self_check && !review_on;
     // Reviews spent on the claim currently being judged. Reset when one lands,
     // so a continuous mission gets a review per cycle rather than one ever.
     let review_rounds: u32 = 0;
@@ -1910,7 +2076,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         failure_streak,
         idle_streak,
         fallbacks,
-        trip,
+        rework: false,
     };
     while run.cycle().await == Flow::Next {}
     let Run {
@@ -1933,14 +2099,12 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // The run is over and the process is about to be. What it left running in
     // the background goes first, and is waited for, so the exit does not win
     // that race. A service started with `nohup ... &` is never tracked here.
+    agent.save_finished_tasks();
     agent.stop_background().await;
 
     if let Some((_, why)) = &review_failed {
         let line = format!("review still failing after its rework round: {why}");
-        let _ = tx.send(AgentEvent::Notice(line.clone())).await;
-        if !text_mode {
-            crate::headless::output::eprint_line(&format!("wizard: {line}"));
-        }
+        say_unverified(&tx, text_mode, line).await;
     }
 
     // Last stamp of the run, so a mission file left behind says how it ended
@@ -1957,17 +2121,25 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         persist(mission, &project_root);
     }
 
+    // A run a signal cut short did not finish, even when the signal landed
+    // after a turn had: the outcome says so, and so does the `result`.
+    if shutdown_requested() {
+        final_reason = DoneReason::Stopped;
+    }
+
     // The gate verdict is the run's last word on whether the work is verified,
-    // and it has to be legible on every output format. The notice covers text
-    // and stream-json; the json sink keeps stdout to one summary object and
-    // drops notices, so its consumer gets the line on stderr next to the exit
-    // code it will actually branch on.
+    // and it has to be legible on every output format.
+    let gate_failing = crate::agent::gates::exit_code(DoneReason::Completed, gates.as_ref()) != 0;
     if let Some(gates) = gates.as_ref()
         && let Some(summary) = gates.summary(final_reason)
     {
-        let _ = tx.send(AgentEvent::Notice(summary.clone())).await;
-        if !text_mode {
-            crate::headless::output::eprint_line(&format!("wizard: {summary}"));
+        if gate_failing {
+            say_unverified(&tx, text_mode, summary).await;
+        } else {
+            let _ = tx.send(AgentEvent::Notice(summary.clone())).await;
+            if !text_mode {
+                crate::headless::output::eprint_line(&format!("wizard: {summary}"));
+            }
         }
     }
 
@@ -1988,8 +2160,10 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 );
                 let _ = tx.send(AgentEvent::Error(line)).await;
             }
+            // An answer nobody could check has not passed the check.
             Err(err) => {
-                crate::headless::output::eprint_line(&format!("wizard: {err:#}"));
+                schema_failed = true;
+                let _ = tx.send(AgentEvent::Error(format!("{err:#}"))).await;
             }
         }
     }
@@ -2034,7 +2208,6 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     }
 
     if reexec_after {
-        use std::os::unix::process::CommandExt;
         match reexec_args(
             &project_root,
             remaining_hours(deadline, Instant::now()),
@@ -2052,7 +2225,9 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 // `exec` skips destructors; dropping the sink first is what
                 // moves a reply it still holds to stderr instead of losing it.
                 drop(sink.take());
-                let err = std::process::Command::new(exe).args(&args).exec(); // never returns on success
+                let mut next = std::process::Command::new(exe);
+                next.args(&args);
+                let err = crate::platform::process::become_command(next);
                 return Err(anyhow::anyhow!("re-exec after evolve failed: {err}"));
             }
             None => {
@@ -2070,6 +2245,15 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     }
 
     if let Some(err) = run_error {
+        // The turn has usually said it already, and saying it twice reads as
+        // two failures. A structured consumer still gets its `result`.
+        let said = crate::llm::plain_error(&err);
+        if let (Some(sink), Some(status)) = (sink.as_mut(), crate::llm::error_status(&err)) {
+            sink.annotate("api_error_status", serde_json::json!(status));
+        }
+        if sink.as_mut().is_some_and(|sink| sink.fail(&said)) {
+            return Ok(1);
+        }
         return Err(err);
     }
     // The sink emits the run summary (the text trailer line, or the final
@@ -2086,6 +2270,15 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 serde_json::json!("error_max_structured_output_retries"),
             );
             sink.annotate("is_error", serde_json::json!(true));
+        }
+        // A limit has its own subtype; work that was not verified must not
+        // read as `success`.
+        if (gate_failing || review_failed.is_some())
+            && final_reason == DoneReason::Completed
+            && !schema_failed
+            && !sink.budget_exceeded()
+        {
+            mark_unverified(sink.as_mut());
         }
         sink.finish(final_reason);
         over_budget = sink.budget_exceeded();
@@ -2179,13 +2372,13 @@ mod tests {
         .unwrap();
         let (tx, mut rx) = mpsc::channel(32);
         let claim = critic::Claim::Finished("check the file");
-        let reviewed = run_completion_review(&agent, claim, 1, None, &tx).await;
+        let reviewed = run_completion_review(&agent, claim, &[], 1, None, &tx).await;
         assert!(matches!(reviewed, Reviewed::Pass));
         let mut run = ClaudeRun::new(RunInfo::default());
         while let Ok(event) = rx.try_recv() {
             assert!(matches!(
                 event,
-                AgentEvent::Usage { .. } | AgentEvent::Notice(_)
+                AgentEvent::Usage { .. } | AgentEvent::Reasoning { .. } | AgentEvent::Notice(_)
             ));
             run.on_event(&event);
         }
@@ -2194,6 +2387,82 @@ mod tests {
         assert_eq!(result["usage"]["input_tokens"], 70);
         assert_eq!(result["usage"]["cache_read_input_tokens"], 20);
         assert_eq!(result["usage"]["output_tokens"], 4);
+    }
+
+    /// A review provider that always answers 500.
+    struct Down;
+
+    #[async_trait::async_trait]
+    impl crate::llm::provider::LlmProvider for Down {
+        async fn health(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn supports_native_tools(&self, _model: &str) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+        async fn chat_stream(
+            &self,
+            _request: crate::llm::ChatRequest,
+        ) -> anyhow::Result<crate::llm::ChatStream> {
+            Err(crate::llm::ProviderError::http(
+                500,
+                r#"down returned HTTP 500: {"error":{"message":"the backend is down"}}"#,
+            )
+            .into())
+        }
+        async fn context_window(&self, _model: &str) -> Option<u32> {
+            None
+        }
+        fn label(&self) -> String {
+            "down:test".to_string()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_review_that_cannot_reach_the_model_says_so_as_it_goes() {
+        use crate::agent::session::Session;
+        use crate::ext::hooks::HookEngine;
+        use crate::tools::registry::ToolRegistry;
+
+        let tmp = TempProject::new();
+        let session = Session::create(&tmp.0).unwrap();
+        let hooks = HookEngine::new(vec![], tmp.0.clone(), session.id.clone());
+        let mut agent = Agent::new(
+            Arc::new(Down),
+            ToolRegistry::new(),
+            Config::default(),
+            vec![],
+            tmp.0.clone(),
+            session,
+            true,
+            Arc::new(hooks),
+        )
+        .unwrap();
+        agent.set_print(true);
+        let (tx, mut rx) = mpsc::channel(32);
+        let claim = critic::Claim::Finished("check the file");
+        let started = tokio::time::Instant::now();
+        let reviewed = run_completion_review(&agent, claim, &[], 1, None, &tx).await;
+        assert!(matches!(reviewed, Reviewed::NotRun));
+        let waited = started.elapsed();
+        assert!(waited <= Duration::from_secs(30), "{waited:?}");
+        let mut said = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let AgentEvent::Notice(line) = event {
+                said.push(line);
+            }
+        }
+        let (last, retries) = said.split_last().expect("the review said something");
+        assert!(!retries.is_empty(), "{said:?}");
+        assert!(
+            retries[0].starts_with("review: LLM unavailable (HTTP 500)"),
+            "{said:?}"
+        );
+        assert!(last.contains("the backend is down"), "{said:?}");
+        assert!(!last.contains('{'), "{said:?}");
     }
 
     fn continuous_config() -> Config {
@@ -2286,14 +2555,32 @@ mod tests {
         assert_eq!(config.max_consecutive_failures, 5);
 
         for streak in 1..5 {
-            let (prompt, wait) =
-                plan_recovery(&config, "harden it", 12, streak, "a hard error", "boom", 0)
-                    .expect("a run asked to go forever survives one bad cycle");
+            let (prompt, wait) = plan_recovery(
+                &config,
+                "harden it",
+                12,
+                streak,
+                "a hard error",
+                "boom",
+                0,
+                false,
+            )
+            .expect("a run asked to go forever survives one bad cycle");
             assert!(prompt.contains("did NOT complete"));
             assert!(wait >= Duration::from_secs(config.retry_base_secs));
         }
         assert!(
-            plan_recovery(&config, "harden it", 12, 5, "a hard error", "boom", 0).is_none(),
+            plan_recovery(
+                &config,
+                "harden it",
+                12,
+                5,
+                "a hard error",
+                "boom",
+                0,
+                false
+            )
+            .is_none(),
             "five failures with nothing landing in between is a broken setup, not bad luck"
         );
     }
@@ -2305,7 +2592,17 @@ mod tests {
             ..continuous_config()
         };
         assert!(
-            plan_recovery(&config, "endure", 3, 10_000, "a hard error", "boom", 0).is_some(),
+            plan_recovery(
+                &config,
+                "endure",
+                3,
+                10_000,
+                "a hard error",
+                "boom",
+                0,
+                false
+            )
+            .is_some(),
             "0 disables the bound; it does not mean give up immediately"
         );
     }
@@ -2404,6 +2701,31 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_says_nothing_changed_only_when_nothing_did() {
+        let a = TreeStamp {
+            head: "h".into(),
+            porcelain: String::new(),
+        };
+        let b = TreeStamp {
+            head: "h2".into(),
+            porcelain: String::new(),
+        };
+        assert_eq!(
+            pause_words(Some(&a), Some(&a), 5),
+            (
+                "nothing changed; waiting 5s".into(),
+                "idle pause (5s)".into()
+            )
+        );
+        for (before, after) in [(Some(&a), Some(&b)), (None, None)] {
+            assert_eq!(
+                pause_words(before, after, 5),
+                ("waiting 5s".into(), "pause (5s)".into())
+            );
+        }
+    }
+
+    #[test]
     fn tree_stamp_is_none_outside_a_repo_and_moves_when_dirty() {
         let dir = tempfile::TempDir::new().unwrap();
         assert!(
@@ -2422,6 +2744,31 @@ mod tests {
         std::fs::write(dir.path().join("f"), "a").unwrap();
         let dirty = tree_stamp(dir.path()).expect("still a git repo");
         assert_ne!(first, dirty, "an untracked file must change the stamp");
+
+        // git says `??` for both of these, before and after the edit.
+        std::fs::create_dir(dir.path().join("d")).unwrap();
+        std::fs::write(dir.path().join("d/g"), "a").unwrap();
+        let before = tree_stamp(dir.path()).unwrap();
+        std::fs::write(dir.path().join("d/g"), "ab").unwrap();
+        let nested = tree_stamp(dir.path()).unwrap();
+        assert_ne!(before, nested, "an edit under an untracked directory");
+        std::fs::write(dir.path().join("f"), "ab").unwrap();
+        let again = tree_stamp(dir.path()).unwrap();
+        assert_ne!(nested, again, "a second edit to the same file");
+        // From a subdirectory too.
+        let from_below = tree_stamp(&dir.path().join("d")).unwrap();
+        std::fs::write(dir.path().join("f"), "abc").unwrap();
+        assert_ne!(from_below, tree_stamp(&dir.path().join("d")).unwrap());
+
+        std::fs::create_dir(dir.path().join(".wizard")).unwrap();
+        std::fs::write(dir.path().join(".wizard/mission.toml"), "1").unwrap();
+        let before = tree_stamp(dir.path()).unwrap();
+        std::fs::write(dir.path().join(".wizard/mission.toml"), "12").unwrap();
+        assert_eq!(
+            before,
+            tree_stamp(dir.path()).unwrap(),
+            "the mission is not work"
+        );
     }
 
     #[test]
@@ -2434,10 +2781,7 @@ mod tests {
 
         // No deadline: the command line is what it always was.
         let args = reexec_args(root, None, &cli(&[])).expect("no deadline, always re-exec");
-        assert_eq!(
-            args,
-            vec!["--mode", "sovereign", "--continuous", "--cwd", "/tmp/proj"]
-        );
+        assert_eq!(args, vec!["--continuous", "--cwd", "/tmp/proj"]);
 
         // A deadline rides across, so an 8-hour run that evolves at hour one
         // does not come back immortal.
@@ -2707,6 +3051,7 @@ mod tests {
             "a hard error",
             "the disk went away",
             0,
+            false,
         );
         assert!(plan.is_some(), "one error does not end a perpetual run");
         assert_eq!(mission.cycles, 1, "a failure is not a completed cycle");
@@ -2746,6 +3091,7 @@ mod tests {
             "a hard error",
             "boom",
             0,
+            false,
         );
         assert!(
             plan.is_some(),

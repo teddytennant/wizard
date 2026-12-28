@@ -28,6 +28,8 @@ use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
 
+use super::settings_problems::{self, Problem, Scope};
+
 use super::policy::{self, PolicyKeys};
 use crate::agent::permissions::{PermissionMode, Rule};
 use crate::claude::trust::Surface;
@@ -149,11 +151,17 @@ pub struct ClaudeSettings {
     pub spinner_verbs: Option<(bool, Vec<String>)>,
     /// The allow, deny and scope keys; see [`policy`].
     pub policy: PolicyKeys,
+    /// Claude Code's own files with a `permissions` block, which does nothing
+    /// until something else turns permissions on, and whether the block has
+    /// `deny` or `ask` rules in it.
+    pub unasked: Vec<(PathBuf, bool)>,
     /// Files that were read, lowest precedence first.
     pub sources: Vec<PathBuf>,
     /// Things a user should hear about (a rule that did not parse, a layer
     /// that was not JSON).
     pub warnings: Vec<String>,
+    /// The ones among them that cost something the file asked for.
+    pub problems: Vec<Problem>,
 }
 
 /// Whether a project's executable files may be used.
@@ -182,6 +190,18 @@ impl Layer {
         self.label.starts_with("managed settings")
     }
 
+    fn scope(&self) -> Scope {
+        if self.managed() {
+            Scope::Managed
+        } else if self.project_rel.is_some() {
+            Scope::Project
+        } else if self.label.starts_with("--settings") {
+            Scope::Flag
+        } else {
+            Scope::User
+        }
+    }
+
     fn asks_for_permissions(&self) -> bool {
         self.honors_model
             || self.label.starts_with("managed settings")
@@ -195,7 +215,7 @@ impl Layer {
 pub fn claude_dir() -> Option<PathBuf> {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
-        _ => dirs::home_dir().map(|home| home.join(".claude")),
+        _ => crate::platform::paths::home_dir().map(|home| home.join(".claude")),
     }
 }
 
@@ -288,7 +308,7 @@ pub fn load_from(
     trust: Trust<'_>,
 ) -> ClaudeSettings {
     // A file a trust prompt approved is read from the prompt, not the disk.
-    let files: Vec<(Layer, Option<Vec<u8>>)> = layers(project_root, user_dirs, managed)
+    let files: Vec<(Layer, FileRead)> = layers(project_root, user_dirs, managed)
         .into_iter()
         .map(|layer| {
             let approved = match (trust, layer.project_rel) {
@@ -297,7 +317,10 @@ pub fn load_from(
                 }
                 _ => None,
             };
-            let bytes = approved.or_else(|| std::fs::read(&layer.path).ok());
+            let bytes = match approved {
+                Some(bytes) => Ok(Some(bytes)),
+                None => read_file(&layer.path),
+            };
             (layer, bytes)
         })
         .collect();
@@ -324,30 +347,48 @@ pub fn load_from(
 /// changed the merge is the same.
 static LOADED: Mutex<Vec<(LoadKey, ClaudeSettings)>> = Mutex::new(Vec::new());
 
+/// A layer's bytes, `None` for no file, or why it could not be read.
+type FileRead = Result<Option<Vec<u8>>, String>;
+
+fn read_file(path: &Path) -> FileRead {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if matches!(err.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 #[derive(PartialEq)]
 struct LoadKey {
     root: PathBuf,
     refused: bool,
-    files: Vec<(PathBuf, Option<Vec<u8>>)>,
+    files: Vec<(PathBuf, FileRead)>,
 }
 
 fn merge_files(
     project_root: &Path,
-    files: Vec<(Layer, Option<Vec<u8>>)>,
+    files: Vec<(Layer, FileRead)>,
     trust: Trust<'_>,
 ) -> ClaudeSettings {
     let mut settings = ClaudeSettings::default();
     for (layer, bytes) in files {
-        let Some(bytes) = bytes else {
-            continue;
+        let parsed = match bytes {
+            Ok(Some(bytes)) => settings_problems::parse(&bytes),
+            Ok(None) => continue,
+            Err(why) => Err((None, why)),
         };
-        let value: Value = match serde_json::from_slice(&bytes) {
-            Ok(Value::Object(map)) => Value::Object(map),
-            _ => {
-                settings.warnings.push(format!(
-                    "{}: not a JSON object, skipped",
-                    layer.path.display()
-                ));
+        let value = match parsed {
+            Ok(Some(value)) => value,
+            Ok(None) => continue,
+            Err((at, why)) => {
+                settings.report(Problem {
+                    path: layer.path.clone(),
+                    scope: layer.scope(),
+                    at,
+                    what: format!("{why}; nothing in this file is in force"),
+                    loses_rules: true,
+                });
                 continue;
             }
         };
@@ -412,18 +453,47 @@ fn merge_layer(
     };
     if layer.asks_for_permissions() {
         out.permissions_opt_in = true;
+    } else {
+        let has = |key: &str| match perms.get(key) {
+            None | Some(Value::Null) => false,
+            Some(Value::Array(list)) => !list.is_empty(),
+            Some(_) => true,
+        };
+        let narrows = !perms.is_object() || has("deny") || has("ask");
+        out.unasked.push((layer.path.clone(), narrows));
+    }
+    let problem = |what: String, loses_rules: bool| Problem {
+        path: layer.path.clone(),
+        scope: layer.scope(),
+        at: None,
+        what,
+        loses_rules,
+    };
+    if !perms.is_object() {
+        out.report(problem("permissions is not an object".to_string(), true));
+        return;
     }
     let mut read = |key: &str, into: fn(&mut ClaudeSettings) -> &mut Vec<Rule>| {
-        for raw in perms
-            .get(key)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let Some(raw) = raw.as_str() else { continue };
-            match Rule::parse(raw, root) {
+        let narrows = key != "allow";
+        let list = match perms.get(key) {
+            None | Some(Value::Null) => return,
+            Some(Value::Array(list)) => list,
+            Some(_) => {
+                let what = format!("permissions.{key} is not a list of rules");
+                return out.report(problem(what, narrows));
+            }
+        };
+        for raw in list {
+            let parsed = match raw.as_str() {
+                Some(raw) => Rule::parse(raw, root),
+                None => Err(format!("`{raw}` is not a string")),
+            };
+            match parsed {
                 Ok(rule) => into(out).push(rule.from_source(&layer.label)),
-                Err(why) => out.warnings.push(format!("{}: {why}", layer.label)),
+                Err(why) => out.report(problem(
+                    format!("permissions.{key}: {why}; the rule is not in force"),
+                    narrows,
+                )),
             }
         }
     };
@@ -434,8 +504,8 @@ fn merge_layer(
     if !untrusted_project {
         read("allow", |s| &mut s.allow);
     }
-    if let Some(mode) = perms.get("defaultMode").and_then(Value::as_str) {
-        match mode.parse::<PermissionMode>() {
+    if let Some(mode) = perms.get("defaultMode") {
+        match mode.as_str().unwrap_or("").parse::<PermissionMode>() {
             // An untrusted project may make Wizard stricter, never looser.
             Ok(mode)
                 if !untrusted_project
@@ -444,7 +514,7 @@ fn merge_layer(
                 out.default_mode = Some(mode);
             }
             Ok(_) => {}
-            Err(why) => out.warnings.push(format!("{}: {why}", layer.label)),
+            Err(why) => out.report(problem(format!("permissions.defaultMode: {why}"), false)),
         }
     }
 }
@@ -467,7 +537,9 @@ fn merge_data_keys(out: &mut ClaudeSettings, value: &Value, managed: bool, proje
             }
         }
     }
-    if let Some(days) = value.get("cleanupPeriodDays").and_then(Value::as_u64) {
+    // Sessions are shared by every project, so no one project decides how
+    // long they live.
+    if !project && let Some(days) = value.get("cleanupPeriodDays").and_then(Value::as_u64) {
         out.cleanup_period_days = u32::try_from(days).ok();
     }
     if let Some(attribution) = value.get("attribution") {
@@ -555,6 +627,11 @@ fn merge_data_keys(out: &mut ClaudeSettings, value: &Value, managed: bool, proje
 }
 
 impl ClaudeSettings {
+    fn report(&mut self, problem: Problem) {
+        self.warnings.push(problem.to_string());
+        self.problems.push(problem);
+    }
+
     /// `allowManagedPermissionRulesOnly`: drop the rules that did not come
     /// from managed settings. (`allowManagedHooksOnly` and the HTTP hook
     /// limits act on the whole hook list, see [`Self::limit_hooks`].)
@@ -648,7 +725,10 @@ impl ClaudeSettings {
         self.claude_md_excludes.iter().any(|pattern| {
             let pattern = pattern.replacen(
                 '~',
-                &dirs::home_dir().unwrap_or_default().display().to_string(),
+                &crate::platform::paths::home_dir()
+                    .unwrap_or_default()
+                    .display()
+                    .to_string(),
                 1,
             );
             globset::Glob::new(&pattern).is_ok_and(|glob| glob.compile_matcher().is_match(path))
@@ -1013,6 +1093,14 @@ mod tests {
 
     #[test]
     fn an_untrusted_project_may_set_data_keys_but_not_the_key_helper() {
+        // cleanupPeriodDays deletes every project's sessions, so it is not one.
+        let d = dirs();
+        write(
+            d.project.join(".claude/settings.json"),
+            r#"{"cleanupPeriodDays":1}"#,
+        );
+        assert_eq!(run(&d, Trust::Refused).cleanup_period_days, None);
+
         let d = dirs();
         write(
             d.project.join(".claude/settings.json"),

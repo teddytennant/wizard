@@ -53,7 +53,7 @@ pub const DEFAULT_FILTER: &str = "off,wizard=warn";
 const MAX_SESSION_LOGS: usize = 20;
 
 /// Byte budget for a single session log. [`MAX_SESSION_LOGS`] bounds the file
-/// count but not the size, and one long-lived sovereign run under
+/// count but not the size, and one long-lived run under
 /// `WIZARD_LOG=trace` would otherwise write until the disk filled.
 const MAX_SESSION_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -979,7 +979,7 @@ mod tests {
             .as_str()
             .expect("the panic's location is recorded");
         assert!(
-            location.contains("platform/logging.rs"),
+            location.replace('\\', "/").contains("platform/logging.rs"),
             "location points at the panicking line: {location}"
         );
         assert!(

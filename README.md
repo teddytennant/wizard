@@ -1,76 +1,109 @@
-# Wizard
+<h1 align="center">
+  <img src="assets/wizard.svg" width="68" alt=""><br>
+  Wizard
+</h1>
 
-A coding agent for the terminal. One Rust binary that works with any model provider, runs interactively or headless, and reads the skills, subagents, hooks, MCP servers and settings Claude Code leaves on disk.
+<p align="center">
+  A coding agent for your terminal, written in Rust.<br>
+  Switch models mid-conversation or pick up where Claude Code left off.
+</p>
 
-[![wizard, claude code, pi and opencode started with one keypress, then wizard fixing a failing test with Claude Opus 5.5](demo/wizard.webp)](demo/wizard.mp4)
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="#benchmarks">Benchmarks</a> &nbsp;
+  <a href="https://github.com/teddytennant/wizard/actions/workflows/ci.yml"><img align="middle" src="https://github.com/teddytennant/wizard/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status on main"></a>
+</p>
 
-## Install
+<a href="https://cdn.jsdelivr.net/gh/teddytennant/wizard@76d0ba5a040ebbedb49225fd390eae9679964066/demo/wizard.mp4">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/demo/poster.png">
+    <img src="assets/session.webp" width="100%" alt="Wizard fixes two URL helpers in unjs/ufo, adds regression tests and runs the suite. Then git diff piped into wizard -p supplies the commit message.">
+  </picture>
+</a>
 
-```bash
+`/admin/dashboard` is under `/admin`. `/admin-dashboard` isn't. Wizard fixes [the bug in ufo](https://github.com/unjs/ufo/pull/313), runs the tests and writes a commit message from the diff.
+
+[Watch in 1080p](https://cdn.jsdelivr.net/gh/teddytennant/wizard@76d0ba5a040ebbedb49225fd390eae9679964066/demo/wizard.mp4) · [Recording notes](assets/demo/)
+
+## Install <a href="https://github.com/teddytennant/wizard/releases/latest"><img align="right" src="https://img.shields.io/github/v/release/teddytennant/wizard?color=567899" alt="Latest release"></a>
+
+**macOS and Linux**
+
+```sh
 curl -fsSL https://raw.githubusercontent.com/teddytennant/wizard/main/install.sh | bash
 ```
 
-That works on Linux and macOS. Windows runs it under WSL2. Other ways in:
+[Homebrew](docs/getting-started.md#homebrew-and-arch) · [Nix](docs/getting-started.md#nix--nixos) · [Termux](docs/getting-started.md#termux-android)
 
-```bash
-brew install teddytennant/tap/wizard     # Homebrew
-nix run github:teddytennant/wizard       # Nix
-cargo build --release                    # from a clone of this repo
+**Windows x64**
+
+Download `wizard-x86_64-pc-windows-msvc.tar.gz` from [GitHub Releases](https://github.com/teddytennant/wizard/releases/latest). [Verify and unpack it in PowerShell](docs/getting-started.md#windows), then run `wizard.exe`. Keep `wizard-tui.exe` beside it.
+
+## First run
+
+**Tools run as you, without a sandbox or approval prompts.** To ask before edits and shell commands, add `--permission-mode default`. Despite the name, [that mode is opt-in](docs/permissions.md).
+
+```sh
+wizard                    # start in the current directory
+wizard resume             # reopen the last session here
+wizard resume --claude    # pick a Claude Code conversation
 ```
 
-`wizard update` replaces the binary with the latest release. Termux, local models and the installer's options are in [Getting started](docs/getting-started.md#install).
+On first launch, choose a [subscription or API key](docs/getting-started.md#providers), or [use a local model](docs/byom.md). Type `/provider` to switch mid-session.
 
-## Run
+`wizard resume --claude` [imports a copy](docs/usage.md#from-claude-code) and leaves the original conversation alone. Wizard reads your [skills, hooks and MCP servers](docs/claude-code-parity.md) in place.
 
-```bash
-wizard                                    # open the TUI in the current directory
-wizard fix the failing test               # open it with this task in the prompt
-wizard --print "what does src/main.rs do" # headless: print the answer and exit
-wizard resume                             # reopen this project's last session
+For scripts, [`-p`](docs/headless.md) writes just the answer to stdout:
+
+```sh
+git diff --staged | wizard -p 'Write a one-line commit message'
 ```
 
-Wizard starts in fast mode with a shorter prompt and loads tool descriptions on demand. Use `WIZARD_FAST=0 wizard` for the full prompt. Fast mode does not change permissions or completion review.
+## Wizard Lab
 
-The first run asks for a provider: an API key (xAI, OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, anything OpenAI-compatible), a ChatGPT, Grok, Claude or Cursor subscription, or a local model through llama.cpp or Ollama. Inside the TUI, `/help` lists the commands, `/ui` switches between Wizard's own TUI, `wizard`, and ones modeled on `codex`, `grok`, `opencode`, `pi` and `claude`, and `/setup` changes anything the first run asked.
+Say the agent found the bug in six steps. On step seven it decided to rewrite the parser.
 
-Coming from Claude Code: `CLAUDE.md`, skills, subagents, MCP servers in `~/.claude.json`, Claude-format hooks, permission rules and plugins are read as they are, the tools answer to Claude's names (`Read`, `Bash`, `Agent`, ...), and `wizard resume --claude` continues a Claude Code conversation. [Claude Code parity](docs/claude-code-parity.md) lists every tool, flag, command and setting.
+With [Wizard Lab](docs/lab.md), you can keep the first six steps and try four different fixes from there. [Forks](docs/lab.md#forks) need Linux with user namespaces, Python 3.10+ and Git. They isolate the checkout, not your machine. Lab commands can write outside the project and don't use Wizard's [permission rules](docs/permissions.md).
 
-Pi packages and extensions install with `wizard plugin pi install` and run as they are ([Pi packages](docs/pi-plugins.md)).
+```sh
+wizard lab run 'Fix the parser' --check 'python3 test_parser.py'
+```
 
-Tools run with your privileges, there is no sandbox, and nothing asks before a tool runs unless you turn prompts on with `--permission-mode default` ([Permissions](docs/permissions.md)). Read [SECURITY.md](SECURITY.md) before an unattended run.
+If that run has ID `r12`, fork it just before step seven:
 
-## Documentation
+```sh
+wizard lab fork r12 --at 7 -n 4
+```
 
-[docs/README.md](docs/README.md) is the index. [Getting started](docs/getting-started.md) covers install, providers and the first run, and [Using the TUI](docs/usage.md) the day-to-day.
+What if the conversation already contains `cd /work/parser`? Each fork sees its own snapshot at **the same absolute path**, so the command still lands in the right copy. To bring a fix back, pass the fork's ID to `wizard lab apply`.
 
-`wizard gui` opens [Wizard GUI](gui/README.md), a desktop app forked from [Zeron](https://github.com/zeronsh/zeron). The [Android app](android/README.md) drives Wizard over SSH ([wizard-android.apk](https://github.com/teddytennant/wizard/releases/latest/download/wizard-android.apk)).
+### Checking the Rust kernel against Python
 
-## Benchmarks against pi
+Lab's [decision function](lab/lab/core.py) takes an event log and returns the next action. It never reads the clock. If time matters, it has to be in the log.
 
-Measured 2026-09-26 with Wizard 3.5 (`safe` token profile) and pi 0.87.1, both on Grok 4.6.
+That lets us replay the same run through Python and the [Rust kernel](src/agent/kernel.rs) behind `wizard -p --harness`, without calling a model. The [checker](lab/codegen/check.py) compares every action on recorded runs and 20,000 generated logs. A single byte of disagreement disqualifies a new kernel.
 
-<!-- BENCH:pi -->
-| agent | passed | wall time per task | prompt tokens | output tokens | est. cost per task |
-|---|---:|---:|---:|---:|---:|
-| **wizard** | **16/16** | **262 s** | 522k | **12.2k** | $0.54 |
-| pi 0.87.1 | 16/16 | 460 s | **377k** | 21.6k | **$0.43** |
-<!-- /BENCH -->
+```sh
+python3 lab/codegen/check.py --fuzz 20000
+```
 
-Eight tasks from a real project's history, each a commit that adds failing tests followed by the commit that makes them pass, two tries each, graded on the original tests. Wizard was 1.8x faster on average and up to 3x on one task, and wrote 43% fewer output tokens. It sent 38% more prompt tokens, most of them cache reads at a quarter of the price, so it cost 25% more on average and less than pi on the two longest tasks. The row predates deferred MCP tools, so the current default sends less than it shows. [Harness engineering](docs/harness-engineering.md) has how the defaults were chosen, and [Token profiles](docs/token-profiles.md) has `--token-profile min`, whose first request (1,724 tokens) is smaller than pi's (1,817).
+[How Wizard generates and times the Rust code](lab/codegen/README.md)
 
-## Terminal-Bench
+## Benchmarks
 
-<!-- BENCH:tbench -->
-| agent | model | resolved of 89 |
-|---|---|---:|
-| wizard | Grok 4.6 | 66 (74.2%) |
-| Terminus 2, same box | Grok 4.6 | 69 (77.5%) |
-| Grok Build 1.0.24, same box | Grok 4.6 | 69 (77.5%) |
-| Terminus 2, public reference (Artificial Analysis, on e2b) | Grok 4.6 | 88.4% |
-<!-- /BENCH -->
+We gave each agent the same eight bug reports, including the URL bug above, and a checkout with the Git history removed. Each got one attempt per bug with GPT-6.3 Astra at low reasoning effort. Wizard used its [fast configuration](docs/holdout.md), which loads tool descriptions on demand.
 
-One trial per task with every public copy of the benchmark blocked. Wizard's prompts were tuned on 10 of these 89 tasks (`terminal-bench-sample@2.0`), so its score is not a held-out result. The run is from before the hints for those tasks were cut from the prompts, so it measures the older prompts. [Per-task results](tbench/RESULTS.md).
+| Agent | Passed | Mean time | Est. cost per fix |
+| :--- | ---: | ---: | ---: |
+| Wizard | 8/8 | 38.8 s | $0.097 |
+| Microsoft FreeHand | 8/8 | 41.1 s | $0.125 |
+| Codex CLI | 8/8 | 45.0 s | $0.150 |
 
-## License
+Wizard finished before Codex on all eight bugs and before FreeHand on five. All three passed every hidden test, so this run tells us little about differences in accuracy.
 
-`MIT AND Apache-2.0`. Wizard's own code is MIT ([LICENSE-MIT](LICENSE-MIT)). Terminal-UI code ported from OpenAI Codex and xAI grok-build stays Apache-2.0 ([LICENSE-APACHE](LICENSE-APACHE), [NOTICE](NOTICE)). Wizard GUI is MIT, from Zeron.
+[Full results and setup](docs/holdout.md) · [Bug reports](bench/holdout-cases.json) · [Raw data](bench/holdout.jsonl)
+
+---
+
+[Terminal guide](docs/usage.md) · [Pi extensions](docs/pi-plugins.md) · [Other clients](https://github.com/teddytennant/wizard-clients) · [Discord](https://discord.gg/PCfBSW3Wv2) · [MIT license](LICENSE-MIT)

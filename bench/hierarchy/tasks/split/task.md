@@ -1,0 +1,5 @@
+Build a tiny Python library in the current directory. Standard library only, no dependencies. Provide the following independent modules. Tests will import each module directly.
+
+* clock.py: parse(s) parses exactly HH:MM on the 24-hour clock into the number of minutes since midnight. Input is a string. Reject invalid times, non-ASCII digits, missing padding, signs and surrounding whitespace with ValueError. format_minutes(n) is its inverse and wraps arbitrary integers modulo a day.
+* ranges.py: merge(intervals) takes a one-shot iterable of (start,end) integer pairs with start <= end and returns a sorted list of disjoint half-open intervals (tuples). Discard empty intervals and merge touching intervals. Never change the input. Use O(n log n) time or better.
+* slots.py: free(busy, lo, hi) returns the complement of busy in [lo,hi) as sorted nonempty half-open intervals. The parameters lo and hi are valid HH:MM strings, lo <= hi. busy is a one-shot iterable of pairs of valid HH:MM strings with start <= end. Output a list of pairs of HH:MM strings. Use clock and ranges rather than duplicating their logic.

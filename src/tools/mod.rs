@@ -199,6 +199,9 @@ pub struct ToolContext {
     /// fan-out (`spawn_subagent`, every `/ultra` candidate and judge) instead
     /// of reporting the main loop alone. `None` outside an agent.
     pub usage: Option<Arc<crate::llm::usage::UsageTracker>>,
+    /// What the agent's own calls are billed as, so a run it starts on another
+    /// model can be told apart. `None` outside an agent.
+    pub billing: Option<Arc<crate::llm::usage::Billing>>,
     /// The `TaskCreate` board (see [`compat::board`]).
     pub board: Arc<Mutex<compat::board::TaskBoard>>,
     /// Messages other agents have sent this one (`SendMessage`).
@@ -238,6 +241,7 @@ impl ToolContext {
             command_dispatch: CommandDispatch::None,
             vision: true,
             usage: None,
+            billing: None,
             board: Arc::default(),
             inbox: Arc::default(),
             parent_inbox: None,
@@ -406,6 +410,17 @@ pub struct ToolOutput {
     /// message cannot carry image blocks on OpenAI, but a user message can
     /// everywhere (see `ChatMessage::user_with_images`).
     pub images: Vec<Image>,
+    /// A command's two streams apart, for `tool_use_result` in `stream-json`.
+    /// Set only when it wrote to stderr; `content` has both for the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streams: Option<Box<Streams>>,
+}
+
+/// What a command wrote to each of its pipes.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Streams {
+    pub stdout: String,
+    pub stderr: String,
 }
 
 impl ToolOutput {
@@ -414,6 +429,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: false,
             images: Vec::new(),
+            streams: None,
         }
     }
 
@@ -422,6 +438,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: true,
             images: Vec::new(),
+            streams: None,
         }
     }
 
@@ -432,6 +449,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: false,
             images,
+            streams: None,
         }
     }
 }

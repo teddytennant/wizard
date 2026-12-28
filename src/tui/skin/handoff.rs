@@ -1,18 +1,105 @@
 //! What `/ui` carries from one look to the next: the conversation, and the
-//! model and mode it runs on. A full look is another process, so the house
-//! TUI hands it over in [`ENV`], and a look's `wizard acp` leaves it in a file
-//! for the `wizard` that started the look to pick up when it quits.
+//! model it runs on. A full look is another process, so the house
+//! TUI hands it over in [`ENV`], and a look's `wizard acp` leaves it in the
+//! [`Window`]'s file for the `wizard` that started the look to pick up when it
+//! quits.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, Mode, ReasoningEffort};
+use super::Skin;
+use crate::config::{Config, ReasoningEffort};
 
 /// Set on a look's process. Its ACP client resumes `session`, and its
 /// `wizard acp` starts sessions on the rest.
 pub const ENV: &str = "WIZARD_HANDOFF";
+
+/// Set on a look's process with [`FILE_ENV`]: the look it is.
+pub const LOOK_ENV: &str = "WIZARD_UI_LOOK";
+
+/// Set on a look's process: where its `wizard acp` leaves the switch.
+pub const FILE_ENV: &str = "WIZARD_UI_HANDOFF";
+
+/// The terminal window a look was started in by `wizard`, which waits for it to quit.
+/// A switch of looks belongs to the window: `[ui] skin` is one file for all of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    pub look: Skin,
+    pub file: PathBuf,
+}
+
+/// What a [`Window`]'s file holds.
+#[derive(Serialize, Deserialize)]
+struct Switch {
+    look: String,
+    #[serde(flatten)]
+    handoff: Handoff,
+}
+
+static STARTED_IN: OnceLock<Option<Window>> = OnceLock::new();
+
+/// Read this process's window from the environment and take it out of there, so that
+/// nothing a session runs thinks it is in it.
+///
+/// # Safety
+///
+/// Call before any other thread is started.
+pub unsafe fn take_env() {
+    let look = std::env::var(LOOK_ENV)
+        .ok()
+        .and_then(|key| Skin::from_key(&key));
+    let file = std::env::var_os(FILE_ENV).map(PathBuf::from);
+    let _ = STARTED_IN.set(look.zip(file).map(|(look, file)| Window { look, file }));
+    // SAFETY: the caller has no other thread running.
+    unsafe {
+        std::env::remove_var(LOOK_ENV);
+        std::env::remove_var(FILE_ENV);
+    }
+}
+
+impl Window {
+    /// The window this process was started in. `None` for a `wizard acp` an editor
+    /// started.
+    pub fn started_in() -> Option<&'static Window> {
+        STARTED_IN.get().and_then(Option::as_ref)
+    }
+
+    /// A window for `look`, with a place of its own for the switch.
+    pub fn new(look: Skin) -> Result<Self> {
+        static OPENED: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "ui-handoff-{}-{}.json",
+            std::process::id(),
+            OPENED.fetch_add(1, Ordering::Relaxed)
+        );
+        let file = Config::wizard_dir()?.join(name);
+        // left by an earlier process that had this one's pid
+        let _ = std::fs::remove_file(&file);
+        Ok(Self { look, file })
+    }
+
+    /// Ask the `wizard` waiting on this window for `look` next.
+    pub fn leave(&self, look: Skin, handoff: &Handoff) -> Result<()> {
+        let switch = Switch {
+            look: look.key().to_string(),
+            handoff: handoff.clone(),
+        };
+        std::fs::write(&self.file, serde_json::to_vec(&switch)?)
+            .with_context(|| format!("writing {}", self.file.display()))
+    }
+
+    /// The switch left here, removing it so it is used once.
+    pub fn take(&self) -> Option<(Skin, Handoff)> {
+        let text = std::fs::read(&self.file).ok()?;
+        let _ = std::fs::remove_file(&self.file);
+        let switch: Switch = serde_json::from_slice(&text).ok()?;
+        Some((Skin::from_key(&switch.look)?, switch.handoff))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handoff {
@@ -20,7 +107,6 @@ pub struct Handoff {
     pub session: Option<String>,
     pub provider: String,
     pub model: String,
-    pub mode: Mode,
     #[serde(default)]
     pub effort: Option<ReasoningEffort>,
     /// Plan mode was on: the next look starts in it too.
@@ -32,24 +118,6 @@ pub struct Handoff {
 }
 
 impl Handoff {
-    fn path() -> Result<PathBuf> {
-        Ok(Config::wizard_dir()?.join("ui-handoff.json"))
-    }
-
-    /// Leave this for the `wizard` that started the look.
-    pub fn save(&self) -> Result<()> {
-        std::fs::write(Self::path()?, serde_json::to_vec(self)?)?;
-        Ok(())
-    }
-
-    /// What a look left, removing it so it is used once.
-    pub fn take() -> Option<Self> {
-        let path = Self::path().ok()?;
-        let text = std::fs::read(&path).ok()?;
-        let _ = std::fs::remove_file(&path);
-        serde_json::from_slice(&text).ok()
-    }
-
     pub fn from_env() -> Option<Self> {
         serde_json::from_str(&std::env::var(ENV).ok()?).ok()
     }
@@ -58,18 +126,7 @@ impl Handoff {
         serde_json::to_string(self).unwrap_or_default()
     }
 
-    /// [`Self::apply`], keeping what it replaced so a save can put it back.
-    pub fn overlay(&self, config: &mut Config) -> Overlay {
-        let before = config.clone();
-        self.apply(config);
-        Overlay {
-            before,
-            after: config.clone(),
-            kept: Vec::new(),
-        }
-    }
-
-    /// `config` running on this provider, model, mode and effort. A provider
+    /// `config` running on this provider, model and effort. A provider
     /// that is no longer configured leaves `config` as it was.
     pub fn apply(&self, config: &mut Config) {
         let Some(provider) = config
@@ -81,7 +138,6 @@ impl Handoff {
         };
         provider.model = self.model.clone();
         config.active_provider = Some(self.provider.clone());
-        config.mode = self.mode;
         config.reasoning_effort = self.effort;
     }
 }
@@ -91,12 +147,11 @@ impl Handoff {
 pub enum Setting {
     /// The active provider and its model.
     Provider,
-    Mode,
     Effort,
 }
 
 /// What a handoff changed in a session's config. The handed-over provider,
-/// model, mode and effort belong to the session, not to `config.toml`: a save
+/// model and effort belong to the session, not to `config.toml`: a save
 /// writes the user's own values back, except for a setting the user has set
 /// here since.
 #[derive(Debug, Clone)]
@@ -107,6 +162,17 @@ pub struct Overlay {
 }
 
 impl Overlay {
+    /// The session runs on `after` and `config.toml` holds `before`: a save
+    /// writes `before`'s provider, model and effort, which a look handed
+    /// over or a flag set for this run.
+    pub fn between(before: Config, after: Config) -> Self {
+        Self {
+            before,
+            after,
+            kept: Vec::new(),
+        }
+    }
+
     /// The user set `setting` in this session: from now on it saves as it is.
     pub fn keep(&mut self, setting: Setting) {
         if !self.kept.contains(&setting) {
@@ -121,9 +187,6 @@ impl Overlay {
     /// `config` as it should be saved.
     pub fn strip(&self, config: &Config) -> Config {
         let mut saved = config.clone();
-        if self.handed(Setting::Mode) && saved.mode == self.after.mode {
-            saved.mode = self.before.mode;
-        }
         if self.handed(Setting::Effort) && saved.reasoning_effort == self.after.reasoning_effort {
             saved.reasoning_effort = self.before.reasoning_effort;
         }
@@ -160,7 +223,6 @@ mod tests {
             session: Some("2026-10-14T20-45-38".into()),
             provider: "beta".into(),
             model: "beta-other".into(),
-            mode: Mode::Sovereign,
             effort: Some(ReasoningEffort::High),
             plan: true,
             omakase: false,
@@ -168,10 +230,13 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_handoff_is_taken_once() {
-        handoff().save().expect("save");
-        assert_eq!(Handoff::take(), Some(handoff()));
-        assert_eq!(Handoff::take(), None);
+    fn a_switch_is_taken_once_and_only_by_its_window() {
+        let window = Window::new(Skin::Wizard).expect("window");
+        let other = Window::new(Skin::Wizard).expect("another");
+        window.leave(Skin::Pi, &handoff()).expect("leave");
+        assert_eq!(other.take(), None);
+        assert_eq!(window.take(), Some((Skin::Pi, handoff())));
+        assert_eq!(window.take(), None);
     }
 
     #[test]
@@ -208,14 +273,12 @@ mod tests {
             (active.name.as_str(), active.model.as_str()),
             ("beta", "beta-other")
         );
-        assert_eq!(config.mode, Mode::Sovereign);
         assert_eq!(config.reasoning_effort, Some(ReasoningEffort::High));
 
-        let mut gone = Handoff {
+        let gone = Handoff {
             provider: "gamma".into(),
             ..handoff()
         };
-        gone.mode = Mode::Chat;
         let mut config = Config {
             providers: vec![provider("alpha")],
             active_provider: Some("alpha".into()),
@@ -223,6 +286,5 @@ mod tests {
         };
         gone.apply(&mut config);
         assert_eq!(config.active().name, "alpha");
-        assert_eq!(config.mode, Mode::default());
     }
 }

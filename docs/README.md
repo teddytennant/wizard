@@ -16,9 +16,11 @@ New here: [Getting started](getting-started.md), then [Using the TUI](usage.md).
 | --- | --- |
 | [Using the TUI](usage.md) | The interface, resuming, cost and limits, compaction, the todo list, project instructions |
 | [Commands](commands.md) | Every slash command, your own commands, `@file` references |
-| [Looks](ui-skins.md) | `/ui`: the `wizard`, `codex`, `grok`, `opencode`, `pi` and `claude` looks |
-| [Modes](modes.md) | Genie, sovereign, `--continuous`, chat, plan mode, quality gates, completion review |
+| [Looks](ui-skins.md) | The native TUI, its fallback and switching to an installed look with `/ui` |
+| [Running Wizard](modes.md) | Headless runs, `--continuous`, plan mode, quality gates, completion review |
 | [Headless](headless.md) | `wizard -p` and `--print`, JSON and stream-JSON output, exit codes |
+| [Sample](sample.md) | `wizard sample`: model calls for another program, JSON lines in and out |
+| [The lab](lab.md) | `wizard lab`: agent runs that can be replayed, forked and bisected, and measuring harnesses |
 | [Checkpoints](checkpoints.md) | `/rewind` and what it restores |
 | [Memory](memory.md) | Markdown memory under `~/.wizard/memory/` |
 | [Background tasks](tasks.md) | Shell commands that keep running, and `Monitor` |
@@ -51,7 +53,7 @@ New here: [Getting started](getting-started.md), then [Using the TUI](usage.md).
 
 | Page | What it covers |
 | --- | --- |
-| [Wizard GUI](../gui/README.md) | The desktop app `wizard gui` opens |
+| [Optional clients](https://github.com/teddytennant/wizard-clients) | Install the desktop app (`wizard gui`), Android app (SSH) or [five other terminal looks](https://github.com/teddytennant/wizard-clients/blob/main/docs/ui-skins.md) |
 | [ACP](acp.md) | `wizard acp` for Zed, Neovim, Emacs and Buzz |
 | [Gateway](gateway.md) | The Telegram bot and its allow-list |
 | [Services](services.md) | Keeping the gateway and scheduler running as systemd or launchd units |
@@ -75,7 +77,7 @@ New here: [Getting started](getting-started.md), then [Using the TUI](usage.md).
 | --- | --- |
 | [Doctor](doctor.md) | `wizard doctor`, `/status`, and `--bundle` for bug reports |
 | [Logging](logging.md) | The JSONL logs under `~/.wizard/logs` and `WIZARD_LOG` |
-| [SECURITY.md](../SECURITY.md) | The threat model: every tool runs as you |
+| [SECURITY.md](SECURITY.md) | The threat model: every tool runs as you |
 
 ## Internals
 
@@ -84,6 +86,7 @@ New here: [Getting started](getting-started.md), then [Using the TUI](usage.md).
 | [Architecture](architecture.md) | How the crate fits together, and what lives where on disk |
 | [Harness engineering](harness-engineering.md) | How the default prompts and token profile were chosen |
 | [Startup benchmark](../bench/startup/README.md) | Start time, memory and install size next to six other agents |
-| [Terminal-Bench](../tbench/README.md) | The Terminal-Bench adapter and how to run it |
+| [Harness tasks](../bench/README.md) | The tasks `wizard lab bench` runs, and how to check them |
+| [Terminal-Bench](../bench/tbench/README.md) | The Terminal-Bench adapter and how to run it |
 
-[CHANGELOG.md](../CHANGELOG.md) lists every release, with the breaking changes to read before upgrading a 1.x install. [CONTRIBUTING.md](../CONTRIBUTING.md) covers building and testing.
+[CHANGELOG.md](../CHANGELOG.md) lists every release, with the breaking changes to read before upgrading a 1.x install. [CONTRIBUTING.md](CONTRIBUTING.md) covers building and testing.

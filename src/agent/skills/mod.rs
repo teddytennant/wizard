@@ -57,9 +57,13 @@ pub struct Skill {
     pub body: String,
 }
 
+pub(crate) fn checkout_skills_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("loadout/skills")
+}
+
 /// Default skill roots, in shadowing order (later roots win on name
 /// collision): an explicit dev root (`WIZARD_DEV_SKILLS`, or the repo
-/// checkout's `skills/` in debug builds only), `skills/` next to the
+/// checkout's `loadout/skills/` in debug builds only), `skills/` next to the
 /// installed binary, then the user's `~/.wizard/skills/` where `/evolve`
 /// writes new skills, then the active harness bundle's `skills/` (if any).
 pub fn default_roots() -> Vec<PathBuf> {
@@ -72,9 +76,7 @@ pub fn default_roots() -> Vec<PathBuf> {
     // with WIZARD_DEV_SKILLS=<dir>; debug builds read the checkout by default.
     let dev_root = std::env::var_os("WIZARD_DEV_SKILLS")
         .map(PathBuf::from)
-        .or_else(|| {
-            cfg!(debug_assertions).then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("skills"))
-        });
+        .or_else(|| cfg!(debug_assertions).then(checkout_skills_dir));
     if let Some(dev) = dev_root
         && dev.is_dir()
     {

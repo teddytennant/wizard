@@ -196,7 +196,7 @@ pub fn active_id(kind: &crate::config::ProviderKind) -> Option<&'static str> {
 pub fn render(subscriptions: &[Subscription], active: Option<&str>) -> String {
     if subscriptions.is_empty() {
         return "no subscription signed in. /usage shows plan limits for account \
-                sign-ins: /login xai, or `wizard --login chatgpt`. A Claude or \
+                sign-ins: /login xai or /login chatgpt. A Claude or \
                 Cursor subscription shows once you add it with /provider"
             .to_string();
     }
@@ -397,7 +397,8 @@ mod tests {
         let text = render(&[], None);
         assert!(text.starts_with("no subscription signed in"), "{text}");
         assert!(text.contains("/login xai"));
-        assert!(text.contains("wizard --login chatgpt"));
+        assert!(text.contains("/login chatgpt"));
+        assert!(!text.contains("wizard --login"), "{text}");
     }
 
     #[test]

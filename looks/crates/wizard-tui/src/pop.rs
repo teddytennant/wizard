@@ -2,7 +2,9 @@
 //!
 //! The split runs itself again, as a viewer. It is fed over a socket that only the user can
 //! reach and nothing of the session is written to disk. It says how wide it is, so the session
-//! is laid out for it, and it ends when the TUI does.
+//! is laid out for it, and it ends when the TUI does. Not on Windows, which has no such socket:
+//! there ctrl+o shows it in place.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +16,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::style::{Color, Modifier, Style};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tuikit::term::{Event as TermEvent, EventPump, TermGuard};
@@ -62,6 +65,7 @@ impl Drop for Listener {
 }
 
 /// Sockets of viewers that were killed and could not take them away.
+#[cfg(unix)]
 pub(crate) fn sweep(dir: &Path) {
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = f.file_name().to_string_lossy().into_owned();
@@ -75,6 +79,7 @@ pub(crate) fn sweep(dir: &Path) {
 }
 
 /// Wait for a viewer. What it does comes as messages.
+#[cfg(unix)]
 pub fn listen(dir: &Path, tx: UnboundedSender<Msg>) -> Result<Listener> {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     crate::files::private_dir(dir)?;
@@ -101,6 +106,7 @@ impl Listener {
 }
 
 /// The first connection from this user.
+#[cfg(unix)]
 pub(crate) async fn accept(socket: &UnixListener) -> Option<UnixStream> {
     loop {
         let (stream, _) = socket.accept().await.ok()?;
@@ -112,6 +118,7 @@ pub(crate) async fn accept(socket: &UnixListener) -> Option<UnixStream> {
     }
 }
 
+#[cfg(unix)]
 async fn serve(stream: UnixStream, tx: &UnboundedSender<Msg>) {
     let (read, mut write) = stream.into_split();
     let (out, mut updates) = unbounded_channel::<String>();
@@ -144,6 +151,7 @@ async fn serve(stream: UnixStream, tx: &UnboundedSender<Msg>) {
 }
 
 /// Have Rex open the split. Its answer comes as a message if it is not a good one.
+#[cfg(unix)]
 pub fn open(app: &App, socket: &Path, tx: UnboundedSender<Msg>) {
     let mut cmd = tokio::process::Command::new("rex");
     cmd.arg("split");
@@ -291,6 +299,7 @@ enum Fed {
 }
 
 /// The viewer, in the split.
+#[cfg(unix)]
 pub async fn follow(socket: &Path) -> Result<()> {
     let stream = UnixStream::connect(socket)
         .await
@@ -473,6 +482,7 @@ mod tests {
         m.expect("nothing in 5s").expect("closed")
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_viewer_is_told_what_changes_and_leaves_no_file() {
         use std::os::unix::fs::PermissionsExt;

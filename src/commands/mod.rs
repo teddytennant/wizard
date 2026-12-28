@@ -39,11 +39,13 @@
 //! through the same [`preprocess`] pipeline, so a prompt behaves identically
 //! on every surface.
 
+use crate::platform::paths::Resolve as _;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use crate::agent::RewindWhat;
 use crate::claude::import::ImportSelection;
-use crate::config::{Config, Mode, ProviderKind, ReasoningEffort, UltraConfig};
+use crate::config::{Config, ProviderConfig, ProviderKind, ReasoningEffort, UltraConfig};
 
 pub mod claude;
 mod cloud;
@@ -70,8 +72,6 @@ pub enum SlashCommand {
     Clear,
     /// `/model [tag]` — show current model, or switch to `tag`.
     Model(Option<String>),
-    /// `/mode [genie|sovereign]`, show or switch mode.
-    Mode(Option<Mode>),
     /// `/effort [low|medium|high|xhigh|default]`, set the reasoning effort sent to
     /// models that support it. `None` opens the picker; `Some(None)` clears
     /// back to the provider default; `Some(Some(e))` sets the level.
@@ -134,7 +134,7 @@ pub enum SlashCommand {
     Turing(TuringAction),
     /// Run the environment diagnostics (same checks as `wizard doctor`).
     Doctor,
-    /// Show the session status: model, provider, mode, session id, usage,
+    /// Show the session status: model, provider, session id, usage,
     /// todo progress, background tasks, plan mode.
     Status,
     /// `/bashes` — list background tasks (`execute` with
@@ -149,7 +149,7 @@ pub enum SlashCommand {
     /// with the main session; its report is injected into history when done.
     Fork(String),
     /// `/goal [text]` — show the standing mission goal, or set it. `None`
-    /// shows the current goal; `Some` sets it (drives sovereign/continuous
+    /// shows the current goal; `Some` sets it (drives continuous
     /// mode), persisting to `<project_root>/.wizard/mission.toml`.
     Goal(Option<String>),
     /// `/goal clear`, stop any goal loop and drop the standing goal.
@@ -190,7 +190,7 @@ pub enum SlashCommand {
     Vim,
     /// `/ui [name]`: list the available interfaces (`wizard`, `codex`, `grok`,
     /// `opencode`, `pi`, `claude`), or wear one. `None` lists; `Some` switches. A full
-    /// look restarts into `wizard-ui-*` (`wizard-tui` for `wizard`); `codex` stays in this
+    /// look restarts into `wizard-ui-*` (`wizard-tui` for `wizard`); `wizard` stays in this
     /// process when its binary is not installed.
     ///
     /// Separate from `Self::Theme` because they are separate settings: a
@@ -527,6 +527,20 @@ fn parse_server(args: &[&str]) -> Result<SlashCommand, String> {
     Ok(SlashCommand::Server(action))
 }
 
+/// `/provider two`, for a configured `two`, is `/provider use two`.
+pub fn short_provider<'a>(line: &'a str, providers: &[ProviderConfig]) -> Cow<'a, str> {
+    let mut words = line.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some("/provider" | "/providers"), Some(name), None)
+            if !matches!(name, "list" | "use" | "add" | "remove")
+                && providers.iter().any(|p| p.name == name) =>
+        {
+            format!("/provider use {name}").into()
+        }
+        _ => line.into(),
+    }
+}
+
 impl SlashCommand {
     /// Parse a `/...` input line. `None` when `input` is not a slash
     /// command; `Some(Err(msg))` for an unknown command or bad arguments.
@@ -548,15 +562,6 @@ impl SlashCommand {
             "help" => Ok(Self::Help),
             "clear" => Ok(Self::Clear),
             "model" => Ok(Self::Model(args.first().map(|s| s.to_string()))),
-            "mode" => match args.first() {
-                None => Ok(Self::Mode(None)),
-                Some(name) => Mode::parse(name)
-                    .map(|mode| Self::Mode(Some(mode)))
-                    .ok_or_else(|| format!("unknown mode '{name}' (genie|sovereign|chat)")),
-            },
-            "genie" => Ok(Self::Mode(Some(Mode::Genie))),
-            "sovereign" => Ok(Self::Mode(Some(Mode::Sovereign))),
-            "chat" => Ok(Self::Mode(Some(Mode::Chat))),
             "effort" => match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
                 None => Ok(Self::Effort(None)),
                 Some("low") => Ok(Self::Effort(Some(Some(ReasoningEffort::Low)))),
@@ -742,7 +747,7 @@ impl SlashCommand {
     /// tool), and if not, the reason to report back to the model.
     ///
     /// Allowed: read-only status/info commands and state changes the agent can
-    /// sensibly apply to its own session (effort, model, mode, goal, planning
+    /// sensibly apply to its own session (effort, model, goal, planning
     /// modes, reload, compact, and the UI toggles). Refused: commands that need
     /// a human at an interactive picker (the no-argument forms), that end or
     /// rewind the session, or that reach outside it to set up providers.
@@ -751,7 +756,6 @@ impl SlashCommand {
         match self {
             // State the agent can set on itself, plus read-only info toggles.
             Model(Some(_))
-            | Mode(Some(_))
             | Effort(Some(_))
             | Goal(_)
             | Diff
@@ -799,8 +803,7 @@ impl SlashCommand {
 
             // Interactive pickers: there is no human at the keyboard mid-turn,
             // so require the argument that names the choice directly.
-            Model(None) => Err("name a model, e.g. `/model claude-sonnet-5`".into()),
-            Mode(None) => Err("name a mode, e.g. `/mode sovereign`".into()),
+            Model(None) => Err("name a model, e.g. `/model claude-sonnet-5-6`".into()),
             Effort(None) => Err("name a level, e.g. `/effort high`".into()),
             Fusion(FusionAction::Config) => {
                 Err("`/fusion config` opens an interactive editor; use `/fusion` to toggle".into())
@@ -870,7 +873,7 @@ impl SlashCommand {
     }
 
     /// The table row this command belongs to, by name. Aliases fold into the
-    /// command they are aliases *of* (`/genie` into `/mode`, `/q` into
+    /// command they are aliases *of* (`/q` into
     /// `/quit`), and the two variants the pickers emit rather than the parser
     /// (`ImportClaude`) fold into the command that opened the
     /// picker. So every parsed built-in has exactly one row, and
@@ -884,7 +887,6 @@ impl SlashCommand {
             Help => "help",
             Clear => "clear",
             Model(_) => "model",
-            Mode(_) => "mode",
             Effort(_) => "effort",
             Evolve { .. } => "evolve",
             Reload => "reload",
@@ -1054,7 +1056,7 @@ pub enum DuringTurn {
     /// Touches neither the conversation nor the running model call: a view, a panel, a setting
     /// of the screen. Runs at once.
     Now,
-    /// Changes what the agent is built from (model, effort, mode, provider, plugins). It takes
+    /// Changes what the agent is built from (model, effort, provider, plugins). It takes
     /// effect at the next request, and is run when the turn ends, with a notice saying so.
     AtEnd,
     /// Changes the conversation or the turn itself, or is a prompt to the model: waits like a
@@ -1079,10 +1081,6 @@ const DURING_TURN: &[(&str, DuringTurn)] = &{
     use DuringTurn::{AtEnd, Now, Wait};
     [
         ("model", AtEnd),
-        ("mode", AtEnd),
-        ("genie", AtEnd),
-        ("sovereign", AtEnd),
-        ("chat", AtEnd),
         ("effort", AtEnd),
         ("plan", AtEnd),
         ("omakase", AtEnd),
@@ -1205,46 +1203,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "model",
         args: "[tag]",
         description: "pick or switch the model",
-        takes_args: false,
-        tui: Execution::Agent,
-        gui: Execution::Agent,
-        gateway: Execution::Agent,
-        acp: Execution::Agent,
-    },
-    CommandSpec {
-        name: "mode",
-        args: "[genie|sovereign|chat]",
-        description: "pick or switch personality mode",
-        takes_args: false,
-        tui: Execution::Agent,
-        gui: Execution::Agent,
-        gateway: Execution::Agent,
-        acp: Execution::Agent,
-    },
-    CommandSpec {
-        name: "genie",
-        args: "",
-        description: "switch to genie mode",
-        takes_args: false,
-        tui: Execution::Agent,
-        gui: Execution::Agent,
-        gateway: Execution::Agent,
-        acp: Execution::Agent,
-    },
-    CommandSpec {
-        name: "sovereign",
-        args: "",
-        description: "switch to sovereign mode",
-        takes_args: false,
-        tui: Execution::Agent,
-        gui: Execution::Agent,
-        gateway: Execution::Agent,
-        acp: Execution::Agent,
-    },
-    CommandSpec {
-        name: "chat",
-        args: "",
-        description: "switch to chat mode (web search, no project tools)",
         takes_args: false,
         tui: Execution::Agent,
         gui: Execution::Agent,
@@ -1448,7 +1406,9 @@ pub const COMMANDS: &[CommandSpec] = &[
         // OAuth opens a browser and waits for a callback on the machine. The
         // person in the chat is not sitting at it.
         gateway: Execution::Unavailable,
-        acp: Execution::Unavailable,
+        // Wizard's own terminal is the ACP client that runs the wait; other
+        // clients are told the shell command.
+        acp: Execution::Agent,
     },
     CommandSpec {
         name: "diff",
@@ -2090,7 +2050,7 @@ pub struct Listing {
 /// plugin-registered ones in name order.
 ///
 /// Built-ins first and plugins after, rather than interleaved alphabetically,
-/// because the table's order is a designed order (`/model`, `/mode`, `/effort`
+/// because the table's order is a designed order (`/model`, `/effort`
 /// … then the rare ones) and dropping a plugin's `/deploy` into the middle of it
 /// would scramble a list people navigate by position.
 pub fn listing(surface: Surface) -> Vec<Listing> {
@@ -2590,7 +2550,7 @@ fn expand_token(token: &str, project_root: &Path) -> Option<TokenExpansion> {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(path_part);
-        let absolute = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let absolute = path.resolved().unwrap_or_else(|_| path.clone());
         return Some(TokenExpansion::Image {
             placeholder: format!("[image: {name}]"),
             path: absolute,
@@ -2759,7 +2719,6 @@ mod tests {
             SlashCommand::Help,
             SlashCommand::Clear,
             SlashCommand::Model(None),
-            SlashCommand::Mode(None),
             SlashCommand::Effort(None),
             SlashCommand::Evolve {
                 deep: false,
@@ -2838,18 +2797,12 @@ mod tests {
     }
 
     #[test]
-    fn chat_mode_has_a_mode_argument_and_a_shorthand() {
-        assert_eq!(
-            SlashCommand::parse("/mode chat"),
-            Some(Ok(SlashCommand::Mode(Some(Mode::Chat))))
-        );
-        assert_eq!(
-            SlashCommand::parse("/chat"),
-            Some(Ok(SlashCommand::Mode(Some(Mode::Chat))))
-        );
-        assert!(
-            matches!(SlashCommand::parse("/mode chatty"), Some(Err(message)) if message.contains("genie|sovereign|chat"))
-        );
+    fn personality_commands_are_not_builtins() {
+        for line in ["/mode", "/mode chat", "/genie", "/sovereign", "/chat"] {
+            assert!(
+                matches!(SlashCommand::parse(line), Some(Err(message)) if message.contains("unknown command"))
+            );
+        }
     }
 
     #[test]
@@ -3493,7 +3446,7 @@ mod tests {
     #[test]
     fn resolve_handles_tilde_absolute_and_relative_paths() {
         let root = Path::new("/project");
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = crate::platform::paths::home_dir() {
             assert_eq!(resolve("~/notes.md", root), home.join("notes.md"));
         }
         assert_eq!(resolve("/etc/hosts", root), PathBuf::from("/etc/hosts"));
@@ -3520,7 +3473,7 @@ mod tests {
         assert_eq!(out.images.len(), 1);
         assert_eq!(
             out.images[0],
-            shot.canonicalize().unwrap_or(shot),
+            shot.resolved().unwrap_or(shot),
             "image path is absolute"
         );
     }
@@ -3607,6 +3560,7 @@ mod tests {
     }
 
     /// A `/name` no command, custom command or path answers to is unknown; the rest are not.
+    #[cfg(unix)]
     #[test]
     fn unknown_commands_are_the_ones_nothing_runs() {
         let custom = vec![CustomCommand {
@@ -3645,7 +3599,7 @@ mod look_hints {
 
     use super::{Surface, available};
 
-    const LOOKS: &[&str] = &["openw", "codexw", "grokw", "piw", "claudew", "wizard-tui"];
+    const LOOKS: &[&str] = &["wizard-tui"];
     /// Path segments that read like a command inside a string.
     const PATHS: &[&str] = &["proc", "tmp"];
 

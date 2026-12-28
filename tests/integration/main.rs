@@ -19,12 +19,19 @@ mod claude_settings;
 mod claude_subcommands;
 mod cli;
 mod cloud_equivalents;
+mod fallback;
+mod gates;
+#[cfg(target_os = "linux")]
+mod harness;
 mod headless_shapes;
+#[cfg(unix)]
+mod lab;
 mod layers;
 #[cfg(target_os = "linux")]
 mod long_runs;
 mod print_streams;
 mod recorded_provider;
+mod sample;
 #[cfg(target_os = "linux")]
 mod terminal;
 mod workflow;

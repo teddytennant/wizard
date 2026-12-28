@@ -4,6 +4,10 @@ Which Claude Code tool, subcommand, flag, slash command, setting, environment va
 Wizard answers to, under what name, and what is missing. A prompt, skill or script written for Claude Code
 should find the thing it names.
 
+The `claude` look mentioned below is an optional terminal client. Install it from
+[wizard-clients](https://github.com/teddytennant/wizard-clients) and select it with `/ui claude`.
+Wizard's Claude Code compatibility works without that look.
+
 Everything here was compared against Claude Code 2.1.314, run from an isolated `HOME` and
 `CLAUDE_CONFIG_DIR` with no login: its `--help` output, the slash menu of an interactive session,
 `claude mcp serve` for tool schemas and results, and `claude -p` turns against a scripted fake Messages server.
@@ -133,7 +137,7 @@ removed from the command line with a warning on stderr, so a script written for 
 | Flag | What Wizard does |
 | :- | :- |
 | `-p`, `--print` | `--print` runs headless whatever the saved mode is. A bare `-p` (end of line, or another flag next) means `--print`; `-p "task"` is the task (in a terminal it opens the TUI with it). The prompt comes from `-p`, the words after the flags, and stdin; a piped stdin plus a prompt is both, stdin first. A lone word close to a subcommand name (`wizard doctr`) stops with a suggestion instead of starting a run. |
-| `[prompt]` | The words after the flags are the task. |
+| `[prompt]` | The words after the flags are the task. It opens the TUI with it; without a terminal on stdin and stdout it runs as with `--print`. |
 | `--output-format text\|json\|stream-json` | `json` is Claude Code's `result` object plus Wizard's keys. `stream-json` is Claude Code's lines with Wizard's own event lines between them. See [Headless output](#headless-output). |
 | `--input-format text\|stream-json` | `stream-json` is a conversation: each `{"type":"user"}` line is a turn, answered with its own `init` and `result`; `control_request` lines (`initialize`, `interrupt`, `set_model`) get a `control_response`. Needs `--output-format stream-json`. |
 | `--include-partial-messages`, `--include-hook-events`, `--replay-user-messages` | `stream_event` lines for each content block, `hook_started` and `hook_response` lines, and each `stream-json` input message echoed back with `isReplay: true`. |
@@ -144,7 +148,7 @@ removed from the command line with a warning on stderr, so a script written for 
 | `--fork-session` | With `--resume` or `--continue`: a new session holding a copy of that conversation. |
 | `--no-session-persistence` | Headless: the session files are removed when the run ends. |
 | `--fallback-model <models>` | Headless: when the model is down (two "LLM unavailable" reports in a turn), fails outright or trips the circuit breaker, the task continues on the next model, same provider. Comma separated; `fallbackModel` in settings is the default. |
-| `--max-budget-usd <n>` | Headless: the run is cancelled once its estimated cost passes `n`. The `result` is `error_max_budget_usd` with `terminal_reason: budget_exhausted`, exit code 1. The cost is an estimate from reported tokens. |
+| `--max-budget-usd <n>` | Headless: the run is cancelled once its estimated cost passes `n`. The `result` is `error_max_budget_usd` with `terminal_reason: budget_exhausted`, exit code 1. The cost is an estimate from reported tokens at list price, also when a subscription pays. A model with no known price is counted at $10 in and $50 out per million, said on stderr, and `total_cost_usd` is that number. |
 | `--json-schema <schema>` | The system prompt asks for a final JSON answer, and headless runs validate the last message (or the first fenced or braced JSON in it) against the schema (`type`, `properties`, `required`, `enum`, `items`, bounds, `pattern`, `anyOf`/`oneOf`/`allOf`, local `$ref`), send it back for a fix up to twice, and put it in the `result` as `structured_output`. Still failing: `error_max_structured_output_retries`, exit code 1. Claude Code does this through a tool call; Wizard checks the text. |
 | `--settings <file-or-json>` | One more Claude-format settings layer, read after the project's files and before managed ones. |
 | `--setting-sources <list>` | Reads only the listed layers: `user`, `project`, `local`. `--settings` and managed files are always read. |
@@ -163,7 +167,7 @@ removed from the command line with a warning on stderr, so a script written for 
 | `--permission-mode`, `--allowedTools`, `--allowed-tools`, `--disallowedTools`, `--disallowed-tools` | See [Permissions](permissions.md). |
 | `--dangerously-skip-permissions` | Same as `--permission-mode bypassPermissions`. |
 | `--allow-dangerously-skip-permissions` | Changes nothing: `bypassPermissions` is always a mode you may choose. With `permissions.disableBypassPermissionsMode: "disable"`, a named `bypassPermissions` becomes `default`. |
-| `--tools <tools...>` | Keeps only the listed built-in tools (`""` none, `default` all, or `Bash,Edit,Read`), by Claude or Wizard name. MCP tools stay. |
+| `--tools <tools...>` | Keeps only the listed built-in tools (`""` none, `default` all, or `Bash,Edit,Read`), by Claude or Wizard name. MCP tools stay. A name no built-in tool has is said on stderr. |
 | `--permission-prompt-tool <mcp__server__tool>` | A request that needs approval and has nobody to ask goes to that MCP tool with `tool_name`, `input` and `tool_use_id`. It answers `{"behavior":"allow","updatedInput":{...}}` or `{"behavior":"deny","message":"..."}`; anything else refuses. A `PermissionRequest` hook answers first. |
 | `--betas <names...>` | The `anthropic-beta` header (with `ANTHROPIC_BETAS`) when the active provider is `anthropic`. |
 | `--autocompact <auto\|tokens>` | `auto` leaves the window alone; `200k` or `1m` sets `max_context_tokens` for the run. |
@@ -200,7 +204,7 @@ the per-surface refusals cover them like any other command. Bodies are in `src/c
 `views.rs`, `loop_cmd.rs`, `session_cmds.rs`, `misc.rs`, `cloud.rs`).
 
 Present under the same name, Wizard's own: `/agents`, `/btw`, `/clear`, `/compact`, `/cost`, `/diff`, `/doctor`,
-`/effort` (`low medium high xhigh`), `/exit`, `/goal`, `/help`, `/login` (no argument signs in to xAI), `/memory`,
+`/effort` (`low medium high xhigh`), `/exit`, `/goal`, `/help`, `/login` (no argument opens the provider list; `/login xai` and `/login chatgpt` sign in), `/memory`,
 `/model`, `/plan`, `/quit` (also `/q`), `/resume`, `/rewind`, `/status`, `/usage`, `/vim`.
 
 ### Aliases
@@ -233,7 +237,7 @@ theme names (`dark`, `light-daltonized`, ...) do not map.
 | `/background [task]`, `/stop [id]` | `/background` copies the conversation and continues the copy in a detached `wizard --bg` run, shown in `/dashboard`. `/stop` lists background sessions and `/stop <id>` ends one. Claude Code detaches the live session itself. |
 | `/statusline [command\|off]` | Shows, sets or removes `statusLine` in `~/.wizard/settings.json`. |
 | `/autocompact [tokens\|off]` | Shows or sets `max_context_tokens`, the window compaction counts against (it starts at 80%). `200k` and `1m` work; applies from the next session. |
-| `/fast [on\|off]` | The `anthropic` provider's fast tier: Opus requests carry `speed: fast`, and `fastMode` is saved to `~/.wizard/settings.json`. On any other provider the setting is stored and the reply says nothing changes. `CLAUDE_CODE_DISABLE_FAST_MODE` forbids it. |
+| `/fast [on\|off]` | The `anthropic` provider's fast tier: Opus requests carry `speed: fast`, and `fastMode` is saved to `~/.wizard/settings.json`. A call the reply says was served fast is priced at twice the model's rates and listed as `<model>-fast`. On any other provider the setting is stored and the reply says nothing changes. `CLAUDE_CODE_DISABLE_FAST_MODE` forbids it. |
 | `/sandbox` | Lists the `sandbox` settings and the deny rules they become. There is no process sandbox. |
 | `/privacy-settings` | Where data leaves this machine: the active provider's endpoint, the other configured providers, the update check, the web tools. |
 | `/feedback [note]` | Where to report a bug and what to attach. |
@@ -490,9 +494,8 @@ the model never called its tool; Wizard sets it whenever the text validated.
 
 ## Keys and the prompt
 
-The in-process TUI and the claude look (`wizard-ui-claude`) compile the same vim engine (`src/tui/vim.rs`, also
-used by `wizard-tui`), keybindings reader (`src/claude/keybindings.rs`) and status line runner
-(`src/claude/statusline.rs`), so they cannot read a key or a status line differently.
+The built-in TUI uses `src/tui/vim.rs` for Vim mode, `src/claude/keybindings.rs` for keybindings
+and `src/claude/statusline.rs` for the status line. The native `wizard-tui` also uses the Vim engine.
 
 ### Vim mode
 
@@ -529,7 +532,7 @@ default stays.
 
 What runs: `app:exit`, `app:toggleTodos`, `app:toggleTranscript`, `history:search`, `history:previous`,
 `history:next`, `chat:cancel`, `chat:cycleMode`, `chat:modelPicker`, `chat:submit`, `chat:newline`,
-`chat:externalEditor`, `chat:clearInput`, `command:<name>` in the codex and grok frames `wizard` draws itself; the claude look also has `chat:undo`,
+`chat:externalEditor`, `chat:clearInput`, `command:<name>` in the built-in TUI. The optional claude look also has `chat:undo`,
 `chat:stash`, `chat:sendNow`, the autocomplete and confirm actions and `transcript:exit`. An action Wizard has no
 use for is accepted and does nothing. The `?` panel shows a key as rebound. Not read: `Footer`, `Agents`, `Pane`
 and the other contexts of screens Wizard does not have.
@@ -541,7 +544,7 @@ and the other contexts of screens Wizard does not have.
 `effort.level`, `model`, `workspace` with `added_dirs`, `version`, `output_style`, `cost`, `context_window` with
 `current_usage`, `exceeds_200k_tokens`, `fast_mode`, `thinking`, and `vim.mode` when vim mode is on), and
 `COLUMNS`, `LINES`, `CLAUDE_CODE_CHILD_SESSION=1`, `CLAUDE_PROJECT_DIR` and `CLAUDE_CODE_SESSION_ID` in its
-environment. It runs on start, after each turn, on a mode, model or vim mode change and on the timer, debounced
+environment. It runs on start, after each turn, on a model or vim mode change and on the timer, debounced
 to 300 ms, with a five second limit. `/statusline <command>` sets it, `/statusline off` removes it, `/statusline`
 says what is set. The claude look reads the settings again when a turn ends.
 

@@ -7,9 +7,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 
-use super::engine::{AgentOutcome, AgentRequest, AgentRunner};
+use super::engine::{AgentOutcome, AgentRequest, AgentRunner, STOPPED};
 use super::structured::{self, StructuredOutputTool};
 use crate::agent::AgentEvent;
+use crate::agent::permissions::Rule;
 use crate::agent::subagent::{self, SharedActiveModel, SpawnOptions, SubagentConfig, SubagentStop};
 use crate::ext::hooks::HookEngine;
 use crate::ext::hooks::toolmap;
@@ -35,8 +36,15 @@ const STRUCTURED_FRAME: &str = "\n\nCRITICAL: you must return your answer by cal
 /// The registered names a `disallowedTools` entry takes away: the name as
 /// written, Wizard's tool for a Claude name (`Bash` is `execute`), and the
 /// other tools that count as the same Claude tool (`Edit` covers `apply_patch`).
-fn taken_away(name: &str) -> Vec<String> {
+/// An `mcp__` name takes what a permission rule of that name would match, since
+/// those tools are registered without the prefix.
+fn taken_away(name: &str, registered: &[String]) -> Vec<String> {
     let mut names = vec![name.to_string()];
+    if name.starts_with("mcp__")
+        && let Ok(rule) = Rule::parse(name, Path::new("/"))
+    {
+        names.extend(registered.iter().filter(|t| rule.names(t)).cloned());
+    }
     if let Some(own) = toolmap::wizard_name(name) {
         names.push(own.to_string());
     }
@@ -89,7 +97,12 @@ impl SubagentRunner {
         let mut config = self.config_for(request)?;
         let mut registry = subagent::scoped_registry(&self.registry, None);
         for name in &request.disallowed_tools {
-            for taken in taken_away(name) {
+            let registered: Vec<String> = registry
+                .specs()
+                .into_iter()
+                .map(|s| s.function.name)
+                .collect();
+            for taken in taken_away(name, &registered) {
                 registry.remove(&taken);
             }
         }
@@ -114,6 +127,7 @@ impl SubagentRunner {
         let options = SpawnOptions {
             model: request.model.clone().or_else(|| self.binding.model()),
             breaker: self.binding.breaker().unwrap_or_default(),
+            cancel: Some(request.cancel.clone()),
             ..Default::default()
         };
         let run = subagent::next_run_id();
@@ -147,7 +161,7 @@ impl SubagentRunner {
                     .downcast_ref::<SubagentStop>()
                     .is_some_and(|stop| matches!(stop, SubagentStop::Cancelled { .. }));
                 return Ok(AgentOutcome::Failed(if cancelled {
-                    "stopped".to_string()
+                    STOPPED.to_string()
                 } else {
                     format!("{err:#}")
                 }));
@@ -223,7 +237,9 @@ impl AgentRunner for SubagentRunner {
             "\n\n(this agent changed files; its worktree is kept at {})",
             path.display()
         );
-        Ok(match outcome? {
+        let outcome = outcome.map_err(|why| why + &note)?;
+        Ok(match outcome {
+            AgentOutcome::Failed(why) => AgentOutcome::Failed(why + &note),
             AgentOutcome::Done(Value::String(text)) => {
                 AgentOutcome::Done(Value::String(text + &note))
             }
@@ -245,10 +261,19 @@ mod tests {
 
     #[test]
     fn a_claude_tool_name_takes_away_wizards_tool() {
-        assert!(taken_away("Bash").contains(&"execute".to_string()));
-        let edit = taken_away("Edit");
+        assert!(taken_away("Bash", &[]).contains(&"execute".to_string()));
+        let edit = taken_away("Edit", &[]);
         assert!(edit.contains(&"edit_file".to_string()));
         assert!(edit.contains(&"apply_patch".to_string()));
-        assert_eq!(taken_away("mcp__x__y"), ["mcp__x__y"]);
+    }
+
+    #[test]
+    fn an_mcp_name_takes_away_the_registered_tool() {
+        let registered = ["x__y", "x__z", "other__y"].map(str::to_string);
+        assert!(taken_away("mcp__x__y", &registered).contains(&"x__y".to_string()));
+        assert_eq!(
+            taken_away("mcp__x", &registered),
+            ["mcp__x", "x__y", "x__z"]
+        );
     }
 }

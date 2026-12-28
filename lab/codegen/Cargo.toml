@@ -1,0 +1,22 @@
+# Built by check.py only; no part of the `wizard` package.
+[package]
+name = "kernel"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "kernel"
+path = "main.rs"
+
+[dependencies]
+anyhow = "1"
+sha2 = "0.10"
+
+# As the release is built.
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+
+[workspace]

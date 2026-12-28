@@ -238,7 +238,8 @@ impl View {
                 self.up = total
                     .saturating_sub(i + body)
                     .min(total.saturating_sub(body));
-                self.note = format!("{} matches", hits.len());
+                let at = hits.iter().position(|&h| h == i).map_or(0, |n| n + 1);
+                self.note = format!("match {at} of {}", hits.len());
             }
             None => self.note = "no match".into(),
         }

@@ -10,11 +10,9 @@
 //!
 //! Unix answers with a process group: the child is made its own group leader
 //! at spawn, and `kill(-pgid)` then reaches everything it forked. Windows has
-//! no process groups in this sense; the equivalent is a Job Object that the
-//! child is assigned to at creation and that can be terminated wholesale.
-//! Both are "put the child somewhere killable, then kill the whole place",
-//! which is why the surface here is a spawn-side trait and a kill-side pair of
-//! functions rather than anything with a pid group in its signature.
+//! no process groups in this sense, but every process records the pid that
+//! started it, dead or not, so the tree is walked from the leader down.
+//! One is missed only when a process between it and the leader has exited.
 //!
 //! [`exec_replace`] is the other end of the same subject: not a child at all,
 //! but this process becoming a different program.
@@ -29,12 +27,23 @@ use anyhow::Result;
 pub trait ProcessGroupExt {
     /// Make the child its own process-group leader (Unix), so a later
     /// [`kill_group`] or [`terminate_group`] on its pid reaches every process
-    /// it forks. No-op where the platform has no equivalent yet.
+    /// it forks. On Windows, a console of its own with no window: the child
+    /// cannot read this terminal's keys or change its modes, and Ctrl-C here
+    /// does not reach it.
     fn own_process_group(&mut self) -> &mut Self;
 }
 
+/// `CREATE_NO_WINDOW`
+#[cfg(windows)]
+const OWN_CONSOLE: u32 = 0x0800_0000;
+
 impl ProcessGroupExt for std::process::Command {
     fn own_process_group(&mut self) -> &mut Self {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            self.creation_flags(OWN_CONSOLE);
+        }
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -50,6 +59,8 @@ impl ProcessGroupExt for tokio::process::Command {
     fn own_process_group(&mut self) -> &mut Self {
         #[cfg(unix)]
         self.process_group(0);
+        #[cfg(windows)]
+        self.creation_flags(OWN_CONSOLE);
         self
     }
 }
@@ -124,8 +135,10 @@ impl DieWithParentExt for std::process::Command {
 pub const PARENT_ENV: &str = "WIZARD_PARENT_PID";
 
 /// How often a child looks at who its parent is.
+#[cfg(unix)]
 const PARENT_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 /// How long a child gets to leave after it has been told, before it goes.
+#[cfg(unix)]
 const PARENT_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Child side of [`PARENT_ENV`]: when the parent that named itself there is
@@ -141,6 +154,26 @@ const PARENT_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 /// The variable is removed so the processes this one starts do not inherit a
 /// pid that is not their parent's. Call it before any thread starts.
 pub fn exit_with_parent() {
+    #[cfg(windows)]
+    {
+        let Some(raw) = std::env::var_os(PARENT_ENV) else {
+            return;
+        };
+        // SAFETY: the caller runs this before spawning threads.
+        unsafe { std::env::remove_var(PARENT_ENV) };
+        let Some(parent) = raw.to_str().and_then(|raw| raw.parse::<u32>().ok()) else {
+            return;
+        };
+        // There is no signal to leave by, so what this process runs is ended
+        // here too.
+        let _ = std::thread::Builder::new()
+            .name("parent-watch".into())
+            .spawn(move || {
+                super::win::wait_for_exit(parent);
+                kill_children();
+                std::process::exit(143);
+            });
+    }
     #[cfg(unix)]
     {
         let Some(raw) = std::env::var_os(PARENT_ENV) else {
@@ -186,20 +219,53 @@ pub fn exit_with_parent() {
 /// signal it. The shell looks once a second, stops by itself when the group
 /// has ended first, and never signals a group it has not seen go with its
 /// parent.
-pub fn reap_group_with(parent: u32, leader: u32) {
+pub fn reap_group_with(parent: u32, leader: u32) -> Option<std::process::Child> {
     #[cfg(unix)]
     {
         const SCRIPT: &str = "while kill -s 0 \"$1\" 2>/dev/null && kill -s 0 -- \"-$2\" 2>/dev/null; do sleep 1; done; kill -s 0 \"$1\" 2>/dev/null || kill -s KILL -- \"-$2\" 2>/dev/null";
-        let _ = std::process::Command::new("sh")
+        std::process::Command::new("sh")
             .args(["-c", SCRIPT, "sh", &parent.to_string(), &leader.to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .own_process_group()
-            .spawn();
+            .spawn()
+            .ok()
     }
     #[cfg(not(unix))]
-    let _ = (parent, leader);
+    {
+        let _ = (parent, leader);
+        None
+    }
+}
+
+/// [`reap_group_with`] this process, for as long as this is held. Drop it once
+/// the command has ended or been killed: what it leaves running from then on
+/// is not this process's to signal.
+#[cfg(not(windows))]
+pub struct Reaper(Option<std::process::Child>);
+
+/// The same through a job that Windows ends when this process is gone.
+#[cfg(windows)]
+pub struct Reaper(#[allow(dead_code)] Option<super::win::Job>);
+
+impl Reaper {
+    pub fn watch(leader: Option<u32>) -> Self {
+        #[cfg(windows)]
+        return Self(leader.and_then(|leader| super::win::Job::of(leader).ok()));
+        #[cfg(not(windows))]
+        Self(leader.and_then(|leader| reap_group_with(std::process::id(), leader)))
+    }
+}
+
+#[cfg(not(windows))]
+impl Drop for Reaper {
+    fn drop(&mut self) {
+        if let Some(mut shell) = self.0.take() {
+            kill_group(shell.id());
+            let _ = shell.wait();
+        }
+    }
 }
 
 /// SIGKILL every process in the group led by `leader`.
@@ -220,10 +286,86 @@ pub fn kill_group(leader: u32) {
         unsafe { libc::kill(-(leader as i32), libc::SIGKILL) };
     }
     #[cfg(not(unix))]
+    super::win::kill_tree(leader);
+}
+
+/// SIGKILL the group led by `leader` and every process below it, one that left the group
+/// (`setsid`, a shell with job control) included. For a command somebody stopped: one that
+/// ended by itself may leave a service behind on purpose.
+pub fn kill_tree(leader: u32) {
+    #[cfg(unix)]
     {
-        // Windows: terminate the Job Object the child was assigned to.
-        let _ = leader;
+        // Stopped, the group cannot start more while the rest is looked for.
+        // SAFETY: as in `kill_group`.
+        unsafe { libc::kill(-(leader as i32), libc::SIGSTOP) };
+        let below = descendants(leader);
+        kill_group(leader);
+        for pid in below {
+            // SAFETY: as in `kill_group`. One that leads a group takes it along.
+            unsafe {
+                if libc::getpgid(pid) == pid {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
     }
+    #[cfg(not(unix))]
+    kill_group(leader);
+}
+
+/// The processes below `root`, parents first.
+#[cfg(unix)]
+fn descendants(root: u32) -> Vec<i32> {
+    let parents = parents();
+    let mut found = vec![root as i32];
+    let mut at = 0;
+    while let Some(&parent) = found.get(at) {
+        found.extend(parents.iter().filter(|p| p.1 == parent).map(|p| p.0));
+        at += 1;
+    }
+    found.split_off(1)
+}
+
+/// Every process and its parent.
+#[cfg(target_os = "linux")]
+fn parents() -> Vec<(i32, i32)> {
+    let parent = |pid: i32| -> Option<i32> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // the name in brackets can hold spaces and brackets
+        stat.rsplit_once(')')?
+            .1
+            .split_whitespace()
+            .nth(1)?
+            .parse()
+            .ok()
+    };
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter_map(|pid| Some((pid, parent(pid)?)))
+        .collect()
+}
+
+/// Every process and its parent.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn parents() -> Vec<(i32, i32)> {
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid="])
+        .stdin(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace().map(|field| field.parse().ok());
+            Some((fields.next()??, fields.next()??))
+        })
+        .collect()
 }
 
 /// SIGTERM the group led by `leader`, falling back to the single process when
@@ -234,6 +376,8 @@ pub fn kill_group(leader: u32) {
 /// matters because the pid may belong to a process that was never made a group
 /// leader, in which case `kill(-pid)` fails with ESRCH and nothing is
 /// signalled at all.
+///
+/// Windows has no polite half for a process without a window: this ends it.
 pub fn terminate_group(leader: u32) {
     #[cfg(unix)]
     {
@@ -245,15 +389,10 @@ pub fn terminate_group(leader: u32) {
         }
     }
     #[cfg(not(unix))]
-    {
-        let _ = leader;
-    }
+    super::win::kill_tree(leader);
 }
 
 /// Whether a process with this pid exists.
-///
-/// `true` where the platform cannot be asked, which is the answer that keeps
-/// a lease or a lock honoured rather than broken under a live holder.
 pub fn alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -266,10 +405,19 @@ pub fn alive(pid: u32) -> bool {
         rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
     #[cfg(not(unix))]
-    {
-        let _ = pid;
-        true
-    }
+    super::win::alive(pid)
+}
+
+/// End everything this process started, and what those started.
+#[cfg(windows)]
+pub fn kill_children() {
+    super::win::kill_children()
+}
+
+/// The file name of the program `pid` is running.
+#[cfg(windows)]
+pub fn name_of(pid: u32) -> Option<String> {
+    super::win::name_of(pid)
 }
 
 /// Whether this process is in the foreground process group of its controlling
@@ -318,28 +466,37 @@ pub fn in_foreground() -> bool {
 /// Returns only on failure, which is why the success type is uninhabited: a
 /// caller cannot accidentally write code after this that it expects to run.
 ///
-/// Windows has no `exec`. The port is not another call, it is a different
-/// shape (spawn, hand over the console, exit), and doing it wrong is worse
-/// than not doing it, so that arm reports where the new binary is waiting and
-/// leaves the running process alone.
+/// Windows has no `exec`; see [`become_command`] for what stands in.
 pub fn exec_replace(binary: &std::path::Path) -> Result<std::convert::Infallible> {
+    let err = become_command(std::process::Command::new(binary));
+    Err(anyhow::Error::new(err)
+        .context(format!("failed to exec-replace with {}", binary.display())))
+}
+
+/// Become `command`, returning only the reason it could not start.
+///
+/// Windows has no `exec`, so there this process stays behind as a shell for the
+/// new one: it waits, deaf to Ctrl-C, and exits with the same code. Whoever
+/// waits on it is told the run ended when it did.
+pub fn become_command(mut command: std::process::Command) -> std::io::Error {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         // `exec` replaces the image on success, so anything it returns is the
         // failure: a binary that is not executable, the wrong architecture, a
         // missing interpreter.
-        let err = std::process::Command::new(binary).exec();
+        let err = command.exec();
         restore_sigpipe_ignore();
-        Err(anyhow::Error::new(err)
-            .context(format!("failed to exec-replace with {}", binary.display())))
+        err
     }
     #[cfg(not(unix))]
-    {
-        anyhow::bail!(
-            "exec-replace is only supported on Unix; the new binary is staged at {}",
-            binary.display()
-        )
+    match command.spawn() {
+        Ok(mut child) => {
+            super::win::ignore_ctrl_c();
+            let code = child.wait().ok().and_then(|status| status.code());
+            std::process::exit(code.unwrap_or(1))
+        }
+        Err(err) => err,
     }
 }
 
@@ -375,6 +532,7 @@ fn restore_sigpipe_ignore() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
     #[cfg(unix)]
@@ -441,6 +599,35 @@ mod tests {
             "the grandchild outlived the group kill and wrote {}",
             marker.display()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_kill_reaches_what_left_the_group() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("pid");
+        // job control gives the `sleep` a group of its own; dash has none without a terminal
+        let script = format!("set -m; sleep 300 & echo $! > '{}'; wait", file.display());
+        let mut shell = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .process_group(0)
+            .spawn()
+            .expect("spawn");
+        let left = (0..500)
+            .find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::fs::read_to_string(&file)
+                    .ok()?
+                    .trim()
+                    .parse::<i32>()
+                    .ok()
+            })
+            .expect("the sleep starts");
+        assert_eq!(unsafe { libc::getpgid(left) }, left);
+        kill_tree(shell.id());
+        let _ = shell.wait();
+        assert!(wait_until_ended(left, std::time::Duration::from_secs(5)));
     }
 
     /// Gone, or a zombie nobody has reaped.

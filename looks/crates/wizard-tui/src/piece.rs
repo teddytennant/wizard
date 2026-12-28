@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use agent_core::{NoticeLevel, ToolCall};
 
+use crate::style;
 use crate::termcap::Caps;
-use crate::text::{wrap, Line};
+use crate::text::{plain, span, wrap, Line};
 use crate::transcript;
 
 #[derive(Clone, Debug)]
@@ -18,7 +19,13 @@ pub enum Piece {
     Blank,
     /// A mark for the terminal that takes no row (OSC 133).
     Mark(String),
-    /// Rows that are laid out already and only get cut to the width: the header, a payout.
+    /// The one row the TUI starts with: what is running and where. The model is on the status
+    /// line, which can change; this row cannot.
+    Header {
+        version: String,
+        dir: String,
+    },
+    /// Rows that are laid out already and only get cut to the width: a payout.
     Rows(Vec<Line>),
     /// The user's message.
     User(String),
@@ -40,7 +47,7 @@ pub struct CallPiece {
     pub call: ToolCall,
     pub elapsed: Option<Duration>,
     pub children: usize,
-    /// `stopped` or `denied`: the user ended it, it did not fail.
+    /// `stopped`, `denied`, `not run` or `not offered`: it did not get to fail.
     pub quiet: Option<&'static str>,
 }
 
@@ -54,6 +61,7 @@ impl Piece {
         match self {
             Piece::Blank => vec![Line::blank()],
             Piece::Mark(raw) => vec![Line::mark(raw)],
+            Piece::Header { version, dir } => vec![header(version, dir, cols)],
             Piece::Rows(rows) => rows.iter().map(|l| l.clone().truncate(cols)).collect(),
             Piece::User(t) => transcript::user_short(t, cols, ctx.caps.semantic_prompts()),
             Piece::Image(p) => crate::picture::rows(p, cols, crate::picture::supported(ctx.caps)),
@@ -66,6 +74,12 @@ impl Piece {
                     transcript::mark_quiet(&mut head, q, cols);
                 }
                 let mut rows = vec![head];
+                if c.quiet == Some("denied") {
+                    let output = c.call.output.as_deref().unwrap_or("");
+                    if let Some(reason) = agent_core::denial_reason(output) {
+                        rows.extend(transcript::reason_rows(reason, cols));
+                    }
+                }
                 // a refused call's output only says so again, and so does a stopped one's
                 // when all it holds is the word for it; what a stopped run printed is kept
                 let out = c
@@ -77,7 +91,9 @@ impl Piece {
                     .to_ascii_lowercase();
                 let only_says_so = out.is_empty()
                     || out == "terminated by signal"
-                    || out == agent_core::INTERRUPTED_OUTPUT;
+                    || out.ends_with("failed: cancelled")
+                    || out == agent_core::INTERRUPTED_OUTPUT
+                    || out == agent_core::STOPPED_BY_USER;
                 if c.quiet.is_none() || (c.quiet == Some("stopped") && !only_says_so) {
                     rows.extend(transcript::tool_body(&c.call, cols, false));
                 }
@@ -89,5 +105,36 @@ impl Piece {
             Piece::Notice(level, text) => transcript::notice(*level, text, cols),
             Piece::Wrapped(rows, hang) => rows.iter().flat_map(|l| wrap(l, cols, *hang)).collect(),
         }
+    }
+}
+
+fn header(version: &str, dir: &str, cols: usize) -> Line {
+    let mut l = Line::new(vec![plain("◆ "), span("wizard", style::bold())]);
+    if !version.is_empty() {
+        l.push(span(format!(" {version}"), style::dim()));
+    }
+    // the end of a path is the part that says which project this is
+    let used: usize = l.spans.iter().map(|s| s.text.chars().count()).sum();
+    let dir = keep_end(dir, cols.saturating_sub(used + 2));
+    l.push(span(format!("  {dir}"), style::dim()));
+    l.truncate(cols)
+}
+
+/// `path` in at most `cols` characters, cut at the front.
+fn keep_end(path: &str, cols: usize) -> String {
+    let len = path.chars().count();
+    if len <= cols || cols < 2 {
+        return path.to_string();
+    }
+    let tail: String = path.chars().skip(len + 1 - cols).collect();
+    format!("…{tail}")
+}
+
+#[cfg(test)]
+mod keep_end_tests {
+    #[test]
+    fn a_long_path_keeps_its_end() {
+        assert_eq!(super::keep_end("~/a/b", 10), "~/a/b");
+        assert_eq!(super::keep_end("/very/long/way/to/proj", 10), "…y/to/proj");
     }
 }

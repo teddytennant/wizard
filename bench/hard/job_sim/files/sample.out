@@ -1,0 +1,15 @@
+0 start fetch alpha
+1 start t2 beta
+3 done fetch alpha
+3 done t2 beta
+3 start build alpha
+3 start docs beta
+4 done docs beta
+4 start lint beta
+6 cancel lint
+7 done build alpha
+7 start t1 alpha
+12 done t1 alpha
+12 start ship alpha
+13 done ship alpha
+finished 6 of 7

@@ -3,18 +3,6 @@
 use super::*;
 
 #[test]
-fn genie_and_sovereign_parse_as_mode_switches() {
-    assert_eq!(
-        SlashCommand::parse("/genie"),
-        Some(Ok(SlashCommand::Mode(Some(Mode::Genie))))
-    );
-    assert_eq!(
-        SlashCommand::parse("/sovereign"),
-        Some(Ok(SlashCommand::Mode(Some(Mode::Sovereign))))
-    );
-}
-
-#[test]
 fn effort_parses_levels_default_and_bare() {
     assert_eq!(
         SlashCommand::parse("/effort"),

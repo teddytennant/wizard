@@ -16,11 +16,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// Prefix of the ephemeral per-step time note. Recognized the same way
-/// [`CONTEXT_PRESSURE_HEADING`](super::context::CONTEXT_PRESSURE_HEADING) is:
-/// it is an ordinary user message, pushed last and popped after the call, and
-/// never written to the session file.
-pub const TIME_BUDGET_HEADING: &str = "[time budget]";
+use crate::llm::TIME_BUDGET_HEADING;
 
 pub use crate::config::{DEFAULT_FINISH_AT, DEFAULT_WRAP_UP_AT};
 

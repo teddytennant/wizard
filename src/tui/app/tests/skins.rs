@@ -6,234 +6,62 @@ use super::*;
 // UI skins
 // ---------------------------------------------------------------------------
 
-/// Render the theme fixture under `skin`, with that skin's companion palette,
-/// as the whole screen's text.
-///
-/// Both are *pinned* rather than set, because the process-wide slots belong to
-/// every other test thread: `App::new` writes them on every construction, so a
-/// test that installed a skin globally would restyle whatever another thread
-/// was rendering at the time.
-fn skinned_screen(width: u16, height: u16) -> Vec<String> {
-    let theme = Arc::new(theme::load(crate::tui::skin::PALETTE).expect("companion theme loads"));
-    let _theme = theme::pin(theme);
-    let app = themed_fixture();
-    let buf = screen(&app, width, height);
-    (0..buf.area.height).map(|y| row_text(&buf, y)).collect()
-}
-
-/// The same, on the home screen: no conversation, no panels.
-fn skinned_welcome(width: u16, height: u16) -> Vec<String> {
-    let theme = Arc::new(theme::load(crate::tui::skin::PALETTE).expect("companion theme loads"));
-    let _theme = theme::pin(theme);
+#[test]
+fn wizard_uses_the_transcript_widgets_and_a_plain_composer() {
+    let _pin = theme::pin(theme::minimal());
     let mut app = themed_fixture();
-    app.welcome_dismissed = false;
-    app.transcript.clear();
-    app.diff = None;
-    app.show_todos = false;
-    let buf = screen(&app, width, height);
-    (0..buf.area.height).map(|y| row_text(&buf, y)).collect()
-}
-
-#[test]
-fn each_skin_marks_the_transcript_with_its_own_glyphs() {
-    // The claim the whole feature rests on: one renderer, one fixture, four
-    // recognizably different screens. Each row here is a glyph you could point
-    // at in a screenshot of the product being borrowed from.
-    for (skin, needles) in [(
-        crate::tui::skin::Skin::Codex,
-        ["• weighing options", "└ output line"],
-    )] {
-        let rows = skinned_screen(92, 60);
-        for needle in needles {
-            assert!(
-                rows.iter().any(|row| row.contains(needle)),
-                "{} should draw '{needle}':\n{}",
-                skin.key(),
-                rows.join("\n")
-            );
-        }
+    app.input = "next message".to_owned();
+    let buf = screen(&app, 110, 60);
+    let frame = (0..buf.area.height)
+        .map(|y| row_text(&buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "You",
+        "show me the theme",
+        "weighing options",
+        "output line",
+        ": next message",
+        "current item",
+        "task 0",
+        "added line",
+    ] {
+        assert!(frame.contains(expected), "{expected} missing:\n{frame}");
     }
 }
 
 #[test]
-fn the_user_prompt_takes_the_skins_own_marker() {
-    {
-        let (skin, marker) = (crate::tui::skin::Skin::Codex, "› show me the theme");
-        let rows = skinned_screen(92, 60);
-        assert!(
-            rows.iter().any(|row| row.contains(marker)),
-            "{} should echo the prompt as '{marker}':\n{}",
-            skin.key(),
-            rows.join("\n")
-        );
-    }
-}
-
-#[test]
-fn a_borrowed_cell_carries_no_row_its_upstream_does_not_have() {
-    // Wizard's own state must not be bolted onto a cell that was ported
-    // whole: each such row makes the skin readable as a copy rather than as
-    // the thing. The state itself lives on the surfaces that already carry
-    // that class of fact.
-    let codex = skinned_screen(92, 60).join("\n");
-    // `plans.rs:204` writes `• ` and `Updated Plan` and stops.
-    assert!(
-        codex.contains("• Updated Plan\n") || codex.contains("• Updated Plan "),
-        "the codex plan cell should carry no count and no dismiss hint:\n{codex}"
-    );
-    assert!(
-        !codex.contains("esc to hide"),
-        "the codex plan cell should carry no dismiss hint:\n{codex}"
-    );
-
-    // `SessionHeaderHistoryCell::display_lines` (`session.rs:311-383`) has a
-    // `model:` row and a `directory:` row; `permissions:` only appears when
-    // permissions are wide open. Wizard's mode belongs in the footer's status
-    // line, where it already is.
-    let welcome = skinned_welcome(92, 40).join("\n");
-    assert!(
-        welcome.contains("model:") && welcome.contains("directory:"),
-        "the session card keeps the two rows Codex draws:\n{welcome}"
-    );
-    assert!(
-        !welcome.contains("mode:"),
-        "the session card should not grow a row of Wizard's:\n{welcome}"
-    );
-}
-
-#[test]
-fn the_codex_session_card_hugs_its_widest_row() {
-    // `with_border_internal(lines, None)` — `session.rs:34-42`: the frame is
-    // sized to the content, never to the width the cell was handed. Stretched
-    // to `SESSION_HEADER_MAX_INNER_WIDTH` it is still a card, just visibly not
-    // Codex's.
-    let rows = skinned_welcome(92, 40);
-    let top = rows
-        .iter()
-        .find(|row| row.trim_start().starts_with('╭'))
-        .expect("the session card is drawn");
-    let card_width = top.trim_end().chars().count();
-    assert!(
-        card_width < 92 - 4,
-        "the card should not fill the width it was given: {card_width} columns"
-    );
-    let widest_row = rows
-        .iter()
-        .filter(|row| row.trim_start().starts_with('│'))
-        .map(|row| row.trim_end().chars().count())
-        .max()
-        .expect("the card has content rows");
-    assert_eq!(
-        card_width,
-        widest_row,
-        "every row of the card is the width of its widest:\n{}",
-        rows.join("\n")
-    );
-}
-
-#[test]
-fn the_composer_is_framed_the_way_the_skin_asks() {
-    let bare = skinned_screen(60, 24);
-    assert!(
-        bare.iter().any(|row| row.starts_with("› ")),
-        "codex hangs the prompt in the margin, with no frame at all:\n{}",
-        bare.join("\n")
-    );
-    assert!(
-        !bare.iter().any(|row| row.starts_with("───")),
-        "and draws no rule:\n{}",
-        bare.join("\n")
-    );
-}
-
-#[test]
-fn every_welcome_screen_says_who_it_is_and_nothing_it_is_not() {
-    {
-        let skin = crate::tui::skin::Skin::Codex;
-        let rows = skinned_welcome(92, 30);
-        let screen = rows.join("\n");
-        assert!(
-            screen.contains("Wizard") || screen.contains(" wizard "),
-            "{} must say which agent this is:\n{screen}",
-            skin.key()
-        );
-        // A borrowed home screen carries no extra row of ours, the credit for
-        // the chrome lives in `docs/ui-skins.md` and `NOTICE`, where the rest
-        // of the attribution already is, and the screen itself is upstream's
-        // shape with Wizard's name and Wizard's commands on it.
-        assert!(
-            !screen.contains("chrome after"),
-            "{} must not add a credit row to a borrowed screen:\n{screen}",
-            skin.key()
-        );
-    }
-}
-
-#[test]
-fn every_skin_survives_a_terminal_too_small_to_draw_in() {
-    // Four skins × the sizes that tend to break the renderer: one
-    // column, one row, and the two-row window where the composer has no room
-    // for its own frame.
-    {
-        let skin = crate::tui::skin::Skin::Codex;
-        for (width, height) in [(1, 1), (4, 3), (20, 2), (20, 5), (200, 8)] {
-            let rows = skinned_screen(width, height);
-            assert_eq!(
-                rows.len(),
-                height as usize,
-                "{} at {width}x{height}",
-                skin.key()
-            );
-        }
-    }
-}
-
-#[test]
-fn the_status_line_narrates_a_turn_in_every_skins_words() {
-    {
-        let (skin, needle) = (crate::tui::skin::Skin::Codex, "Working");
-        let mut app = app();
-        app.welcome_dismissed = true;
-        app.status.busy = true;
-        app.status.step = 3;
-        let buf = screen(&app, 100, 12);
-        let screen: Vec<String> = (0..buf.area.height).map(|y| row_text(&buf, y)).collect();
-        let screen = screen.join("\n");
-        assert!(
-            screen.contains(needle),
-            "{} should narrate a busy turn with '{needle}':\n{screen}",
-            skin.key()
-        );
-        // Whatever the wording, the step count is Wizard's own state and stays
-        // on screen: a skin restyles the UI, it does not withhold from it.
-        assert!(
-            screen.contains("step 3"),
-            "{} dropped the step counter:\n{screen}",
-            skin.key()
-        );
-    }
+fn wizard_welcomes_and_shows_the_turn_step_when_busy() {
+    let mut app = app();
+    let welcome = screen(&app, 90, 18);
+    assert!(row_text(&welcome, 0).contains("Wizard"));
+    app.status.busy = true;
+    app.status.step = 3;
+    let busy = screen(&app, 90, 18);
+    assert!(row_text(&busy, 17).contains("step 3"));
+    assert!(!row_text(&busy, 0).contains("Wizard"));
 }
 
 #[test]
 fn ui_command_lists_the_skins_and_marks_the_active_one() {
     let mut app = app();
     let listing = command::ui_command(&mut app, None);
-    assert!(listing.contains("● codex"), "{listing}");
-    for other in ["wizard", "grok", "opencode", "pi", "claude"] {
+    assert!(listing.contains("● wizard"), "{listing}");
+    for other in ["codex", "grok", "opencode", "pi", "claude"] {
         assert!(listing.contains(&format!("· {other}")), "{listing}");
     }
     assert!(listing.contains("restarts"), "{listing}");
 }
 
 #[test]
-fn ui_command_wears_codex_in_process_and_persists_the_choice() {
+fn ui_command_wears_wizard_in_process_and_persists_the_choice() {
     let _theme = theme::pin(theme::minimal());
     let mut app = app();
-    // This test binary has no companion beside it, so codex stays in process.
-    let notice = command::ui_command(&mut app, Some("openai codex"));
-    assert!(notice.contains("codex"), "{notice}");
-    assert_eq!(theme::active().name, "codex");
-    assert_eq!(app.config.ui.skin.as_deref(), Some("codex"));
+    // This test binary has no companion beside it, so Wizard stays in process.
+    let notice = command::ui_command(&mut app, Some("wizard"));
+    assert!(notice.contains("wizard"), "{notice}");
+    assert_eq!(theme::active().name, "wizard");
+    assert_eq!(app.config.ui.skin.as_deref(), Some("wizard"));
 }
 
 #[test]
@@ -251,6 +79,46 @@ fn the_grok_look_is_its_own_binary() {
     assert_eq!(notice, "starting wizard-ui-grok");
     assert_eq!(app.look, Some(crate::tui::skin::Skin::Grok));
     assert_eq!(app.config.ui.skin.as_deref(), Some("grok"));
+}
+
+#[test]
+fn switching_looks_over_a_background_command_asks_once() {
+    let _looks = installed_looks(&["wizard-ui-grok"]);
+    let mut app = app();
+    app.status.background_tasks = 1;
+    let notice = command::ui_command(&mut app, Some("grok"));
+    assert!(
+        notice.contains("kills the background command that is still running"),
+        "{notice}"
+    );
+    assert!(!app.should_quit);
+    assert_ne!(app.config.ui.skin.as_deref(), Some("grok"));
+
+    let notice = command::ui_command(&mut app, Some("grok"));
+    assert_eq!(notice, "starting wizard-ui-grok");
+    assert!(app.should_quit);
+}
+
+#[test]
+fn switching_looks_over_a_reply_asks_once() {
+    let _looks = installed_looks(&["wizard-ui-grok"]);
+    let mut app = app();
+    app.status.busy = true;
+    let notice = command::ui_command(&mut app, Some("grok"));
+    assert_eq!(
+        notice,
+        "switching to grok stops the reply in progress. /ui grok again to switch."
+    );
+    assert!(!app.should_quit);
+    app.status.background_tasks = 2;
+    app.ui_asked = None;
+    let notice = command::ui_command(&mut app, Some("grok"));
+    assert!(
+        notice.contains("stops the reply in progress and kills the 2 background commands"),
+        "{notice}"
+    );
+    let notice = command::ui_command(&mut app, Some("grok"));
+    assert_eq!(notice, "starting wizard-ui-grok");
 }
 
 #[test]
@@ -306,6 +174,7 @@ fn a_full_look_with_no_in_process_frame_refuses_when_its_binary_is_missing() {
 fn installed_looks(names: &[&str]) -> (tempfile::TempDir, crate::tui::skin::launch::SearchPinned) {
     let dir = tempfile::tempdir().expect("tempdir");
     for name in names {
+        let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
         std::fs::write(dir.path().join(name), "").expect("write a look");
     }
     let pinned = crate::tui::skin::launch::pin_search(dir.path());
@@ -578,12 +447,10 @@ fn the_health_line_names_the_fix() {
 }
 
 #[test]
-fn a_drag_copy_leaves_the_transcript_gutter_behind_in_every_skin() {
-    // Drag from the screen edge across a notice and a wrapped reply. Each skin
-    // puts a different marker or rail in front of the text; none of it, and
-    // none of the blank columns under it, belongs in the clipboard.
+fn a_drag_copy_leaves_the_transcript_gutter_behind() {
+    // Do not copy the adjacent diff sidebar.
     {
-        let skin = crate::tui::skin::Skin::Codex;
+        let skin = crate::tui::skin::Skin::Wizard;
         let theme =
             Arc::new(theme::load(crate::tui::skin::PALETTE).expect("companion theme loads"));
         let _theme = theme::pin(theme);

@@ -97,14 +97,16 @@ fn require_console(console: Console) -> Result<()> {
     if console == Console::Owned {
         return Ok(());
     }
+    let config = crate::platform::paths::shown("config.toml");
+    let keys = crate::platform::paths::shown("credentials.toml");
     bail!(
         "`wizard gateway setup` is interactive and there is no terminal here \
          (stdin or stdout is not a tty).\n\
          Run it from a shell. To configure the gateway unattended instead:\n\
          \x20 1. put the bot token under [keys] telegram = \"...\" in \
-         ~/.wizard/credentials.toml (mode 0600)\n\
+         {keys} (mode 0600)\n\
          \x20 2. set kind = \"telegram\" and allowed_chat_ids = [<your chat id>] \
-         under [gateway] in ~/.wizard/config.toml\n\
+         under [gateway] in {config}\n\
          See docs/gateway.md."
     )
 }
@@ -348,8 +350,11 @@ enum Edit {
 /// telling the operator what to add by hand.
 fn allow_chat_id(raw: &str, chat_id: i64) -> Result<Edit> {
     let before: toml::Value = toml::from_str(raw).with_context(|| {
-        "~/.wizard/config.toml does not parse as TOML, so it cannot be edited safely; \
-         fix it first, then re-run"
+        format!(
+            "{} does not parse as TOML, so it cannot be edited safely; \
+             fix it first, then re-run",
+            crate::platform::paths::shown("config.toml")
+        )
     })?;
 
     let ids = allowed_ids(&before);
@@ -392,11 +397,12 @@ fn allow_chat_id(raw: &str, chat_id: i64) -> Result<Edit> {
 /// say the three lines that would have been written.
 fn hand_edit(chat_id: i64, cause: &dyn std::fmt::Display) -> anyhow::Error {
     anyhow::anyhow!(
-        "could not update ~/.wizard/config.toml automatically ({cause}), so nothing was \
+        "could not update {} automatically ({cause}), so nothing was \
          written. Add this by hand:\n\
          \x20 [gateway]\n\
          \x20 kind = \"telegram\"\n\
-         \x20 allowed_chat_ids = [{chat_id}]"
+         \x20 allowed_chat_ids = [{chat_id}]",
+        crate::platform::paths::shown("config.toml")
     )
 }
 

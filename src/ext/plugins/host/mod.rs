@@ -273,7 +273,7 @@ impl HostBridge for WizardHost {
 
         tokio::select! {
             biased;
-            () = crate::agent::cancelled(cancel.as_ref()) => Err(anyhow::anyhow!("interrupted")),
+            () = crate::agent::cancelled(cancel.as_ref()) => Err(anyhow::anyhow!("interrupted by the user")),
             fetched = fetch => fetched,
         }
     }
@@ -321,7 +321,7 @@ impl HostBridge for WizardHost {
 
         tokio::select! {
             biased;
-            () = crate::agent::cancelled(cancel.as_ref()) => Err(anyhow::anyhow!("interrupted")),
+            () = crate::agent::cancelled(cancel.as_ref()) => Err(anyhow::anyhow!("interrupted by the user")),
             answered = ask => answered,
         }
     }

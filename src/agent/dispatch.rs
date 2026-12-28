@@ -24,7 +24,6 @@ use tokio::sync::mpsc;
 use crate::agent::subagent::SPAWN_SUBAGENT_TOOL_NAME;
 use crate::agent::turn::Sink;
 use crate::agent::{AgentEvent, DoneReason, coerce_scalars, normalize_args};
-use crate::config::Mode;
 use crate::ext::hooks::{Before, HookEngine};
 use crate::llm::ToolCall;
 use crate::tools::plan::EXIT_PLAN_TOOL_NAME;
@@ -182,14 +181,14 @@ pub struct Dispatcher {
     hooks: Arc<HookEngine>,
     /// Which stages a call runs through (see [`Pipeline`]).
     pipeline: Pipeline,
-    /// Sovereign runs add the identical-failure circuit breaker.
-    mode: Mode,
+    /// Unattended runs add the identical-failure circuit breaker.
+    unattended: bool,
     /// Plan-mode flag, shared with the agent (`/plan`, `--plan`) and the
     /// `exit_plan` tool (cleared on approval). While set, only read-only
     /// tools and `exit_plan` may run.
     plan_mode: Arc<AtomicBool>,
     /// Signature of the last failing tool call and how many consecutive
-    /// times it has failed identically (sovereign only).
+    /// times it has failed identically (unattended only).
     failure_streak: Option<(String, u32)>,
     /// Per-tool consecutive-failure counts (args ignored).
     tool_failures: ToolFailureCounter,
@@ -249,7 +248,7 @@ impl DispatchOutcome {
 impl Dispatcher {
     pub fn new(
         registry: ToolRegistry,
-        mode: Mode,
+        unattended: bool,
         hooks: Arc<HookEngine>,
         plan_mode: Arc<AtomicBool>,
     ) -> Self {
@@ -257,7 +256,7 @@ impl Dispatcher {
             registry,
             hooks,
             pipeline: Pipeline::Turn,
-            mode,
+            unattended,
             plan_mode,
             failure_streak: None,
             tool_failures: ToolFailureCounter::default(),
@@ -280,9 +279,7 @@ impl Dispatcher {
             registry,
             hooks,
             pipeline: Pipeline::SubRun,
-            // Only the hooks see this, and a delegated run is autonomous by
-            // construction whatever the parent's mode is.
-            mode: Mode::Sovereign,
+            unattended: true,
             plan_mode: Arc::new(AtomicBool::new(false)),
             failure_streak: None,
             tool_failures: ToolFailureCounter::default(),
@@ -303,9 +300,8 @@ impl Dispatcher {
         self.registry = registry;
     }
 
-    /// Track a mode switch (the identical-failure breaker is sovereign-only).
-    pub fn set_mode(&mut self, mode: Mode) {
-        self.mode = mode;
+    pub fn set_unattended(&mut self, unattended: bool) {
+        self.unattended = unattended;
     }
 
     /// Mark a model step: the calls dispatched until the next one came from
@@ -347,9 +343,7 @@ impl Dispatcher {
                 .any(|spec| spec.function.name == name)
     }
 
-    /// Answer a call for a tool the turn never offered, without running it:
-    /// chat mode's cut of the registry is what the model was told about, and a
-    /// name it invents or remembers from an earlier turn must not run anyway.
+    /// Answer a call for a tool the turn never offered, without running it.
     pub(crate) async fn refuse_unoffered(
         &self,
         name: &str,
@@ -449,7 +443,6 @@ impl Dispatcher {
                 access,
                 &args,
                 &call.id,
-                self.mode,
                 self.surface(sink),
                 ctx.cancel.as_ref(),
             )
@@ -463,6 +456,7 @@ impl Dispatcher {
                 context
             }
             Before::Blocked(message) => return self.refuse(&name, &args, message, sink).await,
+            Before::NotRun => return not_run(&name, &args, sink).await,
             Before::Stopped(message) => {
                 let mut outcome = self.refuse(&name, &args, message, sink).await;
                 outcome.done.get_or_insert(DoneReason::Stopped);
@@ -491,7 +485,6 @@ impl Dispatcher {
                 &output.content,
                 output.is_error,
                 &call.id,
-                self.mode,
                 self.surface(sink),
             )
             .await
@@ -549,7 +542,7 @@ impl Dispatcher {
         self.bookkeep(name, args, output, Grade::Fault, sink).await
     }
 
-    /// Count this result against earlier identical ones (sovereign turns
+    /// Count this result against earlier identical ones (unattended turns
     /// only) and say what the repeat warrants: see [`repeat_penalty`].
     ///
     /// The result is part of the key, so a count only grows while the same
@@ -569,7 +562,7 @@ impl Dispatcher {
         grade: Grade,
     ) -> (bool, Duration) {
         use std::hash::{Hash, Hasher};
-        if self.pipeline != Pipeline::Turn || self.mode != Mode::Sovereign {
+        if self.pipeline != Pipeline::Turn || !self.unattended {
             return (false, Duration::ZERO);
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -780,7 +773,7 @@ impl Dispatcher {
         }
     }
 
-    /// Update identical-failure circuit-breaker state (sovereign only) and say
+    /// Update identical-failure circuit-breaker state (unattended only) and say
     /// what this repeat warrants.
     ///
     /// The streak is broken by *any* successful call, not just a success of
@@ -804,7 +797,7 @@ impl Dispatcher {
         output: &ToolOutput,
         grade: Grade,
     ) -> FailureAction {
-        if self.mode != Mode::Sovereign {
+        if !self.unattended {
             return FailureAction::Continue;
         }
         if grade == Grade::Fine {
@@ -938,6 +931,23 @@ impl ToolFailureCounter {
     }
 }
 
+/// The outcome of a call the interrupt caught before it started: the model is
+/// told it did not run, and so is the screen.
+async fn not_run(name: &str, args: &Value, sink: &Sink) -> DispatchOutcome {
+    let [told, shown] = super::turn::INTERRUPTED_SKIP;
+    if !sink.tool_started(name, args).await
+        || !sink.tool_finished(name, &ToolOutput::error(shown)).await
+    {
+        return DispatchOutcome::stopped();
+    }
+    DispatchOutcome {
+        grade: Grade::Fault,
+        output: Some(ToolOutput::error(told)),
+        nudge: None,
+        done: Some(DoneReason::Stopped),
+    }
+}
+
 /// A digest of `value`, for telling one attempt or result from another.
 fn digest(value: impl std::hash::Hash) -> u64 {
     use std::hash::Hasher;
@@ -1023,12 +1033,8 @@ mod tests {
             dir_for_hooks(),
             "test".to_string(),
         ));
-        let mut dispatcher = Dispatcher::new(
-            registry,
-            Mode::Sovereign,
-            hooks,
-            Arc::new(AtomicBool::new(true)),
-        );
+        let mut dispatcher =
+            Dispatcher::new(registry, true, hooks, Arc::new(AtomicBool::new(true)));
         let (tx, mut rx) = mpsc::channel(64);
         let outcome = dispatcher
             .dispatch(
@@ -1071,12 +1077,8 @@ mod tests {
         registry.register(Arc::new(crate::tools::file::EditFileTool));
         let hooks = Arc::new(HookEngine::new(Vec::new(), dir.clone(), "test".to_string()));
         hooks.set_policy(asks_first());
-        let mut dispatcher = Dispatcher::new(
-            registry,
-            Mode::Genie,
-            hooks,
-            Arc::new(AtomicBool::new(false)),
-        );
+        let mut dispatcher =
+            Dispatcher::new(registry, false, hooks, Arc::new(AtomicBool::new(false)));
         let (tx, mut rx) = mpsc::channel(64);
         let call = call_with(
             "edit_file",
@@ -1124,12 +1126,8 @@ mod tests {
             "test".to_string(),
         ));
         hooks.set_policy(asks_first());
-        let mut dispatcher = Dispatcher::new(
-            registry,
-            Mode::Genie,
-            hooks,
-            Arc::new(AtomicBool::new(false)),
-        );
+        let mut dispatcher =
+            Dispatcher::new(registry, false, hooks, Arc::new(AtomicBool::new(false)));
         let (tx, mut rx) = mpsc::channel(64);
         let surface = tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
@@ -1155,6 +1153,7 @@ mod tests {
 
     /// oracle: under `--permission-mode plan` the real tool answers a write with
     /// "Cannot write to <path> while in plan mode." and still runs `ls`.
+    #[cfg(unix)]
     #[tokio::test]
     async fn plan_mode_words_a_write_refusal_and_runs_read_only_commands() {
         use crate::agent::turn::Sink;
@@ -1175,12 +1174,8 @@ mod tests {
             dir_for_hooks(),
             "test".to_string(),
         ));
-        let mut dispatcher = Dispatcher::new(
-            registry,
-            Mode::Sovereign,
-            hooks,
-            Arc::new(AtomicBool::new(true)),
-        );
+        let mut dispatcher =
+            Dispatcher::new(registry, true, hooks, Arc::new(AtomicBool::new(true)));
         let (tx, _rx) = mpsc::channel(64);
         let ctx = ToolContext::new(std::path::PathBuf::from("/proj"));
         let mut text = Vec::new();
@@ -1232,12 +1227,8 @@ mod tests {
             dir_for_hooks(),
             "test".to_string(),
         ));
-        let mut dispatcher = Dispatcher::new(
-            registry,
-            Mode::Sovereign,
-            hooks,
-            Arc::new(AtomicBool::new(false)),
-        );
+        let mut dispatcher =
+            Dispatcher::new(registry, true, hooks, Arc::new(AtomicBool::new(false)));
         let (tx, mut rx) = mpsc::channel(64);
         let outcome = dispatcher
             .dispatch(
@@ -1296,7 +1287,7 @@ mod tests {
         }));
         let mut dispatcher = Dispatcher::new(
             registry,
-            Mode::Sovereign,
+            true,
             Arc::new(HookEngine::new(
                 Vec::new(),
                 dir_for_hooks(),
@@ -1381,6 +1372,7 @@ mod tests {
             name: "test".to_string(),
             run: 0,
             events: None,
+            heard: false,
         };
         let mut call = call("typed");
         call.function.arguments =
@@ -1583,12 +1575,8 @@ mod tests {
         let ctx = ToolContext::new(&dir);
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(Prover));
-        let mut dispatcher = Dispatcher::new(
-            registry,
-            Mode::Sovereign,
-            hooks,
-            Arc::new(AtomicBool::new(false)),
-        );
+        let mut dispatcher =
+            Dispatcher::new(registry, true, hooks, Arc::new(AtomicBool::new(false)));
         let (tx, _rx) = mpsc::channel(256);
         let sink = Sink::Turn(tx);
         for attempt in 0..3 * TOOL_FAILURE_TRIP {
@@ -1614,12 +1602,8 @@ mod tests {
         let ctx = ToolContext::new(&dir);
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(Shell("execute", ToolAccess::Execute)));
-        let mut dispatcher = Dispatcher::new(
-            registry,
-            Mode::Sovereign,
-            hooks,
-            Arc::new(AtomicBool::new(false)),
-        );
+        let mut dispatcher =
+            Dispatcher::new(registry, true, hooks, Arc::new(AtomicBool::new(false)));
         let (tx, _rx) = mpsc::channel(256);
         let sink = Sink::Turn(tx);
         let failing = ToolCall::new("execute", json!({ "command": "make test" }));
@@ -1701,7 +1685,7 @@ mod tests {
         }
     }
 
-    /// Dispatch the same call `rounds` times through a real sovereign
+    /// Dispatch the same call `rounds` times through a real unattended
     /// dispatcher, collecting what each one asked the loop to do.
     async fn repeat(reported: bool, rounds: u32) -> Vec<(Option<String>, Option<DoneReason>)> {
         let dir = std::env::temp_dir().join(format!("wizard-breaker-{}", uuid::Uuid::new_v4()));
@@ -1710,12 +1694,8 @@ mod tests {
         let ctx = ToolContext::new(&dir);
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(Always(reported)));
-        let mut dispatcher = Dispatcher::new(
-            registry,
-            Mode::Sovereign,
-            hooks,
-            Arc::new(AtomicBool::new(false)),
-        );
+        let mut dispatcher =
+            Dispatcher::new(registry, true, hooks, Arc::new(AtomicBool::new(false)));
         let (tx, _rx) = mpsc::channel(256);
         let sink = Sink::Turn(tx);
         let call = ToolCall::new("execute", serde_json::json!({ "command": "cargo test" }));
@@ -1735,7 +1715,7 @@ mod tests {
     }
 
     /// A build that fails the same way three times running must not end the
-    /// turn, because a sovereign turn ending on a circuit breaker ends the
+    /// turn, because an unattended turn ending on a circuit breaker ends the
     /// whole run.
     ///
     /// A non-zero exit is a `ToolOutput::error`, so three `cargo test` runs
@@ -1812,7 +1792,7 @@ mod tests {
         }
     }
 
-    /// Dispatch `calls` in order, `rounds` times over, through a sovereign
+    /// Dispatch `calls` in order, `rounds` times over, through an unattended
     /// dispatcher. Returns the rounds that were nudged and whether any call
     /// asked for the turn to end.
     async fn rounds_of(calls: &[(&str, Value)], rounds: u32) -> (Vec<u32>, bool) {
@@ -1823,12 +1803,8 @@ mod tests {
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(Shell("execute", ToolAccess::Execute)));
         registry.register(Arc::new(Shell("task_output", ToolAccess::ReadOnly)));
-        let mut dispatcher = Dispatcher::new(
-            registry,
-            Mode::Sovereign,
-            hooks,
-            Arc::new(AtomicBool::new(false)),
-        );
+        let mut dispatcher =
+            Dispatcher::new(registry, true, hooks, Arc::new(AtomicBool::new(false)));
         let (tx, _rx) = mpsc::channel(4096);
         let sink = Sink::Turn(tx);
         let (mut nudged, mut ended) = (Vec::new(), false);
@@ -1901,19 +1877,14 @@ mod tests {
         }
     }
 
-    /// A sovereign dispatcher over one [`Build`], in a context that carries
+    /// An unattended dispatcher over one [`Build`], in a context that carries
     /// `cancel`.
     fn polling(cancel: &crate::agent::CancelHandle) -> (Dispatcher, ToolContext, Sink, ToolCall) {
         let dir = std::env::temp_dir();
         let hooks = Arc::new(HookEngine::new(Vec::new(), dir.clone(), "test".to_string()));
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(Build(std::sync::atomic::AtomicU32::new(0))));
-        let dispatcher = Dispatcher::new(
-            registry,
-            Mode::Sovereign,
-            hooks,
-            Arc::new(AtomicBool::new(false)),
-        );
+        let dispatcher = Dispatcher::new(registry, true, hooks, Arc::new(AtomicBool::new(false)));
         let (tx, rx) = mpsc::channel(4096);
         // The events are not read; the channel only has to stay open.
         std::mem::forget(rx);
@@ -2029,12 +2000,8 @@ mod tests {
         let ctx = ToolContext::new(&dir);
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(Always(true)));
-        let mut dispatcher = Dispatcher::new(
-            registry,
-            Mode::Sovereign,
-            hooks,
-            Arc::new(AtomicBool::new(false)),
-        );
+        let mut dispatcher =
+            Dispatcher::new(registry, true, hooks, Arc::new(AtomicBool::new(false)));
         let (tx, _rx) = mpsc::channel(256);
         let sink = Sink::Turn(tx);
 
@@ -2147,13 +2114,14 @@ mod tests {
                         run: 1,
                         name: "worker".to_string(),
                         events: Some(tx),
+                        heard: false,
                     },
                 )
             } else {
                 (
                     Dispatcher::new(
                         registry,
-                        Mode::Sovereign,
+                        true,
                         Arc::clone(&hooks),
                         Arc::new(AtomicBool::new(false)),
                     ),

@@ -1,0 +1,10 @@
+; runs long enough for several collections
+(define (step n) (list n (number->string n)))
+(define i 0)
+(define last ())
+(while (< i 20000)
+  (set! last (step i))
+  (set! i (+ i 1)))
+(print last)
+(define (sum l) (fold + 0 l))
+(print (sum (list 1 2 3)))

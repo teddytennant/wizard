@@ -6,6 +6,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -74,8 +75,10 @@ impl Kept {
             return;
         }
         let mut options = std::fs::OpenOptions::new();
-        options.create(true).append(true).mode(0o600);
-        if let Ok(mut f) = options.custom_flags(libc::O_NOFOLLOW).open(&file) {
+        options.create(true).append(true);
+        #[cfg(unix)]
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        if let Ok(mut f) = options.open(&file) {
             let _ = f.write_all(line.as_bytes());
         }
     }
@@ -148,6 +151,7 @@ impl Found {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn kept(name: &str) -> (Kept, PathBuf) {
@@ -233,6 +237,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_what_is_known_is_kept_privately_and_within_bounds() {
         let (k, dir) = kept("bounds");

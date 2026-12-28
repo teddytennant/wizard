@@ -18,6 +18,8 @@
 pub mod ansi;
 pub mod ask;
 pub mod border;
+#[cfg(windows)]
+mod console;
 #[cfg(unix)]
 mod crash;
 pub mod depth;

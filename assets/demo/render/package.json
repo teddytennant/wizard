@@ -1,0 +1,1 @@
+{ "private": true, "dependencies": { "@xterm/headless": "6.0.0", "playwright-core": "1.66.1" } }

@@ -63,7 +63,6 @@ pub fn commands() -> Vec<SlashCommand> {
     };
     vec![
         c("model", "switch model", "<provider>/<model>"),
-        c("mode", "switch mode", "<genie|sovereign>"),
         c("effort", "set reasoning effort", "<low|medium|high>"),
         c("plan", "toggle plan mode", ""),
         c("compact", "summarize older history", ""),
@@ -121,8 +120,6 @@ pub fn config() -> Config {
         efforts: ["default", "low", "medium", "high", "xhigh"]
             .map(String::from)
             .to_vec(),
-        mode: "genie".into(),
-        modes: vec!["genie".into(), "sovereign".into()],
         permission_mode: String::new(),
         permission_modes: Vec::new(),
         cwd: std::env::current_dir()
@@ -171,7 +168,7 @@ impl MockBackend {
         let (tx, mut req_rx) = mpsc::unbounded_channel::<Request>();
         let (ev_tx, rx) = mpsc::unbounded_channel::<Event>();
         tokio::spawn(async move {
-            // Model, effort and mode changes stick, so a frontend can be driven through them.
+            // Model and effort changes stick, so a frontend can be driven through them.
             let mut cfg = config();
             // A fresh data dir has no provider connected yet; the first prompt connects one.
             let mut unconnected = opts.no_sessions.then(|| std::mem::take(&mut cfg.models));
@@ -358,10 +355,6 @@ impl MockBackend {
                         cfg.effort = e;
                         let _ = ev_tx.send(Event::ConfigChanged(cfg.clone()));
                     }
-                    Request::SetMode(m) => {
-                        cfg.mode = m;
-                        let _ = ev_tx.send(Event::ConfigChanged(cfg.clone()));
-                    }
                     _ => {}
                 }
             }
@@ -490,6 +483,7 @@ async fn scenario(
                     input: input.clone(),
                     diff: None,
                     rule: "docs.rs".into(),
+                    kept: String::new(),
                 },
                 tool(
                     "pf",
@@ -512,6 +506,7 @@ async fn scenario(
                     input: input.clone(),
                     diff: None,
                     rule: "mcp__brave".into(),
+                    kept: String::new(),
                 },
                 tool(
                     "pm",
@@ -551,6 +546,7 @@ async fn scenario(
                     input: serde_json::json!({"file_path": "docs/NEW.md"}),
                     diff: Some(diff),
                     rule: "edits this session".into(),
+                    kept: String::new(),
                 },
                 c,
             )
@@ -565,6 +561,7 @@ async fn scenario(
                     input: input.clone(),
                     diff: None,
                     rule: "/etc/**".into(),
+                    kept: String::new(),
                 },
                 tool(
                     "pr",
@@ -587,6 +584,7 @@ async fn scenario(
                     input: input.clone(),
                     diff: None,
                     rule: String::new(),
+                    kept: String::new(),
                 },
                 tool(
                     "pg",
@@ -609,6 +607,7 @@ async fn scenario(
                     input: input.clone(),
                     diff: None,
                     rule: "cargo test *".into(),
+                    kept: String::new(),
                 },
                 tool(
                     "pb",
@@ -647,6 +646,7 @@ async fn scenario(
                     input: serde_json::json!({"file_path": "src/main.rs"}),
                     diff: Some(diff),
                     rule: "src/**".into(),
+                    kept: String::new(),
                 },
                 c,
             )
@@ -813,6 +813,7 @@ async fn scenario(
             input,
             diff: None,
             rule: String::new(),
+            kept: String::new(),
         }));
         match decisions.lock().await.recv().await {
             Some((_, true, answers)) => {
@@ -860,6 +861,7 @@ async fn scenario(
             input,
             diff: None,
             rule: String::new(),
+            kept: String::new(),
         }));
         match decisions.lock().await.recv().await {
             Some((_, true, _)) => {

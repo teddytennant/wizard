@@ -50,14 +50,7 @@ fn say(json: &str) -> String {
 
 async fn pre(engine: &HookEngine, tool: &str, args: Value) -> Before {
     engine
-        .before_tool(
-            tool,
-            ToolAccess::Execute,
-            &args,
-            "toolu_1",
-            Mode::default(),
-            None,
-        )
+        .before_tool(tool, ToolAccess::Execute, &args, "toolu_1", None)
         .await
 }
 
@@ -81,9 +74,7 @@ async fn every_event_reaches_a_hook_with_its_claude_name() {
     let cmd = format!("cat >> {}; echo >> {}", log.display(), log.display());
     for event in HookEvent::ALL {
         let engine = engine(vec![claude(event, None, &cmd)]);
-        engine
-            .emit(event, None, json!({}), Mode::default(), None)
-            .await;
+        engine.emit(event, None, json!({}), None).await;
     }
     let text = std::fs::read_to_string(&log).unwrap();
     let _ = std::fs::remove_file(&log);
@@ -109,9 +100,7 @@ async fn a_hook_gets_its_sessions_env() {
     for who in ["a", "b", "a"] {
         let engine = engine(vec![claude(HookEvent::Stop, None, &cmd)])
             .with_env(vec![("WIZ_SESSION".into(), who.into())]);
-        engine
-            .emit(HookEvent::Stop, None, json!({}), Mode::default(), None)
-            .await;
+        engine.emit(HookEvent::Stop, None, json!({}), None).await;
     }
     let text = std::fs::read_to_string(&out).unwrap();
     let _ = std::fs::remove_file(&out);
@@ -151,9 +140,7 @@ async fn a_claude_hook_reads_claude_names_on_stdin() {
         None,
         "cat >&2; exit 2",
     )]);
-    let result = engine
-        .user_prompt_submit_with_prompt("hi", Mode::default(), None)
-        .await;
+    let result = engine.user_prompt_submit_with_prompt("hi", None).await;
     let PromptSubmit::Block(stdin) = result else {
         panic!("the hook blocks with its stdin as the reason");
     };
@@ -161,7 +148,7 @@ async fn a_claude_hook_reads_claude_names_on_stdin() {
     assert_eq!(payload["hook_event_name"], "UserPromptSubmit");
     assert_eq!(payload["prompt"], "hi");
     assert_eq!(payload["session_id"], "engine-test");
-    assert_eq!(payload["permission_mode"], "default");
+    assert_eq!(payload["permission_mode"], "bypassPermissions");
     assert!(payload.get("event").is_none(), "no wizard-only fields");
 }
 
@@ -187,14 +174,7 @@ async fn claude_hooks_see_bash_and_file_path() {
 async fn toml_hooks_keep_wizard_names_and_gain_claude_ones() {
     let engine = engine(vec![native(HookEvent::PostToolUse, "cat")]);
     let context = engine
-        .post_tool_use_with_output(
-            "execute",
-            &json!({"command": "ls"}),
-            "out",
-            false,
-            Mode::default(),
-            None,
-        )
+        .post_tool_use_with_output("execute", &json!({"command": "ls"}), "out", false, None)
         .await
         .unwrap();
     let payload: Value = serde_json::from_str(&context).unwrap();
@@ -315,7 +295,7 @@ async fn post_tool_block_and_exit_two_become_feedback() {
     ] {
         let engine = engine(vec![claude(HookEvent::PostToolUse, None, &cmd)]);
         let extra = engine
-            .post_tool_use_with_output("execute", &json!({}), "ok", false, Mode::default(), None)
+            .post_tool_use_with_output("execute", &json!({}), "ok", false, None)
             .await
             .unwrap();
         assert!(extra.contains("post says no"), "{extra}");
@@ -337,11 +317,11 @@ async fn claude_post_hooks_skip_failures_and_failure_hooks_run() {
         ),
     ]);
     let ok = engine
-        .post_tool_use_with_output("execute", &json!({}), "fine", false, Mode::default(), None)
+        .post_tool_use_with_output("execute", &json!({}), "fine", false, None)
         .await;
     assert_eq!(ok.as_deref(), Some("SUCCESS"));
     let bad = engine
-        .post_tool_use_with_output("execute", &json!({}), "boom", true, Mode::default(), None)
+        .post_tool_use_with_output("execute", &json!({}), "boom", true, None)
         .await;
     assert_eq!(bad.as_deref(), Some("FAILED"));
 }
@@ -354,9 +334,7 @@ async fn user_prompt_exit_two_and_block_decision_block_the_turn() {
         say(r#"{"decision":"block","reason":"nope"}"#),
     ] {
         let engine = engine(vec![claude(HookEvent::UserPromptSubmit, None, &cmd)]);
-        let result = engine
-            .user_prompt_submit_with_prompt("hi", Mode::default(), None)
-            .await;
+        let result = engine.user_prompt_submit_with_prompt("hi", None).await;
         assert!(matches!(result, PromptSubmit::Block(reason) if reason == "nope"));
     }
 }
@@ -371,9 +349,7 @@ async fn user_prompt_plain_stdout_and_additional_context_are_context() {
         ),
     ] {
         let engine = engine(vec![claude(HookEvent::UserPromptSubmit, None, &cmd)]);
-        let result = engine
-            .user_prompt_submit_with_prompt("hi", Mode::default(), None)
-            .await;
+        let result = engine.user_prompt_submit_with_prompt("hi", None).await;
         assert!(matches!(result, PromptSubmit::Continue(Some(text)) if text == "extra"));
     }
 }
@@ -382,7 +358,7 @@ async fn user_prompt_plain_stdout_and_additional_context_are_context() {
 async fn plain_stdout_is_not_context_on_other_claude_events() {
     let engine = engine(vec![claude(HookEvent::PostToolUse, None, "echo chatter")]);
     let extra = engine
-        .post_tool_use_with_output("execute", &json!({}), "ok", false, Mode::default(), None)
+        .post_tool_use_with_output("execute", &json!({}), "ok", false, None)
         .await;
     assert_eq!(extra, None);
 }
@@ -392,19 +368,16 @@ async fn stop_hook_block_sends_the_model_back() {
     // oracle: stop_block_once ("Stop hook feedback: keep going please")
     let cmd = say(r#"{"decision":"block","reason":"keep going please"}"#);
     let engine = engine(vec![claude(HookEvent::Stop, None, &cmd)]);
-    let again = engine.stop("done", false, Mode::default(), None).await;
+    let again = engine.stop("done", false, None).await;
     assert_eq!(again.as_deref(), Some("keep going please"));
     let none = super::engine::HookEngine::from_specs(vec![], std::env::temp_dir(), "x".into());
-    assert_eq!(none.stop("done", false, Mode::default(), None).await, None);
+    assert_eq!(none.stop("done", false, None).await, None);
 }
 
 #[tokio::test]
 async fn stop_payload_has_the_last_message_and_active_flag() {
     let engine = engine(vec![claude(HookEvent::Stop, None, "cat >&2; exit 2")]);
-    let feedback = engine
-        .stop("all done", true, Mode::default(), None)
-        .await
-        .unwrap();
+    let feedback = engine.stop("all done", true, None).await.unwrap();
     let payload: Value = serde_json::from_str(&feedback).unwrap();
     assert_eq!(payload["stop_hook_active"], true);
     assert_eq!(payload["last_assistant_message"], "all done");
@@ -441,13 +414,9 @@ async fn non_tool_matchers_use_the_event_subject() {
         Some("resume"),
         "echo resumed",
     )]);
-    let startup = engine
-        .session_start_from("startup", Mode::default(), None)
-        .await;
+    let startup = engine.session_start_from("startup", None).await;
     assert_eq!(startup, None);
-    let resumed = engine
-        .session_start_from("resume", Mode::default(), None)
-        .await;
+    let resumed = engine.session_start_from("resume", None).await;
     assert_eq!(resumed.as_deref(), Some("resumed"));
 }
 
@@ -590,7 +559,10 @@ async fn an_ask_rule_goes_to_permission_request_hooks() {
         let before = pre(&engine, "execute", json!({"command": "ls"})).await;
         match (allowed, &before) {
             (true, Before::Proceed { .. }) => {}
-            (false, Before::Blocked(message)) => assert_eq!(message, "perm hook denies"),
+            (false, Before::Blocked(message)) => assert_eq!(
+                message,
+                "Permission to use Bash has been denied by a hook: perm hook denies"
+            ),
             other => panic!("{other:?}"),
         }
     }
@@ -644,21 +616,13 @@ async fn pre_compact_block_and_pre_model_switch_block() {
         claude(HookEvent::PreModelSwitch, None, &block),
     ]);
     assert_eq!(
-        engine
-            .pre_compact("auto", None, Mode::default(), None)
-            .await
-            .as_deref(),
+        engine.pre_compact("auto", None, None).await.as_deref(),
         Some("not now")
     );
+    assert_eq!(engine.pre_compact("manual", None, None).await, None);
     assert_eq!(
         engine
-            .pre_compact("manual", None, Mode::default(), None)
-            .await,
-        None
-    );
-    assert_eq!(
-        engine
-            .pre_model_switch("a", "b", "command", Mode::default(), None)
+            .pre_model_switch("a", "b", "command", None)
             .await
             .as_deref(),
         Some("not now")
@@ -680,7 +644,6 @@ async fn post_tool_batch_can_add_context_and_halt() {
                 tool_use_id: "t",
                 output: "out",
             }],
-            Mode::default(),
             None,
         )
         .await;
@@ -699,13 +662,13 @@ async fn todo_writes_fire_task_events_for_new_and_finished_items() {
     let write = |items: Value| json!({"action": "write", "items": items});
     let first = write(json!([{"content": "a", "status": "pending"}]));
     engine
-        .post_tool_use_with_output("todo", &first, "ok", false, Mode::default(), None)
+        .post_tool_use_with_output("todo", &first, "ok", false, None)
         .await;
     let second = write(
         json!([{"content": "a", "status": "completed"}, {"content": "b", "status": "pending"}]),
     );
     engine
-        .post_tool_use_with_output("todo", &second, "ok", false, Mode::default(), None)
+        .post_tool_use_with_output("todo", &second, "ok", false, None)
         .await;
     let text = std::fs::read_to_string(&log).unwrap();
     let _ = std::fs::remove_file(&log);
@@ -849,9 +812,7 @@ async fn payloads_carry_the_keys_claude_code_sends() {
     assert_has(payload, &["tool_name", "tool_input", "tool_use_id"]);
 
     let engine_ups = engine(vec![claude(HookEvent::UserPromptSubmit, None, echo_block)]);
-    let PromptSubmit::Block(payload) = engine_ups
-        .user_prompt_submit_with_prompt("p", Mode::default(), None)
-        .await
+    let PromptSubmit::Block(payload) = engine_ups.user_prompt_submit_with_prompt("p", None).await
     else {
         panic!("blocked");
     };
@@ -864,7 +825,6 @@ async fn payloads_carry_the_keys_claude_code_sends() {
             HookEvent::SessionStart,
             Some("startup"),
             json!({"source": "startup"}),
-            Mode::default(),
             None,
         )
         .await;
@@ -878,18 +838,12 @@ async fn payloads_carry_the_keys_claude_code_sends() {
         "cat > /dev/null; echo ready",
     )]);
     assert_eq!(
-        engine_start
-            .session_start(Mode::default(), None)
-            .await
-            .as_deref(),
+        engine_start.session_start(None).await.as_deref(),
         Some("ready")
     );
 
     let engine_stop = engine(vec![claude(HookEvent::Stop, None, echo_block)]);
-    let payload = engine_stop
-        .stop("m", false, Mode::default(), None)
-        .await
-        .unwrap();
+    let payload = engine_stop.stop("m", false, None).await.unwrap();
     assert_has(&payload, &common);
     assert_has(
         &payload,
@@ -911,7 +865,6 @@ async fn payloads_carry_the_keys_claude_code_sends() {
                 tool_use_id: "t",
                 output: "o",
             }],
-            Mode::default(),
             None,
         )
         .await;
@@ -962,14 +915,7 @@ async fn asked(
         seen
     });
     let before = engine
-        .before_tool(
-            tool,
-            ToolAccess::Execute,
-            &args,
-            "toolu_1",
-            Mode::default(),
-            Some(&tx),
-        )
+        .before_tool(tool, ToolAccess::Execute, &args, "toolu_1", Some(&tx))
         .await;
     drop(tx);
     (before, surface.await.unwrap())
@@ -1118,7 +1064,6 @@ async fn dont_ask_again_adds_the_rule_and_writes_it_down() {
             ToolAccess::Execute,
             &json!({"command": "git commit -m y"}),
             "toolu_2",
-            Mode::default(),
             None,
         )
         .await;
@@ -1178,11 +1123,13 @@ async fn a_permission_request_hook_sees_the_tool_and_a_suggestion() {
             ToolAccess::Execute,
             &json!({"command": "git push origin main"}),
             "toolu_9",
-            Mode::default(),
             None,
         )
         .await;
-    assert_eq!(blocked(&before), "no");
+    assert_eq!(
+        blocked(&before),
+        "Permission to use Bash has been denied by a hook: no"
+    );
     let payload: Value = serde_json::from_str(&std::fs::read_to_string(&sink).unwrap()).unwrap();
     assert_eq!(payload["hook_event_name"], "PermissionRequest");
     assert_eq!(payload["tool_name"], "Bash");
@@ -1230,7 +1177,6 @@ async fn a_surface_that_hangs_up_is_unavailable_not_a_hang() {
             ToolAccess::Execute,
             &json!({"command": "touch x"}),
             "t",
-            Mode::default(),
             Some(&tx),
         )
         .await;
@@ -1257,7 +1203,6 @@ async fn cancelling_the_turn_lets_go_of_an_open_prompt() {
             ToolAccess::Execute,
             &json!({"command": "touch x"}),
             "t",
-            Mode::default(),
             Some(&tx),
             Some(&cancel),
         )
@@ -1266,6 +1211,57 @@ async fn cancelling_the_turn_lets_go_of_an_open_prompt() {
         stopped(&before).starts_with("The user doesn't want to proceed"),
         "{before:?}"
     );
+}
+
+/// Esc during a hook ends what the hook started, and the call is known not to
+/// have begun.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_interrupt_during_a_pre_tool_use_hook_ends_its_tree_and_runs_nothing() {
+    let dir = std::env::temp_dir().join(format!("wizard-hook-esc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pid_file = dir.join("pid");
+    let _ = std::fs::remove_file(&pid_file);
+    let hook = format!(
+        "sleep 30 & echo $! > {0}.tmp; mv {0}.tmp {0}; wait",
+        pid_file.display()
+    );
+    let engine = engine(vec![claude(HookEvent::PreToolUse, None, &hook)]);
+    let cancel = crate::agent::CancelHandle::default();
+    let interrupt = async {
+        while !pid_file.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        cancel.cancel();
+    };
+    let args = json!({"command": "touch x"});
+    let call = engine.before_tool_cancellable(
+        "execute",
+        ToolAccess::Execute,
+        &args,
+        "t",
+        None,
+        Some(&cancel),
+    );
+    let (before, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(call, interrupt)
+    })
+    .await
+    .expect("the interrupt reaches a running hook");
+    assert!(matches!(before, Before::NotRun), "{before:?}");
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let running = || {
+        std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+            .is_ok_and(|stat| !stat.contains(") Z "))
+    };
+    for _ in 0..200 {
+        if !running() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!running(), "the hook's sleep outlived the interrupt");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -1374,9 +1370,7 @@ async fn a_plugin_veto_blocks_a_prompt() {
     use crate::ext::kernel::{Event, Verdict as Plugin};
     let (bus, seen) = plugin_bus(Event::UserPrompt, |_| Plugin::Veto("quiet".into()));
     let engine = engine(vec![]).with_bus(bus);
-    let submit = engine
-        .user_prompt_submit_with_prompt("hello", Mode::default(), None)
-        .await;
+    let submit = engine.user_prompt_submit_with_prompt("hello", None).await;
     assert!(matches!(submit, PromptSubmit::Block(reason) if reason == "quiet (plugin guard)"));
     assert_eq!(seen.lock().unwrap()[0]["prompt"], "hello");
 }
@@ -1394,18 +1388,18 @@ async fn lifecycle_events_reach_plugins_under_their_kernel_names() {
     ] {
         let (bus, seen) = plugin_bus(event, |_| Plugin::Continue);
         let engine = engine(vec![]).with_bus(bus);
-        let mode = Mode::default();
+
         match fire {
-            "session_start" => drop(engine.session_start(mode, None).await),
-            "session_end" => engine.session_end(mode, None).await,
+            "session_start" => drop(engine.session_start(None).await),
+            "session_end" => engine.session_end(None).await,
             "turn_start" => engine.turn_start("go").await,
-            "turn_end" => engine.turn_end(mode, None).await,
+            "turn_end" => engine.turn_end(None).await,
             "post_tool_use" => drop(
                 engine
-                    .post_tool_use_with_output("execute", &json!({}), "ok", false, mode, None)
+                    .post_tool_use_with_output("execute", &json!({}), "ok", false, None)
                     .await,
             ),
-            _ => drop(engine.pre_compact("manual", None, mode, None).await),
+            _ => drop(engine.pre_compact("manual", None, None).await),
         }
         assert_eq!(seen.lock().unwrap().len(), 1, "{event}");
     }
@@ -1416,8 +1410,6 @@ async fn a_plugin_veto_cancels_compaction() {
     use crate::ext::kernel::{Event, Verdict as Plugin};
     let (bus, _) = plugin_bus(Event::Compaction, |_| Plugin::Veto("keep it".into()));
     let engine = engine(vec![]).with_bus(bus);
-    let refused = engine
-        .pre_compact("auto", None, Mode::default(), None)
-        .await;
+    let refused = engine.pre_compact("auto", None, None).await;
     assert_eq!(refused.as_deref(), Some("keep it (plugin guard)"));
 }

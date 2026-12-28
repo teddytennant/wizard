@@ -61,7 +61,10 @@ pub fn file(path: &str, cwd: &Path) -> Option<String> {
     #[cfg(unix)]
     let runs = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
     #[cfg(not(unix))]
-    let runs = false;
+    let runs = {
+        let _ = &meta;
+        false
+    };
     let ext = p
         .extension()
         .and_then(|e| e.to_str())
@@ -102,14 +105,26 @@ pub fn file(path: &str, cwd: &Path) -> Option<String> {
         return None;
     }
     let abs = std::fs::canonicalize(&p).ok()?;
-    Some(format!("file://{}", encode(&abs.to_string_lossy())))
+    let abs = abs.to_string_lossy();
+    #[cfg(windows)]
+    let abs = format!("/{}", abs.trim_start_matches(r"\\?\").replace('\\', "/"));
+    Some(format!("file://{}", encode(&abs)))
+}
+
+/// The path in a `file://` URL: `/C:/x` is `C:/x` on Windows.
+fn url_path(path: &str) -> String {
+    let path = match path.strip_prefix('/') {
+        Some(rest) if cfg!(windows) && rest.as_bytes().get(1) == Some(&b':') => rest,
+        _ => path,
+    };
+    path.to_string()
 }
 
 /// A Markdown link's target if it is safe to link and `label` names no other place:
 /// `[https://good.com](https://evil.com)` and `[good.com](https://evil.com)` get `None`.
 pub fn markdown(label: &str, target: &str, cwd: &Path) -> Option<String> {
     let url = match target.strip_prefix("file://") {
-        Some(path) => file(&decode(path), cwd)?,
+        Some(path) => file(&url_path(&decode(path)), cwd)?,
         None => web(target).or_else(|| file(target, cwd))?,
     };
     let host = |u: &str| {
@@ -170,17 +185,21 @@ fn classify(word: &str, cwd: &Path) -> Option<(Range<usize>, String)> {
     let url = if lower[start..].starts_with("www.") {
         web(&format!("https://{w}"))?
     } else if lower[start..].starts_with("file://") {
-        file(&decode(&w[7..]), cwd)?
+        file(&url_path(&decode(&w[7..])), cwd)?
     } else if lower[start..].starts_with("http") && w.contains("://") {
         web(w)?
     } else {
         let p = strip_line(w);
+        // `src\lib.rs` and `C:\x`
+        let parts = |c: char| cfg!(windows) && matches!(c, '\\' | ':');
         let pathy = p.contains('/')
+            || p.contains(parts)
             || p.rsplit_once('.').is_some_and(|(a, e)| {
                 !a.is_empty() && !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric())
             });
-        let ok =
-            |c: char| c.is_alphanumeric() || matches!(c, '.' | '/' | '_' | '-' | '~' | '+' | '@');
+        let ok = |c: char| {
+            parts(c) || c.is_alphanumeric() || matches!(c, '.' | '/' | '_' | '-' | '~' | '+' | '@')
+        };
         if !pathy || !p.chars().all(ok) || p.chars().all(|c| c == '.' || c == '/') {
             return None;
         }
@@ -555,11 +574,20 @@ mod tests {
         std::fs::write(d.join("tool"), "x").unwrap();
         #[cfg(unix)]
         {
+            #[cfg(unix)]
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(d.join("tool"), std::fs::Permissions::from_mode(0o755))
                 .unwrap();
         }
-        std::fs::canonicalize(d).unwrap()
+        let d = std::fs::canonicalize(d).unwrap();
+        #[cfg(windows)]
+        let d = PathBuf::from(
+            d.display()
+                .to_string()
+                .trim_start_matches(r"\\?\")
+                .replace('\\', "/"),
+        );
+        d
     }
 
     fn urls(text: &str, cwd: &Path) -> Vec<(String, String)> {
@@ -598,7 +626,10 @@ mod tests {
     #[test]
     fn files_that_exist_and_cannot_run() {
         let d = dir();
-        let lib = format!("file://{}/src/lib.rs", d.display());
+        let lib = format!(
+            "file:///{}/src/lib.rs",
+            d.display().to_string().trim_start_matches('/')
+        );
         assert_eq!(file("src/lib.rs", &d), Some(lib.clone()));
         assert_eq!(file("src/lib.rs:12:3", &d), Some(lib.clone()));
         assert_eq!(
@@ -615,7 +646,10 @@ mod tests {
     #[test]
     fn finds_addresses_and_paths_in_prose() {
         let d = dir();
-        let lib = format!("file://{}/src/lib.rs", d.display());
+        let lib = format!(
+            "file:///{}/src/lib.rs",
+            d.display().to_string().trim_start_matches('/')
+        );
         assert_eq!(
             urls(
                 "see https://example.com/a/b?q=1. Then (www.example.org) and src/lib.rs:1, ok",
@@ -631,7 +665,14 @@ mod tests {
             ]
         );
         assert_eq!(
-            urls(&format!("file://{}/src/lib.rs", d.display()), &d).len(),
+            urls(
+                &format!(
+                    "file:///{}/src/lib.rs",
+                    d.display().to_string().trim_start_matches('/')
+                ),
+                &d
+            )
+            .len(),
             1
         );
         assert!(urls("e.g. 3.5 javascript:alert(1) ftp://x.org missing/x.rs", &d).is_empty());

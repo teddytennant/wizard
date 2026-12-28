@@ -191,12 +191,20 @@ async fn an_interrupt_ends_a_model_request_that_has_not_been_answered() {
         cancel.cancel();
     });
 
-    let (tx, _rx) = mpsc::channel(64);
+    let (tx, mut rx) = mpsc::channel(64);
     let reason = tokio::time::timeout(Duration::from_secs(5), agent.run_turn("hi", tx))
         .await
         .expect("the interrupt has to end the pending request")
         .expect("turn ok");
     assert_eq!(reason, DoneReason::Stopped);
+    // the wait for the answer that never came is still time spent on the API
+    let mut waited = 0;
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::Usage { api_ms, .. } = event {
+            waited += api_ms;
+        }
+    }
+    assert!(waited >= 100, "{waited}");
 }
 
 /// The backoff between retries watched the interrupt and not the clock, so a

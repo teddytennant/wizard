@@ -8,6 +8,7 @@
 //! write goes through [`crate::platform::secrets`], which owns the 0600/0700
 //! mode bits today and the Windows ACL later.
 
+use super::lockfile;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -81,10 +82,21 @@ fn get_at(path: &Path, name: &str) -> Option<String> {
     store.keys.get(name).filter(|key| !key.is_empty()).cloned()
 }
 
+/// Held across a read-modify-write, so two writers cannot drop each other's
+/// key. The lock is on the directory, so no file is added beside the secrets
+/// and the rename in `write_at` does not move it.
+fn lock(path: &Path) -> Option<lockfile::Guard> {
+    let dir = path.parent()?;
+    // `write_at` reports a directory that cannot be made private.
+    let _ = std::fs::create_dir_all(dir);
+    lockfile::exclusive_dir(dir, std::time::Duration::from_secs(5))
+}
+
 /// Insert `key` for `name` and persist atomically, owner-only: the parent dir
 /// is created and tightened, then a private temp file is written and renamed
 /// over the target.
 fn store_at(path: &Path, name: &str, key: &str) -> Result<()> {
+    let _lock = lock(path);
     let mut store = load_at(path)?;
     store.keys.insert(name.to_string(), key.to_string());
     write_at(path, &store)
@@ -92,6 +104,7 @@ fn store_at(path: &Path, name: &str, key: &str) -> Result<()> {
 
 /// Remove `name` from the store and persist the result.
 fn remove_at(path: &Path, name: &str) -> Result<()> {
+    let _lock = lock(path);
     let mut store = load_at(path)?;
     store.keys.remove(name);
     write_at(path, &store)
@@ -298,5 +311,18 @@ mod tests {
         assert_eq!(get(name).as_deref(), Some("sk-staged"));
         unstage(name);
         assert_eq!(get(name), None, "unstaging forgets it; nothing was written");
+    }
+
+    #[test]
+    fn concurrent_stores_keep_every_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.toml");
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let path = &path;
+                scope.spawn(move || store_at(path, &format!("k{n}"), "v").unwrap());
+            }
+        });
+        assert_eq!(load_at(&path).unwrap().keys.len(), 8);
     }
 }

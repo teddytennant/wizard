@@ -29,6 +29,9 @@ fn echo_run() -> Vec<AgentEvent> {
             completion_tokens: 20,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
+            billed_by: None,
+            api_ms: 0,
         },
         AgentEvent::ToolStarted {
             name: "execute".into(),
@@ -46,6 +49,9 @@ fn echo_run() -> Vec<AgentEvent> {
             completion_tokens: 20,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_write_1h_tokens: 0,
+            billed_by: None,
+            api_ms: 0,
         },
         AgentEvent::StepCompleted { step: 2 },
         AgentEvent::Done {
@@ -203,6 +209,9 @@ fn cache_tokens_are_reported_beside_input_like_claude() {
         completion_tokens: 20,
         cache_read_tokens: 5_000,
         cache_write_tokens: 300,
+        cache_write_1h_tokens: 100,
+        billed_by: None,
+        api_ms: 0,
     };
     let out = frames(
         &mut run,
@@ -227,6 +236,10 @@ fn cache_tokens_are_reported_beside_input_like_claude() {
     assert_eq!(result["usage"]["cache_read_input_tokens"], 10_000);
     assert_eq!(result["usage"]["cache_creation_input_tokens"], 600);
     assert_eq!(
+        result["usage"]["cache_creation"],
+        serde_json::json!({"ephemeral_1h_input_tokens": 200, "ephemeral_5m_input_tokens": 400})
+    );
+    assert_eq!(
         result["usage"]["prompt_tokens"], 10_800,
         "Wizard's own total"
     );
@@ -241,6 +254,9 @@ fn cache_tokens_are_reported_beside_input_like_claude() {
         completion_tokens: 40,
         cache_read_tokens: 0,
         cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
+        billed_by: None,
+        api_ms: 0,
     });
     assert!(run.cost_usd() < uncached.cost_usd());
 }
@@ -253,6 +269,7 @@ fn run_outcomes_map_to_claudes_subtypes() {
         ("max_steps", "error_max_turns", true),
         ("circuit_breaker", "error_during_execution", true),
         ("time_limit", "error_during_execution", true),
+        ("stopped", "error_during_execution", true),
     ] {
         let result = run.result(reason, Map::new());
         assert_eq!(result["subtype"], subtype, "{reason}");
@@ -350,6 +367,9 @@ fn a_retried_stream_drops_the_partial_text() {
                 completion_tokens: 1,
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
+                cache_write_1h_tokens: 0,
+                billed_by: None,
+                api_ms: 0,
             },
             AgentEvent::StepCompleted { step: 1 },
         ],
@@ -371,6 +391,9 @@ fn thinking_becomes_a_thinking_block_before_the_text() {
                 completion_tokens: 1,
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
+                cache_write_1h_tokens: 0,
+                billed_by: None,
+                api_ms: 0,
             },
         ],
     );
@@ -392,6 +415,9 @@ fn the_budget_cancels_the_turn_once_the_estimate_passes_it() {
         completion_tokens: 10,
         cache_read_tokens: 0,
         cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
+        billed_by: None,
+        api_ms: 0,
     });
     assert!(!cancel.is_cancelled(), "$0.00003 is under the limit");
     run.on_event(&AgentEvent::Usage {
@@ -399,6 +425,9 @@ fn the_budget_cancels_the_turn_once_the_estimate_passes_it() {
         completion_tokens: 0,
         cache_read_tokens: 0,
         cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
+        billed_by: None,
+        api_ms: 0,
     });
     assert!(cancel.is_cancelled());
     let result = run.result("stopped", Map::new());
@@ -460,4 +489,139 @@ fn hook_events_appear_only_when_asked_for() {
     let out = loud.on_event(&hook);
     assert_eq!(out[0]["subtype"], "hook_response");
     assert_eq!(out[0]["hook_name"], "./check.sh");
+}
+
+/// The budget stops an unpriced model at a guessed rate, so the result says
+/// the number it stopped on.
+#[test]
+fn a_budget_reports_the_cost_it_counted() {
+    let mut info = info(false);
+    info.model = "fake-model".into();
+    info.price = Price::default();
+    info.max_budget_usd = Some(0.001);
+    let mut run = ClaudeRun::new(info);
+    run.on_event(&AgentEvent::Usage {
+        prompt_tokens: 1_000,
+        completion_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
+        billed_by: None,
+        api_ms: 0,
+    });
+    assert!(run.over_budget());
+    let result = run.result("stopped", Map::new());
+    assert_eq!(result["total_cost_usd"], 0.01);
+    assert_eq!(result["subtype"], "error_max_budget_usd");
+}
+
+/// Haiku 5.5 charges a request over 100k prompt tokens five times as much,
+/// each request on its own.
+#[test]
+fn a_long_haiku_prompt_is_priced_at_the_long_rate() {
+    let cost = |prompts: &[u64]| {
+        let mut meter = meter::Meter::new("claude-haiku-5-5", Price::default(), None);
+        for &prompt in prompts {
+            meter.add(
+                crate::llm::usage::TurnTokens {
+                    prompt,
+                    ..Default::default()
+                },
+                None,
+            );
+        }
+        meter.cost_usd()
+    };
+    // $0.10 per million up to 100k, $0.50 over it.
+    assert!((cost(&[100_000]) - 0.01).abs() < 1e-12);
+    assert!((cost(&[200_000]) - 0.1).abs() < 1e-12);
+    assert!((cost(&[60_000, 60_000]) - 0.012).abs() < 1e-12);
+    assert!((cost(&[200_000, 60_000]) - 0.106).abs() < 1e-12);
+}
+
+/// Each call is priced by the model it was made on, an alias as the model it
+/// stands for, and an event from before the model was recorded as the run's.
+#[test]
+fn each_model_is_priced_and_listed_apart() {
+    use crate::llm::usage::Billing;
+    let billed = |model: &str| AgentEvent::Usage {
+        prompt_tokens: 1_000_000,
+        completion_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
+        billed_by: Some(Box::new(
+            Billing {
+                usd_per_mtok_in: Some(0.0),
+                usd_per_mtok_out: Some(0.0),
+                ..Billing::default()
+            }
+            .with_model(model),
+        )),
+        api_ms: 0,
+    };
+    let old: AgentEvent =
+        serde_json::from_str(r#"{"usage":{"prompt_tokens":1000000,"completion_tokens":0}}"#)
+            .expect("an event without a model");
+    let mut run = ClaudeRun::new(RunInfo {
+        model: "claude-sonnet-5-6".to_string(),
+        ..RunInfo::default()
+    });
+    run.on_event(&old);
+    run.on_event(&billed("claude-sonnet-5-6"));
+    run.on_event(&billed("haiku"));
+    let result = run.result("completed", Default::default());
+    let models = result["modelUsage"].as_object().expect("modelUsage");
+    assert_eq!(models.len(), 2, "{models:?}");
+    assert_eq!(models["claude-sonnet-5-6"]["inputTokens"], 2_000_000);
+    assert_eq!(models["claude-sonnet-5-6"]["costUSD"], 4.0);
+    // Haiku 5.5 over 100k prompt tokens: five times its $0.10.
+    assert_eq!(models["claude-haiku-5-5"]["costUSD"], 0.5);
+    assert_eq!(result["total_cost_usd"], 4.5);
+}
+
+/// `duration_api_ms` is the waiting on the model. Time a tool took between two
+/// calls is not part of it, and calls side by side never make it longer than
+/// the run.
+#[test]
+fn duration_api_ms_is_the_time_the_model_was_waited_for() {
+    let call = |api_ms| AgentEvent::Usage {
+        prompt_tokens: 1,
+        completion_tokens: 1,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
+        billed_by: None,
+        api_ms,
+    };
+    let mut run = ClaudeRun::new(info(false));
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    run.on_event(&call(2));
+    run.on_event(&call(3));
+    let result = run.result("done", serde_json::Map::new());
+    assert_eq!(result["duration_api_ms"], 5);
+
+    run.on_event(&call(3_600_000));
+    let result = run.result("done", serde_json::Map::new());
+    assert_eq!(result["duration_api_ms"], result["duration_ms"]);
+}
+
+#[test]
+fn what_was_said_before_each_tool_call_stands_apart() {
+    let mut run = ClaudeRun::new(info(false));
+    for (step, said) in ["Let me do step 1.", "Now step 2.\n", "Done."]
+        .iter()
+        .enumerate()
+    {
+        run.on_event(&AgentEvent::TextDelta((*said).to_string()));
+        if step < 2 {
+            run.on_event(&AgentEvent::ToolStarted {
+                name: "execute".to_string(),
+                args: json!({"command": "true"}),
+            });
+        }
+        run.on_event(&AgentEvent::StepCompleted { step: step as u32 });
+    }
+    assert_eq!(run.all_text(), "Let me do step 1.\n\nNow step 2.\n\nDone.");
+    assert_eq!(run.answer(), "Done.");
 }

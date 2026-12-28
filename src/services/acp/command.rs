@@ -30,10 +30,12 @@ use crate::commands::surface::{
 use crate::commands::{ProviderAction, ServerAction};
 use crate::config::defaults::DefaultPick;
 use crate::config::providers::{self, Check};
-use crate::config::{Config, Mode, ProviderConfig, ReasoningEffort};
+use crate::config::{Config, ProviderConfig, ReasoningEffort};
 use crate::ext::mcp::McpManager;
 use crate::llm::provider::{LlmProvider, probe_native_tools};
 use crate::tools::tasks::Task;
+use crate::tui::skin::Skin;
+use crate::tui::skin::handoff::{Handoff, Window};
 
 /// Cap on a command's answer, the same as a tool result's: `/diff` on a big
 /// tree should not flood the thread.
@@ -41,10 +43,12 @@ const ANSWER_CAP: usize = super::TOOL_OUTPUT_CAP * 4;
 
 /// The commands an ACP session advertises: every row of the table and every
 /// plugin command this surface runs, with the argument hint as the input hint.
-/// `/providers` is not listed: it parses as `/provider`, one command with an alias.
-pub(super) fn available_commands(cwd: &std::path::Path) -> Vec<AvailableCommand> {
+/// `/providers` is not listed: it parses as `/provider`, one command with an alias. `/login` is
+/// only for a client that can wait out a sign-in (`signs_in`).
+pub(super) fn available_commands(cwd: &std::path::Path, signs_in: bool) -> Vec<AvailableCommand> {
     let mut commands: Vec<AvailableCommand> = crate::commands::available(Surface::Acp)
         .into_iter()
+        .filter(|row| signs_in || row.name != "login")
         .map(|row| {
             // What typing it while a turn runs does, so a client need not know the table.
             let mut meta = serde_json::Map::new();
@@ -153,11 +157,60 @@ pub(super) struct AcpSurface<'a> {
     pub base_change: Option<Config>,
     /// The prompt `/goal` wants run as a turn once the command has answered.
     pub goal_turn: Option<String>,
+    /// Whether the client can run a browser sign-in and be waited on.
+    pub signs_in: bool,
+    /// A sign-in to ask the client for: the provider, and whether to replace a
+    /// session that is already signed in.
+    pub sign_in: Option<(String, bool)>,
+    /// Set for a client that is one of Wizard's looks, which `/ui` makes quit.
+    pub look: Option<Look>,
     /// Everything the command said, in order. This is the answer.
     pub out: String,
 }
 
+/// What `/ui` has to know to ask before a look quits over running work.
+pub(super) struct Look {
+    /// A turn is running, in this session or another of the connection's.
+    pub replying: bool,
+    /// Background commands and subagents of the connection's other sessions, which quitting
+    /// ends too.
+    pub others: (usize, usize),
+    /// The look the last `/ui` asked about.
+    pub asked: Arc<std::sync::Mutex<Option<Skin>>>,
+}
+
+impl Look {
+    /// What to say instead of switching to `skin`, once per switch.
+    fn ask(&self, skin: Skin, (commands, subagents): (usize, usize)) -> Option<String> {
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        if asked.take() == Some(skin) {
+            return None;
+        }
+        let warning = crate::tui::skin::switch_warning(
+            skin,
+            self.replying,
+            commands + self.others.0,
+            subagents + self.others.1,
+        )?;
+        *asked = Some(skin);
+        Some(warning)
+    }
+}
+
 impl AcpSurface<'_> {
+    /// Ask Wizard's own terminal to sign in to `provider`. Another editor has
+    /// no way to wait for that here.
+    fn start_sign_in(&mut self, provider: &str, force: bool) {
+        if self.signs_in {
+            self.sign_in = Some((provider.to_string(), force));
+        } else {
+            self.say(format!(
+                "signing in opens a browser and waits for it, which this editor cannot: run \
+                 `wizard --login {provider}` in a shell"
+            ));
+        }
+    }
+
     fn say(&mut self, text: impl Into<String>) {
         let text = text.into();
         let text = text.trim_end();
@@ -187,11 +240,14 @@ impl AcpSurface<'_> {
     }
 
     fn provider_list(&mut self) {
-        let listing = providers::listing(
+        let mut listing = providers::listing(
             self.base_change.as_ref().unwrap_or(self.base),
             &self.selection.provider,
             &providers::process_env,
         );
+        if self.signs_in {
+            listing = providers::in_place(listing);
+        }
         self.say(listing);
     }
 
@@ -246,6 +302,11 @@ impl AcpSurface<'_> {
             let menu = providers::add_menu(base, &providers::process_env);
             return self.say(menu);
         }
+        // The subscription signs in through the browser; once that lands, the
+        // provider is added and switched to.
+        if what == "chatgpt" && !providers::chatgpt_signed_in() {
+            return self.start_sign_in(&what, false);
+        }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let base = self.base_change.as_ref().unwrap_or(self.base);
         let mut add = match providers::plan_add(&what, &args, base, &providers::process_env) {
@@ -254,7 +315,10 @@ impl AcpSurface<'_> {
         };
         let unchecked = match providers::check(&mut add).await {
             Check::Ok => None,
-            Check::Rejected(reason) => return self.say(format!("{reason}. Nothing was added.")),
+            Check::Rejected(reason) => {
+                let kept = if add.rekeys { "changed" } else { "added" };
+                return self.say(format!("{reason}. Nothing was {kept}."));
+            }
             Check::Unreachable(reason) => Some(reason),
         };
         let name = add.provider.name.clone();
@@ -263,10 +327,11 @@ impl AcpSurface<'_> {
         {
             return self.say(format!("error: could not store the key: {err:#}"));
         }
+        let did = if add.rekeys { "new key for" } else { "added" };
         if self.add_provider(add.provider) {
             self.say(match unchecked {
-                Some(reason) => format!("added {name}, unchecked: {reason}"),
-                None => format!("added {name}"),
+                Some(reason) => format!("{did} {name}, unchecked: {reason}"),
+                None => format!("{did} {name}"),
             });
         }
     }
@@ -292,6 +357,10 @@ impl CommandSurface for AcpSurface<'_> {
         Surface::Acp
     }
 
+    async fn login(&mut self, provider: String, force: bool) {
+        self.start_sign_in(&provider, force);
+    }
+
     fn project_root(&self) -> PathBuf {
         self.cwd.clone()
     }
@@ -308,10 +377,14 @@ impl CommandSurface for AcpSurface<'_> {
         snapshot_of(
             &self.config,
             &self.selection,
-            (self.agent.model(), self.agent.mode()),
+            self.agent.model(),
             self.agent.session().id.clone(),
             &self.agent.view(),
         )
+    }
+
+    fn policy(&self) -> Option<crate::agent::permissions::Policy> {
+        Some(self.agent.hooks().policy())
     }
 
     fn plan(&self) -> PlanState {
@@ -340,12 +413,6 @@ impl CommandSurface for AcpSurface<'_> {
             model: change.1.clone(),
         });
         self.model_change = Some(change);
-    }
-
-    async fn set_mode(&mut self, mode: Mode) -> bool {
-        self.agent.set_mode(mode);
-        self.selection.mode = mode;
-        true
     }
 
     async fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool {
@@ -455,10 +522,11 @@ impl CommandSurface for AcpSurface<'_> {
             },
             false => {
                 let Some(fusion) = self.config.effective_fusion() else {
-                    return self.say(
+                    return self.say(format!(
                         "fusion needs at least one configured provider; set [fusion] in \
-                         ~/.wizard/config.toml, then /fusion",
-                    );
+                         {}, then /fusion",
+                        crate::platform::paths::shown("config.toml")
+                    ));
                 };
                 match self.config.build_fusion_from(&fusion) {
                     Ok(provider) => {
@@ -596,11 +664,16 @@ impl CommandSurface for AcpSurface<'_> {
     /// `/ui [name]`: the looks, or which one `wizard` starts in.
     async fn set_ui(&mut self, name: Option<String>) {
         let said = switch_ui(
+            Window::started_in(),
             name,
             &self.selection,
             self.agent.session(),
             self.agent.plan_mode(),
             self.agent.omakase(),
+            |skin| {
+                let running = (self.agent.running_tasks(), self.agent.running_subagents());
+                self.look.as_ref().and_then(|look| look.ask(skin, running))
+            },
         );
         self.say(said);
     }
@@ -611,21 +684,23 @@ impl CommandSurface for AcpSurface<'_> {
             Panel::Diff => diff_answer(&self.cwd).await,
             Panel::Todos => todos_answer(&self.agent.todos()),
             // Refused by the table before it gets here.
-            Panel::Dashboard => "'/dashboard' is part of the terminal UI".to_string(),
+            Panel::Dashboard => "`wizard agents` in a shell shows them".to_string(),
         };
         self.say(said);
     }
 }
 
 /// `/ui [name]`: the looks, or which one `wizard` starts in. A full look is this server's
-/// client, so a switch made from inside one lands when it quits and the `wizard` that started it
-/// reads `[ui] skin` again, along with the handoff that carries this session into the next look.
+/// client, so a switch made from inside one lands when it quits: the `wizard` that started it
+/// finds the look asked for in its `window`, with the handoff that carries this session into it.
 fn switch_ui(
+    window: Option<&Window>,
     name: Option<String>,
     selection: &Selection,
     session: &Session,
     plan: bool,
     omakase: bool,
+    ask: impl FnOnce(Skin) -> Option<String>,
 ) -> String {
     let mut config = match Config::load() {
         Ok(config) => config,
@@ -637,34 +712,40 @@ fn switch_ui(
         .as_deref()
         .and_then(crate::tui::skin::Skin::from_key)
         .unwrap_or_default();
+    // Another window may have saved another look since this one started.
+    let current = window.map_or(saved, |window| window.look);
     let Some(name) = name else {
-        return crate::tui::skin::listing(saved);
+        return crate::tui::skin::listing(current);
     };
     let Some(skin) = crate::tui::skin::Skin::from_key(&name) else {
-        return format!("error: unknown skin '{name}'. /ui lists them.");
+        return format!("error: unknown look '{name}'. /ui lists them.");
     };
-    if config.ui.skin.is_some() && skin == saved {
+    if (window.is_some() || config.ui.skin.is_some()) && skin == current {
         return format!("already on the {} look", skin.key());
     }
+    if let Some(warning) = ask(skin) {
+        return warning;
+    }
     config.ui.skin = Some(skin.key().to_string());
-    let handoff = crate::tui::skin::handoff::Handoff {
+    let handoff = Handoff {
         session: (!super::session_file_unused(session.path())).then(|| session.id.clone()),
         provider: selection.provider.clone(),
         model: selection.model.clone(),
-        mode: selection.mode,
         effort: selection.effort,
         plan,
         omakase,
     };
-    if let Err(err) = handoff.save() {
-        tracing::warn!("acp: saving the /ui handoff: {err:#}");
+    if let Some(window) = window
+        && let Err(err) = window.leave(skin, &handoff)
+    {
+        return format!("error: could not switch looks: {err:#}");
     }
+    let applies = match window {
+        Some(_) => "Quit this look to switch now.",
+        None => "It applies the next time wizard starts.",
+    };
     match config.save() {
-        Ok(()) => format!(
-            "saved [ui] skin = \"{}\". Quit this look to switch now; anywhere else it \
-             applies the next time wizard starts.",
-            skin.key()
-        ),
+        Ok(()) => format!("saved [ui] skin = \"{}\". {applies}", skin.key()),
         Err(err) => format!("error: could not save config: {err:#}"),
     }
 }
@@ -684,12 +765,12 @@ fn todos_answer(todos: &[crate::tools::todo::TodoItem]) -> String {
     }
 }
 
-/// `/status` and `/cost` as this session stands: `(model, mode)` is what its agent runs, `view`
+/// `/status` and `/cost` as this session stands: `model` is what its agent runs, `view`
 /// what the turn is doing to it.
 fn snapshot_of(
     config: &Config,
     selection: &Selection,
-    (model, mode): (&str, Mode),
+    model: &str,
     session: String,
     view: &AgentView,
 ) -> SessionSnapshot {
@@ -700,13 +781,14 @@ fn snapshot_of(
         provider_name: provider.name.clone(),
         provider_kind: provider.kind,
         provider_base_url: provider.base_url.clone(),
-        mode,
         effort: selection.effort,
         max_steps: Some(config.max_steps),
         session: Some(session),
         prompt_tokens,
         completion_tokens,
         cache_tokens: Some(view.usage.session_cache_totals()),
+        apart: view.usage.session_apart(),
+        resumed: view.usage.resumed(),
         reasoning_tokens: Some(view.usage.session_reasoning_tokens()),
         context_tokens: Some(view.context_tokens),
         background_tasks: Some(view.running_tasks()),
@@ -730,6 +812,7 @@ pub(super) struct BusySurface<'a> {
     pub selection: Selection,
     pub session: Session,
     pub cwd: PathBuf,
+    pub look: Option<Look>,
     pub out: String,
 }
 
@@ -770,7 +853,7 @@ impl CommandSurface for BusySurface<'_> {
         snapshot_of(
             &self.config,
             &self.selection,
-            (&self.selection.model, self.selection.mode),
+            &self.selection.model,
             self.session.id.clone(),
             self.view,
         )
@@ -793,11 +876,6 @@ impl CommandSurface for BusySurface<'_> {
 
     async fn set_model(&mut self, _tag: String) {
         self.later();
-    }
-
-    async fn set_mode(&mut self, _mode: Mode) -> bool {
-        self.later();
-        false
     }
 
     async fn set_effort(&mut self, _effort: Option<ReasoningEffort>) -> bool {
@@ -865,18 +943,26 @@ impl CommandSurface for BusySurface<'_> {
         let said = match panel {
             Panel::Diff => diff_answer(&self.cwd).await,
             Panel::Todos => todos_answer(&self.view.todos()),
-            Panel::Dashboard => "'/dashboard' is part of the terminal UI".to_string(),
+            Panel::Dashboard => "`wizard agents` in a shell shows them".to_string(),
         };
         self.say(said);
     }
 
     async fn set_ui(&mut self, name: Option<String>) {
         let said = switch_ui(
+            Window::started_in(),
             name,
             &self.selection,
             &self.session,
             self.view.plan,
             self.view.omakase,
+            |skin| {
+                let running = (
+                    self.view.running_tasks(),
+                    self.view.subagents.pending_count(),
+                );
+                self.look.as_ref().and_then(|look| look.ask(skin, running))
+            },
         );
         self.say(said);
     }
@@ -890,7 +976,7 @@ mod tests {
     fn a_known_command_word_is_a_command_and_anything_else_is_a_prompt() {
         assert_eq!(command_line("  /effort high \n"), Some("/effort high"));
         assert_eq!(command_line("/help"), Some("/help"));
-        assert_eq!(command_line("/genie"), Some("/genie"));
+        assert_eq!(command_line("/genie"), None);
         assert_eq!(command_line("/frobnicate the widget"), None);
         assert_eq!(command_line("/etc/hosts is wrong"), None);
         assert_eq!(command_line("what does /help do?"), None);
@@ -899,12 +985,12 @@ mod tests {
 
     #[test]
     fn the_advertised_commands_are_what_acp_runs() {
-        let names: Vec<String> = available_commands(std::path::Path::new("/nonexistent"))
+        let names: Vec<String> = available_commands(std::path::Path::new("/nonexistent"), false)
             .into_iter()
             .map(|c| c.name)
             .collect();
         for name in [
-            "tasks", "model", "effort", "mode", "plan", "compact", "usage", "help", "diff", "ui",
+            "tasks", "model", "effort", "plan", "compact", "usage", "help", "diff", "ui",
             "provider",
         ] {
             assert!(
@@ -927,7 +1013,9 @@ mod tests {
                 "/{name} advertised: {names:?}"
             );
         }
-        let effort = available_commands(std::path::Path::new("/nonexistent"))
+        let own = available_commands(std::path::Path::new("/nonexistent"), true);
+        assert!(own.iter().any(|c| c.name == "login"));
+        let effort = available_commands(std::path::Path::new("/nonexistent"), false)
             .into_iter()
             .find(|c| c.name == "effort")
             .expect("effort");

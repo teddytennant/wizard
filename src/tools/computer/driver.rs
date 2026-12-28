@@ -131,7 +131,10 @@ fn button_name(button: MouseButton) -> &'static str {
 
 impl Backend for ScriptedBackend {
     fn label(&self) -> String {
-        "host: generated driver ~/.wizard/tools/computer_driver.lua".into()
+        format!(
+            "host: generated driver {}",
+            crate::platform::paths::shown("tools/computer_driver.lua")
+        )
     }
 
     fn screenshot(&self) -> Result<Screenshot> {
@@ -277,7 +280,7 @@ elseif args.action == "key" and args.chord == "bad" then
   error("no such key")
 end
 "#,
-            log = log.display()
+            log = crate::platform::paths::slashed(&log)
         );
         let backend = ScriptedBackend::at(write_driver(&dir, &lua));
 

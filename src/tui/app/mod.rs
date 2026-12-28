@@ -1,4 +1,4 @@
-//! TUI state machine: application state, slash commands, and the genie-mode
+//! TUI state machine: application state, slash commands, and the interactive
 //! main loop. Rendering lives in [`crate::tui::ui`]; raw events in
 //! [`crate::tui::event`].
 
@@ -45,7 +45,7 @@ use crate::claude::import::{self, ImportSelection};
 use crate::claude::keybindings::{Keymap, Resolved, Stroke};
 use crate::commands::CustomCommand;
 use crate::commands::{PluginsAction, ProviderAction, SlashCommand, Surface, UltraAction};
-use crate::config::{Config, Mode, ReasoningEffort, UltraConfig};
+use crate::config::{Config, ReasoningEffort, UltraConfig};
 use crate::tools::todo::TodoItem;
 use crate::tui::event::Event;
 use crate::tui::image_view::ImageCache;
@@ -169,7 +169,7 @@ pub fn health_line(err: &str) -> String {
         return "not signed in to xAI: /login xai".to_string();
     }
     if err.contains("not signed in to ChatGPT") {
-        return "not signed in to ChatGPT: run wizard --login chatgpt".to_string();
+        return "not signed in to ChatGPT: /login chatgpt".to_string();
     }
     for code in ["401", "403"] {
         if rejected_with(err, code) {
@@ -349,6 +349,8 @@ pub struct App {
     /// The full look `/ui` asked for. Started after the TUI has quit and given
     /// the terminal back.
     pub look: Option<crate::tui::skin::Skin>,
+    /// The look `/ui` asked about before ending background work.
+    pub ui_asked: Option<crate::tui::skin::Skin>,
     /// What a full look handed over when this TUI started from one: session
     /// state that [`Self::save_config`] keeps out of `config.toml`.
     pub handed_over: Option<crate::tui::skin::handoff::Overlay>,
@@ -380,7 +382,7 @@ pub struct App {
     pub custom_commands: Vec<CustomCommand>,
     /// Project root `@file` references resolve against.
     pub project_root: PathBuf,
-    /// Open selection popup (model / mode / rewind / subagent picker), if any.
+    /// Open selection popup (model / rewind / subagent picker), if any.
     pub picker: Option<Picker>,
     /// The reading that fills `picker` after it opened, if any.
     pub feed: Option<feed::Feed>,
@@ -644,7 +646,6 @@ impl App {
         //
         let skin_warning = crate::tui::skin::warning(config.ui.skin.as_deref());
         let theme_warning = theme::init(crate::tui::skin::PALETTE);
-        let mode = config.mode;
         // Omakase implies plan mode (the read-only exploration phase).
         let omakase = config.omakase;
         let plan_mode = config.plan_first || omakase;
@@ -656,7 +657,6 @@ impl App {
         let status = StatusLine {
             model: config.active().model,
             served_by: None,
-            mode,
             step: 0,
             max_steps: config.max_steps,
             busy: false,
@@ -707,6 +707,7 @@ impl App {
             stale: true,
             should_quit: false,
             look: None,
+            ui_asked: None,
             handed_over: None,
             tick: 0,
             suggestions: Vec::new(),
@@ -810,13 +811,6 @@ impl App {
             .any(|item| !matches!(item, TranscriptItem::Notice(_)))
     }
 
-    /// The agent's autonomy setting. Derived, not stored: `/mode` writes it
-    /// through to the config, so a second copy on `App` could only ever be a
-    /// chance to disagree with the file the next reload reads.
-    pub fn mode(&self) -> Mode {
-        self.config.mode
-    }
-
     /// True while the welcome screen should render: the conversation hasn't
     /// begun, nothing was ever submitted (a slash command counts even though
     /// it adds no transcript entries), and no turn is in flight.
@@ -886,12 +880,9 @@ impl App {
         } else {
             "no ~/.claude found".to_string()
         };
-        let config_path = Config::path()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| "~/.wizard/config.toml".to_string());
+        let config_path = crate::platform::paths::shown("config.toml");
         vec![
             ("model", "Model".to_string(), self.config.active().model),
-            ("mode", "Mode".to_string(), self.mode().to_string()),
             (
                 "plan_first",
                 "Plan mode at startup".to_string(),
@@ -899,7 +890,7 @@ impl App {
             ),
             (
                 "continuous",
-                "Continuous (sovereign)".to_string(),
+                "Continuous".to_string(),
                 on(self.config.continuous),
             ),
             (
@@ -985,7 +976,6 @@ impl App {
         let (id, _, _) = rows.get(selected)?;
         match *id {
             "model" => return Some(AppAction::Command(SlashCommand::Model(None))),
-            "mode" => return Some(AppAction::Command(SlashCommand::Mode(None))),
             "provider" => {
                 return Some(AppAction::Command(SlashCommand::Provider(
                     ProviderAction::List,
@@ -1053,12 +1043,12 @@ impl App {
         let items = vec![
             PickerItem {
                 value: format!("MCP servers ({mcp})"),
-                detail: "merge into ~/.wizard/mcp.toml".to_string(),
+                detail: format!("merge into {}", crate::platform::paths::shown("mcp.toml")),
                 current: false,
             },
             PickerItem {
                 value: format!("Custom commands ({commands})"),
-                detail: "copy into ~/.wizard/commands/".to_string(),
+                detail: format!("copy into {}", crate::platform::paths::shown("commands/")),
                 current: false,
             },
             PickerItem {
@@ -1462,7 +1452,10 @@ impl App {
         let label = web_backend_label(&id).to_string();
         self.set_web_backend(
             &id,
-            &format!("web search: using {label} (key saved to ~/.wizard/credentials.toml)"),
+            &format!(
+                "web search: using {label} (key saved to {})",
+                crate::platform::paths::shown("credentials.toml")
+            ),
         );
         None
     }
@@ -1920,7 +1913,7 @@ impl App {
             name: self.session_name.clone(),
             cwd: self.project_root.display().to_string(),
             model: self.status.model.clone(),
-            mode: self.mode().to_string(),
+            mode: "genie".to_string(),
             state: self.session_state(),
             activity: self.session_activity(),
             pid: std::process::id(),
@@ -1961,11 +1954,11 @@ impl App {
         };
     }
 
-    /// Spawn a detached background session for `prompt`: a headless sovereign
+    /// Spawn a detached background session for `prompt`: a headless
     /// `wizard --bg` run that registers in the session registry, so it shows up
     /// in every dashboard on the machine and survives this session exiting.
     fn dispatch_session(&mut self, prompt: String) {
-        use std::os::unix::process::CommandExt;
+        use crate::platform::process::ProcessGroupExt;
         let exe = match std::env::current_exe() {
             Ok(exe) => exe,
             Err(err) => {
@@ -1975,8 +1968,6 @@ impl App {
         };
         let spawned = std::process::Command::new(exe)
             .arg("--bg")
-            .arg("--mode")
-            .arg("sovereign")
             .arg("-p")
             .arg(&prompt)
             .arg("--cwd")
@@ -1987,7 +1978,7 @@ impl App {
             .stderr(std::process::Stdio::null())
             // Own process group: detached from the TUI's job control, and
             // killable as a group when stopped.
-            .process_group(0)
+            .own_process_group()
             .spawn();
         match spawned {
             Ok(_) => {
@@ -2008,7 +1999,7 @@ impl App {
             self.notice("that's this session: use /quit to leave it");
             return;
         }
-        let (id, name, pid) = (session.id.clone(), session.name.clone(), session.pid as i32);
+        let (id, name, pid) = (session.id.clone(), session.name.clone(), session.pid);
         // A finished row keeps its old pid for a day, and the system may have given it
         // to something else. Nothing runs behind it, so only the row goes.
         if session.state.is_terminal() || pid <= 1 {
@@ -2019,11 +2010,7 @@ impl App {
         }
         // Signal the whole group (dispatched sessions are group leaders, so
         // their tool subprocesses die too); fall back to the bare pid.
-        unsafe {
-            if libc::kill(-pid, libc::SIGTERM) != 0 {
-                libc::kill(pid, libc::SIGTERM);
-            }
-        }
+        crate::platform::process::terminate_group(pid);
         session_registry::remove(&id);
         self.notice(format!("stopped session: {name}"));
         self.refresh_sessions();
@@ -2400,9 +2387,9 @@ impl App {
             "scroll:pageDown" => self.transcript.scroll_pages(-1),
             "scroll:top" => self.scroll_to_top(),
             "scroll:bottom" => self.scroll_to_bottom(),
-            "chat:cancel" if self.status.busy => return Some(AppAction::Interrupt),
+            "chat:cancel" if self.interruptible() => return Some(AppAction::Interrupt),
             "chat:clearInput" => self.clear_input(),
-            "chat:cycleMode" if self.mode() == crate::config::Mode::Genie => {
+            "chat:cycleMode" => {
                 return Some(AppAction::CycleMode);
             }
             "chat:externalEditor" => self.pending_edit_prompt = true,
@@ -2496,7 +2483,7 @@ impl App {
             self.transcript.clear_group_focus();
         } else if !self.transcript.follow {
             self.scroll_to_bottom();
-        } else if self.status.busy && self.input.is_empty() {
+        } else if self.interruptible() && self.input.is_empty() {
             return Some(AppAction::Interrupt);
         }
         None
@@ -2763,6 +2750,12 @@ impl App {
         }
     }
 
+    /// Whether there is model work an interrupt can stop: a turn, or a
+    /// `/compact` between turns.
+    fn interruptible(&self) -> bool {
+        self.status.busy || self.compacting
+    }
+
     /// Whether something on screen moves with the clock: a spinner, an
     /// elapsed time, a row that ages off, a panel that polls. While it is
     /// false a tick draws nothing, so an idle session costs no CPU however
@@ -2944,7 +2937,7 @@ impl App {
                     return Some(None);
                 }
                 self.ctrl_c_armed = true;
-                if self.status.busy {
+                if self.interruptible() {
                     // The cancel handle reaches a parked `execute` from
                     // inside the tool, which kills the command's whole
                     // process group, the same kill the timeout does. No
@@ -3046,6 +3039,10 @@ impl App {
         } else {
             self.submit()
         };
+        // with or without a command to move, the step's next call is not to hold it up
+        if let Some(inbox) = &self.steer {
+            inbox.urge();
+        }
         sent.or_else(|| self.foreground_command().then_some(AppAction::Background))
     }
 
@@ -3318,10 +3315,6 @@ impl App {
                 let action = match picker.kind {
                     PickerKind::Model => {
                         AppAction::Command(SlashCommand::Model(Some(item.value.clone())))
-                    }
-                    PickerKind::Mode => {
-                        let mode = Mode::parse(&item.value).unwrap_or(Mode::Genie);
-                        AppAction::Command(SlashCommand::Mode(Some(mode)))
                     }
                     PickerKind::Effort => {
                         let effort = match item.value.as_str() {
@@ -3623,16 +3616,9 @@ impl App {
                 }
                 None
             }
-            // Shift+Tab cycles genie → ask → plan → omakase. Sovereign and chat
-            // stay put: `/mode` is what leaves them. A picker captures
-            // BackTab before this arm, so it still moves a selection.
             KeyCode::BackTab => {
                 self.welcome_dismissed = true;
-                if self.mode() == crate::config::Mode::Genie {
-                    Some(AppAction::CycleMode)
-                } else {
-                    None
-                }
+                Some(AppAction::CycleMode)
             }
             KeyCode::Esc => {
                 if self.console.is_some() {
@@ -3665,7 +3651,7 @@ impl App {
                     self.scroll_to_bottom();
                 } else if self.input.is_empty() && self.cancel_sign_in() {
                     // A browser sign-in nobody is going to finish.
-                } else if self.status.busy && self.input.is_empty() {
+                } else if self.interruptible() && self.input.is_empty() {
                     // Nothing is open and the draft is empty, at the live
                     // tail: Esc interrupts. Ctrl-C still interrupts even when
                     // a draft or an overlay is up.
@@ -4017,14 +4003,26 @@ impl App {
             }
         }
 
-        let input = self.expand_pastes(self.input.trim());
+        let typed = self.input.trim();
+        let input = self.expand_pastes(typed);
+        // The composer shows a folded paste as a placeholder, so a `!` or `/`
+        // that only the paste starts with is text the user never saw, not a
+        // command they gave.
+        let pasted_command = !typed.starts_with(['!', '/']) && input.starts_with(['!', '/']);
         if input.is_empty() {
             return None;
+        }
+        if !input.starts_with("/ui ") {
+            self.ui_asked = None;
         }
         // A submitted prompt leaves the composer in INSERT, as `reset_to_insert`
         // documents; Enter in NORMAL reaches here without changing the mode.
         self.vim.reset_to_insert();
-        match SlashCommand::parse(&input) {
+        if pasted_command {
+            return self.submit_prompt_as(input, false);
+        }
+        let line = crate::commands::short_provider(&input, &self.config.providers);
+        match SlashCommand::parse(&line) {
             Some(Ok(command)) => {
                 // A dispatched command counts as activity even though it adds
                 // no transcript entries; drop the welcome screen.
@@ -4158,6 +4156,11 @@ impl App {
     /// refuse, the agent slot is empty then, and a queued turn would only
     /// bounce again.
     fn submit_prompt(&mut self, input: String) -> Option<AppAction> {
+        self.submit_prompt_as(input, true)
+    }
+
+    /// With `commands` off, `input` goes to the model exactly as written.
+    fn submit_prompt_as(&mut self, input: String, commands: bool) -> Option<AppAction> {
         if self.rebuilding.is_some() {
             self.notice("the agent is rebuilding: try again in a moment");
             return None;
@@ -4166,6 +4169,7 @@ impl App {
         // output joins the conversation, as Claude Code's bash mode does.
         let shell = input
             .strip_prefix('!')
+            .filter(|_| commands)
             .map(str::trim)
             .filter(|c| !c.is_empty());
         let mut prepared = match shell {
@@ -4173,7 +4177,10 @@ impl App {
                 shell: true,
                 ..crate::commands::Preprocessed::text_only(command)
             },
-            None => crate::commands::preprocess(&input, &self.custom_commands, &self.project_root),
+            None if commands => {
+                crate::commands::preprocess(&input, &self.custom_commands, &self.project_root)
+            }
+            None => crate::commands::Preprocessed::text_only(&input),
         };
         // Merge staged paste attachments; prefer absolute unique paths.
         for path in self.pending_images.drain(..) {
@@ -4616,6 +4623,7 @@ impl App {
             | AgentEvent::Error(_)
             | AgentEvent::Notice(_)
             | AgentEvent::StreamRetrying
+            | AgentEvent::ReplyEnded
             | AgentEvent::HookFired { .. } => {}
             // The pre-phase's drafts and verdict, as a card that is always
             // folded: it is tens of KB, and the point of the turn is the
@@ -4631,6 +4639,8 @@ impl App {
                 self.status.step = step;
             }
             AgentEvent::ServedBy(model) => self.status.served_by = model,
+            // only a run's result splits it out
+            AgentEvent::Reasoning { .. } => {}
             AgentEvent::PlanReady { plan, gate } => {
                 // Claim the verdict channel before anything else can: the modal
                 // below is what answers this gate, and the turn stays parked
@@ -4662,7 +4672,11 @@ impl App {
                 };
                 self.permission_prompts.push(
                     crate::tui::ui::permission_prompt::PermissionPrompt::new(
-                        tool, args, reason, offer, respond,
+                        crate::tools::compat::alias::presented_name(&tool).to_string(),
+                        crate::tools::compat::alias::presented_args(&tool, &args),
+                        reason,
+                        offer,
+                        respond,
                     ),
                 );
             }
@@ -4729,6 +4743,8 @@ impl App {
             // Already folded into the running tool's card by the model above;
             // there is nothing else on screen it drives.
             AgentEvent::ConsoleOutput { .. } => {}
+            // this screen holds a console on its commands and shows what that streams
+            AgentEvent::ToolOutputTail(_) => {}
             AgentEvent::ConsoleClosed { gate } => {
                 // A console that was only ever held goes quietly: the composer
                 // never changed, so there is nothing to hand back and nothing

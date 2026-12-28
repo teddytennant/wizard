@@ -200,6 +200,15 @@ fn skip_string(it: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
 }
 
+/// What the user types to come back to `session`: `own`, which is this look and its flag, or
+/// `wizard --resume` when `wizard` started the look (it sets `WIZARD_BIN`). With the id either
+/// way, since another window may have the project's latest session.
+pub fn resume_command(own: &str, session: &str) -> String {
+    let by_wizard = std::env::var_os("WIZARD_BIN").is_some_and(|b| !b.is_empty());
+    let start = if by_wizard { "wizard --resume" } else { own };
+    format!("{start} {}", shell_word(session))
+}
+
 /// `s` as one shell word: bare when it is plain, else single-quoted, so a `--session <id>` hint
 /// printed for the user to paste cannot run anything the id spells. Control sequences are
 /// removed first ([`plain_text`]).

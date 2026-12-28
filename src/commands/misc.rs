@@ -31,7 +31,7 @@ pub const NOT_AVAILABLE: &[(&str, &str)] = &[
     ),
     (
         "heapdump",
-        "Wizard is a Rust binary, so there is no JS heap to dump. /doctor and the log in ~/.wizard/logs are the diagnostics.",
+        "Wizard is a Rust binary, so there is no JS heap to dump. /doctor and the log in {logs} are the diagnostics.",
     ),
     (
         "insights",
@@ -112,11 +112,11 @@ pub const NOT_AVAILABLE: &[(&str, &str)] = &[
     ),
 ];
 
-pub fn not_available(command: &str) -> Option<&'static str> {
+pub fn not_available(command: &str) -> Option<String> {
     NOT_AVAILABLE
         .iter()
         .find(|(name, _)| *name == command)
-        .map(|(_, text)| *text)
+        .map(|(_, text)| text.replace("{logs}", &crate::platform::paths::shown("logs")))
 }
 
 fn user_settings() -> Result<(std::path::PathBuf, Value), String> {

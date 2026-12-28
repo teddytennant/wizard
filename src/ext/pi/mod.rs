@@ -25,6 +25,7 @@ pub mod source;
 #[cfg(test)]
 mod tests;
 
+use crate::platform::paths::Resolve as _;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -240,11 +241,13 @@ fn check_conflict(item: &mut Item, home: &Path, store: &Store, plugin: &str) {
         .is_some_and(|p| p.items.iter().any(|i| i.path.as_deref() == Some(&path)));
     let reason = if let Some(other) = store.owner(&path, Some(plugin)) {
         Some(format!(
-            "the Pi plugin {other} already installed ~/.wizard/{path}"
+            "the Pi plugin {other} already installed {}",
+            crate::platform::paths::shown(&path)
         ))
     } else if !owned_here && home.join(&path).exists() {
         Some(format!(
-            "~/.wizard/{path} already exists and didn't come from this plugin"
+            "{} already exists and didn't come from this plugin",
+            crate::platform::paths::shown(&path)
         ))
     } else {
         None
@@ -474,10 +477,11 @@ fn runnable_extensions(home: &Path, project: &Path) -> Vec<(String, PathBuf)> {
         .into_iter()
         .chain(found::approved(home, project))
         .map(|entry| {
-            let name = match dirs::home_dir().and_then(|h| entry.strip_prefix(h).ok()) {
-                Some(rest) => format!("~/{}", rest.display()),
-                None => entry.display().to_string(),
-            };
+            let name =
+                match crate::platform::paths::home_dir().and_then(|h| entry.strip_prefix(h).ok()) {
+                    Some(rest) => format!("~/{}", rest.display()),
+                    None => entry.display().to_string(),
+                };
             (name, entry)
         });
     installed.into_iter().chain(others).collect()
@@ -500,7 +504,7 @@ pub(crate) fn mark_loaded(
     skills: &[crate::agent::skills::Skill],
     commands: &[crate::commands::CustomCommand],
 ) {
-    let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+    let same = |a: &Path, b: &Path| match (a.resolved(), b.resolved()) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };
@@ -610,7 +614,7 @@ pub async fn run_pi(args: &[&str]) -> Result<()> {
         .env("FORCE_COLOR", "0")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = crate::platform::paths::home_dir() {
         command.current_dir(home);
     }
     let verb = args.first().copied().unwrap_or("");
@@ -643,7 +647,7 @@ pub async fn run_pi(args: &[&str]) -> Result<()> {
 /// Pi resolves relative ones against its settings file.
 fn pi_spec(source: &Source) -> String {
     match source {
-        Source::Local(path) => std::fs::canonicalize(path)
+        Source::Local(path) => crate::platform::paths::canonicalize(path)
             .unwrap_or_else(|_| path.clone())
             .display()
             .to_string(),
@@ -656,7 +660,7 @@ pub fn pi_packages() -> Vec<String> {
     let dir = std::env::var_os("PI_CODING_AGENT_DIR")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".pi").join("agent")));
+        .or_else(|| crate::platform::paths::home_dir().map(|h| h.join(".pi").join("agent")));
     let Some(text) = dir.and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok()) else {
         return Vec::new();
     };
@@ -833,8 +837,10 @@ pub fn describe_items(plugin: &Plugin) -> String {
             _ => item.name.clone(),
         };
         let state = match (item.status, item.path.as_deref()) {
-            (ItemStatus::Installed, Some(path)) => format!("~/.wizard/{path}"),
-            (ItemStatus::Ready, Some(path)) => format!("-> ~/.wizard/{path}"),
+            (ItemStatus::Installed, Some(path)) => crate::platform::paths::shown(path),
+            (ItemStatus::Ready, Some(path)) => {
+                format!("-> {}", crate::platform::paths::shown(path))
+            }
             _ => item.reason.clone().unwrap_or_default(),
         };
         out.push_str(&format!(

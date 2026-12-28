@@ -34,7 +34,7 @@ use meter::Meter;
 pub const CLAUDE_CODE_VERSION: &str = "2.1.314";
 
 /// How a run is priced, taken from the active provider.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Price {
     pub endpoint: String,
     pub usd_per_mtok_in: Option<f64>,
@@ -76,7 +76,7 @@ fn subtype_for(reason: &str, over_budget: bool) -> &'static str {
         return "error_max_budget_usd";
     }
     match reason {
-        "completed" | "stopped" => "success",
+        "completed" => "success",
         "max_steps" => "error_max_turns",
         _ => "error_during_execution",
     }
@@ -95,6 +95,16 @@ fn terminal_reason(reason: &str, over_budget: bool) -> &'static str {
         "circuit_breaker" => "circuit_breaker",
         _ => "error",
     }
+}
+
+/// `said` followed by `next`, a blank line between them.
+fn join_replies(mut said: String, next: &str) -> String {
+    if !said.is_empty() && !next.is_empty() {
+        said.truncate(said.trim_end_matches('\n').len());
+        said.push_str("\n\n");
+    }
+    said.push_str(next);
+    said
 }
 
 fn now_iso() -> String {
@@ -119,7 +129,6 @@ enum Block {
 pub struct ClaudeRun {
     info: RunInfo,
     started: Instant,
-    step_started: Instant,
     api_ms: u128,
     /// Message id shared by the blocks of the current step.
     message_id: String,
@@ -150,7 +159,6 @@ impl ClaudeRun {
             info,
             meter,
             started: now,
-            step_started: now,
             api_ms: 0,
             message_id: short_id("msg"),
             message_open: false,
@@ -200,9 +208,10 @@ impl ClaudeRun {
         }
     }
 
-    /// Everything the assistant said, step after step.
+    /// Everything the assistant said, step after step, a blank line between
+    /// what it said at each.
     pub fn all_text(&self) -> String {
-        format!("{}{}", self.all_text, self.text)
+        join_replies(self.all_text.clone(), &self.text)
     }
 
     /// Estimated cost so far, in USD.
@@ -409,7 +418,6 @@ impl ClaudeRun {
         self.close_message(frames, stop_reason);
         self.message_id = short_id("msg");
         self.step_usage = Default::default();
-        self.step_started = Instant::now();
     }
 
     /// Frames for one agent event, in output order.
@@ -443,14 +451,17 @@ impl ClaudeRun {
                 self.message_open = false;
                 self.block_index = 0;
             }
-            AgentEvent::Usage { .. } => {
-                let tokens = meter::tokens(event).unwrap_or_default();
+            AgentEvent::Usage { api_ms, .. } => {
+                let (tokens, billed_by) = meter::usage(event).unwrap_or_default();
                 self.calls += 1;
-                self.meter.add(tokens);
-                self.api_ms += self.step_started.elapsed().as_millis();
+                self.meter.add(tokens, billed_by);
+                self.api_ms += u128::from(*api_ms);
                 self.step_usage = tokens;
                 self.remember_text();
                 self.flush_blocks(&mut frames);
+            }
+            AgentEvent::Reasoning { tokens, billed_by } => {
+                self.meter.add_reasoning(*tokens, billed_by.as_deref());
             }
             AgentEvent::ToolStarted { name, args } => {
                 self.remember_text();
@@ -473,7 +484,7 @@ impl ClaudeRun {
                 }));
             }
             AgentEvent::ToolFinished { name, output } => {
-                self.tool_result(&mut frames, name, &output.content, output.is_error, None);
+                self.tool_result(&mut frames, name, output, None);
             }
             AgentEvent::SubagentRunStarted { run, .. } => {
                 let parent = self
@@ -490,13 +501,16 @@ impl ClaudeRun {
             }
             AgentEvent::SubagentRunToolFinished { run, name, output } => {
                 let parent = self.subagent_parent.get(run).cloned().flatten();
-                self.tool_result(&mut frames, name, &output.content, output.is_error, parent);
+                self.tool_result(&mut frames, name, output, parent);
             }
             AgentEvent::SubagentRunDone { run, .. } => {
                 self.subagent_parent.remove(run);
             }
             AgentEvent::StepCompleted { .. } => {
                 self.steps += 1;
+                self.end_step(&mut frames, "end_turn");
+            }
+            AgentEvent::ReplyEnded => {
                 self.end_step(&mut frames, "end_turn");
             }
             AgentEvent::Done { .. } => {
@@ -529,7 +543,7 @@ impl ClaudeRun {
             return;
         }
         self.last_text = self.text.clone();
-        self.all_text.push_str(&self.text);
+        self.all_text = join_replies(std::mem::take(&mut self.all_text), &self.text);
     }
 
     fn tool_use(
@@ -564,10 +578,10 @@ impl ClaudeRun {
         &mut self,
         frames: &mut Vec<Value>,
         name: &str,
-        content: &str,
-        is_error: bool,
+        output: &crate::tools::ToolOutput,
         parent: Option<String>,
     ) {
+        let (content, is_error) = (output.content.as_str(), output.is_error);
         let at = self
             .pending
             .iter()
@@ -595,13 +609,17 @@ impl ClaudeRun {
             }),
         );
         if name == "execute" {
-            // Claude Code's structured Bash result. Wizard's `execute` returns
-            // one merged text, so it all goes in `stdout`.
+            // Claude Code's structured Bash result. A command that wrote nothing
+            // to stderr has all it said in the one text.
+            let (stdout, stderr) = match &output.streams {
+                Some(streams) => (streams.stdout.as_str(), streams.stderr.as_str()),
+                None => (content, ""),
+            };
             map.insert(
                 "tool_use_result".into(),
                 json!({
-                    "stdout": content,
-                    "stderr": "",
+                    "stdout": stdout,
+                    "stderr": stderr,
                     "interrupted": false,
                     "isImage": false,
                     "noOutputExpected": content.is_empty(),
@@ -609,7 +627,6 @@ impl ClaudeRun {
             );
         }
         frames.push(self.envelope(map, parent.as_deref()));
-        self.step_started = Instant::now();
     }
 
     /// Forget the last turn's answer, step count and errors so the next
@@ -650,32 +667,45 @@ impl ClaudeRun {
         let subtype = subtype_for(reason, self.meter.exceeded());
         let is_error = subtype != "success";
         let total = self.meter.total;
-        let model_usage = json!({
-            self.info.model.clone(): {
-                "inputTokens": meter::fresh_input(&total),
-                "outputTokens": total.completion,
-                "cacheReadInputTokens": total.cache_read,
-                "cacheCreationInputTokens": total.cache_write,
-                "webSearchRequests": 0,
-                "costUSD": self.reported_cost(),
-                "contextWindow": 0,
-                "maxOutputTokens": 0,
-                "thinkingTokens": 0,
-                "canonicalModel": self.info.model,
-                "provider": "wizard",
-                "costBasis": "estimate",
-            },
+        let model_usage = Value::Object(
+            self.meter
+                .by_model()
+                .into_iter()
+                .map(|used| {
+                    let entry = json!({
+                        "inputTokens": meter::fresh_input(&used.tokens),
+                        "outputTokens": used.tokens.completion,
+                        "cacheReadInputTokens": used.tokens.cache_read,
+                        "cacheCreationInputTokens": used.tokens.cache_write,
+                        "webSearchRequests": 0,
+                        "costUSD": used.cost_usd,
+                        "contextWindow": 0,
+                        "maxOutputTokens": 0,
+                        "thinkingTokens": used.tokens.reasoning,
+                        "canonicalModel": used.model,
+                        "provider": "wizard",
+                        "costBasis": "estimate",
+                    });
+                    (used.model, entry)
+                })
+                .collect(),
+        );
+        let fast = model_usage.as_object().is_some_and(|models| {
+            let mut names = models.keys();
+            names.any(|model| crate::llm::usage::fast_of(model).is_some())
         });
         let mut map = Map::new();
         map.insert("type".into(), json!("result"));
         map.insert("subtype".into(), json!(subtype));
         map.insert("is_error".into(), json!(is_error));
         map.insert("api_error_status".into(), Value::Null);
+        let wall = self.started.elapsed().as_millis();
+        map.insert("duration_ms".into(), json!(wall as u64));
+        // Calls made side by side add up to more than the run took.
         map.insert(
-            "duration_ms".into(),
-            json!(self.started.elapsed().as_millis() as u64),
+            "duration_api_ms".into(),
+            json!(self.api_ms.min(wall) as u64),
         );
-        map.insert("duration_api_ms".into(), json!(self.api_ms as u64));
         map.insert(
             "num_turns".into(),
             json!(self.calls.max(self.steps).max(self.turns)),
@@ -698,13 +728,17 @@ impl ClaudeRun {
                 "cache_creation_input_tokens": total.cache_write,
                 "cache_read_input_tokens": total.cache_read,
                 "output_tokens": total.completion,
-                "output_tokens_details": {"thinking_tokens": 0},
+                "output_tokens_details": {"thinking_tokens": total.reasoning},
                 "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0},
                 "service_tier": "standard",
-                "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0},
+                "cache_creation": {
+                    "ephemeral_1h_input_tokens": total.cache_write_1h,
+                    "ephemeral_5m_input_tokens":
+                        total.cache_write.saturating_sub(total.cache_write_1h),
+                },
                 "inference_geo": "",
                 "iterations": [],
-                "speed": "standard",
+                "speed": if fast { "fast" } else { "standard" },
                 "fallback_credit": null,
                 "prompt_tokens": total.prompt,
                 "completion_tokens": total.completion,

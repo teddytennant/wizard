@@ -101,6 +101,8 @@ pub struct Turn {
     /// The backend is retrying: what to say about it, and its last full message.
     pub retry: Option<String>,
     pub retry_text: String,
+    /// A warning or an error was put in the transcript during this turn.
+    warned: bool,
 }
 
 impl Turn {
@@ -141,6 +143,7 @@ impl Turn {
             todos_written: false,
             retry: None,
             retry_text: String::new(),
+            warned: false,
         }
     }
 }
@@ -185,11 +188,7 @@ impl Turn {
 /// time ran out.
 fn in_background(call: &ToolCall) -> bool {
     let asked = |k: &str| call.input.get(k).and_then(|v| v.as_bool()) == Some(true);
-    asked("run_in_background")
-        || call
-            .output
-            .as_deref()
-            .is_some_and(|o| o.contains("moved to background task"))
+    asked("run_in_background") || agent_core::in_background(call).is_some()
 }
 
 /// A `/command`, and not the path that a message starts with.
@@ -208,7 +207,6 @@ pub fn shell_command(text: &str) -> Option<&str> {
 pub enum Setting {
     Model,
     Effort,
-    Mode,
 }
 
 /// A command wizard lists only to say that it does not have it.
@@ -373,6 +371,8 @@ pub struct App {
     pub pending: Option<Pending>,
     /// Prompts typed while a turn runs, sent in order when it ends.
     pub queue: Vec<String>,
+    /// The composer holds a message taken back out of the queue, so it is newer than the rest.
+    pub taken_back: bool,
     pub turn_keys: agent_core::turn_keys::TurnKeys,
     pub editor: Editor,
     pub vim: crate::vim::VimState,
@@ -388,6 +388,8 @@ pub struct App {
     /// A short message on the status line that goes away by itself.
     pub flash: Option<(String, Instant)>,
     pub quit_armed: Option<Instant>,
+    /// `/quit` has said what it would kill.
+    quit_warned: bool,
     pub focused: bool,
     pub quit: bool,
     /// Columns a row may use.
@@ -420,6 +422,9 @@ pub struct App {
     pub progress: Progress,
     header_done: bool,
     pub last_block: Block,
+    /// Messages sent to the running turn that the agent has not read yet. They are drawn
+    /// above the composer and join the conversation when it does.
+    pub steering: Vec<String>,
     /// What the user said this session, in order: the turns a rewind can go back to.
     pub user_turns: Vec<String>,
     /// The rewind being decided: which message, and what the backend says it would undo.
@@ -434,6 +439,10 @@ pub struct App {
     pub hold: Option<Hold>,
     /// When Esc was last pressed with nothing to stop, for Esc Esc.
     pub esc_at: Option<Instant>,
+    /// A browser sign-in is being waited for, which Esc ends.
+    pub signing_in: bool,
+    /// What wizard waits for before it can answer, a model download, as last reported.
+    pub loading: Option<String>,
     /// The viewer in a Rex split, and the socket it is fed over.
     pub pop: Option<crate::pop::Pop>,
     pub pop_listener: Option<crate::pop::Listener>,
@@ -567,11 +576,34 @@ pub struct Rewind {
 
 pub const QUEUE_SHOWN: usize = 3;
 
+/// A turn shorter than this would be timed as `0.0s`.
+pub const TOO_QUICK_TO_TIME: Duration = Duration::from_millis(50);
 /// The flash ctrl+b leaves until the turn goes on or ends.
 const MOVING_TO_BACKGROUND: &str = "moving the running command to the background";
+const QUEUED: &str = "queued · the agent reads it at its next step";
 
 /// How many commands in a row keep a row of their own before the rest fold into one.
 const COMMAND_ROWS_KEPT: usize = 3;
+
+/// What a replayed call that never ran or never finished is said as. Live, the
+/// turn it ran in tells; a saved one only has what the call answered.
+fn replayed_verdict(call: &ToolCall) -> Option<&'static str> {
+    let out = call.output.as_deref()?;
+    if call.status != ToolStatus::Failed {
+        return None;
+    }
+    if out.starts_with("not run:") {
+        Some("not run")
+    } else if agent_core::unoffered(out) {
+        Some("not offered")
+    } else if agent_core::interrupted(out) {
+        Some("stopped")
+    } else if agent_core::denied(out) {
+        Some("denied")
+    } else {
+        None
+    }
+}
 
 impl App {
     pub fn new(caps: Caps, cwd: PathBuf, tx: UnboundedSender<Request>) -> App {
@@ -593,6 +625,7 @@ impl App {
             usage: Usage::default(),
             pending: None,
             queue: Vec::new(),
+            taken_back: false,
             turn_keys: Default::default(),
             editor: Editor::new(),
             vim: Default::default(),
@@ -604,6 +637,7 @@ impl App {
             finder: None,
             flash: None,
             quit_armed: None,
+            quit_warned: false,
             focused: true,
             quit: false,
             cols: 79,
@@ -628,12 +662,15 @@ impl App {
             progress: Progress::Off,
             header_done: false,
             last_block: Block::None,
+            steering: Vec::new(),
             user_turns: Vec::new(),
             rewind: None,
             skip_history: false,
             rewinding: None,
             hold: None,
             esc_at: None,
+            signing_in: false,
+            loading: None,
             pop: None,
             pop_listener: None,
             log: Vec::new(),
@@ -746,26 +783,15 @@ impl App {
     pub fn commit_header(&mut self) {
         if !self.header_done {
             self.header_done = true;
-            let row = self.header();
-            self.commits.push(Piece::Rows(vec![row]));
+            let home = std::env::var("HOME").unwrap_or_default();
+            let dir = self.cwd.display().to_string();
+            let dir = match dir.strip_prefix(&home) {
+                Some(rest) if !home.is_empty() => format!("~{rest}"),
+                _ => dir,
+            };
+            let version = self.version.clone();
+            self.commits.push(Piece::Header { version, dir });
         }
-    }
-
-    /// The one row the TUI starts with: what is running and where. The model is on the status
-    /// line, which can change; this row cannot.
-    fn header(&self) -> Line {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let dir = self.cwd.display().to_string();
-        let dir = match dir.strip_prefix(&home) {
-            Some(rest) if !home.is_empty() => format!("~{rest}"),
-            _ => dir,
-        };
-        let mut l = Line::new(vec![plain("◆ "), span("wizard", style::bold())]);
-        if !self.version.is_empty() {
-            l.push(span(format!(" {}", self.version), style::dim()));
-        }
-        l.push(span(format!("  {dir}"), style::dim()));
-        l.truncate(self.cols)
     }
 
     pub fn ms(&self) -> u64 {
@@ -874,6 +900,8 @@ impl App {
             Event::Ready { session_id, config } => {
                 let another = !self.session_id.is_empty() && self.session_id != session_id;
                 let asked = self.hold == Some(Hold::Switch);
+                // what the old one never read waits its turn again
+                self.queue.splice(0..0, self.steering.drain(..));
                 // a session that starts while a turn is stopping is a wizard that was killed
                 // and started again: the old one can no longer say that the turn ended
                 if self.turn.as_ref().is_some_and(|t| t.stopping) {
@@ -945,6 +973,12 @@ impl App {
             Event::TurnStart => {
                 self.edits.turn(&self.cwd);
                 self.asked = false;
+                // a turn that ended just before the message reached it: the message is the
+                // next one's prompt, and no `Steered` says so
+                if self.turn.is_none() && !self.steering.is_empty() {
+                    let text = self.steering[0].clone();
+                    self.steered(text);
+                }
                 if self.turn.is_none() {
                     let seed = self.next_seed();
                     let verb = feel::pick_verb(seed, &self.feel.recent_verbs);
@@ -957,6 +991,8 @@ impl App {
                 if !t.trim().is_empty() {
                     self.commit_ended(true);
                     self.close_fold();
+                    // the reply can be stopped for what waits now, and the footer says so
+                    self.flash.take_if(|(f, _)| f == QUEUED);
                 }
                 if let Some(turn) = &mut self.turn {
                     turn.motion.wrote(turn.ms());
@@ -997,10 +1033,27 @@ impl App {
             Event::Notice { level, text } => self.on_notice(level, text),
             // drawn above the composer, not in the transcript
             Event::Subagents(runs) => self.subagents = runs,
-            Event::Steered { text, read } => self.on_notice(
-                NoticeLevel::Info,
-                agent_core::subagents::steer_note(&text, read),
-            ),
+            Event::Loading(text) => self.loading = (!text.is_empty()).then_some(text),
+            Event::SigningIn(on) => {
+                self.signing_in = on;
+                if on {
+                    self.on_notice(
+                        NoticeLevel::Info,
+                        "Esc stops waiting for the sign-in.".into(),
+                    );
+                }
+            }
+            Event::Steered { text, read } => {
+                if read {
+                    self.steered(text);
+                }
+                let waiting = self.flash.as_ref().is_some_and(|(f, _)| f == QUEUED);
+                if !read && self.flash.is_none() {
+                    self.flash(QUEUED);
+                } else if read && waiting {
+                    self.flash = None;
+                }
+            }
             Event::Fatal(e) => {
                 self.flush_text(true);
                 self.gap(Block::Notice);
@@ -1011,6 +1064,18 @@ impl App {
                 self.clear_pending();
                 self.fatal = Some(e);
                 self.turn = None;
+                self.loading = None;
+                self.hold = None;
+                self.gap(Block::Notice);
+                self.commits
+                    .push(Piece::Notice(NoticeLevel::Warn, self.how_to_go_on()));
+                // nothing will send what was queued: it goes back to be copied or kept
+                self.queue.splice(0..0, self.steering.drain(..));
+                if !self.queue.is_empty() {
+                    let text = std::mem::take(&mut self.queue).join("\n\n");
+                    let text = self.pastes.collapse(&text);
+                    self.editor.set_text(&text);
+                }
                 self.set_progress(Progress::Error);
             }
             Event::Permission(mut req) => {
@@ -1078,7 +1143,6 @@ impl App {
         self.wanted.retain(|(what, value)| match what {
             Setting::Model => *value != c.model,
             Setting::Effort => *value != c.effort,
-            Setting::Mode => *value != c.mode,
         });
         if !c.backend.is_empty() {
             self.version = c.version().to_string();
@@ -1116,6 +1180,11 @@ impl App {
     }
 
     fn on_notice(&mut self, level: NoticeLevel, text: String) {
+        if level != NoticeLevel::Info {
+            if let Some(turn) = self.turn.as_mut() {
+                turn.warned = true;
+            }
+        }
         let refused = !matches!(level, NoticeLevel::Info)
             && matches!(self.hold, Some(Hold::Switch | Hold::Rewind));
         if !matches!(level, NoticeLevel::Info) && self.turn.is_none() {
@@ -1282,6 +1351,14 @@ impl App {
                 let failed = call.status == ToolStatus::Failed;
                 let verdict = if !failed {
                     None
+                } else if call
+                    .output
+                    .as_deref()
+                    .is_some_and(|o| o.starts_with("not run:"))
+                {
+                    Some("not run")
+                } else if call.output.as_deref().is_some_and(agent_core::unoffered) {
+                    Some("not offered")
                 } else if turn.stopping
                     || call.output.as_deref() == Some(agent_core::INTERRUPTED_OUTPUT)
                 {
@@ -1289,11 +1366,9 @@ impl App {
                 } else if self.denials > 0 {
                     self.denials -= 1;
                     Some("denied")
-                } else if call
-                    .output
-                    .as_deref()
-                    .is_some_and(|o| o.to_ascii_lowercase().contains("user denied"))
-                {
+                } else if call.output.as_deref().is_some_and(|o| {
+                    agent_core::denied(o) || o.to_ascii_lowercase().contains("user denied")
+                }) {
                     Some("denied")
                 } else {
                     None
@@ -1376,7 +1451,8 @@ impl App {
         let long_run = self.commands_in_a_row >= COMMAND_ROWS_KEPT
             && piece.call.kind == ToolKind::Execute
             && piece.call.status == ToolStatus::Completed
-            && piece.call.diff.is_none();
+            && piece.call.diff.is_none()
+            && agent_core::in_background(&piece.call).is_none();
         if piece.quiet.is_none() && (transcript::is_routine(&piece.call) || long_run) {
             let mut call = piece.call;
             // the row only names it, and the log has its output
@@ -1583,7 +1659,14 @@ impl App {
             let still_red = turn.checks.red();
             turn.tokens.step(true);
             self.turn_usage_before = Some(turn.usage_before.clone());
-            self.payout = Some(Payout {
+            // an instant answer, or a call refused at the door, has nothing to add up;
+            // a stop or an error is always said, but an instant error that the transcript
+            // already explains needs no second line
+            let nothing = (finished || stop == StopReason::Error && turn.warned)
+                && turn.worked() < Duration::from_secs(1)
+                && turn.edits == 0
+                && turn.runs == 0;
+            self.payout = (!nothing).then(|| Payout {
                 ended: Instant::now(),
                 seed: turn.seed,
                 landing: feel::landing(
@@ -1636,7 +1719,12 @@ impl App {
             .flash
             .as_ref()
             .is_some_and(|(f, _)| f == MOVING_TO_BACKGROUND);
-        if stop == StopReason::Cancelled || moving {
+        // nothing is stopping any more, however the turn came to end
+        let stopping = self
+            .flash
+            .as_ref()
+            .is_some_and(|(f, _)| f.starts_with("stopping"));
+        if stop == StopReason::Cancelled || moving || stopping {
             self.flash = None;
         }
         self.branch = tuikit::git::head(&self.cwd).map_or_else(String::new, |h| h.short());
@@ -1656,6 +1744,10 @@ impl App {
     }
 
     fn after_turn(&mut self) {
+        // what the turn never read is the next one, and what waits here follows it
+        if !self.steering.is_empty() {
+            return;
+        }
         if self.fatal.is_none() {
             if let Some(cmd) = self.quiet_queue.pop_front() {
                 return self.quiet_command(&cmd);
@@ -1726,6 +1818,20 @@ impl App {
         }
     }
 
+    /// Ask wizard for another session. A refusal is its notice, and this one stays.
+    pub(crate) fn open_session(&mut self, id: String) {
+        if self.turn.is_some() || self.hold.is_some() {
+            self.flash(match self.hold {
+                Some(_) => "the session is still loading",
+                None => "finish or stop the turn first (esc)",
+            });
+            return;
+        }
+        self.land_payout();
+        self.hold = Some(Hold::Switch);
+        self.send(Request::LoadSession(id));
+    }
+
     /// A resumed session: everything it said, straight into the scrollback.
     fn replay(&mut self, items: Vec<HistoryItem>, mut kept: crate::kept::Found) {
         for item in items {
@@ -1761,13 +1867,26 @@ impl App {
                         self.calls.insert(c.id.clone(), c);
                         continue;
                     }
+                    let quiet = replayed_verdict(&c);
+                    if let Some(v) = quiet {
+                        self.quiet_calls.insert(c.id.clone(), v);
+                    }
                     self.commit_call(crate::piece::CallPiece {
                         call: c.clone(),
                         elapsed: None,
                         children: 0,
-                        quiet: None,
+                        quiet,
                     });
                     self.log.push(LogEntry::Call(Box::new(c)));
+                }
+                // the payout line of a stopped turn, with no time: none was saved
+                HistoryItem::Interrupted => {
+                    self.gap(Block::Payout);
+                    self.commits.push(Piece::Rows(vec![Line::new(vec![
+                        plain(" ".repeat(INDENT)),
+                        span(feel::Landing::Stopped.glyph(), style::dim()),
+                        plain(" Stopped"),
+                    ])]));
                 }
             }
         }
@@ -1790,14 +1909,25 @@ impl App {
     /// A prompt from the composer: sent now, or queued behind the running turn.
     pub fn submit(&mut self, text: String) {
         let text = text.trim_end().to_string();
+        self.taken_back = false;
         if text.trim().is_empty() {
             // an empty Enter while something is queued sends it now, cutting in
-            if self.turn.is_some() {
-                self.steer_queue();
-            }
+            self.cut_in();
             return;
         }
         self.remember(&text);
+        // with wizard gone only the commands the TUI answers alone still work
+        let word = text.split_whitespace().next().unwrap_or("");
+        let local = word
+            .strip_prefix('/')
+            .is_some_and(|name| ["quit", "exit", "q", "help", "copy"].contains(&name));
+        if self.fatal.is_some() && !local {
+            let draft = self.pastes.collapse(&text);
+            self.editor.set_text(&draft);
+            // the line is in the scrollback already
+            self.flash(self.how_to_go_on());
+            return;
+        }
         if is_command(&text) && self.hold.is_some() {
             self.flash("the session is still loading");
             self.editor.set_text(&text);
@@ -1818,6 +1948,11 @@ impl App {
         self.send_or_queue(text);
     }
 
+    /// Wizard is not running any more, and this TUI does not start another.
+    fn how_to_go_on(&self) -> String {
+        agent_core::how_to_go_on("ctrl+c twice", &self.session_id)
+    }
+
     /// A message that is not a command: sent now, or queued behind the running turn.
     fn send_or_queue(&mut self, text: String) {
         if self.turn.is_some() || self.pending.is_some() || self.hold.is_some() {
@@ -1833,40 +1968,120 @@ impl App {
         if !text.trim().is_empty() {
             self.submit(text);
         }
-        if self.turn.is_none() {
+        self.cut_in();
+    }
+
+    /// The queued messages go to the running turn as soon as they can. A command the turn
+    /// waits on moves to the background. A reply that is only being written is stopped, and
+    /// they go next. Anything else finishes first, and no further call of the step starts;
+    /// asked again, a model still thinking is stopped too.
+    /// A `!` command or a `/` command has no model to read them: they follow it.
+    fn cut_in(&mut self) {
+        // a second stop would be read as "end it now"
+        let going = self.turn.as_ref().is_some_and(|t| !t.stopping);
+        if !going || !self.waits() {
             return;
         }
-        self.steer_queue();
-        self.background();
+        let own = self.turn.as_ref().is_some_and(|t| t.command);
+        if self.command_running() {
+            if !own {
+                self.steer_queue();
+            }
+            self.background();
+        } else if self.sends_now() {
+            self.interrupt();
+        } else if !own && self.message_queued() {
+            self.steer_queue();
+            self.send(Request::Background);
+            self.flash(QUEUED);
+        }
+    }
+
+    pub fn command_running(&self) -> bool {
+        self.turn.as_ref().is_some_and(|t| {
+            t.running
+                .iter()
+                .filter_map(|id| self.calls.get(id))
+                .any(|c| c.kind == ToolKind::Execute)
+        })
+    }
+
+    /// The model is writing its reply and nothing is running: stopping loses only what it
+    /// had not said yet.
+    pub fn writing(&self) -> bool {
+        self.turn
+            .as_ref()
+            .is_some_and(|t| !t.command && t.running.is_empty() && !t.text.trim().is_empty())
+    }
+
+    /// Enter on an empty line stops the model for what waits: its reply, or its thinking when
+    /// all that waits has been handed to it, which it reads only if there is a next step.
+    pub fn sends_now(&self) -> bool {
+        let model = self
+            .turn
+            .as_ref()
+            .is_some_and(|t| !t.command && t.running.is_empty());
+        self.waits() && (self.writing() || model && !self.message_queued())
+    }
+
+    /// A message waits for the model, here or handed to it and not read yet.
+    pub fn waits(&self) -> bool {
+        self.message_queued() || !self.steering.is_empty()
+    }
+
+    /// Commands wait in the same queue, for the turn to end.
+    pub fn message_queued(&self) -> bool {
+        let known = |q: &String| agent_core::commands::is_known(&self.commands, q);
+        !self.queue.iter().all(known)
     }
 
     /// ctrl+b: the command the turn waits on keeps running as a background task.
     pub fn background(&mut self) {
+        // sent either way: a call may have begun that has no row yet
         self.send(Request::Background);
-        self.flash(MOVING_TO_BACKGROUND);
+        self.flash(match self.command_running() {
+            true => MOVING_TO_BACKGROUND,
+            false => "no command is running to move to the background",
+        });
     }
 
     /// The queued messages reach the running turn at its next step; queued commands stay.
-    fn steer_queue(&mut self) {
+    fn steer_queue(&mut self) -> bool {
         let messages = agent_core::commands::take_messages(&self.commands, &mut self.queue, |q| q);
-        if !messages.is_empty() {
+        let any = !messages.is_empty();
+        if any {
             self.steer(messages.join("\n\n"));
         }
+        any
     }
 
-    pub fn steer(&mut self, text: String) {
+    fn steer(&mut self, text: String) {
+        self.steering.push(text.clone());
+        self.send(Request::Steer(text));
+    }
+
+    /// The agent has read a steered message: it joins the conversation here.
+    fn steered(&mut self, text: String) {
+        if agent_core::commands::take_read(&mut self.steering, &text) == 0 {
+            return;
+        }
         self.user_turns.push(text.clone());
+        // what has ended goes above the message; what still runs keeps its row below it
+        self.commit_ended(true);
         self.echo_user(&text);
         let seed = self.next_seed();
         let verb = feel::pick_verb(seed, &self.feel.recent_verbs);
-        let mut t = Turn::new(&text, false, &self.usage, seed, verb);
-        if let Some(old) = self.turn.take() {
-            (t.started, t.waited) = (old.started, old.waited);
-            t.motion = crate::motion::Motion::new(t.ms());
+        match &mut self.turn {
+            Some(turn) => {
+                turn.prompt = text;
+                (turn.seed, turn.verb) = (seed, verb);
+                turn.retry = None;
+                turn.stopping = false;
+                turn.motion = crate::motion::Motion::new(turn.ms());
+            }
+            // the turn ended before it was read, and it is the next one's prompt
+            None => self.turn = Some(Turn::new(&text, false, &self.usage, seed, verb)),
         }
-        self.flush_text(true);
-        self.turn = Some(t);
-        self.send(Request::Steer(text));
     }
 
     /// The images a message names, each under it.
@@ -1892,7 +2107,13 @@ impl App {
         self.spoken = true;
     }
 
+    /// What leaving now would end, said before it does.
+    pub fn kills_on_quit(&self) -> Option<String> {
+        agent_core::kills_on_quit(&self.usage, &self.subagents)
+    }
+
     pub fn start_prompt(&mut self, text: String) {
+        self.quit_warned = false;
         self.land_payout();
         self.echo_user(&text);
         // `!cmd` runs in wizard, under its permission rules, and stays in the conversation
@@ -1918,10 +2139,19 @@ impl App {
         let arg = it.next().unwrap_or("").trim();
         match name {
             "quit" | "exit" | "q" => {
-                self.quit = true;
+                match self.kills_on_quit().filter(|_| !self.quit_warned) {
+                    Some(warning) => {
+                        self.quit_warned = true;
+                        self.on_notice(
+                            NoticeLevel::Warn,
+                            format!("{warning}. /quit again to quit."),
+                        );
+                    }
+                    None => self.quit = true,
+                }
                 true
             }
-            "clear" | "new" => {
+            "clear" | "new" | "reset" => {
                 if self.turn.is_some() {
                     self.flash("finish or stop the turn first (esc)");
                     return true;
@@ -1936,7 +2166,11 @@ impl App {
                 self.send(Request::NewSession);
                 true
             }
-            "resume" | "sessions" => {
+            "resume" | "sessions" | "continue" if !arg.is_empty() => {
+                self.open_session(arg.to_string());
+                true
+            }
+            "resume" | "sessions" | "continue" => {
                 self.send(Request::ListSessions);
                 let mut m = Menu::sessions(&self.sessions, &self.cwd);
                 m.loading = !self.sessions_loaded;
@@ -1968,16 +2202,8 @@ impl App {
                 self.menu = Some(Menu::efforts(&self.cfg));
                 true
             }
-            "mode" if arg.is_empty() && !self.cfg.modes.is_empty() => {
-                self.menu = Some(Menu::modes(&self.cfg));
-                true
-            }
             "effort" if self.cfg.efforts.iter().any(|e| e == arg) => {
                 self.set(Setting::Effort, arg);
-                true
-            }
-            "mode" if self.cfg.modes.iter().any(|m| m == arg) => {
-                self.set(Setting::Mode, arg);
                 true
             }
             "model" if arg.is_empty() => {
@@ -1992,7 +2218,7 @@ impl App {
                 self.pop_out();
                 true
             }
-            "rewind" | "undo" => {
+            "rewind" | "undo" | "checkpoint" => {
                 self.open_rewind();
                 true
             }
@@ -2042,7 +2268,7 @@ impl App {
             self.flash("nothing to show yet");
             return;
         }
-        if self.caps.in_rex() {
+        if cfg!(unix) && self.caps.in_rex() {
             // it is live, so there is one, and the same key closes it
             if self.pop_listener.take().is_some() {
                 self.pop = None;
@@ -2278,7 +2504,6 @@ impl App {
         let now = match what {
             Setting::Model => &self.cfg.model,
             Setting::Effort => &self.cfg.effort,
-            Setting::Mode => &self.cfg.mode,
         };
         if now != value {
             self.wanted.push((what, value.to_string()));
@@ -2287,7 +2512,6 @@ impl App {
         self.send(match what {
             Setting::Model => Request::SetModel(value.to_string()),
             Setting::Effort => Request::SetEffort(value.to_string()),
-            Setting::Mode => Request::SetMode(value.to_string()),
         });
     }
 
@@ -2366,7 +2590,7 @@ impl App {
         }
         if self.turn.is_some() {
             self.send(Request::Cancel);
-            self.flash(if self.queue.is_empty() {
+            self.flash(if self.queue.is_empty() && self.steering.is_empty() {
                 "stopping…"
             } else {
                 "stopping · the queue goes next"
@@ -2387,7 +2611,11 @@ impl App {
         if !self.queue.is_empty() {
             let mut text = std::mem::take(&mut self.queue).join("\n\n");
             if !self.editor.is_empty() {
-                text = format!("{}\n\n{text}", self.editor.text());
+                // a message being changed was the last one queued, and goes back last
+                text = match std::mem::take(&mut self.taken_back) {
+                    true => format!("{text}\n\n{}", self.editor.text()),
+                    false => format!("{}\n\n{text}", self.editor.text()),
+                };
             }
             let text = self.pastes.collapse(&text);
             self.editor.set_text(&text);
@@ -2609,12 +2837,16 @@ pub fn retry_summary(text: &str) -> String {
         .and_then(|(_, r)| r.split(')').next())
         .map(|n| format!(" · attempt {n}"))
         .unwrap_or_default();
+    let reason = t
+        .strip_prefix("LLM unavailable (")
+        .and_then(|r| r.rsplit_once("); sleeping "))
+        .map(|(reason, _)| reason);
     let why = if t.to_ascii_lowercase().contains("authentication") || t.contains("login") {
-        " · the provider wants a login"
+        " · the provider wants a login".to_string()
     } else if t.contains("429") || t.to_ascii_lowercase().contains("rate limit") {
-        " · rate limited"
+        " · rate limited".to_string()
     } else {
-        ""
+        reason.map(|r| format!(" · {r}")).unwrap_or_default()
     };
     format!("retrying{attempt}{why}")
 }

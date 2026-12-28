@@ -1,0 +1,145 @@
+{
+ "harness": {
+  "tools": {
+   "default": [
+    "bash"
+   ],
+   "about": "what the model can call: bash, edit"
+  },
+  "effort": {
+   "default": "",
+   "options": [
+    "",
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ],
+   "about": "reasoning effort: low, medium, high or xhigh, empty for the model's own default"
+  },
+  "timeout": {
+   "default": 120,
+   "least": 1,
+   "about": "seconds a command gets when the model does not say"
+  },
+  "max_timeout": {
+   "default": 3600,
+   "least": 1,
+   "about": "the most it can ask for"
+  },
+  "output": {
+   "default": 16000,
+   "least": 100,
+   "about": "characters of one result the model sees"
+  },
+  "meter": {
+   "default": true,
+   "about": "say the context, cost and time used after each step"
+  },
+  "finish": {
+   "default": "",
+   "about": "said once when the model first stops, empty to take its word"
+  },
+  "shrink_at": {
+   "default": 0,
+   "least": 0,
+   "about": "prompt tokens at which old results are dropped, once that frees a quarter of them; 0 for never"
+  },
+  "shrink_keep": {
+   "default": 6,
+   "least": 1,
+   "about": "newest steps whose results are never dropped"
+  },
+  "steps": {
+   "default": 0,
+   "least": 0,
+   "about": "model calls per message, 0 for no limit"
+  }
+ },
+ "models": {
+  "claude-sonnet-5-6": {
+   "effort": "low",
+   "meter": false,
+   "tools": [
+    "bash",
+    "edit"
+   ],
+   "evidence": {
+    "why": "costs less",
+    "score": {
+     "diff": 0.0,
+     "low": -0.0994,
+     "high": 0.0994,
+     "p": 1.0,
+     "tasks": 37
+    },
+    "cost": {
+     "diff": -0.0393,
+     "low": -0.0462,
+     "high": -0.0332,
+     "p": 5e-05,
+     "tasks": 37
+    },
+    "base": {
+     "passed": 0.993,
+     "usd": 0.111
+    },
+    "trials": 798,
+    "held_out": 37
+   }
+  }
+ },
+ "tools": {
+  "bash": {
+   "description": "Run a bash command. Returns stdout and stderr together, then the exit code if it is not 0.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "command": {
+      "type": "string"
+     },
+     "timeout": {
+      "type": "integer",
+      "description": "Seconds before it is killed. Default {timeout}, at most {max_timeout}."
+     }
+    },
+    "required": [
+     "command"
+    ]
+   }
+  },
+  "edit": {
+   "description": "Replace one exact piece of text in a file. `old` must appear exactly once. An empty `old` creates the file.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "old": {
+      "type": "string"
+     },
+     "new": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path",
+     "old",
+     "new"
+    ]
+   }
+  }
+ },
+ "metered": " After each step you see how much context, money and time you have used.",
+ "private": [
+  " /tmp is private to you and goes away afterwards, except for paths there that you were told about.",
+  "`lab try -n 3 --check CMD` runs three copies of you from this moment, each on its own copy of the files, and keeps the result of one that passes CMD. It is worth it when you are unsure which way to go and can test the outcome. "
+ ],
+ "small": 400,
+ "nudges": 2,
+ "cut": "Your reply was cut off at the output limit. Go on from where it stopped, in smaller pieces.",
+ "empty": "Your reply was empty. Go on with the task, or say that it is done.",
+ "refused": "Not run: your reply was cut off at the output limit, so this call may be incomplete.",
+ "dropped": "[dropped to save context: {size} characters of output from step {step}. The command did run.]"
+}

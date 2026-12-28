@@ -9,10 +9,11 @@
 
 use std::collections::HashMap;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Map, Value, json};
 
-use super::{EventSink, image_json, reason_str};
+use super::{EventSink, OutputFormat, image_json, reason_str};
 use crate::agent::images::ImageRef;
 use crate::agent::{AgentEvent, CancelHandle, DoneReason, PlanVerdict};
 use crate::claude::stream::{ClaudeRun, RunInfo};
@@ -23,6 +24,33 @@ struct ToolCallsEntry {
     name: String,
     calls: u64,
     errors: u64,
+}
+
+/// Whether the run in progress has its `result` on stdout.
+static RESULT_WRITTEN: AtomicBool = AtomicBool::new(false);
+
+/// Close a structured run that died before its sink could: a bad config, a
+/// provider that refuses the key or is not there. Nothing when the run
+/// already has its `result`.
+pub fn write_failure(format: OutputFormat, error: &str, status: Option<u16>) {
+    if RESULT_WRITTEN.load(Ordering::Relaxed) {
+        return;
+    }
+    match format {
+        OutputFormat::Json => {
+            let mut sink = JsonSink::stdout();
+            sink.annotate("api_error_status", json!(status));
+            sink.fail(error);
+        }
+        OutputFormat::StreamJson => {
+            let mut sink = StreamJsonSink::stdout();
+            // No `init` line: there is no session to describe.
+            sink.started = true;
+            sink.annotate("api_error_status", json!(status));
+            sink.fail(error);
+        }
+        OutputFormat::Text => {}
+    }
 }
 
 /// Buffers the whole run and emits one final JSON object: Claude Code's
@@ -154,8 +182,18 @@ impl<W: Write + Send> EventSink for JsonSink<W> {
         extra.insert("images".into(), json!(self.images));
         extra.extend(std::mem::take(&mut self.annotations));
         let summary = self.run.result(reason_str(reason), extra);
-        let _ = writeln!(self.out, "{summary}");
-        let _ = self.out.flush();
+        let written = writeln!(self.out, "{summary}");
+        crate::platform::stdio::note_stdout(written.and_then(|()| self.out.flush()));
+        RESULT_WRITTEN.store(true, Ordering::Relaxed);
+    }
+
+    fn fail(&mut self, error: &str) -> bool {
+        self.annotate("subtype", json!("error_during_execution"));
+        self.annotate("is_error", json!(true));
+        self.annotate("result", json!(error));
+        self.annotate("stop_reason", Value::Null);
+        self.finish(DoneReason::Stopped);
+        true
     }
 
     fn annotate(&mut self, key: &str, value: Value) {
@@ -204,8 +242,8 @@ impl<W: Write + Send> StreamJsonSink<W> {
     /// Write a line of the caller's own (a `control_response`, a replayed
     /// user message) between the run's.
     pub fn emit(&mut self, value: Value) {
-        let _ = writeln!(self.out, "{value}");
-        let _ = self.out.flush();
+        let written = writeln!(self.out, "{value}");
+        crate::platform::stdio::note_stdout(written.and_then(|()| self.out.flush()));
     }
 
     /// The `session_id` lines carry.
@@ -224,6 +262,8 @@ impl<W: Write + Send> StreamJsonSink<W> {
     fn ensure_started(&mut self) {
         if !self.started {
             self.started = true;
+            // A new turn owes a `result` of its own.
+            RESULT_WRITTEN.store(false, Ordering::Relaxed);
             let init = self.run.init();
             self.emit(init);
         }
@@ -350,6 +390,16 @@ impl<W: Write + Send> EventSink for StreamJsonSink<W> {
         extra.extend(std::mem::take(&mut self.annotations));
         let result = self.run.result(reason_str(reason), extra);
         self.emit(result);
+        RESULT_WRITTEN.store(true, Ordering::Relaxed);
+    }
+
+    fn fail(&mut self, error: &str) -> bool {
+        self.annotate("subtype", json!("error_during_execution"));
+        self.annotate("is_error", json!(true));
+        self.annotate("result", json!(error));
+        self.annotate("stop_reason", Value::Null);
+        self.finish(DoneReason::Stopped);
+        true
     }
 
     fn annotate(&mut self, key: &str, value: Value) {

@@ -35,38 +35,32 @@ pub struct Envelope {
 }
 
 fn host_name() -> String {
-    std::env::var("HOSTNAME")
-        .ok()
-        .filter(|h| !h.is_empty())
-        .or_else(|| {
-            std::fs::read_to_string("/etc/hostname")
-                .ok()
-                .map(|h| h.trim().to_string())
-        })
-        .unwrap_or_else(|| "unknown-host".into())
+    std::env::var(if cfg!(windows) {
+        "COMPUTERNAME"
+    } else {
+        "HOSTNAME"
+    })
+    .ok()
+    .filter(|h| !h.is_empty())
+    .or_else(|| {
+        std::fs::read_to_string("/etc/hostname")
+            .ok()
+            .map(|h| h.trim().to_string())
+    })
+    .unwrap_or_else(|| "unknown-host".into())
 }
 
 /// The id of the newest session in `dir`, optionally only ones recorded under
 /// `cwd`.
 pub fn latest(dir: &Path, cwd: Option<&Path>) -> Option<String> {
     let want = cwd.map(|c| c.display().to_string());
-    let mut best: Option<String> = None;
-    for entry in std::fs::read_dir(dir).ok()?.filter_map(Result::ok) {
-        let path = entry.path();
-        if path.extension().is_none_or(|e| e != "jsonl") {
-            continue;
-        }
-        if let Some(want) = &want
-            && header_cwd(&path).as_deref() != Some(want.as_str())
-        {
-            continue;
-        }
-        let id = path.file_stem()?.to_string_lossy().into_owned();
-        if best.as_ref().is_none_or(|b| id > *b) {
-            best = Some(id);
-        }
-    }
-    best
+    crate::agent::session::files_newest_first(dir)
+        .into_iter()
+        .find(|(_, path)| {
+            want.as_ref()
+                .is_none_or(|want| header_cwd(path).as_deref() == Some(want.as_str()))
+        })
+        .map(|(id, _)| id)
 }
 
 fn header_cwd(path: &Path) -> Option<String> {

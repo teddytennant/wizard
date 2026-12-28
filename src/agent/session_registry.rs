@@ -77,7 +77,7 @@ pub struct SessionRecord {
     /// Working directory the session runs in.
     pub cwd: String,
     pub model: String,
-    /// `"genie"` or `"sovereign"`.
+    /// Legacy personality label for older dashboards.
     pub mode: String,
     pub state: SessionState,
     /// One-line summary of what the session is doing.

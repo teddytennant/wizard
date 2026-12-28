@@ -5,7 +5,7 @@ Cron-style scheduled runs. Entries live in `~/.wizard/schedule.toml`; the
 at its cron times. Like `doctor`, the schedule commands are
 self-contained: they never load `~/.wizard/config.toml`, never trigger
 onboarding, and need no LLM in this process. The spawned jobs load their
-own config exactly like a user-invoked `wizard --mode sovereign -p "..."`.
+own config exactly like a user-invoked `wizard -p "..."`.
 
 ## schedule.toml
 
@@ -15,7 +15,7 @@ name = "nightly-cleanup"        # unique key, [a-zA-Z0-9_-]+
 cron = "0 3 * * *"              # standard 5-field cron, local time
 prompt = "tidy the repo, run tests, commit"
 cwd = "/home/user/proj"         # required: where the run executes
-mode = "sovereign"              # optional, default "sovereign"; or "continuous"
+mode = "single"              # optional, default "single"; or "continuous"
 max_hours = 2.0                 # optional wall-clock cap for the spawned run
 enabled = true                  # optional, default true
 once = false                    # optional: fire once, then remove the entry
@@ -72,7 +72,7 @@ the live session, and the tool result says so when no daemon holds the lock.
 
 ```bash
 # Add an entry (validates the cron, the mode, and that --cwd exists;
-# prints the next fire time). --mode defaults to sovereign; pass
+# prints the next fire time). --mode defaults to single; pass
 # --mode continuous for a perpetual run:
 wizard schedule add nightly-cleanup \
     --cron "0 3 * * *" \
@@ -117,7 +117,7 @@ stale). Each pass (at least once a minute) it:
    self-stop; the kill is the backstop).
 2. Reloads `schedule.toml`, so edits apply without a restart.
 3. Fires every due entry: `current_exe()` spawned as
-   `wizard --mode sovereign -p "<prompt>" --cwd <cwd> [--max-hours H]`
+   `wizard -p "<prompt>" --cwd <cwd> [--max-hours H]`
    (`--continuous` for `mode = "continuous"`). Entries due at the same time
    all spawn concurrently; runs are never serialized. An entry whose previous
    run is still going is skipped for that occurrence, with a `skipped` line

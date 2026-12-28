@@ -8,10 +8,11 @@ use super::*;
 use crate::config::StepBudget;
 use crate::ext::hooks::{HookDef, HookEvent};
 use crate::headless::rollback_failed_cycle;
-use crate::llm::{CacheTokens, ChatChunk, ChatStream};
+use crate::llm::{CONTEXT_PRESSURE_HEADING, CacheTokens, ChatChunk, ChatStream};
 use crate::platform::paths::rust_sources;
 use crate::tools::ToolOutput;
 
+mod gauge;
 mod long_runs;
 mod shell;
 
@@ -1138,6 +1139,36 @@ async fn pre_tool_use_block_feeds_reason_to_model_as_tool_error() {
     assert!(feedback.text().contains("no echoing allowed"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_slow_pre_tool_use_hook_is_said() {
+    let tmp = TempDir::new();
+    let command = write_script(&tmp.0, "slow.sh", "sleep 1.5\n");
+    let (registry, _calls) = recording_registry();
+    let (mut agent, _provider) = test_agent_in(
+        &tmp,
+        vec![
+            vec![tool_call_chunk("echo", json!({ "text": "hi" }))],
+            vec![final_chunk("done")],
+        ],
+        vec![hook(HookEvent::PreToolUse, Some("echo"), command)],
+        registry,
+    );
+
+    let (tx, mut rx) = mpsc::channel(64);
+    agent.run_turn("go", tx).await.expect("turn ok");
+    let mut said = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::Notice(text) = event {
+            said.push(text);
+        }
+    }
+    assert!(
+        said.contains(&"running a PreToolUse hook for echo".to_string()),
+        "{said:?}"
+    );
+}
+
 #[tokio::test]
 async fn pre_tool_use_updated_args_rewrite_the_call() {
     let tmp = TempDir::new();
@@ -1353,7 +1384,7 @@ async fn plan_mode_allows_read_only_tools() {
 
 #[tokio::test]
 async fn plan_mode_blocks_are_exempt_from_the_identical_failure_breaker() {
-    // Sovereign's breaker trips after 3 identical failures; a planning
+    // The unattended breaker trips after 3 identical failures; a planning
     // model probing the same write repeatedly must not end the turn.
     let tmp = TempDir::new();
     let write = || {
@@ -1374,7 +1405,7 @@ async fn plan_mode_blocks_are_exempt_from_the_identical_failure_breaker() {
         Vec::new(),
         ToolRegistry::with_native_tools(),
     );
-    agent.set_mode(Mode::Sovereign);
+    agent.set_unattended(true);
     agent.set_plan_mode(true);
 
     let (tx, _rx) = mpsc::channel(256);
@@ -1958,6 +1989,7 @@ async fn cached_prompt_tokens_reach_the_usage_record_and_the_price() {
         CacheTokens {
             read: 90_000,
             write: 5_000,
+            write_1h: 0,
         },
     )]]);
     let session = Session::create(&tmp.0).expect("create session");
@@ -1983,8 +2015,22 @@ async fn cached_prompt_tokens_reach_the_usage_record_and_the_price() {
     agent.run_turn("go", tx).await.expect("turn ok");
 
     // 1. The counters saw it.
-    assert_eq!(agent.usage().turn_cache_totals(), (90_000, 5_000));
-    assert_eq!(agent.usage().session_cache_totals(), (90_000, 5_000));
+    assert_eq!(
+        agent.usage().turn_cache_totals(),
+        CacheTokens {
+            read: 90_000,
+            write: 5_000,
+            write_1h: 0
+        }
+    );
+    assert_eq!(
+        agent.usage().session_cache_totals(),
+        CacheTokens {
+            read: 90_000,
+            write: 5_000,
+            write_1h: 0
+        }
+    );
     assert_eq!(
         agent.usage().turn_totals(),
         (100_000, 1_000),
@@ -2019,6 +2065,7 @@ async fn cached_prompt_tokens_reach_the_usage_record_and_the_price() {
             cache_read: 0,
             cache_write: 0,
             reasoning: 0,
+            cache_write_1h: 0,
         },
         &crate::llm::usage::PriceInputs {
             model: "claude-opus-5",
@@ -2113,6 +2160,7 @@ async fn reasoning_tokens_reach_the_usage_record() {
             cache_read: 0,
             cache_write: 0,
             reasoning: 0,
+            cache_write_1h: 0,
         },
         &crate::llm::usage::PriceInputs {
             model: "grok-4.5",
@@ -2263,13 +2311,18 @@ async fn prompt_tokens_near_the_context_window_trigger_compaction() {
         None,
         "stale prompt size cleared so compaction does not re-trigger"
     );
-    // With last_prompt cleared, context_tokens falls back to a char/4
-    // estimate of the remaining history (not the pre-compact 850).
+    // With last_prompt cleared, context_tokens falls back to an estimate of
+    // the remaining history (not the pre-compact 900), corrected by how far
+    // the estimate of that 900-token request was off.
+    let remaining = crate::llm::estimate_history_tokens(agent.history()) + agent.tool_tokens();
+    let sized = agent.prompt_size().clone().expect("turn one was sized");
+    assert_eq!(sized.reported, 900);
     assert_eq!(
         agent.context_tokens(),
-        crate::llm::estimate_history_tokens(agent.history()),
-        "post-compact meter uses the remaining-history estimate"
+        sized.scale(remaining, &sized.model),
+        "post-compact meter uses the remaining-history estimate, not the stale report"
     );
+    assert_ne!(agent.context_tokens(), 900);
 
     // The summarization request carried the extended preservation
     // instructions (todo list + plan file).
@@ -2557,7 +2610,6 @@ async fn project_cache_preserves_the_composed_prompt() {
         let message = agent.compose_system_prompt();
         assert_eq!(message.role, Role::System);
         let sections = prompts::system_prompt_sections(
-            agent.mode,
             &agent.skills,
             agent.agents_md.as_deref(),
             agent.memory_index.as_deref(),
@@ -2623,9 +2675,16 @@ async fn fast_defers_even_stock_and_fixed_tools() {
     assert!(!prompt.contains("## More tools"));
     let tools = agent.dispatcher.registry();
     let specs = tools.advertised_specs();
-    assert_eq!(specs.len(), 2);
-    assert_eq!(specs[0].function.name, "execute");
-    assert_eq!(specs[1].function.name, "tool_search");
+    // `execute` can hand a command over to the background, so what reads and
+    // stops it is there from the start: loading it later changes the tools.
+    let names: Vec<&str> = specs
+        .iter()
+        .map(|spec| spec.function.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["execute", "task_output", "task_kill", "tool_search"]
+    );
     // Fast may add discovery, but no callable tools beyond stock's registry.
     let assert_stock_tools = |tools: &ToolRegistry| {
         assert!(tools.get("Bash").is_none());
@@ -4812,11 +4871,7 @@ fn every_shared_registry_handle_is_held_by_a_surface() {
     for (accessor, expected) in wiring {
         let mut callers: Vec<String> = Vec::new();
         for path in rust_sources(&root) {
-            let rel = path
-                .strip_prefix(&root)
-                .expect("under src")
-                .display()
-                .to_string();
+            let rel = crate::platform::paths::slashed(path.strip_prefix(&root).expect("under src"));
             // The definition itself lives in agent/mod.rs; a mention there is
             // the signature, not a call.
             if rel == "agent/mod.rs" || rel.ends_with("tests.rs") {
@@ -4854,11 +4909,7 @@ fn only_one_function_composes_a_sessions_tool_registry() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut composers: Vec<String> = Vec::new();
     for path in rust_sources(&root) {
-        let rel = path
-            .strip_prefix(&root)
-            .expect("under src")
-            .display()
-            .to_string();
+        let rel = crate::platform::paths::slashed(path.strip_prefix(&root).expect("under src"));
         if rel.ends_with("tests.rs") {
             continue;
         }
@@ -5175,123 +5226,6 @@ async fn a_finished_turns_event_channel_closes() {
     assert!(events > 0, "the turn should have emitted something");
 }
 
-// -- chat mode --------------------------------------------------------------
-
-/// A config in chat mode whose one provider is of `kind`.
-fn chat_config(kind: crate::llm::registry::ProviderKind) -> Config {
-    Config {
-        mode: Mode::Chat,
-        providers: vec![crate::config::ProviderConfig {
-            name: "p".to_string(),
-            kind,
-            base_url: "https://p.test/v1".to_string(),
-            model: "m".to_string(),
-            api_key_env: None,
-            gguf_path: None,
-            usd_per_mtok_in: None,
-            usd_per_mtok_out: None,
-            vision: None,
-            model_pinned: None,
-        }],
-        ..Config::default()
-    }
-}
-
-/// An agent over the registry a real session builds, under `config`.
-async fn agent_over_real_registry(
-    tmp: &TempDir,
-    client: Arc<dyn LlmProvider>,
-    config: Config,
-) -> Agent {
-    let registry = code_mode_registry(&config).await;
-    let session = Session::create(&tmp.0).expect("create session");
-    let hooks = Arc::new(HookEngine::new(
-        Vec::new(),
-        tmp.0.clone(),
-        session.id.clone(),
-    ));
-    let mut agent = Agent::new(
-        client,
-        registry,
-        config,
-        Vec::new(),
-        tmp.0.clone(),
-        session,
-        true,
-        hooks,
-    )
-    .expect("build agent");
-    agent.set_usage_log(Some(tmp.0.join("usage.jsonl")));
-    agent
-}
-
-fn tool_names(registry: &ToolRegistry) -> Vec<String> {
-    registry
-        .specs()
-        .into_iter()
-        .map(|spec| spec.function.name)
-        .collect()
-}
-
-/// Chat mode is the web tools and nothing else. `x_search` rides along only
-/// when the active provider is xAI, by key or by sign-in.
-#[tokio::test]
-async fn chat_mode_offers_only_the_web_tools_and_x_search_only_on_xai() {
-    use crate::llm::registry::ProviderKind;
-    for (kind, x_search) in [
-        (ProviderKind::XAI_OAUTH, true),
-        (ProviderKind::XAI, true),
-        (ProviderKind::OPENAI, false),
-        (ProviderKind::ANTHROPIC, false),
-    ] {
-        let tmp = TempDir::new();
-        let agent = agent_over_real_registry(
-            &tmp,
-            ScriptedProvider::new(Vec::new()),
-            chat_config(kind.clone()),
-        )
-        .await;
-        let mut expected = vec!["web_search", "web_fetch"];
-        if x_search {
-            expected.push("x_search");
-        }
-        assert_eq!(tool_names(agent.dispatcher.registry()), expected, "{kind}");
-        let prompt = agent.history[0].text();
-        assert!(prompt.starts_with(prompts::CHAT_SYSTEM_PROMPT), "{prompt}");
-        assert_eq!(prompt.contains("`x_search`"), x_search, "{prompt}");
-        assert!(prompt.contains("Today is "), "{prompt}");
-        // None of the coding prompt comes along.
-        assert!(!prompt.contains("## Memory"), "{prompt}");
-        assert!(!prompt.contains("## Environment"), "{prompt}");
-    }
-}
-
-/// What reaches the provider is what counts: a chat turn's request carries the
-/// web tools and no `execute`, file, edit or subagent tool.
-#[tokio::test]
-async fn a_chat_turn_sends_only_the_web_tools() {
-    let tmp = TempDir::new();
-    let provider = ScriptedProvider::new(vec![vec![final_chunk("hello")]]);
-    let mut agent = agent_over_real_registry(
-        &tmp,
-        Arc::clone(&provider) as Arc<dyn LlmProvider>,
-        chat_config(crate::llm::registry::ProviderKind::OPENAI),
-    )
-    .await;
-    let (tx, _rx) = mpsc::channel(256);
-    agent.run_turn("hi there", tx).await.expect("turn ok");
-
-    let requests = provider.requests.lock().unwrap();
-    let sent: Vec<&str> = requests[0]
-        .tools
-        .iter()
-        .map(|spec| spec.function.name.as_str())
-        .collect();
-    assert_eq!(sent, ["web_search", "web_fetch"]);
-}
-
-/// A call for a tool the turn did not offer is refused, not run: in chat mode
-/// the model was told about the web tools only, so `read_file` must not read.
 #[tokio::test]
 async fn a_tool_the_turn_did_not_offer_is_refused() {
     let tmp = TempDir::new();
@@ -5303,13 +5237,7 @@ async fn a_tool_the_turn_did_not_offer_is_refused() {
         )],
         vec![final_chunk("done")],
     ]);
-    let mut agent = agent_over_real_registry(
-        &tmp,
-        Arc::clone(&provider) as Arc<dyn LlmProvider>,
-        chat_config(crate::llm::registry::ProviderKind::OPENAI),
-    )
-    .await;
-    agent.set_plan_mode(true);
+    let mut agent = test_agent_with(&tmp, Arc::clone(&provider), Vec::new(), ToolRegistry::new());
     let (tx, mut rx) = mpsc::channel(256);
     agent.run_turn("read it", tx).await.expect("turn ok");
 
@@ -5328,47 +5256,6 @@ async fn a_tool_the_turn_did_not_offer_is_refused() {
     let result = requests[1].messages.last().expect("the tool result").text();
     assert!(result.contains("not available in this turn"), "{result}");
     assert!(!result.contains("SECRET"), "{result}");
-}
-
-/// `/mode chat` and back: the project tools are set aside, not lost, and a
-/// `/reload` while chatting keeps the chat cut.
-#[tokio::test]
-async fn switching_to_chat_and_back_restores_the_project_tools() {
-    let tmp = TempDir::new();
-    let config = Config {
-        mode: Mode::Genie,
-        ..chat_config(crate::llm::registry::ProviderKind::XAI_OAUTH)
-    };
-    let mut agent =
-        agent_over_real_registry(&tmp, ScriptedProvider::new(Vec::new()), config.clone()).await;
-    let before = tool_names(agent.dispatcher.registry());
-    assert!(before.iter().any(|name| name == "execute"), "{before:?}");
-
-    agent.set_mode(Mode::Chat);
-    assert_eq!(
-        tool_names(agent.dispatcher.registry()),
-        ["web_search", "web_fetch", "x_search"]
-    );
-    assert!(
-        agent.history[0]
-            .text()
-            .starts_with(prompts::CHAT_SYSTEM_PROMPT)
-    );
-
-    agent.set_registry(code_mode_registry(&config).await);
-    assert_eq!(
-        tool_names(agent.dispatcher.registry()),
-        ["web_search", "web_fetch", "x_search"],
-        "a rebuilt registry must not bring the project tools back into chat"
-    );
-
-    agent.set_mode(Mode::Genie);
-    assert_eq!(tool_names(agent.dispatcher.registry()), before);
-    assert!(
-        !agent.history[0]
-            .text()
-            .starts_with(prompts::CHAT_SYSTEM_PROMPT)
-    );
 }
 
 /// Decision model that answers from a fixed table (0.0 for anything not in
@@ -5419,281 +5306,8 @@ impl crate::agent::decisions::DecisionProvider for FakeDecisions {
     }
 }
 
-fn routing_skill(name: &str, body: &str) -> Skill {
-    Skill {
-        name: name.to_string(),
-        path: format!("/skills/{name}/SKILL.md").into(),
-        meta: crate::agent::skills::SkillMeta {
-            description: Some(format!("{name} work.")),
-            ..Default::default()
-        },
-        body: body.to_string(),
-    }
-}
-
-/// A sovereign agent with two skills and `decisions` as its decision model,
-/// scripted for `turns` one-step turns.
-fn routed_agent(
-    tmp: &TempDir,
-    decisions: Option<Arc<FakeDecisions>>,
-    turns: usize,
-) -> (Agent, Arc<ScriptedProvider>) {
-    let responses = (0..turns)
-        .map(|_| {
-            vec![ChatChunk {
-                prompt_eval_count: Some(10),
-                eval_count: Some(5),
-                ..final_chunk("done")
-            }]
-        })
-        .collect();
-    let (mut agent, provider) = test_agent_in(tmp, responses, Vec::new(), ToolRegistry::new());
-    agent.set_mode(Mode::Sovereign);
-    agent.set_skills(vec![
-        routing_skill("frontend", "- Use the design tokens."),
-        routing_skill("release", "- Tag after the changelog."),
-    ]);
-    agent.set_decisions(decisions.map(|d| d as Arc<dyn crate::agent::decisions::DecisionProvider>));
-    (agent, provider)
-}
-
-async fn routed_turn(agent: &mut Agent, input: &str) -> Vec<String> {
-    let (tx, mut rx) = mpsc::channel(256);
-    agent.run_turn(input, tx).await.expect("turn ok");
-    drain_events(&mut rx).2
-}
-
-#[tokio::test]
-async fn without_a_decision_model_every_request_is_what_it_was() {
-    crate::config::use_full_prompt();
-    let tmp = TempDir::new();
-    let (mut agent, provider) = routed_agent(&tmp, None, 2);
-    let unrouted = agent.history[0].text();
-    assert_eq!(
-        unrouted,
-        agent.compose_system_prompt().text(),
-        "composing is unchanged with routing off"
-    );
-    assert!(unrouted.starts_with(prompts::SOVEREIGN_SYSTEM_PROMPT));
-
-    let notices = routed_turn(&mut agent, "fix the off-by-one in parse()").await;
-    routed_turn(&mut agent, "now start a server").await;
-    assert!(notices.iter().all(|n| !n.contains("routed")), "{notices:?}");
-    let requests = provider.requests.lock().unwrap();
-    for request in requests.iter() {
-        assert_eq!(request.messages[0].text(), unrouted);
-        assert!(request.messages[1..].iter().all(|m| m.role != Role::System));
-    }
-    assert!(agent.routing.is_none());
-    let usage = std::fs::read_to_string(tmp.0.join("usage.jsonl")).expect("usage log");
-    assert_eq!(usage.lines().count(), 2);
-    assert!(!usage.contains("routing"), "{usage}");
-}
-
-#[tokio::test]
-async fn the_first_prompt_routes_the_system_prompt_and_later_ones_only_append() {
-    crate::config::use_full_prompt();
-    let tmp = TempDir::new();
-    let decisions = FakeDecisions::new(Some(vec![
-        ("section_codebase", 0.97),
-        ("section_services", 0.1),
-        ("skill_0", 0.9),
-    ]));
-    let (mut agent, provider) = routed_agent(&tmp, Some(Arc::clone(&decisions)), 3);
-    let unrouted = agent.history[0].text();
-
-    let notices = routed_turn(&mut agent, "make the pricing page nicer on phones").await;
-    let routed = agent.history[0].text();
-    assert!(routed.len() < unrouted.len());
-    assert!(routed.contains("## Editing"));
-    assert!(!routed.contains("## Services and long jobs"));
-    assert!(!routed.contains("## Installing from source"));
-    assert!(routed.contains("## Skills for this task"));
-    assert!(routed.contains("### frontend\n\n- Use the design tokens."));
-    assert!(!routed.contains("Tag after the changelog"));
-    assert!(
-        routed.contains("### release\nrelease work."),
-        "the index stays"
-    );
-    let notice = notices
-        .iter()
-        .find(|n| n.starts_with("routed in "))
-        .unwrap();
-    assert!(
-        notice.contains(" ms: sections codebase; skills frontend; system prompt ~"),
-        "{notice}"
-    );
-    assert!(notice.ends_with(" unrouted"), "{notice}");
-    {
-        let asked = decisions.asked.lock().unwrap();
-        assert_eq!(asked.len(), 1);
-        assert_eq!(asked[0].0, "make the pricing page nicer on phones");
-        let names: Vec<&str> = asked[0].1.iter().map(|q| q.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "section_codebase",
-                "section_deliverables",
-                "section_services",
-                "section_native-install",
-                "section_images",
-                "skill_0",
-                "skill_1"
-            ]
-        );
-    }
-
-    // A later prompt that needs a section and a skill gets them after the
-    // user message; what is already loaded is not asked about again.
-    let later = FakeDecisions::new(Some(vec![("section_services", 0.99), ("skill_0", 0.8)]));
-    agent.set_decisions(Some(
-        Arc::clone(&later) as Arc<dyn crate::agent::decisions::DecisionProvider>
-    ));
-    let notices = routed_turn(&mut agent, "serve it on port 8099 and leave it up").await;
-    assert!(
-        notices
-            .iter()
-            .any(|n| n.starts_with("routed in ") && n.ends_with(" ms: added services, release")),
-        "{notices:?}"
-    );
-    {
-        let asked = later.asked.lock().unwrap();
-        let names: Vec<&str> = asked[0].1.iter().map(|q| q.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "section_deliverables",
-                "section_services",
-                "section_native-install",
-                "section_images",
-                "skill_0"
-            ]
-        );
-    }
-    // Nothing new the third time: no note, and services is not asked again.
-    let notices = routed_turn(&mut agent, "thanks").await;
-    assert!(
-        notices.iter().any(|n| n.ends_with(" ms: added none")),
-        "{notices:?}"
-    );
-    assert!(
-        later.asked.lock().unwrap()[1]
-            .1
-            .iter()
-            .all(|q| q.name != "section_services")
-    );
-    // A recomposition (here a model switch) keeps the routed prompt.
-    agent.set_model("other".to_string(), true);
-    assert_eq!(agent.history[0].text(), routed);
-
-    let requests = provider.requests.lock().unwrap();
-    assert_eq!(requests.len(), 3);
-    for request in requests.iter() {
-        assert_eq!(request.messages[0].text(), routed, "the prefix never moves");
-    }
-    let first = &requests[0].messages;
-    let second = &requests[1].messages;
-    let texts =
-        |messages: &[ChatMessage]| messages.iter().map(ChatMessage::text).collect::<Vec<_>>();
-    assert_eq!(texts(&second[..first.len()]), texts(first));
-    let note = second.last().unwrap();
-    assert_eq!(note.role, Role::System);
-    assert!(note.text().starts_with("[routing] "));
-    assert!(note.text().contains("## Services and long jobs"));
-    assert!(
-        note.text()
-            .contains("### release\n\n- Tag after the changelog.")
-    );
-    assert_eq!(second[second.len() - 2].role, Role::User);
-    let notes = |messages: &[ChatMessage]| {
-        messages
-            .iter()
-            .filter(|m| m.text().starts_with("[routing] "))
-            .count()
-    };
-    assert_eq!(notes(&requests[2].messages), 1);
-
-    let usage = std::fs::read_to_string(tmp.0.join("usage.jsonl")).expect("usage log");
-    assert_eq!(
-        usage.matches("\"routing\":\"routed in ").count(),
-        3,
-        "{usage}"
-    );
-}
-
-#[tokio::test]
-async fn a_failed_or_slow_decision_call_leaves_the_prompt_alone_for_good() {
-    for slow in [false, true] {
-        let tmp = TempDir::new();
-        let mut failing = FakeDecisions {
-            scores: None,
-            delay: std::time::Duration::ZERO,
-            asked: Mutex::new(Vec::new()),
-        };
-        if slow {
-            failing.scores = Some(Vec::new());
-            failing.delay = std::time::Duration::from_secs(30);
-        }
-        let (mut agent, provider) = routed_agent(&tmp, Some(Arc::new(failing)), 2);
-        agent.config.decisions = Some(crate::config::DecisionsConfig {
-            timeout_ms: 20,
-            ..Default::default()
-        });
-        let unrouted = agent.history[0].text();
-        let notices = routed_turn(&mut agent, "fix the bug").await;
-        assert!(notices.iter().all(|n| !n.contains("routed")), "{notices:?}");
-
-        // The model answers now, but the full prompt has already gone out:
-        // sections stay, and only a skill may still be added, as a note.
-        agent.set_decisions(Some(FakeDecisions::new(Some(vec![("skill_0", 0.9)]))));
-        let notices = routed_turn(&mut agent, "restyle the header").await;
-        assert!(
-            notices.iter().any(|n| n.ends_with(" ms: added frontend")),
-            "{notices:?}"
-        );
-        let requests = provider.requests.lock().unwrap();
-        assert_eq!(requests[0].messages[0].text(), unrouted);
-        assert_eq!(requests[1].messages[0].text(), unrouted);
-        assert!(
-            requests[0].messages[1..]
-                .iter()
-                .all(|m| m.role != Role::System)
-        );
-    }
-}
-
-#[tokio::test]
-async fn genie_routes_skills_only_and_chat_is_never_routed() {
-    crate::config::use_full_prompt();
-    let tmp = TempDir::new();
-    let decisions = FakeDecisions::new(Some(vec![("skill_1", 0.9)]));
-    let (mut agent, _provider) = routed_agent(&tmp, Some(Arc::clone(&decisions)), 2);
-    agent.set_mode(Mode::Chat);
-    routed_turn(&mut agent, "hello").await;
-    assert!(decisions.asked.lock().unwrap().is_empty());
-
-    agent.set_mode(Mode::Genie);
-    let notices = routed_turn(&mut agent, "cut 3.9.0").await;
-    let asked = decisions.asked.lock().unwrap();
-    let names: Vec<&str> = asked[0].1.iter().map(|q| q.name.as_str()).collect();
-    assert_eq!(names, ["skill_0", "skill_1"]);
-    assert!(
-        notices
-            .iter()
-            .any(|n| n.contains(" ms: skills release; system prompt ~")),
-        "{notices:?}"
-    );
-    assert!(
-        agent.history[0]
-            .text()
-            .contains("- Tag after the changelog.")
-    );
-    assert!(
-        agent.history[0]
-            .text()
-            .starts_with(prompts::GENIE_SYSTEM_PROMPT)
-    );
-}
-
 mod context_limits;
+mod cut_in;
+mod interrupts;
+mod routing;
 mod served_by;

@@ -58,8 +58,8 @@ pub trait TokenSource: Send + Sync + std::fmt::Debug {
     }
 
     /// What the user should do about a persistent HTTP 401.
-    fn unauthorized_hint(&self) -> &str {
-        "check the configured API key env var"
+    fn unauthorized_hint(&self) -> Option<&str> {
+        None
     }
 
     /// Extra context appended to HTTP 403 errors (e.g. plan-gating hints).
@@ -259,7 +259,7 @@ impl OpenAiProvider {
     }
 
     /// Error for a non-success HTTP response, with the token source's hint
-    /// appended on 403 (e.g. OAuth plan gating).
+    /// appended on 401 and 403 (e.g. OAuth plan gating).
     ///
     /// Takes the whole response rather than a status and a body so the
     /// server's `Retry-After` is read off the headers *before* `text()`
@@ -270,14 +270,12 @@ impl OpenAiProvider {
         let status = response.status();
         let retry_after = crate::llm::retry_after_from_headers(response.headers());
         let body = response.text().await.unwrap_or_default();
-        let hint = if status == reqwest::StatusCode::FORBIDDEN {
-            self.auth
-                .forbidden_hint()
-                .map(|hint| format!(" ({hint})"))
-                .unwrap_or_default()
-        } else {
-            String::new()
+        let hint = match status {
+            reqwest::StatusCode::UNAUTHORIZED => self.auth.unauthorized_hint(),
+            reqwest::StatusCode::FORBIDDEN => self.auth.forbidden_hint(),
+            _ => None,
         };
+        let hint = hint.map(|hint| format!(" ({hint})")).unwrap_or_default();
         crate::llm::http_error_with_retry_after(
             status.as_u16(),
             format!("{} returned HTTP {status}: {body}{hint}", self.base_url),
@@ -610,16 +608,6 @@ impl LlmProvider for OpenAiProvider {
             .send_authed(|| self.http.get(self.url("/models")))
             .await
             .with_context(|| format!("cannot reach {}", self.base_url))?;
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(anyhow::Error::new(ProviderError::http(
-                401,
-                format!(
-                    "{} rejected the credentials (HTTP 401): {}",
-                    self.base_url,
-                    self.auth.unauthorized_hint()
-                ),
-            )));
-        }
         if !response.status().is_success() {
             return Err(self.http_failure(response).await);
         }
@@ -772,6 +760,8 @@ fn newest_first(mut models: Vec<ModelEntry>) -> Vec<String> {
 /// One streamed `data: {...}` chunk from Chat Completions (subset).
 #[derive(Debug, Deserialize)]
 struct StreamChunk {
+    #[serde(default)]
+    model: Option<String>,
     #[serde(default)]
     choices: Vec<StreamChoice>,
     #[serde(default)]
@@ -1158,6 +1148,8 @@ struct SseState<S> {
     reasoning_tokens: Option<u64>,
     /// The provider's bill for the call. See [`ChatChunk::billed_ticks`].
     billed_ticks: Option<u64>,
+    /// The model the stream says is answering.
+    model: Option<String>,
     /// Last `finish_reason` seen ("stop", "length", "tool_calls", ...).
     done_reason: Option<String>,
     /// Saw `data: [DONE]` or EOF, drain the buffer, then emit the final chunk.
@@ -1236,11 +1228,13 @@ fn build_final<S>(state: &SseState<S>) -> ChatChunk {
         message,
         done: true,
         done_reason: state.done_reason.clone(),
+        model: state.model.clone(),
         eval_count: state.eval_count,
         prompt_eval_count: state.prompt_eval_count,
         cache: CacheTokens {
             read: state.cached_prompt_tokens.unwrap_or(0),
             write: state.cache_write_tokens.unwrap_or(0),
+            write_1h: 0,
         },
         reasoning_eval_count: state.reasoning_tokens,
         billed_ticks: state.billed_ticks,
@@ -1278,6 +1272,7 @@ where
         cache_write_tokens: None,
         reasoning_tokens: None,
         billed_ticks: None,
+        model: None,
         done_reason: None,
         saw_done: false,
         terminated: false,
@@ -1319,6 +1314,9 @@ where
                     state.saw_done = true;
                     state.terminated = true;
                     continue;
+                }
+                if chunk.model.is_some() {
+                    state.model = chunk.model;
                 }
                 if let Some(usage) = chunk.usage {
                     if let Some(cached) = usage.cached_tokens() {
@@ -1953,7 +1951,8 @@ mod tests {
                 read: 1_920,
                 // DeepSeek's cache fills as a side effect of the miss and is
                 // billed at the plain miss rate, so there is no write to bill.
-                write: 0
+                write: 0,
+                write_1h: 0,
             },
         );
     }
@@ -1979,7 +1978,8 @@ mod tests {
             last.cache,
             CacheTokens {
                 read: 10_318,
-                write: 21
+                write: 21,
+                write_1h: 0,
             },
         );
         assert!(
@@ -2056,7 +2056,8 @@ mod tests {
                 read: 1_920,
                 // OpenAI's prompt cache is automatic and bills no cache
                 // write, so there is no honest number to put here but zero.
-                write: 0
+                write: 0,
+                write_1h: 0,
             },
             "the cached count has to leave the adapter, not just be logged"
         );

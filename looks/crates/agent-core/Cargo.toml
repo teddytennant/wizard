@@ -2,6 +2,7 @@
 name = "agent-core"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 similar = { version = "2", features = ["inline", "unicode"] }
@@ -9,3 +10,11 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }

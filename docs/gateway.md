@@ -7,7 +7,7 @@ cd ~/your/project
 wizard --gateway
 ```
 
-The gateway is a **long-running foreground process** (Ctrl-C stops it). **Nothing listens until this process is running**; that is the #1 reason Telegram messages get no reply after onboarding. It uses `$WIZARD_GATEWAY_CWD` as the project root when that is set, otherwise the current working directory, and builds **one** agent for the whole session, so the conversation continues across messages. It runs in sovereign posture: no terminal, no human in the loop, tool calls execute directly. Read [SECURITY.md](../SECURITY.md) before pointing a public bot at a machine you care about.
+The gateway is a **long-running foreground process** (Ctrl-C stops it). **Nothing listens until this process is running**; that is the #1 reason Telegram messages get no reply after onboarding. It uses `$WIZARD_GATEWAY_CWD` as the project root when that is set, otherwise the current working directory, and builds **one** agent for the whole session, so the conversation continues across messages. It runs without a terminal: no human in the loop, tool calls execute directly. Read [SECURITY.md](SECURITY.md) before pointing a public bot at a machine you care about.
 
 ## Setup: `wizard gateway setup`
 
@@ -86,9 +86,9 @@ wizard --gateway
 
 ## The allow-list
 
-**`allowed_chat_ids` is not optional.** The allow-list is closed: a chat id must be listed explicitly, and an empty list allows nobody. A gateway turn runs in sovereign posture with the full tool set on this machine, so "no list configured" means "refuse everything", not "allow everything". A message from an unlisted chat gets `unauthorized: this chat is not allowed` back and nothing runs.
+**`allowed_chat_ids` is not optional.** The allow-list is closed: a chat id must be listed explicitly, and an empty list allows nobody. A gateway turn can use the full tool set on this machine, so "no list configured" means "refuse everything", not "allow everything". A message from an unlisted chat gets `unauthorized: this chat is not allowed` back and nothing runs.
 
-**It authorises a chat, not a person, so use one-to-one chats.** Wizard checks the chat id and nothing else; the sender is never part of the decision (it is read only so `wizard gateway setup` can print a name next to the id it found). Allow-list a group or supergroup id (they are negative, like `-1001234567890`) and *every member of that group* can drive sovereign turns on this machine, including anyone added to it later, by anyone in it who can add people. There is no per-user restriction to fall back on. `wizard gateway setup` warns before it writes such an id, the gateway prints the same warning at startup, and `wizard doctor` says so too, but none of them refuses: it is a legitimate thing to do deliberately, on a group you control, understanding that group membership is now equivalent to a shell account on this box.
+**It authorises a chat, not a person, so use one-to-one chats.** Wizard checks the chat id and nothing else; the sender is never part of the decision (it is read only so `wizard gateway setup` can print a name next to the id it found). Allow-list a group or supergroup id (they are negative, like `-1001234567890`) and *every member of that group* can run commands on this machine, including anyone added to it later, by anyone in it who can add people. There is no per-user restriction to fall back on. `wizard gateway setup` warns before it writes such an id, the gateway prints the same warning at startup, and `wizard doctor` says so too, but none of them refuses: it is a legitimate thing to do deliberately, on a group you control, understanding that group membership is now equivalent to a shell account on this box.
 
 To get your own chat id, run `wizard gateway setup`; it asks you to message the bot and reports the id. Failing that, there are two manual routes:
 
@@ -155,7 +155,7 @@ To fill `allowed_chat_ids`, run `wizard gateway setup`: it discovers the id from
 - **In-chat commands.** The chat runs the same command table every other surface does (`/status`, `/plan`, `/omakase`, `/cost`, `/clear`, `/help` and the rest) and publishes it to Telegram's own `/` menu, so the menu can never offer something the gateway would refuse. Commands that need a screen (`/vim`, `/ui`, `/dashboard`) or a terminal (`/quit`) refuse by name. A leading slash alone does not make a command: `/etc/hosts` and `/deploy the release to prod` are prompts for the model, because a chat is where people paste paths.
 - **`/stop` and `/ping`.** Two controls the gateway answers itself, because the table has nothing to say about either. `/stop` is this chat's Ctrl-C: it interrupts the turn in flight, leaves the session intact, and the next message carries on. `/ping` answers immediately (from the poll loop, jumping the backlog) with uptime, how long ago the last poll came back, messages served, whether a turn is running, how many messages are queued behind it, and any run of consecutive poll failures. It is the one way to tell a busy bot from a wedged one *from the chat*, which is where you are when a bot has gone quiet. Both are allow-listed like everything else: a stranger's `/ping` learns nothing.
 - **One turn at a time, and messages queue.** There is a single agent, so a message that arrives during a turn waits in arrival order and is told it is waiting rather than vanishing. `/stop` and `/ping` are the exceptions and are acted on immediately.
-- **Step budget.** The gateway runs in sovereign posture, so a *capped* `max_steps` below 100 is raised to 100; there is no human to hand back to mid-task. The default (`max_steps = 0`, no limit) is already more permissive and is left alone: a turn runs until the model stops calling tools.
+- **Step budget.** The gateway respects `max_steps`. The default is `0` (no limit).
 
 ## Is it still there?
 

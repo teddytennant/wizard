@@ -5,7 +5,6 @@
 mkdir -p ~/.wizard
 cat > ~/.wizard/config.toml <<'TOML'
 active_provider = "bench"
-mode = "genie"
 
 [update]
 notify = false

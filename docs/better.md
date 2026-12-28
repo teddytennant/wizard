@@ -1,5 +1,7 @@
 # Harness comparison
 
+The scripts named here (`bench/better.py` and its task files) are gone from the tree. [`wizard lab bench`](lab.md) runs comparisons now, and its [76 small tasks](../bench/README.md) are the ones measured below. To repeat an old round exactly, check out `236f1d10`, the last commit with the scripts. Every attempt they recorded is still in `bench/*.jsonl`.
+
 ## R17 to R23: project instructions and harder repairs
 
 Wizard direct finished faster and cost less on average than native Codex and Microsoft FreeHand. It passed one more trial than FreeHand and two more than Codex. That's too few failures to establish an accuracy lead.
@@ -23,7 +25,7 @@ In fast mode, ChatGPT subscription requests now send the project section as the 
 
 R18 and R18b tested layout and transaction repairs on the R11 binary. R19 used the structured project split. R20 (codecs), R21 (incremental queries), R22 and R23 used `09ba14e2`. The new batches used matched blocks with randomized arm order. Serial regrading confirmed the outcomes, including after removing an undocumented list mutation and excluding measurement overhead in R21. The grader now checks that private assertions ran to completion, not just that Python exited successfully. No child agents ran in the new trials.
 
-[316 further attempts](../bench/better-context.jsonl) include the probes, failures and repeats. Recompute the table with:
+[316 further attempts](../bench/better-context.jsonl) include the probes, failures and repeats. Recompute the table at `236f1d10` with:
 
 ```sh
 python3 -B bench/paired_report.py bench/better-direct.jsonl bench/better-context.jsonl \
@@ -50,13 +52,13 @@ Codex hit the 15s grading limit on `shift_flex` once and failed an assertion on 
 
 To reproduce the table with the runner below, use `--models gpt --arms direct codex freehand --repeat 3 --timeout 240` and pass the task names from each batch in the JSONL to `--tasks`. R11 and R11b shuffled individual jobs. R12, R13 and R16 used `--paired` to shuffle the arms inside each task and trial. Only R13 used `--project-notes` in the table. All 252 saved outputs gave the same verdict on regrade with a common environment and the corrected replay workloads, which now fit their advertised call limits.
 
-Try `WIZARD_DESCRIPTIVE_PROMPT=1` first. It keeps the tool surface and lets the agent choose how to work, including writing temporary scripts. `WIZARD_MINIMAL_TOOLS=1` defers more tools. `WIZARD_RESOURCE_METER=1` shows live usage and elapsed time. Each switch defaults to off.
+The runs above also used three switches (`WIZARD_DESCRIPTIVE_PROMPT`, `WIZARD_MINIMAL_TOOLS`, `WIZARD_RESOURCE_METER`) that are gone since: a [harness file](lab.md#harnesses) changes the prompt, the tools and the meter without a build.
 
 `compact` accepts `{"action":"list"}` and `{"action":"forget","ids":["call_123"]}`. Use the actual IDs from the list. This frees working context, not disk space. Resuming can restore the original results. Keep cached results unless space is tight. In three pairs of short probes, forgetting a 9 KB result cut average cache reads from 101k to 30k tokens and raised estimated cost from $0.275 to $0.299. The probes failed the strict sequence check, so treat that as a warning, not a controlled estimate. The traces confirmed all three forget operations after a fix for providers that populate unused fields.
 
 ## Fast profile
 
-`WIZARD_FAST=1 wizard -p 'Fix the failing test and verify the fix'` uses a shorter prompt and advertises `execute` and `tool_search` first. Other tools load on demand. Permissions and headless completion review are unchanged. The runner's `direct` arm adds the existing `--no-completion-review` flag, skipping the independent check.
+`WIZARD_FAST=1 wizard -p 'Fix the failing test and verify the fix'` uses a shorter prompt and advertises `execute`, `task_output`, `task_kill` and `tool_search` first. Other tools load on demand. Permissions and headless completion review are unchanged. The runner's `direct` arm adds the existing `--no-completion-review` flag, skipping the independent check.
 
 **Cost warning:** Headless `result.usage` formerly omitted completion reviewer tokens. It now includes them. Earlier Wizard costs with review, including R1, R2, R4 stock and the older comparisons below, are lower bounds. Wall time included review.
 
@@ -97,6 +99,8 @@ Direct had the lowest matched cost and median wall time in R7 + R8, but the high
 
 Use a trusted local machine and trusted tasks only. The prompt's “No network” is not an isolation boundary. Agents have network access and credentials. Use Linux, bubblewrap, Git, Python 3.11+, uv, matching Wizard builds and the Codex CLI on PATH. Sign into ChatGPT in Wizard and Codex. The runner calls Microsoft FreeHand's CLI via its Responses provider with the current Codex access token.
 
+The runner and its helpers are at `236f1d10`, so run these from a checkout of it.
+
 ```sh
 d=$(mktemp -d)
 git clone https://github.com/microsoft/FreeHand "$d/FreeHand" && git -C "$d/FreeHand" checkout 3a712af
@@ -130,7 +134,7 @@ Control cost 4% more than stock. The prompt saved 18% against control. Adding th
 
 ### What forgetting costs
 
-`bench/better_cache.py` produces six 9 KB results, then asks the agent to keep all six or forget the oldest. `bench/better_review.py` extracts the next five matching echo calls. The traces diverged later, so the comparison stops there. The probes did not pass the end-to-end task check.
+`bench/better_cache.py` (at `236f1d10`) produces six 9 KB results, then asks the agent to keep all six or forget the oldest. `bench/better_review.py` extracts the next five matching echo calls. The traces diverged later, so the comparison stops there. The probes did not pass the end-to-end task check.
 
 Three pairs had a long cached suffix in both arms. On the first request after forgetting, cache reads fell to 4,886 tokens versus about 36,200 when keeping the result. Reads recovered to about 31,100 on the second request. The five calls cost $0.307 versus $0.120 on average. Pair 1 had a much shorter prefix in the forget run. Including it gives $0.246 versus $0.120. Don't rewrite early results just to save money.
 
@@ -153,7 +157,7 @@ Deferral saved 4,204 tokens on the first request with either prompt. It didn't c
 
 ## Same backend, eight Python repairs
 
-The 18 trials per harness repeat the same tasks, not 18 independent problems. The comparison uses the `gpt` backend in [the runner](../bench/better.py), low effort requested, Codex CLI 0.179.0, stock `91b4b9ad` and candidate `819985bd`. The later compact argument fix passed two further repair runs outside this table.
+The 18 trials per harness repeat the same tasks, not 18 independent problems. The comparison uses the `gpt` backend in the runner, low effort requested, Codex CLI 0.179.0, stock `91b4b9ad` and candidate `819985bd`. The later compact argument fix passed two further repair runs outside this table.
 
 | Harness | Passed | Median wall | Mean wall | Mean estimated cost with usage |
 | --- | ---: | ---: | ---: | ---: |
@@ -180,6 +184,8 @@ Stock timed out once on grok. All other cells passed 6/6. Tool deferral helped t
 ## Rerun
 
 Build both binaries with the same Cargo profile. Use Linux with bubblewrap, Python 3, provider logins and the CLIs on PATH. The runner mounts login files read-only and allows network access for inference. Use a trusted machine and keep output directories private. Runs consume provider quota.
+
+From a checkout of `236f1d10`:
 
 ```sh
 python3 bench/better.py /tmp/new-comparison --stock /path/to/stock --candidate /path/to/candidate \

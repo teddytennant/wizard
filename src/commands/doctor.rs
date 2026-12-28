@@ -119,6 +119,22 @@ pub fn check_config_file(path: &Path) -> Check {
     }
 }
 
+/// Every settings file, and `[permissions]`, can be read and understood.
+pub fn check_settings_files(config: &Config, project_root: &Path) -> Check {
+    let label = "settings";
+    let problems = crate::agent::permissions::problems(config, project_root);
+    let mut said: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    said.extend(crate::agent::permissions::dormant_rules(
+        config,
+        project_root,
+    ));
+    match problems.iter().any(|problem| problem.loses_rules) {
+        true => Check::fail(label, said.join("; ")),
+        false if said.is_empty() => Check::pass(label, "settings files read"),
+        false => Check::skip(label, said.join("; ")),
+    }
+}
+
 /// One `hooks.toml` parses. Missing file means no hooks, fine.
 pub fn check_hooks_file(label: &str, path: &Path) -> Check {
     match std::fs::read_to_string(path) {
@@ -466,9 +482,8 @@ fn secret_storage_verdict(
 /// baked prompt every run starts from. `cache_breakpoint` is the byte offset a
 /// provider-side prompt cache should be cut at, and it is here because a
 /// number nobody can see is a number nobody maintains.
-pub fn check_system_prompt(mode: crate::config::Mode) -> Check {
+pub fn check_system_prompt() -> Check {
     let sections = crate::agent::prompts::system_prompt_sections(
-        mode,
         &[],
         None,
         None,
@@ -618,7 +633,8 @@ pub fn check_gateway(config: &Config) -> Vec<Check> {
                     "gateway token",
                     format!(
                         "missing — paste during `wizard --onboard`, store under [keys] \
-                         telegram in ~/.wizard/credentials.toml, or export {env_name}"
+                         telegram in {}, or export {env_name}",
+                        crate::platform::paths::shown("credentials.toml")
                     ),
                 ));
             }
@@ -643,9 +659,12 @@ pub fn check_gateway_allow_list(config: &Config) -> Check {
     if ids.is_empty() {
         return Check::fail(
             label,
-            "gateway.allowed_chat_ids is empty, so every inbound message is refused \
-             and the bot replies to nobody; run `wizard gateway setup` to discover \
-             your chat id and add it under [gateway] in ~/.wizard/config.toml",
+            format!(
+                "gateway.allowed_chat_ids is empty, so every inbound message is refused \
+                 and the bot replies to nobody; run `wizard gateway setup` to discover \
+                 your chat id and add it under [gateway] in {}",
+                crate::platform::paths::shown("config.toml")
+            ),
         );
     }
     // The group-chat note, in the words `crate::config::group_chat_warning`
@@ -668,12 +687,31 @@ pub fn check_gateway_allow_list(config: &Config) -> Check {
 mod gateway_allow_list_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_provider_that_cannot_be_reached_is_said_once() {
+        let provider = ProviderConfig {
+            name: "local".to_string(),
+            kind: crate::llm::registry::ProviderKind::OPENAI,
+            base_url: "http://127.0.0.1:1/v1".to_string(),
+            model: "m".to_string(),
+            ..ProviderConfig::default()
+        };
+        let check = check_provider(&provider).await;
+        assert_eq!(check.status, Status::Fail);
+        assert_eq!(
+            check.detail.matches("127.0.0.1:1").count(),
+            1,
+            "{}",
+            check.detail
+        );
+    }
+
     /// A group id in the allow-list is called out.
     ///
     /// The allow-list authorises a *chat*, not a person, the inbound message
     /// type does not carry the sender at all, so a group id admits every
     /// member of that group, now and later, and anyone in it who can add people
-    /// grants that too. Given an allowed message runs a sovereign turn with
+    /// grants that too. Given an allowed message runs an unattended turn with
     /// `execute`, this is the only place that ever says so.
     #[test]
     fn a_group_chat_id_is_called_out() {
@@ -771,7 +809,7 @@ async fn check_provider(provider: &ProviderConfig) -> Check {
             label,
             format!("{} ({}) reachable", client.label(), provider.model),
         ),
-        Ok(Err(err)) => Check::fail(label, format!("{err:#}")),
+        Ok(Err(err)) => Check::fail(label, crate::llm::plain_error(&err)),
         Err(_) => Check::fail(
             label,
             format!("no answer within {}s", PROBE_TIMEOUT.as_secs()),
@@ -907,7 +945,20 @@ pub async fn run_checks(project_root: &Path) -> Vec<Check> {
 
     // Config first: later checks reuse it when it loads.
     let config_path = Config::path().unwrap_or_else(|_| PathBuf::from("~/.wizard/config.toml"));
-    checks.push(check_config_file(&config_path));
+    let config = check_config_file(&config_path);
+    let config_parses = config.status != Status::Fail;
+    checks.push(config);
+
+    checks.push(check_settings_files(
+        &Config::load().unwrap_or_default(),
+        project_root,
+    ));
+
+    // Not a failure: an older or newer Wizard may have written them.
+    let unknown = Config::unknown_keys();
+    if !unknown.is_empty() {
+        checks.push(Check::skip("config keys", unknown.join("; ")));
+    }
 
     match Config::load() {
         Ok(config) => {
@@ -937,12 +988,13 @@ pub async fn run_checks(project_root: &Path) -> Vec<Check> {
                 checks.push(check_cloud_route());
             }
             checks.extend(check_gateway(&config));
-            checks.push(check_system_prompt(config.mode));
+            checks.push(check_system_prompt());
         }
-        Err(err) => checks.push(Check::fail(
-            "providers",
-            format!("config unusable: {err:#}"),
-        )),
+        // a file that does not parse has been shown once, above
+        Err(err) => checks.push(match config_parses {
+            true => Check::fail("providers", format!("config unusable: {err:#}")),
+            false => Check::skip("providers", "not checked until config.toml parses"),
+        }),
     }
 
     if let Ok(path) = crate::platform::credentials::path() {
@@ -963,7 +1015,7 @@ pub async fn run_checks(project_root: &Path) -> Vec<Check> {
 
     checks.extend(check_hooks(project_root));
     if let Ok(dir) = Config::wizard_dir() {
-        checks.push(check_writable("~/.wizard", &dir));
+        checks.push(check_writable(&crate::platform::paths::shown(""), &dir));
     }
     checks.push(check_writable(
         "project .wizard",
@@ -2720,6 +2772,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn secret_storage_reports_an_unreadable_path_instead_of_calling_it_absent() {
         // `Path::exists()` is `metadata().is_ok()`, so a path that cannot be
@@ -2806,13 +2859,12 @@ mod tests {
 
     #[test]
     fn system_prompt_check_breaks_the_prompt_down_by_section() {
-        let check = check_system_prompt(crate::config::Mode::Genie);
+        let check = check_system_prompt();
         // A measurement, never a verdict: it must not move the exit code.
         assert_eq!(check.status, Status::Pass, "{}", check.detail);
         // Every section is named, because the point of the breakdown is
         // knowing which one grew.
         let sections = crate::agent::prompts::system_prompt_sections(
-            crate::config::Mode::Genie,
             &[],
             None,
             None,

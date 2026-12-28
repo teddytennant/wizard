@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -18,6 +19,10 @@ use tokio::sync::Semaphore;
 use super::board::{self, AgentRow, AgentState, Board};
 use super::live::Cancel;
 use super::store::{self, JournalEntry};
+use crate::agent::CancelHandle;
+
+/// What a stopped agent reports when it has nothing else to say.
+pub(super) const STOPPED: &str = "stopped";
 
 /// Agents one run may start unless `WIZARD_WORKFLOW_MAX_AGENTS` says otherwise.
 /// Claude Code's figure; it is a backstop against a loop that never ends, not a
@@ -79,6 +84,8 @@ pub struct AgentRequest {
     pub agent_type: Option<String>,
     pub worktree: bool,
     pub disallowed_tools: Vec<String>,
+    /// Raised when the workflow run stops. [`Engine::begin`] sets it.
+    pub cancel: CancelHandle,
 }
 
 /// How a run of one agent ended, when it ended at all.
@@ -94,6 +101,8 @@ pub enum AgentOutcome {
 #[async_trait]
 pub trait AgentRunner: Send + Sync {
     /// `Err` is a mistake in the call itself and throws into the script.
+    /// Once `request.cancel` is raised this ends the agent and returns; its
+    /// future is never dropped, so it can clean up.
     async fn run(&self, request: AgentRequest) -> Result<AgentOutcome, String>;
 }
 
@@ -138,7 +147,7 @@ pub struct Engine {
     pub cancel: Arc<Cancel>,
     progress: Arc<dyn Progress>,
     phases: Mutex<Vec<String>>,
-    failures: Mutex<Vec<String>>,
+    failures: Arc<Mutex<Vec<String>>>,
     rows: Mutex<Vec<AgentRow>>,
     persist: AtomicBool,
     spent: Arc<dyn Fn() -> u64 + Send + Sync>,
@@ -163,7 +172,7 @@ impl Engine {
             cancel,
             progress,
             phases: Mutex::new(Vec::new()),
-            failures: Mutex::new(Vec::new()),
+            failures: Arc::default(),
             rows: Mutex::new(Vec::new()),
             persist: AtomicBool::new(false),
             spent: Arc::new(|| 0),
@@ -284,6 +293,7 @@ impl Engine {
             ));
         }
         request.index = index;
+        request.cancel = self.cancel.handle();
         self.rows
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -372,12 +382,41 @@ impl Engine {
         let label = request.label.clone();
         let phase = request.phase.clone();
         let index = request.index;
+        // The agent gets its own task, holding its place at the gate: a stop
+        // drops this future, and the agent still has to close its pane and see
+        // to its worktree. [`Engine::settle`] waits for it.
+        let mut run = {
+            let runner = Arc::clone(&self.runner);
+            let cancel = self.cancel.handle();
+            let failures = Arc::clone(&self.failures);
+            let progress = Arc::clone(&self.progress);
+            let who = format!("agent {index} [{label}]");
+            tokio::spawn(async move {
+                let outcome = runner.run(request).await;
+                drop(permit);
+                // Nobody reads the outcome of a stopped run, and it may say
+                // where the agent's changes were left.
+                if cancel.is_cancelled()
+                    && let Ok(AgentOutcome::Failed(why)) | Err(why) = &outcome
+                    && why != STOPPED
+                {
+                    let message = format!("{who}: {why}");
+                    progress.line(&message);
+                    failures
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(message);
+                }
+                outcome
+            })
+        };
         let outcome = tokio::select! {
             biased;
             () = self.cancel.cancelled() => return Err(aborted()),
-            outcome = self.runner.run(request) => outcome,
+            outcome = &mut run => outcome.unwrap_or_else(|err| {
+                Ok(AgentOutcome::Failed(format!("the agent crashed: {err}")))
+            }),
         };
-        drop(permit);
         let entry = |ok: bool, result: Value, error: Option<String>| JournalEntry {
             i: index,
             key: key.clone(),
@@ -412,6 +451,15 @@ impl Engine {
         }
     }
 
+    /// Wait for the agents still running to end, up to `patience`. Raise
+    /// [`Engine::cancel`] first. False when some are still going.
+    pub async fn settle(&self, patience: Duration) -> bool {
+        let all = u32::try_from(self.limits.concurrency).unwrap_or(u32::MAX);
+        tokio::time::timeout(patience, self.gate.acquire_many(all))
+            .await
+            .is_ok()
+    }
+
     fn record(&self, entry: &JournalEntry) {
         if !self.persist.load(Ordering::Relaxed) {
             return;
@@ -433,7 +481,6 @@ fn outcome_text(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicUsize;
-    use std::time::Duration;
 
     use super::*;
 
@@ -485,6 +532,7 @@ mod tests {
             agent_type: None,
             worktree: false,
             disallowed_tools: vec![],
+            cancel: CancelHandle::default(),
         }
     }
 

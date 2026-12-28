@@ -11,6 +11,7 @@
 //! and `--token-profile` already are. That way a subagent or a fleet worker,
 //! which are Wizard processes, inherits them.
 
+use crate::platform::paths::Resolve as _;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -30,8 +31,8 @@ pub enum InputFormat {
 
 #[derive(Debug, Clone, Default, Args)]
 pub struct ClaudeFlags {
-    /// The task, as plain words: `wizard fix the failing test`. Same as
-    /// `-p "..."` but without the quotes' being required.
+    /// The task, as plain words: `wizard fix the failing test`. It opens the
+    /// terminal UI on the task, and without a terminal is the same as `-p`.
     #[arg(value_name = "PROMPT")]
     pub task: Vec<String>,
 
@@ -78,11 +79,11 @@ pub struct ClaudeFlags {
     pub model: Option<String>,
 
     /// Reasoning effort for this run: low, medium, high, xhigh or max.
-    #[arg(long, value_name = "LEVEL")]
+    #[arg(long, value_name = "LEVEL", value_parser = effort_flag)]
     pub effort: Option<String>,
 
     /// Most agent steps (model calls with tool use) a turn may take.
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "N", value_parser = turns_flag)]
     pub max_turns: Option<u32>,
 
     /// Context size compaction counts for this run: `auto`, or a token count
@@ -203,7 +204,7 @@ pub struct ClaudeFlags {
 
     /// With `--print`: stop the run once its estimated cost passes this many
     /// dollars.
-    #[arg(long, value_name = "USD")]
+    #[arg(long, value_name = "USD", value_parser = budget_flag)]
     pub max_budget_usd: Option<f64>,
 
     /// Extra settings for this run: a Claude Code `settings.json` path or a
@@ -225,33 +226,6 @@ impl ClaudeFlags {
     pub fn task_text(&self) -> Option<String> {
         let text = self.task.join(" ");
         (!text.trim().is_empty()).then_some(text)
-    }
-
-    /// Flags that were accepted and cannot be honored in this run, as a
-    /// stderr line each. The session flags work everywhere; these three only
-    /// have a meaning for a headless run, so they are reported only when the
-    /// terminal UI is about to open.
-    pub fn unsupported(&self) -> Vec<String> {
-        use std::io::IsTerminal;
-        let mut out = Vec::new();
-        if self.print || !std::io::stdout().is_terminal() {
-            return out;
-        }
-        let mut say = |flag: &str| {
-            out.push(format!(
-                "wizard: {flag} only applies to headless runs (-p with no terminal); ignored"
-            ));
-        };
-        if self.no_session_persistence {
-            say("--no-session-persistence");
-        }
-        if self.fallback_model.is_some() {
-            say("--fallback-model");
-        }
-        if self.max_budget_usd.is_some() {
-            say("--max-budget-usd");
-        }
-        out
     }
 
     /// The models `--fallback-model` names, in the order to try them.
@@ -324,7 +298,13 @@ impl ClaudeFlags {
         if let Some(path) = &self.append_system_prompt_file {
             match std::fs::read_to_string(path) {
                 Ok(text) => parts.push(text.trim().to_string()),
-                Err(err) => eprintln!("wizard: cannot read {}: {err}", path.display()),
+                Err(err) => {
+                    crate::platform::stdio::eprint_line(&format!(
+                        "wizard: --append-system-prompt-file {}: {err}",
+                        path.display()
+                    ));
+                    std::process::exit(2);
+                }
             }
         }
         if let Some(text) = &self.append_system_prompt {
@@ -335,7 +315,7 @@ impl ClaudeFlags {
                 .add_dir
                 .iter()
                 .map(|dir| {
-                    dir.canonicalize()
+                    dir.resolved()
                         .unwrap_or_else(|_| dir.clone())
                         .display()
                         .to_string()
@@ -449,6 +429,9 @@ impl ClaudeFlags {
             flag(env::TOOLS, list.join(&SEP.to_string()).into());
         }
         published.extend(unsafe { crate::claude::key_helper::export() });
+        // What the `wizard` above a look set for itself, so its `wizard acp`
+        // keeps the same from commands.
+        published.extend(crate::cli::run_flags::hidden());
         crate::platform::shell::hide_env(published);
         for (name, value) in
             crate::config::claude_env::publish(&|name: &str| std::env::var(name).ok())
@@ -499,7 +482,9 @@ impl ClaudeFlags {
         if let Some(model) = &self.model {
             let model = settings.resolve_model(model);
             match settings.refuse_model(&model) {
-                Some(why) => eprintln!("wizard: --model ignored: {why}"),
+                Some(why) => {
+                    crate::platform::stdio::eprint_line(&format!("wizard: --model ignored: {why}"))
+                }
                 None => set_model(config, &model),
             }
         }
@@ -582,6 +567,36 @@ fn parse_window(raw: &str) -> Option<u32> {
     digits.parse::<u32>().ok()?.checked_mul(scale)
 }
 
+/// `--max-turns`. Nought is how the config says "no limit", which is not what a
+/// limit of nought asks for.
+fn turns_flag(raw: &str) -> Result<u32, String> {
+    match raw.parse() {
+        Ok(turns) if turns > 0 => Ok(turns),
+        _ => Err("expected a whole number from 1 up; leave the flag off for no limit".into()),
+    }
+}
+
+/// `--max-budget-usd`: a cost can never pass `nan` or `inf`.
+fn budget_flag(raw: &str) -> Result<f64, String> {
+    match raw.parse::<f64>() {
+        Ok(usd) if usd.is_finite() && usd > 0.0 => Ok(usd),
+        _ => Err("expected a number of dollars above 0".into()),
+    }
+}
+
+/// `--effort`, refused when it names no level. `auto` and `default` leave the
+/// configured one, as they always have.
+fn effort_flag(raw: &str) -> Result<String, String> {
+    let known = parse_effort(raw).is_some()
+        || ["auto", "default"]
+            .iter()
+            .any(|word| word.eq_ignore_ascii_case(raw));
+    match known {
+        true => Ok(raw.to_string()),
+        false => Err("expected low, medium, high, xhigh or max".to_string()),
+    }
+}
+
 fn parse_effort(raw: &str) -> Option<ReasoningEffort> {
     match raw.to_ascii_lowercase().as_str() {
         "low" => Some(ReasoningEffort::Low),
@@ -599,7 +614,7 @@ fn settings_file(value: &str) -> Option<PathBuf> {
         return write_private_temp("settings", "json", value);
     }
     let path = PathBuf::from(value);
-    Some(path.canonicalize().unwrap_or(path))
+    Some(path.resolved().unwrap_or(path))
 }
 
 fn write_private_temp(tag: &str, extension: &str, text: &str) -> Option<PathBuf> {
@@ -881,27 +896,43 @@ pub fn did_you_mean(word: &str, subcommands: &[String]) -> Option<String> {
     }
     subcommands
         .iter()
-        .map(|name| (edit_distance(word, name), name))
+        .map(|name| (crate::config::edit_distance(word, name), name))
         .filter(|(distance, name)| *distance > 0 && *distance <= 2 && name.len() > 3)
         .min_by_key(|(distance, _)| *distance)
         .map(|(_, name)| name.clone())
 }
 
-fn edit_distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut prev = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            let next = (row[j] + 1).min(row[j + 1] + 1).min(prev + cost);
-            prev = row[j + 1];
-            row[j + 1] = next;
-        }
+/// `wizard login`, `signin` and `logout [provider]` are what other programs call
+/// signing in and out. As a task they would open a session and send the words
+/// to the model.
+fn refuse_sign_in_words(task: &[String]) -> anyhow::Result<()> {
+    if let [word @ ("login" | "signin" | "logout"), rest @ ..] = task
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+        && rest.len() <= 1
+    {
+        let provider = rest.first().map(|p| format!(" {p}")).unwrap_or_default();
+        let verb = if *word == "logout" { "logout" } else { "login" };
+        return Err(crate::platform::usage_error::UsageError::of(format!(
+            "`wizard {word}` is not a command. Use `wizard auth {verb}{provider}` \
+             (to run it as a task, use -p \"{}\")",
+            task.join(" ")
+        )));
     }
-    row[b.len()]
+    Ok(())
+}
+
+/// `wizard resume <id>` is `--resume <id>`. Beside a flag the subcommand would
+/// ignore, it stays a subcommand and is refused like one.
+fn resume_by_id(cli: &mut crate::cli::Cli) {
+    if let Some(crate::cli::Command::Resume { id: Some(id), .. }) = &cli.command
+        && cli.ignored_top_level_flags().is_empty()
+    {
+        cli.claude.resume_id = Some(id.clone());
+        cli.command = None;
+    }
 }
 
 /// Settle what the flags mean for the rest of the run: warn about the ones
@@ -910,9 +941,39 @@ fn edit_distance(a: &str, b: &str) -> usize {
 /// prompt (or extra context) from stdin.
 pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     use std::io::IsTerminal;
-    for line in cli.claude.unsupported() {
-        eprintln!("{line}");
+    let usage = |why: String| {
+        crate::platform::stdio::eprint_line(&format!("wizard: {why}"));
+        std::process::exit(2);
+    };
+    if let Some(value) = &cli.claude.settings
+        && let Err(why) = crate::claude::settings_problems::check_flag(value)
+    {
+        usage(why);
     }
+    // A rule that does not parse would deny nothing.
+    for raw in cli
+        .disallowed_tools
+        .iter()
+        .flat_map(|value| crate::config::split_rules(value))
+    {
+        if let Err(why) = crate::agent::permissions::Rule::parse(&raw, "".as_ref()) {
+            usage(format!("--disallowedTools {why}"));
+        }
+    }
+    check_paths(&cli.claude, cli.cwd.as_deref()).unwrap_or_else(usage);
+    for name in unknown_tools(&cli.claude) {
+        // not refused: a plugin's tool is only known once the plugin has loaded
+        crate::platform::stdio::eprint_line(&format!(
+            "wizard: --tools: {name} is not a built-in tool"
+        ));
+    }
+    // before anything is sent: an answer to a schema nobody can check is money lost
+    if let Some(text) = &cli.claude.json_schema
+        && let Err(why) = crate::claude::stream::schema::parse(text)
+    {
+        usage(format!("--json-schema {why}"));
+    }
+    resume_by_id(cli);
     if cli.claude.continue_session || cli.claude.resume_id.is_some() {
         cli.resume = true;
     }
@@ -927,14 +988,18 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
             .collect();
         known.sort();
         known.dedup();
-        anyhow::bail!(
+        usage(format!(
             "--agent '{name}' is not a known agent (known: {})",
             known.join(", ")
-        );
+        ));
     }
     if cli.prompt.is_none()
         && let Some(task) = cli.claude.task_text()
     {
+        // Before the typo check, which would offer `plugin` for `login`.
+        if cli.command.is_none() {
+            refuse_sign_in_words(&cli.claude.task)?;
+        }
         if cli.command.is_none() && cli.claude.task.len() == 1 {
             use clap::CommandFactory;
             let names: Vec<String> = crate::cli::Cli::command()
@@ -942,19 +1007,42 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
                 .map(|sub| sub.get_name().to_string())
                 .collect();
             if let Some(name) = did_you_mean(&task, &names) {
-                anyhow::bail!(
+                return Err(crate::platform::usage_error::UsageError::of(format!(
                     "unrecognized subcommand '{task}'. Did you mean `wizard {name}`? (to run it as a task, use -p \"{task}\")"
-                );
+                )));
             }
         }
         cli.prompt = Some(task);
+        // with no terminal there is nothing to open, so the words are a `-p`
+        if cli.command.is_none()
+            && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
+        {
+            cli.claude.print = true;
+        }
+    }
+    // `-p "$TASK"` with the variable unset: not a task, unless stdin has one.
+    let blank = cli
+        .prompt
+        .take_if(|prompt| prompt.trim().is_empty())
+        .is_some();
+    let refuse_blank = || {
+        crate::platform::stdio::eprint_line(
+            "wizard: the prompt is empty. Pass the task: wizard -p \"<task>\"",
+        );
+        std::process::exit(2);
+    };
+    if cli.claude.input_format == Some(InputFormat::StreamJson)
+        && cli.output_format != crate::cli::OutputFormat::StreamJson
+    {
+        usage("--input-format=stream-json requires output-format=stream-json.".to_string());
     }
     if cli.claude.print {
         // `--input-format stream-json` is a conversation: the headless runner
         // reads stdin itself, one turn per user message.
         if cli.claude.input_format != Some(InputFormat::StreamJson) {
             if !std::io::stdin().is_terminal() {
-                let piped = read_stdin_for(std::time::Duration::from_secs(3));
+                // with no other prompt stdin is the task, so there is nothing to go on with
+                let piped = read_piped_stdin(cli.prompt.is_some())?;
                 let piped = Some(piped).filter(|text| !text.trim().is_empty());
                 cli.prompt = match (piped, cli.prompt.take()) {
                     (Some(piped), Some(prompt)) => Some(format!("{piped}\n\n{prompt}")),
@@ -963,11 +1051,17 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
                 };
             }
             if cli.prompt.is_none() {
-                anyhow::bail!(
-                    "--print needs a prompt: pass it as an argument, with -p, or on stdin"
-                );
+                if blank {
+                    refuse_blank();
+                }
+                return Err(crate::platform::usage_error::UsageError::of(
+                    "--print needs a prompt: pass it as an argument, with -p, or on stdin",
+                ));
             }
         }
+    }
+    if blank && !cli.claude.print && cli.prompt.is_none() {
+        refuse_blank();
     }
     if let Some(name) = &cli.claude.worktree {
         let root = match &cli.cwd {
@@ -981,6 +1075,118 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The files and folders the flags name have to be there. Said now, or the run
+/// goes on without them.
+fn check_paths(flags: &ClaudeFlags, cwd: Option<&std::path::Path>) -> Result<(), String> {
+    // where each is read from: most after `--cwd` has been entered
+    let at = |path: &std::path::Path| match cwd {
+        Some(cwd) => cwd.join(path),
+        None => path.to_path_buf(),
+    };
+    if let Some(dir) = cwd {
+        match std::fs::metadata(dir) {
+            Ok(found) if found.is_dir() => {}
+            Ok(_) => return Err(format!("--cwd {}: is not a folder", dir.display())),
+            Err(err) => return Err(format!("--cwd {}: {err}", dir.display())),
+        }
+    }
+    if let Some(Some(name)) = &flags.worktree {
+        plain_worktree_name(name.trim())?;
+    }
+    // not opened: it may be a pipe, which can be read once
+    let file = |flag: &str, path: &std::path::Path, full: PathBuf| match std::fs::metadata(full) {
+        Ok(found) if found.is_dir() => Err(format!("{flag} {}: is a folder", path.display())),
+        Ok(found) => Ok(found.is_file()),
+        Err(err) => Err(format!("{flag} {}: {err}", path.display())),
+    };
+    if let Some(path) = &flags.system_prompt_file {
+        file("--system-prompt-file", path, at(path))?;
+    }
+    if let Some(path) = &flags.append_system_prompt_file {
+        file("--append-system-prompt-file", path, path.clone())?;
+    }
+    for value in &flags.mcp_config {
+        let (parsed, name) = if value.trim_start().starts_with('{') {
+            (serde_json::from_str::<serde_json::Value>(value), "JSON")
+        } else {
+            let path = std::path::Path::new(value);
+            if !file("--mcp-config", path, at(path))? {
+                continue;
+            }
+            let text = std::fs::read_to_string(at(path))
+                .map_err(|err| format!("--mcp-config {value}: {err}"))?;
+            (serde_json::from_str(&text), value.as_str())
+        };
+        if let Err(err) = parsed {
+            return Err(format!("--mcp-config {name}: {err}"));
+        }
+    }
+    for dir in &flags.add_dir {
+        if !dir.is_dir() && !at(dir).is_dir() {
+            return Err(format!("--add-dir {}: no such folder", dir.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Every name a built-in tool goes by, Wizard's and Claude Code's, besides the
+/// ones MCP may not take.
+const MORE_TOOLS: &[&str] = &[
+    "advisor",
+    "exit_plan",
+    "interview",
+    "tool_search",
+    "git_status",
+    "git_diff",
+    "evolve",
+    "StructuredOutput",
+    "Artifact",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "Edit",
+    "EndConversation",
+    "EnterPlanMode",
+    "EnterWorktree",
+    "ExitWorktree",
+    "Glob",
+    "Grep",
+    "ListAgents",
+    "LSP",
+    "Monitor",
+    "NotebookEdit",
+    "PowerShell",
+    "PushNotification",
+    "Read",
+    "RemoteTrigger",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "SendFeedback",
+    "SendMessage",
+    "SendUserFile",
+    "Skill",
+    "SubagentHandback",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskStop",
+    "TaskUpdate",
+    "WaitForMcpServers",
+    "Workflow",
+];
+
+/// What `--tools` lists that is no built-in tool.
+fn unknown_tools(flags: &ClaudeFlags) -> Vec<String> {
+    let mut names = flags.tool_filter().unwrap_or_default();
+    names.retain(|name| {
+        !name.contains("__")
+            && crate::ext::hooks::toolmap::wizard_name(name).is_none()
+            && !MORE_TOOLS.contains(&name.as_str())
+            && !crate::ext::mcp::protocol::RESERVED_TOOL_NAMES.contains(&name.as_str())
+    });
+    names
+}
+
 /// Settle `--resume <id or name>`, `--session-id`, `--name` and
 /// `--fork-session` into one concrete session, named by `resume_id` from here
 /// on, so the terminal and the headless runner open it the same way.
@@ -988,7 +1194,9 @@ fn choose_session(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     use crate::claude::session_flags::{Request, select};
     let flags = &cli.claude;
     if flags.fork_session && flags.resume_id.is_none() && !flags.continue_session && !cli.resume {
-        eprintln!("wizard: --fork-session needs --resume or --continue; ignored");
+        crate::platform::stdio::eprint_line(
+            "wizard: --fork-session needs --resume or --continue; ignored",
+        );
     }
     let request = Request {
         resume: flags.resume_id.as_deref(),
@@ -1002,7 +1210,14 @@ fn choose_session(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
             Some(dir) => dir.clone(),
             None => std::env::current_dir()?,
         };
-        tell_about_claude_sessions(&root);
+        let told = tell_about_claude_sessions(&root);
+        // A script that meant to go on with a conversation has to hear that
+        // there was none.
+        if !told && (cli.claude.print || cli.prompt.is_some()) && nothing_to_continue(&root)? {
+            crate::platform::stdio::eprint_line(
+                "wizard: no conversation here to continue; starting a new one",
+            );
+        }
     }
     if request.is_empty() {
         return Ok(());
@@ -1021,10 +1236,22 @@ fn choose_session(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether `--continue` from `root` would find no conversation.
+fn nothing_to_continue(root: &std::path::Path) -> anyhow::Result<bool> {
+    // sessions are per project, and are matched against the current directory
+    let here = std::env::current_dir()?;
+    std::env::set_current_dir(root)?;
+    let latest = crate::config::Config::sessions_dir()
+        .and_then(|dir| crate::agent::session::Session::open_latest(&dir));
+    std::env::set_current_dir(here)?;
+    Ok(latest.is_ok_and(|latest| latest.is_none()))
+}
+
 /// `--resume` with nothing of Wizard's to reopen here: say what Claude Code
 /// recorded for this directory, since that is the history a switcher means.
-fn tell_about_claude_sessions(root: &std::path::Path) {
-    let here = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+/// Whether it said anything.
+fn tell_about_claude_sessions(root: &std::path::Path) -> bool {
+    let here = root.resolved().unwrap_or_else(|_| root.to_path_buf());
     let has_wizard_session = crate::config::Config::sessions_dir().is_ok_and(|dir| {
         crate::agent::session::files_newest_first(&dir)
             .iter()
@@ -1032,16 +1259,16 @@ fn tell_about_claude_sessions(root: &std::path::Path) {
             .any(|session| {
                 session.cwd.as_deref().is_some_and(|cwd| {
                     std::path::Path::new(cwd)
-                        .canonicalize()
+                        .resolved()
                         .is_ok_and(|cwd| cwd == here)
                 })
             })
     });
     if has_wizard_session {
-        return;
+        return false;
     }
     let Some(projects) = crate::claude::import::claude_projects_dir() else {
-        return;
+        return false;
     };
     // The newest few only: this runs before the session opens, and a project
     // can have thousands.
@@ -1054,26 +1281,137 @@ fn tell_about_claude_sessions(root: &std::path::Path) {
         .take(5)
         .collect();
     if rows.is_empty() {
-        return;
+        return false;
     }
-    eprintln!("wizard: no Wizard session here to resume; Claude Code's newest for this directory:");
+    crate::platform::stdio::eprint_line(
+        "wizard: no Wizard session here to resume; Claude Code's newest for this directory:",
+    );
     for row in &rows {
-        eprintln!("  {}  {}", row.session_id, row.title);
+        crate::platform::stdio::eprint_line(&format!("  {}  {}", row.session_id, row.title));
     }
-    eprintln!("`wizard resume --claude` continues one (`--list` shows them all).");
+    crate::platform::stdio::eprint_line(
+        "`wizard resume --claude` continues one (`--list` shows them all).",
+    );
+    true
 }
 
-/// Everything on stdin until it closes, or whatever arrived within `wait` if
-/// nothing closes it (an inherited pipe nobody writes to).
-fn read_stdin_for(wait: std::time::Duration) -> String {
+/// How long `-p` waits for the first byte of a pipe, and then for a pipe that
+/// is writing to close before it says it is waiting.
+const STDIN_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// More than any model's context holds, and where `yes | wizard -p` stops.
+const STDIN_LIMIT: usize = 10 * 1024 * 1024;
+
+/// Stdin without the lock of [`std::io::stdin`]. The thread reading a pipe
+/// that stays open never returns, and would hold that lock for the whole run.
+fn unlocked_stdin() -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    let owned = {
+        use std::os::fd::AsFd;
+        std::io::stdin().as_fd().try_clone_to_owned()?
+    };
+    #[cfg(windows)]
+    let owned = {
+        use std::os::windows::io::AsHandle;
+        std::io::stdin().as_handle().try_clone_to_owned()?
+    };
+    Ok(owned.into())
+}
+
+/// Everything piped to `-p`. Once a byte has arrived this reads until the pipe
+/// closes, however long that takes. With a prompt to go on with, a pipe that
+/// stays open and silent for [`STDIN_WAIT`] (inherited from a parent that never
+/// writes) is left alone.
+fn read_piped_stdin(has_prompt: bool) -> anyhow::Result<String> {
+    use crate::platform::stdio::eprint_line;
     use std::io::Read;
-    let (tx, rx) = std::sync::mpsc::channel();
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+
+    // none to read when fd 0 is closed
+    let Ok(mut stdin) = unlocked_stdin() else {
+        return Ok(String::new());
+    };
+    let (tx, rx) = sync_channel(1);
     std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = std::io::stdin().read_to_string(&mut text);
-        let _ = tx.send(text);
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            crate::platform::stdio::wait_readable(&stdin);
+            let chunk = match stdin.read(&mut buffer) {
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                read => read.map(|n| buffer[..n].to_vec()),
+            };
+            let last = !matches!(&chunk, Ok(bytes) if !bytes.is_empty());
+            if tx.send(chunk).is_err() || last {
+                break;
+            }
+        }
     });
-    rx.recv_timeout(wait).unwrap_or_default()
+    let began = std::time::Instant::now();
+    let mut told = false;
+    let mut next = match rx.recv_timeout(STDIN_WAIT) {
+        Ok(chunk) => chunk,
+        Err(RecvTimeoutError::Timeout) if !has_prompt => {
+            eprint_line("wizard: waiting for stdin to close");
+            told = true;
+            match rx.recv() {
+                Ok(chunk) => chunk,
+                Err(_) => return Ok(String::new()),
+            }
+        }
+        Err(RecvTimeoutError::Timeout) => {
+            eprint_line(
+                "wizard: nothing on stdin after 3s; going on without it \
+                 (for a slow command, save its output to a file first)",
+            );
+            return Ok(String::new());
+        }
+        Err(RecvTimeoutError::Disconnected) => return Ok(String::new()),
+    };
+    let mut bytes = Vec::new();
+    loop {
+        match next {
+            Ok(chunk) if chunk.is_empty() => break,
+            Ok(chunk) => bytes.extend(chunk),
+            Err(err) => {
+                eprint_line(&format!("wizard: stopped reading stdin: {err}"));
+                break;
+            }
+        }
+        if bytes.len() > STDIN_LIMIT {
+            anyhow::bail!(
+                "stdin is over 10 MB. Save it to a file and name the file in the prompt, \
+                 or pipe less of it (`tail -n 2000`)"
+            );
+        }
+        if !told && began.elapsed() >= STDIN_WAIT {
+            eprint_line("wizard: waiting for stdin to close");
+            told = true;
+        }
+        next = loop {
+            let received = if told {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                rx.recv_timeout(STDIN_WAIT.saturating_sub(began.elapsed()))
+            };
+            match received {
+                Ok(chunk) => break chunk,
+                Err(RecvTimeoutError::Timeout) => {
+                    eprint_line("wizard: waiting for stdin to close");
+                    told = true;
+                }
+                Err(RecvTimeoutError::Disconnected) => break Ok(Vec::new()),
+            }
+        };
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// `--worktree` names a folder and a branch, so it cannot be a path.
+fn plain_worktree_name(name: &str) -> Result<(), String> {
+    if name.contains(['/', '\\']) || name.starts_with('.') {
+        return Err(format!("worktree name '{name}' must be a plain word"));
+    }
+    Ok(())
 }
 
 /// Create the git worktree `--worktree` asks for and return its path.
@@ -1088,9 +1426,7 @@ pub fn create_worktree(root: &std::path::Path, name: Option<&str>) -> Result<Pat
                 .unwrap_or(0)
         ),
     };
-    if name.contains(['/', '\\']) || name.starts_with('.') {
-        return Err(format!("worktree name '{name}' must be a plain word"));
-    }
+    plain_worktree_name(&name)?;
     let path = root.join(".claude").join("worktrees").join(&name);
     let out = std::process::Command::new("git")
         .arg("-C")
@@ -1307,6 +1643,14 @@ mod tests {
     }
 
     #[test]
+    fn the_resume_subcommand_takes_an_id() {
+        let mut cli = parse(&["wizard", "resume", "abc-123"]);
+        resume_by_id(&mut cli);
+        assert!(cli.command.is_none());
+        assert_eq!(cli.claude.resume_id.as_deref(), Some("abc-123"));
+    }
+
+    #[test]
     fn claude_style_invocations_parse() {
         let cli = parse(&["wizard", "-p", "--output-format", "json", "what is 2+2"]);
         assert!(cli.claude.print);
@@ -1358,6 +1702,14 @@ mod tests {
     fn a_typo_of_a_subcommand_gets_a_suggestion() {
         let subs = vec!["doctor".to_string(), "gateway".to_string()];
         assert_eq!(did_you_mean("doctr", &subs).as_deref(), Some("doctor"));
+
+        let words = |line: &str| -> Vec<String> { line.split(' ').map(String::from).collect() };
+        let said = refuse_sign_in_words(&words("login xai"))
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("`wizard auth login xai`"), "{said}");
+        assert!(refuse_sign_in_words(&words("logout")).is_err());
+        assert!(refuse_sign_in_words(&words("login page is broken")).is_ok());
         assert_eq!(did_you_mean("fix the bug", &subs), None);
         assert_eq!(did_you_mean("refactor", &subs), None);
         assert_eq!(
@@ -1411,16 +1763,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_only_flags_are_named_when_the_terminal_ui_would_open() {
-        let flags = ClaudeFlags {
-            max_budget_usd: Some(1.0),
-            no_session_persistence: true,
-            ..ClaudeFlags::default()
-        };
-        // Under `cargo test` stdout is not a terminal, so the headless path
-        // is the one in force and nothing is reported.
-        assert!(flags.unsupported().is_empty());
-        assert!(ClaudeFlags::default().unsupported().is_empty());
+    fn fallback_models_are_split_in_order() {
         let models = ClaudeFlags {
             fallback_model: Some("a, b,,c".into()),
             ..ClaudeFlags::default()

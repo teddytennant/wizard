@@ -2,7 +2,7 @@
 //! draw, and the line that adds one. Wizard writes both in `src/config/providers.rs`, and it
 //! is wizard that checks a key and stores it: a look only asks for what the row needs.
 
-/// One configured provider: a `- name (kind) model @ url · state[: what to do][ (current)]` row.
+/// One configured provider: a `- name (kind) model[ @ url] · state[: what to do][ (current)]` row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Configured {
     pub name: String,
@@ -52,10 +52,10 @@ pub fn configured(text: &str) -> Option<Vec<Configured>> {
         };
         let (name, rest) = line.split_once(" (")?;
         let (kind, rest) = rest.split_once(") ")?;
-        // a provider with no URL has a bare `@`
-        let (model, rest) = rest.split_once(" @").unwrap_or((rest, ""));
         // `ready`, or `needs key: what to do`
-        let state = rest.split_once("· ").map_or("", |(_, state)| state);
+        let (model, state) = rest.split_once(" · ").unwrap_or((rest, ""));
+        // no URL for a subscription, and a bare `@` from an older wizard
+        let model = model.split_once(" @").map_or(model, |(model, _)| model);
         Some(Configured {
             name: name.to_string(),
             kind: kind.to_string(),
@@ -78,7 +78,8 @@ pub fn add_menu(text: &str) -> Option<Vec<Addable>> {
         let mut parts = line.strip_prefix("- ")?.split(" · ");
         let (id, label) = (parts.next()?, parts.next()?);
         let needs = match parts.next()? {
-            "nothing" => Needs::Nothing,
+            // "nothing" is what an older wizard says
+            "no key needed" | "nothing" => Needs::Nothing,
             "key" => Needs::Key,
             "account and key" => Needs::AccountAndKey,
             "url" => Needs::Url,
@@ -120,7 +121,7 @@ mod tests {
 
     #[test]
     fn the_provider_answer_is_read_into_rows() {
-        let text = "configured providers:\n- xai (xaioauth) grok-4.7 @ https://api.x.ai/v1 · signed out: wizard --login xai\n- claude-code (claudecode) opus @  · ready\n- claude (anthropic) claude-sonnet-5-5 @ https://api.anthropic.com · ready (current)\n\nfound here, not added yet:\n- /provider add openai · $OPENAI_API_KEY is set\n\n/provider add <name> [key] adds one.";
+        let text = "configured providers:\n- xai (xaioauth) grok-4.7 @ https://api.x.ai/v1 · signed out: wizard --login xai\n- claude-code (claudecode) opus @  · ready\n- cursor (cursor) auto · ready\n- claude (anthropic) claude-sonnet-5-5 @ https://api.anthropic.com · ready (current)\n\nfound here, not added yet:\n- /provider add openai · $OPENAI_API_KEY is set\n\n/provider add <name> [key] adds one.";
         let rows = configured(text).expect("parsed");
         let seen: Vec<(&str, &str, &str, &str, bool)> = rows
             .iter()
@@ -139,6 +140,7 @@ mod tests {
             [
                 ("xai", "xaioauth", "grok-4.7", "signed out", false),
                 ("claude-code", "claudecode", "opus", "ready", false),
+                ("cursor", "cursor", "auto", "ready", false),
                 ("claude", "anthropic", "claude-sonnet-5-5", "ready", true),
             ]
         );
@@ -170,6 +172,8 @@ mod tests {
             add_command(&rows[3], "http://127.0.0.1:8080/v1", "", ""),
             "/provider add http://127.0.0.1:8080/v1"
         );
+        let claude = "providers to add:\n- claude-code · Claude subscription · no key needed\n";
+        assert_eq!(add_menu(claude).expect("parsed")[0].needs, Needs::Nothing);
         assert_eq!(add_menu("configured providers:"), None);
     }
 

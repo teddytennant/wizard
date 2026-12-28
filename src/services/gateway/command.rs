@@ -39,7 +39,7 @@ use async_trait::async_trait;
 use crate::agent::{Agent, RewindCandidate, RewindWhat, ultra};
 use crate::commands::surface::{CommandSurface, PlanState, SessionSnapshot, Surface, dispatch};
 use crate::commands::{ServerAction, SlashCommand};
-use crate::config::{Config, Mode, ReasoningEffort};
+use crate::config::{Config, ReasoningEffort};
 use crate::ext::mcp::McpManager;
 use crate::llm::provider::{LlmProvider, NATIVE_TOOLS_ON_PROBE_FAILURE};
 use crate::tools::tasks::Task;
@@ -53,7 +53,7 @@ use crate::tools::tasks::Task;
 /// running one copy of every configured MCP server per reload, each a real OS
 /// process that nothing later shuts down.
 pub struct GatewayCtx<'a> {
-    /// The config the gateway's agent was built from (sovereign posture, with
+    /// The config the gateway's agent was built from (with
     /// the step budget that follows from it).
     pub config: &'a Config,
     /// The workspace `/goal`, `/memory` and `/doctor` answer about.
@@ -82,7 +82,7 @@ pub async fn apply_command(agent: &mut Agent, ctx: &mut GatewayCtx<'_>, line: &s
     let command = match SlashCommand::parse(line) {
         Some(Ok(command)) => command,
         // The parser's own words: "unknown command '/x' — try /help",
-        // "unknown mode 'sideways' (genie|sovereign|chat)", "usage: /btw <question>".
+        // "usage: /btw <question>".
         Some(Err(message)) => return message,
         // Unreachable through `command_line`, which only builds lines that
         // start with a slash. Answered rather than asserted: this is a daemon,
@@ -205,13 +205,14 @@ impl CommandSurface for GatewaySurface<'_, '_> {
             provider_name: provider.name.clone(),
             provider_kind: provider.kind,
             provider_base_url: provider.base_url.clone(),
-            mode: self.agent.mode(),
-            effort: self.ctx.config.reasoning_effort,
+            effort: self.agent.reasoning_effort(),
             max_steps: Some(self.ctx.config.max_steps),
             session: Some(self.agent.session().id.clone()),
             prompt_tokens,
             completion_tokens,
             cache_tokens: Some(self.agent.usage().session_cache_totals()),
+            apart: self.agent.usage().session_apart(),
+            resumed: self.agent.usage().resumed(),
             reasoning_tokens: Some(self.agent.usage().session_reasoning_tokens()),
             context_tokens: Some(self.agent.context_tokens()),
             background_tasks: Some(self.agent.running_tasks()),
@@ -241,6 +242,10 @@ impl CommandSurface for GatewaySurface<'_, '_> {
     /// Swapped in place, as the window does it: the conversation is the point
     /// of a long-lived chat, and rebuilding onto a fresh session would drop it.
     async fn set_model(&mut self, tag: String) {
+        // The panel picks its own models and ignores this one.
+        if *self.ctx.fusion {
+            return self.say("fusion is on; send /fusion to turn it off, then switch models");
+        }
         let native = match self.ctx.config.active().build() {
             Ok(client) => crate::llm::provider::probe_native_tools(client.as_ref(), &tag).await,
             Err(err) => {
@@ -253,11 +258,6 @@ impl CommandSurface for GatewaySurface<'_, '_> {
         };
         self.agent.set_model(tag.clone(), native);
         self.say(format!("switched to model {tag}"));
-    }
-
-    async fn set_mode(&mut self, mode: Mode) -> bool {
-        self.agent.set_mode(mode);
-        true
     }
 
     async fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool {
@@ -404,11 +404,12 @@ impl CommandSurface for GatewaySurface<'_, '_> {
             },
             false => {
                 let Some(fusion) = self.ctx.config.effective_fusion() else {
-                    return self.say(
+                    let config = crate::platform::paths::shown("config.toml");
+                    return self.say(format!(
                         "fusion needs at least one configured provider — set [fusion] in \
-                         ~/.wizard/config.toml on the machine running the gateway, then /fusion \
-                         to turn it on",
-                    );
+                         {config} on the machine running the gateway, then /fusion \
+                         to turn it on"
+                    ));
                 };
                 match self.ctx.config.build_fusion_from(&fusion) {
                     Ok(provider) => {

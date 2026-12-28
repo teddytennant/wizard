@@ -32,7 +32,7 @@ Checks, in the order they run:
 - **gateway**: when `gateway.kind = "telegram"`, four lines: the kind, **gateway token** (present or missing, naming `credentials.toml` or the env var it came from, never the secret itself), **gateway allow-list**, and **gateway process**. With `kind = "none"` it is one skip line, unless a telegram token is stored under `[keys]`, which is a failure because the gateway will never start
 - **gateway allow-list**: `gateway.allowed_chat_ids` names at least one chat. An empty list is a **failure**, not a note: the list is a closed allow-list, so empty means the bot refuses every inbound message and replies to nobody. Configs written before that semantics changed still carry an empty list, which is exactly why this is loud
 - **gateway process**: `pgrep -af wizard` finds a running `wizard --gateway`. Not finding one is a **failure**, not a note, on the same reasoning as the allow-list: a configured telegram gateway with no process behind it answers nobody. Only a `pgrep` that cannot be run at all is a skip. This is the check most likely to be red on a machine where the gateway is a systemd unit on another host, so read the caveat below before scripting the exit code
-- **system prompt**: never a failure, always a measurement: section count, total size, estimated tokens, the size at which a provider-side prompt cache should be cut, and a per-section breakdown, every size in KiB. It measures the baked prompt for the configured mode, so skills, `AGENTS.md` and the memory index are left out
+- **system prompt**: never a failure, always a measurement: section count, total size, estimated tokens, the size at which a provider-side prompt cache should be cut, and a per-section breakdown, every size in KiB. It measures the built-in Genie prompt, so skills, `AGENTS.md` and the memory index are left out
 - **credentials**: `~/.wizard/credentials.toml` parses strictly (a corrupt file otherwise degrades silently to "no stored keys") and is not readable by other local users. An absent file is a skip, and so is the whole check on a filesystem that cannot answer the permission question
 - **secret storage**: the paths beside it that are just as sensitive and have no check of their own are owner-only too: `~/.wizard` itself, `logs/`, `sessions/`, and the two OAuth token files. Absent paths are skipped, not failed. A loose path is a failure only when the filesystem could carry the fix, which doctor establishes by creating a private probe directory and reading its mode back: where it cannot (exFAT, FAT32, WSL DrvFs, a share without POSIX modes, all of which `WIZARD_HOME` is allowed to point at) the same finding is reported as a skip, because failing the exit code forever over a `chmod` the filesystem cannot honour would break the preflight idiom below. A path that exists but cannot be stat'd at all is a failure rather than a silent pass; a platform that has no answer to the question is a skip
 - **cloud route**: shown when the Claude Code provider is configured or `CLAUDE_CODE_USE_BEDROCK`, `_VERTEX` or `_FOUNDRY` is on, in the shell or in the `env` block of `~/.wizard/settings.json` (`/setup-bedrock` and `/setup-vertex` write it). Names the cloud and what it still lacks (region, project, resource, credentials), reading variables and credential files without calling anything. A route that is on and incomplete fails; no route is a skip. See [cloud equivalents](cloud-equivalents.md#bedrock-vertex-and-foundry)
@@ -47,13 +47,13 @@ Checks, in the order they run:
 Every network probe is bounded, so doctor never hangs: provider health probes are capped at 5 seconds, and each MCP handshake gets the runtime's own 20-second connect budget, the same one the agent allows, so a slow-starting `npx`/`uvx` server that works in a session does not fail here. Exit code: 0 when no check failed (`–` skips are not failures), 1 otherwise. Use it as a preflight in scripts:
 
 ```sh
-wizard doctor && wizard --mode sovereign -p "task"
+wizard doctor && wizard -p "task"
 ```
 
 Two caveats if you script the exit code, both of them telegram gateways:
 
 - An existing gateway configured before the allow-list became closed fails **gateway allow-list** until you add a chat id, which flips a previously green `wizard doctor` to exit 1. That is a real finding rather than noise, since the bot is answering nobody, but it is a change in what a green run means.
-- With `gateway.kind = "telegram"` set, **gateway process** fails whenever no `wizard --gateway` is running on *this* machine. That is the normal state of a laptop whose gateway runs on a server, and of any machine where you configured the gateway but only ever use the TUI, so the preflight above refuses to start a perfectly good sovereign run. Either keep `kind = "none"` on machines that do not host the gateway, or check the report instead of the exit code (`wizard doctor | grep '^✗'`).
+- With `gateway.kind = "telegram"` set, **gateway process** fails whenever no `wizard --gateway` is running on *this* machine. That is the normal state of a laptop whose gateway runs on a server, and of any machine where you configured the gateway but only ever use the TUI, so the preflight above refuses to start a perfectly good headless run. Either keep `kind = "none"` on machines that do not host the gateway, or check the report instead of the exit code (`wizard doctor | grep '^✗'`).
 
 `/doctor` in the TUI runs the same battery and prints the report to the transcript.
 
@@ -121,7 +121,6 @@ A one-shot snapshot of the running session. The TUI prints something like:
 ```
 model: qwen3-30b
 provider: local (LlamaCpp @ http://127.0.0.1:11435)
-mode: genie
 effort: default
 session: 2026-06-11T09-30-00
 usage: 1200 prompt + 240 completion tokens

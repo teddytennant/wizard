@@ -86,7 +86,11 @@ fn row(run: &Subagent, now: u64) -> String {
         (Some(_), None) => format!("{name} · done in {clock}"),
         (Some(_), Some(why)) => {
             let why = why.lines().next().unwrap_or_default();
-            format!("{name} · failed after {clock}: {why}")
+            match why {
+                // the user's stop, which is not a failure
+                "cancelled" | "stopped" => format!("{name} · stopped after {clock}"),
+                _ => format!("{name} · failed after {clock}: {why}"),
+            }
         }
     }
 }
@@ -159,6 +163,18 @@ mod tests {
         );
         assert!(rows(&done, 110 + SHOW_ENDED_SECS, 80).is_empty());
         assert!(!live(&done, 110 + SHOW_ENDED_SECS));
+    }
+
+    #[test]
+    fn a_stopped_run_did_not_fail() {
+        for why in ["cancelled", "stopped"] {
+            let stopped = Subagent {
+                ended: Some(103),
+                failed: Some(why.into()),
+                ..run("worker", "thinking", 100)
+            };
+            assert_eq!(rows(&[stopped], 104, 80), ["worker · stopped after 0:03"]);
+        }
     }
 
     #[test]

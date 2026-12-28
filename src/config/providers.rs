@@ -21,10 +21,10 @@ pub const OPENAI_MODELS: &[&str] = &[
 
 /// Anthropic models offered in pickers (first is the default).
 pub const ANTHROPIC_MODELS: &[&str] = &[
-    "claude-fable-5",
-    "claude-opus-4-8",
-    "claude-sonnet-5",
-    "claude-haiku-4-5",
+    "claude-fable-5-2",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-haiku-5-5",
 ];
 
 /// xAI models offered in pickers. The first is the offline floor,
@@ -46,7 +46,7 @@ pub const ANTHROPIC_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 
 /// OpenRouter's default here. Not the Auto Router: it can hand a
 /// tool-calling turn to a model without tool support.
-pub const OPENROUTER_MODEL: &str = "anthropic/claude-sonnet-5";
+pub const OPENROUTER_MODEL: &str = "anthropic/claude-sonnet-5.6";
 
 /// One cloud provider that needs only a key.
 pub struct KeyProvider {
@@ -179,6 +179,17 @@ impl State {
             State::NotInstalled => "not installed",
             State::SignedOut => "signed out",
             State::NotRunning => "not running",
+        }
+    }
+
+    /// [`label`](Self::label) as what follows a provider's name in a sentence.
+    fn after_name(self) -> &'static str {
+        match self {
+            State::Ready => "is ready",
+            State::NeedsKey => "needs a key",
+            State::NotInstalled => "is not installed",
+            State::SignedOut => "is signed out",
+            State::NotRunning => "is not running",
         }
     }
 }
@@ -347,7 +358,7 @@ impl Needs {
     /// The word for it in the answer to `/provider add`, which the looks read.
     pub fn word(self) -> &'static str {
         match self {
-            Needs::Nothing => "nothing",
+            Needs::Nothing => "no key needed",
             Needs::Key => "key",
             Needs::AccountAndKey => "account and key",
             Needs::Url => "url",
@@ -460,11 +471,11 @@ pub fn listing(config: &Config, current: &str, env: &dyn Fn(&str) -> Option<Stri
     for provider in &config.providers {
         let state = state(provider);
         out.push_str(&format!(
-            "\n- {} ({}) {} @ {} · {}",
+            "\n- {} ({}) {}{} · {}",
             provider.name,
             provider.kind,
             provider.model,
-            provider.base_url,
+            ProviderConfig::at_url(&provider.base_url),
             state.label()
         ));
         if let Some(fix) = fix(provider, state) {
@@ -488,6 +499,12 @@ pub fn listing(config: &Config, current: &str, env: &dyn Fn(&str) -> Option<Stri
     out
 }
 
+/// `text`, a listing or a refusal from here, for a surface where `/login`
+/// signs in without leaving it.
+pub fn in_place(text: String) -> String {
+    text.replace("wizard --login ", "/login ")
+}
+
 /// Why a turn on the provider named `current` cannot work, with the
 /// listing, or `None` when it can be tried. Lets a surface answer at once
 /// instead of sending a request that is known to fail.
@@ -504,10 +521,50 @@ pub fn blocked(
     let state = state(provider);
     let fix = fix(provider, state)?;
     Some(format!(
-        "{current} is {}: {fix}\n\n{}",
-        state.label(),
+        "{current} {}: {fix}\n\n{}",
+        state.after_name(),
         listing()
     ))
+}
+
+/// Whether `what` is a server's address rather than a provider's name.
+fn looks_like_url(what: &str) -> bool {
+    let port = |(_, rest): (&str, &str)| rest.starts_with(|c: char| c.is_ascii_digit());
+    what.contains("://")
+        || what == "localhost"
+        || what.contains(['.', '/'])
+        || what.rsplit_once(':').is_some_and(port)
+}
+
+/// A server address as typed, made a base URL: `http://` for one on this
+/// machine or a private network, `https://` for any other that names no scheme.
+pub fn with_scheme(typed: &str) -> Result<String, String> {
+    let typed = typed.trim();
+    let wrong =
+        || format!("{typed} is not a server address. Write it like http://127.0.0.1:8080/v1");
+    let url = if typed.contains("://") {
+        typed.to_string()
+    } else {
+        let host = reqwest::Url::parse(&format!("http://{typed}")).map_err(|_| wrong())?;
+        let host = host.host_str().ok_or_else(wrong)?;
+        let private = match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V4(ip)) => {
+                ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+            }
+            Ok(std::net::IpAddr::V6(ip)) => {
+                ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+            }
+            // a name with no dot is a machine on this network
+            Err(_) => !host.contains('.') || host.ends_with(".local"),
+        };
+        format!("{}://{typed}", if private { "http" } else { "https" })
+    };
+    match reqwest::Url::parse(&url) {
+        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") && parsed.has_host() => {
+            Ok(url.trim_end_matches('/').to_string())
+        }
+        _ => Err(wrong()),
+    }
 }
 
 /// The exported value of `name`, when it has one that is not blank.
@@ -564,6 +621,8 @@ pub fn ollama_models(base_url: &str) -> Vec<String> {
 pub struct Add {
     pub provider: ProviderConfig,
     pub key: Option<String>,
+    /// This is a configured provider getting a new key, not a new entry.
+    pub rekeys: bool,
 }
 
 /// What `/provider add` says when it cannot tell what to add.
@@ -601,7 +660,28 @@ pub fn plan_add(
             .filter(|value| !value.is_empty() && **value != "-")
             .map(|value| value.to_string())
     };
-    if what.starts_with("http://") || what.starts_with("https://") {
+    // A configured provider and a key: that entry gets the key and keeps its
+    // server and model. Cloudflare's second word is the account, which is
+    // part of the server, so naming one sets the entry up afresh.
+    if let Some(existing) = config.providers.iter().find(|p| p.name == what)
+        && matches!(existing.credentials(), Credentials::ApiKey { .. })
+        && let Some(key) = arg(0)
+        && !(existing.kind == ProviderKind::CLOUDFLARE && arg(1).is_some())
+    {
+        let mut provider = existing.clone();
+        // the typed key wins over an exported one
+        provider.api_key_env = Some(String::new());
+        if let Some(model) = arg(1) {
+            provider.model = model;
+        }
+        return Ok(Add {
+            provider,
+            key: Some(key),
+            rekeys: true,
+        });
+    }
+    if looks_like_url(what) {
+        let what = &with_scheme(what)?;
         if registry::installed(&ProviderKind::OPENAI).is_none() {
             return Err(registry::unknown(&ProviderKind::OPENAI).to_string());
         }
@@ -619,6 +699,7 @@ pub fn plan_add(
                 ..ProviderConfig::default()
             },
             key: arg(0),
+            rekeys: false,
         });
     }
     match what {
@@ -638,15 +719,18 @@ pub fn plan_add(
                     ..ProviderConfig::default()
                 },
                 key: None,
+                rekeys: false,
             })
         }
         "claude-code" => Ok(Add {
             provider: crate::llm::providers::claude_code::provider_config(),
             key: None,
+            rekeys: false,
         }),
         "cursor" => Ok(Add {
             provider: crate::llm::providers::cursor::provider_config(),
             key: None,
+            rekeys: false,
         }),
         "chatgpt" if registry::installed(&ProviderKind::CHATGPT_OAUTH).is_some() => {
             if !chatgpt_signed_in() {
@@ -663,6 +747,7 @@ pub fn plan_add(
             Ok(Add {
                 provider,
                 key: None,
+                rekeys: false,
             })
         }
         "cloudflare" if registry::installed(&ProviderKind::CLOUDFLARE).is_some() => {
@@ -679,6 +764,7 @@ pub fn plan_add(
                     ..ProviderConfig::default()
                 },
                 key: Some(token),
+                rekeys: false,
             })
         }
         name => plan_keyed(name, arg(0), arg(1), env),
@@ -711,7 +797,11 @@ fn plan_keyed(
             ));
         }
     }
-    Ok(Add { provider, key })
+    Ok(Add {
+        provider,
+        key,
+        rekeys: false,
+    })
 }
 
 /// A name for the server at `url`: `local` on this machine, otherwise the
@@ -774,15 +864,59 @@ pub async fn check(add: &mut Add) -> Check {
 }
 
 /// What a server lists under `/models`: empty when it lists none or says nothing in
-/// [`CHECK_TIMEOUT`]. The first-run setup offers these, where [`check`] takes the first.
-pub async fn server_models(provider: &ProviderConfig) -> Vec<String> {
+/// [`CHECK_TIMEOUT`], an error when it refuses the key. The first-run setup offers
+/// these, where [`check`] takes the first.
+///
+/// An address with no `/v1` that answers 404 is asked once more with it, and the
+/// second value is that address when it is the one that answers.
+pub async fn server_models(
+    provider: &ProviderConfig,
+) -> (Result<Vec<String>, String>, Option<String>) {
+    let mut answer = list_models_of(provider).await;
+    let mut moved = None;
+    let base = provider.base_url.trim_end_matches('/');
+    if matches!(answer, Listing::NotFound) && !base.ends_with("/v1") {
+        let mut with = provider.clone();
+        with.base_url = format!("{base}/v1");
+        match list_models_of(&with).await {
+            Listing::NotFound | Listing::Nothing => {}
+            found => (answer, moved) = (found, Some(with.base_url)),
+        }
+    }
+    let models = match answer {
+        Listing::Models(models) => Ok(models),
+        Listing::Refused(reason) => Err(reason),
+        Listing::NotFound | Listing::Nothing => Ok(Vec::new()),
+    };
+    (models, moved)
+}
+
+enum Listing {
+    Models(Vec<String>),
+    Refused(String),
+    NotFound,
+    Nothing,
+}
+
+async fn list_models_of(provider: &ProviderConfig) -> Listing {
     let Ok(client) = provider.build() else {
-        return Vec::new();
+        return Listing::Nothing;
     };
     match tokio::time::timeout(CHECK_TIMEOUT, client.list_models()).await {
-        Ok(Ok(models)) => models,
-        _ => Vec::new(),
+        Ok(Ok(models)) => Listing::Models(models),
+        Ok(Err(err)) if status_of(&err) == Some(404) => Listing::NotFound,
+        Ok(Err(err)) => match rejection(&url_host(&provider.base_url), &err) {
+            Check::Rejected(reason) => Listing::Refused(reason),
+            Check::Ok | Check::Unreachable(_) => Listing::Nothing,
+        },
+        Err(_) => Listing::Nothing,
     }
+}
+
+/// The HTTP status a provider's error came with.
+pub fn status_of(err: &anyhow::Error) -> Option<u16> {
+    err.downcast_ref::<crate::llm::ProviderError>()
+        .and_then(|provider| provider.status)
 }
 
 async fn ask(provider: &mut ProviderConfig) -> Check {
@@ -814,9 +948,7 @@ async fn ask(provider: &mut ProviderConfig) -> Check {
 
 /// Plain words for a failed check: the status, never the response body.
 pub fn rejection(host: &str, err: &anyhow::Error) -> Check {
-    let status = err
-        .downcast_ref::<crate::llm::ProviderError>()
-        .and_then(|provider| provider.status);
+    let status = status_of(err);
     // Cloudflare answers 403 to a wrong account id as readily as to a bad
     // token, so its line names both.
     let what = if host.contains("cloudflare") {
@@ -866,20 +998,137 @@ pub fn remove(config: &mut Config, name: &str) -> Result<String, String> {
     Ok(said)
 }
 
-/// What to do about a turn that failed on the provider, as a line to print
-/// under the error. `None` for a failure that is not the provider's setup.
-pub fn advice(err: &anyhow::Error) -> Option<&'static str> {
-    let provider = err.downcast_ref::<crate::llm::ProviderError>()?;
-    match provider.status {
-        Some(401 | 403) => Some(
-            "The provider refused the key. Replace it with /provider add <name> <key>, \
-             or switch with /provider.",
-        ),
-        None if !provider.malformed => {
-            Some("Nothing answered. /provider shows what is set up and switches.")
+/// What can be done about a turn that failed on the provider. [`advice`] and
+/// [`advise_shell`] both word this, so they cannot disagree about the case.
+enum Remedy {
+    /// An API key provider refused its key.
+    NewKey,
+    /// A subscription refused the sign-in. Each is a command as typed: inside
+    /// wizard (`/…` is a slash command there), and from a shell.
+    SignIn { inside: String, shell: String },
+    /// A server with no key or account refused the request.
+    Refused,
+    /// The request got no answer at all, not one that broke off half way.
+    Silent,
+}
+
+/// `None` for a failure that is not the provider's setup.
+fn remedy(err: &anyhow::Error, provider: &ProviderConfig) -> Option<Remedy> {
+    let failed = err.downcast_ref::<crate::llm::ProviderError>()?;
+    Some(match failed.status {
+        Some(401 | 403) => match provider.credentials() {
+            Credentials::ApiKey { .. } => Remedy::NewKey,
+            Credentials::Local => Remedy::Refused,
+            Credentials::Account { login } => {
+                let (inside, shell) = match login.as_str() {
+                    // These two sign in with their own program. `wizard
+                    // --login` leaves a sign-in it believes in alone.
+                    "claude" => (
+                        crate::llm::providers::claude_code::LOGIN_COMMAND.to_string(),
+                        None,
+                    ),
+                    "cursor" => (
+                        crate::llm::providers::cursor::LOGIN_COMMAND.to_string(),
+                        None,
+                    ),
+                    // `--login xai` keeps the session that was just refused.
+                    "xai" => (
+                        "/login xai force".to_string(),
+                        Some("/login xai force` inside `wizard".to_string()),
+                    ),
+                    other => (
+                        format!("/login {other}"),
+                        Some(format!("wizard --login {other}")),
+                    ),
+                };
+                let shell = shell.unwrap_or_else(|| inside.clone());
+                Remedy::SignIn { inside, shell }
+            }
+        },
+        None if err.chain().any(|cause| {
+            cause
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|source| source.is_connect() || source.is_request())
+        }) =>
+        {
+            Remedy::Silent
         }
-        _ => None,
-    }
+        _ => return None,
+    })
+}
+
+/// The variable this provider's key was to come from, when there is no key.
+fn unset_key_var(provider: &ProviderConfig) -> Option<String> {
+    provider
+        .key_env_name()
+        .filter(|_| provider.api_key().is_empty())
+}
+
+/// What to do about a turn `provider` failed, as a line to print under the
+/// error inside wizard. `None` for a failure that is not the provider's setup.
+pub fn advice(err: &anyhow::Error, provider: &ProviderConfig) -> Option<String> {
+    Some(match remedy(err, provider)? {
+        Remedy::NewKey => {
+            let name = &provider.name;
+            if let Some(var) = unset_key_var(provider)
+                && !name.contains(char::is_whitespace)
+            {
+                return Some(format!(
+                    "${var} is not set (or is empty), so no key was sent. Set it and start \
+                     Wizard again, store a key with `/provider add {name} <key>`, or switch \
+                     with `/provider`."
+                ));
+            }
+            // A name with a space in it cannot be typed as one word.
+            if name.contains(char::is_whitespace) {
+                format!(
+                    "The provider refused the key: check the key under '{name}' in \
+                     credentials.toml, or switch with `/provider`."
+                )
+            } else {
+                // Cloudflare's line takes an account id too, but only to add.
+                format!(
+                    "The provider refused the key. Replace it with \
+                     `/provider add {name} <key>`, or switch with `/provider`."
+                )
+            }
+        }
+        Remedy::SignIn { inside, .. } => {
+            format!("Sign in again with `{inside}`, or switch with `/provider`.")
+        }
+        Remedy::Refused => {
+            "The server refused the request. `/provider` shows what is set up and switches."
+                .to_string()
+        }
+        Remedy::Silent => {
+            "Nothing answered. `/provider` shows what is set up and switches.".to_string()
+        }
+    })
+}
+
+/// [`advice`] for a run started from a shell, where `/provider` cannot be
+/// typed, put on the error so every way of printing it says it.
+pub fn advise_shell(err: anyhow::Error, provider: &ProviderConfig) -> anyhow::Error {
+    let other = "or pick another provider with --provider <name>.";
+    let advice = match remedy(&err, provider) {
+        Some(Remedy::SignIn { shell, .. }) => format!("Sign in again with `{shell}`, {other}"),
+        Some(Remedy::NewKey) if let Some(var) = unset_key_var(provider) => format!(
+            "${var} is not set (or is empty), so no key was sent. Export ${var} and run \
+             again, {other}"
+        ),
+        Some(Remedy::NewKey) => {
+            let place = match provider.key_env_name() {
+                Some(var) => format!("in ${var}"),
+                None => format!("under '{}' in credentials.toml", provider.name),
+            };
+            format!("The provider refused the key: check the key {place}, {other}")
+        }
+        Some(Remedy::Silent) => {
+            format!("Nothing answered. Check that the server is running, {other}")
+        }
+        Some(Remedy::Refused) | None => return err,
+    };
+    err.context(crate::llm::Advice(advice))
 }
 
 // The names these tests add are OpenAI's and Anthropic's.
@@ -957,6 +1206,26 @@ mod tests {
             unknown.contains("openai") && unknown.contains("ollama"),
             "{unknown}"
         );
+    }
+
+    #[test]
+    fn an_address_without_a_scheme_gets_one() {
+        for (typed, url) in [
+            ("127.0.0.1:18765", "http://127.0.0.1:18765"),
+            ("localhost:8080/v1/", "http://localhost:8080/v1"),
+            ("192.168.1.9:8000/v1", "http://192.168.1.9:8000/v1"),
+            ("[::1]:8080", "http://[::1]:8080"),
+            ("gpubox:8000", "http://gpubox:8000"),
+            ("api.example.com/v1", "https://api.example.com/v1"),
+            ("http://api.example.com/v1", "http://api.example.com/v1"),
+        ] {
+            assert_eq!(with_scheme(typed).as_deref(), Ok(url), "{typed}");
+        }
+        for typed in ["", "ftp://host/v1", "http://", "two words"] {
+            assert!(with_scheme(typed).is_err(), "{typed}");
+        }
+        let add = plan_add("127.0.0.1:18765", &[], &Config::default(), &|_| None).expect("adds");
+        assert_eq!(add.provider.base_url, "http://127.0.0.1:18765");
     }
 
     #[test]
@@ -1075,7 +1344,9 @@ mod tests {
         }
         let text = add_menu(&Config::default(), &env);
         assert!(
-            text.starts_with("providers to add:\n- groq · Groq · nothing · $GROQ_API_KEY is set\n"),
+            text.starts_with(
+                "providers to add:\n- groq · Groq · no key needed · $GROQ_API_KEY is set\n"
+            ),
             "{text}"
         );
         assert!(text.contains("\n- openai · OpenAI · key\n"), "{text}");
@@ -1178,6 +1449,17 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_without_a_key_is_said_in_a_sentence() {
+        let mut config = config_with(&[("cloud", OPENAI_BASE_URL)]);
+        config.providers[0].name = "unit-test-no-such-key".to_string();
+        let why = blocked(&config, "unit-test-no-such-key", &no_env).expect("blocked");
+        assert!(
+            why.starts_with("unit-test-no-such-key needs a key: /provider add"),
+            "{why}"
+        );
+    }
+
+    #[test]
     fn a_turn_is_blocked_only_when_its_provider_cannot_answer() {
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let up = listener.local_addr().expect("addr").port();
@@ -1271,6 +1553,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_address_without_v1_is_asked_again_with_it() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut request = [0; 2048];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let (status, body) = match request[..read].starts_with(b"GET /v1/models ") {
+                    true => ("200 OK", r#"{"data":[{"id":"m"}]}"#),
+                    false => ("404 Not Found", "no"),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let url = format!("http://127.0.0.1:{port}");
+        let mut provider = config_with(&[("fake", url.as_str())]).providers.remove(0);
+        let (models, moved) = server_models(&provider).await;
+        assert_eq!(models, Ok(vec!["m".to_string()]));
+        assert_eq!(moved, Some(format!("{url}/v1")));
+
+        provider.base_url = format!("{url}/v1");
+        assert_eq!(server_models(&provider).await.1, None);
+    }
+
+    #[tokio::test]
     async fn a_server_that_is_down_cannot_be_added_without_a_model() {
         let url = format!("http://127.0.0.1:{}/v1", closed_port());
         let mut add = plan_add(&url, &[], &Config::default(), &no_env).expect("planned");
@@ -1286,14 +1600,106 @@ mod tests {
         assert!(matches!(check(&mut named).await, Check::Unreachable(_)));
     }
 
-    #[test]
-    fn advice_is_for_a_refused_key_and_a_silent_server_only() {
+    #[tokio::test]
+    async fn advice_is_for_a_refused_key_and_a_silent_server_only() {
+        let provider = keyed_provider("openai").expect("a preset");
+        let advice = |err: &anyhow::Error| advice(err, &provider);
         let refused = anyhow::Error::new(crate::llm::ProviderError::http(401, "no"));
         assert!(advice(&refused).is_some_and(|line| line.contains("/provider add")));
-        let silent = anyhow::Error::new(crate::llm::ProviderError::transport("refused"));
+        let refusal = reqwest::Client::new()
+            .get("http://127.0.0.1:1/")
+            .send()
+            .await
+            .expect_err("nothing listens there");
+        let silent =
+            anyhow::Error::new(refusal).context(crate::llm::ProviderError::transport("refused"));
         assert!(advice(&silent).is_some_and(|line| line.contains("/provider")));
+        // a reply that broke off half way: something did answer
+        let cut = anyhow::Error::new(crate::llm::ProviderError::transport("stream dropped"));
+        assert_eq!(advice(&cut), None);
         let limited = anyhow::Error::new(crate::llm::ProviderError::http(429, "slow down"));
         assert_eq!(advice(&limited), None);
         assert_eq!(advice(&anyhow::anyhow!("a tool failed")), None);
+    }
+
+    /// The commands a line of advice names, each between backticks.
+    fn commands(line: &str) -> Vec<String> {
+        line.split('`')
+            .skip(1)
+            .step_by(2)
+            .map(|command| command.replace("<key>", "sk-new"))
+            .collect()
+    }
+
+    #[test]
+    fn every_command_the_advice_names_works_for_every_kind() {
+        use crate::commands::{ProviderAction, SlashCommand};
+        use clap::Parser;
+
+        let mut providers: Vec<ProviderConfig> = registry::kinds()
+            .into_iter()
+            .map(|kind| ProviderConfig {
+                name: kind.as_str().to_string(),
+                kind,
+                base_url: "http://127.0.0.1:1/v1".to_string(),
+                model: "m".to_string(),
+                ..ProviderConfig::default()
+            })
+            .collect();
+        // an endpoint of your own, under the name setup writes and another
+        for name in ["custom", "fake"] {
+            let mut own = config_with(&[(name, "http://127.0.0.1:1/v1")]).providers;
+            providers.append(&mut own);
+        }
+        let refused = anyhow::Error::new(crate::llm::ProviderError::http(401, "no"));
+        let mut keyless = providers.last().expect("a provider").clone();
+        keyless.api_key_env = Some("WIZARD_TEST_NEVER_SET".to_string());
+        let shell = anyhow::Error::new(crate::llm::ProviderError::http(401, "no"));
+        let shell = format!("{:#}", advise_shell(shell, &keyless));
+        for line in [shell, advice(&refused, &keyless).expect("advice")] {
+            assert!(line.contains("$WIZARD_TEST_NEVER_SET is not set"), "{line}");
+        }
+        for provider in providers {
+            let config = Config {
+                providers: vec![provider.clone()],
+                ..Config::default()
+            };
+            let inside = advice(&refused, &provider).expect("advice");
+            let by_key = matches!(provider.credentials(), Credentials::ApiKey { .. });
+            assert_eq!(
+                inside.contains("key"),
+                by_key,
+                "{}: {inside}",
+                provider.name
+            );
+            let shell = advise_shell(
+                anyhow::Error::new(crate::llm::ProviderError::http(401, "no")),
+                &provider,
+            );
+            let shell = format!("{shell:#}");
+            for command in commands(&inside).into_iter().chain(commands(&shell)) {
+                let words: Vec<&str> = command.split_whitespace().collect();
+                match words[0] {
+                    "claude" => assert_eq!(command, "claude auth login"),
+                    "cursor-agent" => assert_eq!(command, "cursor-agent login"),
+                    "wizard" => {
+                        crate::cli::Cli::try_parse_from(words).expect("parses");
+                    }
+                    _ => match SlashCommand::parse(&command).expect("a slash command") {
+                        Ok(SlashCommand::Provider(ProviderAction::Connect { what, args })) => {
+                            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                            let add = plan_add(&what, &args, &config, &no_env)
+                                .unwrap_or_else(|err| panic!("{command}: {err}"));
+                            assert!(add.rekeys, "{command}");
+                            assert_eq!(add.key.as_deref(), Some("sk-new"));
+                            assert_eq!(add.provider.base_url, provider.base_url);
+                            assert_eq!(add.provider.kind, provider.kind);
+                        }
+                        Ok(_) => {}
+                        Err(err) => panic!("{command}: {err}"),
+                    },
+                }
+            }
+        }
     }
 }
