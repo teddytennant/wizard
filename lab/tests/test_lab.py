@@ -225,15 +225,17 @@ class Running(Lab):
         """Whichever of its gits finds it gone, the snapshot is of nothing: not an error, and not the files of the last one."""
         for step in ("add", "ls-files", "update-index", "write-tree"):
             with self.subTest(step):
-                gone, bin, armed = self.root / f"gone-{step}", self.root / f"bin-{step}", self.root / f"armed-{step}"
+                gone, bin = self.root / f"gone-{step}", self.root / f"bin-{step}"
                 gone.mkdir()
                 bin.mkdir()
                 (gone / "a.txt").write_text("a\n")
-                (bin / "git").write_text(f'#!/bin/sh\ncase " $* " in *" {step} "*) [ -e {armed} ] && rm -rf {gone};; esac\nexec {shutil.which("git")} "$@"\n')
+                (bin / "git").write_text(f'#!/bin/sh\ncase " $* " in *" {step} "*) [ -e {gone}/armed ] && rm -rf {gone};; esac\nexec {shutil.which("git")} "$@"\n')
                 (bin / "git").chmod(0o755)
-                self.lab("run", f"$ touch {armed}; echo b > a.txt\n= x", "--dir", gone, PATH=f"{bin}:{os.environ['PATH']}")
+                # Files.reread calls update-index only if a file's ctime is at least the index's mtime in whole seconds.
+                stamp = 'touch -r a.txt "$LAB_HOME/runs/$LAB_RUN/files.git/index"; ' if step == "update-index" else ""
+                info = self.info("run", f"$ {stamp}touch armed; echo b > a.txt\n= x", "--dir", gone, PATH=f"{bin}:{os.environ['PATH']}")
                 self.assertFalse(gone.exists())
-                head = json.loads((self.root / "home/runs" / self.lab("ls").split()[0] / "head.json").read_text())
+                head = json.loads((self.root / "home/runs" / info["id"] / "head.json").read_text())
                 self.assertEqual(head["final"]["tree"], "4b825dc642cb6eb9a060e54bf8d69288fbee4904")  # git's empty tree
 
     def test_a_number_is_used_once_and_strangers_are_ignored(self):
