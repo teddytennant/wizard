@@ -434,7 +434,7 @@ jobs:
       # from this page by hand gets none of that enforcement — they are the one
       # reader who has to run the check themselves, and this is the page they
       # are standing on when they need it.
-      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         id: publish
         with:
           draft: false
