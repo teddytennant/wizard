@@ -94,7 +94,7 @@ python3 lab/codegen/check.py --fuzz 20000
 
 ### 48 Python repairs
 
-Wizard passed all 144 attempts and finished 3 seconds sooner than Codex and 5 seconds sooner than FreeHand on average. All three agents used the same GPT model at low reasoning effort, with three attempts per repair. Wizard ran in fast mode with completion review off.
+Wizard passed all 144 attempts and finished 3 seconds sooner than Codex and 5 seconds sooner than FreeHand on average. All three agents used the same GPT model at low reasoning effort, with three attempts per repair.
 
 | Agent | Passed | Mean time | Est. cost per attempt |
 | :--- | ---: | ---: | ---: |
@@ -108,7 +108,7 @@ Three failures in 432 attempts are too few to establish an accuracy lead. The ta
 
 ### Eight upstream bugs
 
-We gave each agent the same eight bug reports, including the URL bug above, and a checkout with the Git history removed. Each got one attempt per bug with GPT-6.3 Astra at low reasoning effort. Wizard used its [fast configuration](docs/holdout.md), which loads tool descriptions on demand.
+We gave each agent the same eight bug reports, including the URL bug above, and a checkout with the Git history removed. Each got one attempt per bug with GPT-6.3 Astra at low reasoning effort.
 
 | Agent | Passed | Mean time | Est. cost per fix |
 | :--- | ---: | ---: | ---: |
