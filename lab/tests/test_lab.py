@@ -776,13 +776,11 @@ class Forking(Lab):
         self.git("commit", "-qm", "first")
         commit = "git -c user.name=t -c user.email=t@t commit -q"
         script = f"$ echo c > c.txt; git add c.txt; {commit} -m second; git checkout -qb side; echo d > d.txt; git add d.txt\n= x"
-        self.lab("run", script, "-n", "2", "--check", "test -e d.txt")
+        kept = self.info("run", script, "-n", "2", "--check", "test -e d.txt")["kept"]
         self.assertEqual(self.git("log", "--format=%s").split(), ["second", "first"])
         self.assertEqual(self.git("status", "--short", "--branch").split("\n")[:2], ["## side", "A  d.txt"])
         self.git("fsck", "--strict")
-        kept = json.loads(self.lab("ls", "--json").splitlines()[-1])["id"]
-        self.lab("fork", kept, "--say", f"$ {commit} -m third\n= x")
-        fork = json.loads(self.lab("ls", "--json").splitlines()[-1])["id"]
+        fork = self.info("fork", kept, "--say", f"$ {commit} -m third\n= x")["id"]
         self.assertEqual(self.results(fork)[-1].split("\n")[0], "[no output]")
 
     def test_undo_takes_commits_back(self):
