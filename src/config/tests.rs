@@ -1008,6 +1008,12 @@ base_url = "https://openrouter.ai/api/v1"
 model = "openrouter/auto"
 
 [[providers]]
+name = "tr"
+kind = "trustedrouter"
+base_url = "https://api.trustedrouter.com/v1"
+model = "trustedrouter/auto"
+
+[[providers]]
 name = "x"
 kind = "xai"
 base_url = "https://api.x.ai/v1"
@@ -1058,6 +1064,7 @@ model = "auto"
             "openai",
             "anthropic",
             "openrouter",
+            "trustedrouter",
             "xai",
             "xaioauth",
             "chatgptoauth",
@@ -1209,6 +1216,10 @@ fn a_kinds_default_key_env_is_what_its_build_arm_used_to_pass() {
         Some(crate::llm::registry::defaults::OPENROUTER_KEY_ENV),
     );
     expect(
+        ProviderKind::TRUSTEDROUTER,
+        Some(crate::llm::registry::defaults::TRUSTEDROUTER_KEY_ENV),
+    );
+    expect(
         ProviderKind::XAI,
         Some(crate::llm::xai_oauth::DEFAULT_KEY_ENV),
     );
@@ -1236,6 +1247,7 @@ fn provider_kind_display_matches_serde_names() {
         (ProviderKind::OPENAI, "openai"),
         (ProviderKind::ANTHROPIC, "anthropic"),
         (ProviderKind::OPENROUTER, "openrouter"),
+        (ProviderKind::TRUSTEDROUTER, "trustedrouter"),
         (ProviderKind::XAI, "xai"),
         (ProviderKind::XAI_OAUTH, "xaioauth"),
         (ProviderKind::CLOUDFLARE, "cloudflare"),

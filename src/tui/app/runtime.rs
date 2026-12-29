@@ -688,6 +688,7 @@ impl Session {
             project_root: &self.project_root,
             mcp_path: &self.mcp_path,
             events: &self.events,
+            picked_current_model: false,
         }
     }
 
@@ -1141,6 +1142,9 @@ impl Session {
             }
             AppAction::Command(command) => {
                 self.commands().run(command).await;
+            }
+            AppAction::PickCurrentModel(model) => {
+                self.commands().pick_current_model(model).await;
             }
             AppAction::CycleMode => {
                 self.commands().cycle_mode();

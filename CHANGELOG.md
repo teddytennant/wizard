@@ -10,6 +10,10 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ## [Unreleased]
 
+### Added
+
+- TrustedRouter is a built-in provider, next to OpenRouter in `/provider` and the first-run setup. It reads `TRUSTEDROUTER_API_KEY` ([docs/getting-started.md](docs/getting-started.md#using-trustedrouter)).
+
 ## [2026.12.28] - 2026-12-28
 
 ### Added

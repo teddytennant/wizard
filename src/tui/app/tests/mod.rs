@@ -2352,10 +2352,13 @@ fn model_picker_with(items: Vec<(&str, &str)>) -> Picker {
 #[test]
 fn picker_model_type_to_filter_narrows_and_enter_selects() {
     let mut app = app();
+    let mut router = app.config.active();
+    router.name = "trustedrouter".into();
+    app.config.providers = vec![app.config.active(), router];
     app.picker = Some(model_picker_with(vec![
-        ("qwen3.6:27b", "local"),
-        ("llama4:8b", "local"),
-        ("claude-opus", "anthropic"),
+        ("local/qwen3.6:27b", ""),
+        ("local/llama4:8b", ""),
+        ("trustedrouter/anthropic/claude-opus", ""),
     ]));
 
     type_str(&mut app, "opus");
@@ -2367,7 +2370,10 @@ fn picker_model_type_to_filter_narrows_and_enter_selects() {
     let action = press(&mut app, KeyCode::Enter);
     match action {
         Some(AppAction::Command(SlashCommand::Model(Some(tag)))) => {
-            assert_eq!(tag, "claude-opus");
+            assert_eq!(
+                super::session::on_another_provider(&tag, &app.config),
+                Some(("trustedrouter", "anthropic/claude-opus"))
+            );
         }
         other => panic!("expected filtered model, got {other:?}"),
     }

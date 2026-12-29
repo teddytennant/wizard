@@ -1,6 +1,6 @@
 //! The OpenAI-compatible family: `https://api.openai.com`'s own
 //! Chat Completions endpoint, whatever else a user configures as
-//! `kind = "openai"`, and [`openrouter`].
+//! `kind = "openai"`, and [`openrouter`] and [`trustedrouter`].
 //!
 //! Almost nothing about talking to OpenAI is peculiar to OpenAI. The request
 //! shape, the SSE decoding, the bearer-token seam, the retry classification
@@ -24,6 +24,7 @@
 //! ChatGPT provider already has, authorized by the same API key.
 
 pub mod openrouter;
+pub mod trustedrouter;
 
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::wire::{OpenAiProvider, endpoint_takes_a_cache_key, prompt_cache_key};

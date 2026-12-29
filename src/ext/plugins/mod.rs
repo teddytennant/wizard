@@ -299,6 +299,7 @@ mod tests {
             "ollama",
             "openai",
             "openrouter",
+            "trustedrouter",
             "xai",
             "xaioauth",
         ] {

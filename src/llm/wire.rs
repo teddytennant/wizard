@@ -258,6 +258,33 @@ impl OpenAiProvider {
         }
     }
 
+    /// `GET path`: `Ok` when the endpoint answers it with a success status.
+    pub(crate) async fn probe(&self, path: &str) -> Result<()> {
+        let response = self
+            .send_authed(|| self.http.get(self.url(path)))
+            .await
+            .with_context(|| format!("cannot reach {}", self.base_url))?;
+        if !response.status().is_success() {
+            return Err(self.http_failure(response).await);
+        }
+        Ok(())
+    }
+
+    /// Read a model list, letting providers retain any extra fields they need.
+    pub(crate) async fn models_at<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
+        let response = self
+            .send_authed(|| self.http.get(self.url(path)))
+            .await
+            .with_context(|| format!("listing models from {}", self.base_url))?;
+        if !response.status().is_success() {
+            return Err(self.http_failure(response).await);
+        }
+        response
+            .json()
+            .await
+            .context("failed to parse /models response")
+    }
+
     /// Error for a non-success HTTP response, with the token source's hint
     /// appended on 401 and 403 (e.g. OAuth plan gating).
     ///
@@ -604,14 +631,7 @@ fn build_messages(messages: &[ChatMessage]) -> Vec<Value> {
 #[async_trait]
 impl LlmProvider for OpenAiProvider {
     async fn health(&self) -> Result<()> {
-        let response = self
-            .send_authed(|| self.http.get(self.url("/models")))
-            .await
-            .with_context(|| format!("cannot reach {}", self.base_url))?;
-        if !response.status().is_success() {
-            return Err(self.http_failure(response).await);
-        }
-        Ok(())
+        self.probe("/models").await
     }
 
     async fn supports_native_tools(&self, _model: &str) -> Result<bool> {
@@ -621,17 +641,7 @@ impl LlmProvider for OpenAiProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<String>> {
-        let response = self
-            .send_authed(|| self.http.get(self.url("/models")))
-            .await
-            .with_context(|| format!("listing models from {}", self.base_url))?;
-        if !response.status().is_success() {
-            return Err(self.http_failure(response).await);
-        }
-        let models: ModelsResponse = response
-            .json()
-            .await
-            .context("failed to parse /models response")?;
+        let models: ModelsResponse = self.models_at("/models").await?;
         Ok(newest_first(models.data))
     }
 
