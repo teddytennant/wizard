@@ -1,6 +1,6 @@
 pkgbase = wizard
 	pkgdesc = One line. Your sovereign agent. Self-extending. Bring any model
-	pkgver = 2026.12.28
+	pkgver = 2026.12.29
 	pkgrel = 1
 	url = https://github.com/teddytennant/wizard
 	arch = x86_64
@@ -10,7 +10,7 @@ pkgbase = wizard
 	depends = gcc-libs
 	depends = glibc
 	options = !lto
-	source = wizard-2026.12.28.tar.gz::https://github.com/teddytennant/wizard/archive/refs/tags/v2026.12.28.tar.gz
-	sha256sums = 293a303da74676109fec173dcabf858d59d394c9beb21bbf3fc6ad5858ef8057
+	source = wizard-2026.12.29.tar.gz::https://github.com/teddytennant/wizard/archive/refs/tags/v2026.12.29.tar.gz
+	sha256sums = 22a6bb2e364d81054cfb909003101ce7bcc2f2701834cb16e6d255065ea666d1
 
 pkgname = wizard
