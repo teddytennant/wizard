@@ -1,6 +1,6 @@
 # Architecture
 
-The `wizard` binary runs one provider-agnostic agent loop. The native terminal client, `wizard-tui`, talks to it over ACP. The built-in terminal fallback, headless runs, MCP server, gateway, fleet and scheduler use the same loop. The tool set is native tools plus MCP servers plus scripted tools, with tiered self-extension. Providers are interchangeable: any OpenAI-compatible endpoint, Anthropic, xAI (key or OAuth), ChatGPT OAuth, OpenRouter, Cloudflare Workers AI, Ollama, or a local llama.cpp server whose `llama-server` lifecycle Wizard manages itself.
+The `wizard` binary runs one provider-agnostic agent loop. The native terminal client, `wizard-tui`, talks to it over ACP. The built-in terminal fallback, headless runs, MCP server, gateway, fleet and scheduler use the same loop. The tool set is native tools plus MCP servers plus scripted tools, with tiered self-extension. Providers are interchangeable: any OpenAI-compatible endpoint, Anthropic, xAI (key or OAuth), ChatGPT OAuth, OpenRouter, TrustedRouter, Cloudflare Workers AI, Ollama, or a local llama.cpp server whose `llama-server` lifecycle Wizard manages itself.
 
 ## High-level overview
 
@@ -106,7 +106,7 @@ All providers implement the `LlmProvider` trait (`llm/provider.rs`: health, mode
 
 - `llm/wire.rs`: the OpenAI Chat Completions wire protocol (request shape, SSE decoding, model-family field rules). The OpenAI-protocol providers build on it
 - `llm/providers/llamacpp/`: the default local path, plus the `llama-server` lifecycle
-- `llm/providers/openai/`: OpenAI, OpenRouter and the other OpenAI-compatible endpoints
+- `llm/providers/openai/`: OpenAI, OpenRouter, TrustedRouter and the other OpenAI-compatible endpoints
 - `llm/providers/anthropic.rs`, `llm/providers/ollama.rs`, `llm/providers/xai.rs`, `llm/providers/cloudflare.rs`
 - `llm/providers/chatgpt/`: ChatGPT subscription through the Codex backend
 - `llm/providers/claude_code/`, `llm/providers/cursor/`: Claude and Cursor subscriptions, driven through their own CLIs

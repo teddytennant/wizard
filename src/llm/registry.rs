@@ -97,6 +97,8 @@ impl ProviderKind {
     pub const ANTHROPIC: Self = Self::known("anthropic");
     /// OpenRouter, with a plain API key.
     pub const OPENROUTER: Self = Self::known("openrouter");
+    /// TrustedRouter, with a plain API key.
+    pub const TRUSTEDROUTER: Self = Self::known("trustedrouter");
     /// xAI (Grok), with a plain API key.
     pub const XAI: Self = Self::known("xai");
     /// xAI via account sign-in (`wizard --login xai`).
@@ -128,6 +130,13 @@ pub mod defaults {
     pub const OPENROUTER_MODEL: &str = "openrouter/auto";
     /// Env var holding an OpenRouter API key.
     pub const OPENROUTER_KEY_ENV: &str = "OPENROUTER_API_KEY";
+
+    /// TrustedRouter's Chat Completions base URL.
+    pub const TRUSTEDROUTER_BASE_URL: &str = "https://api.trustedrouter.com/v1";
+    /// TrustedRouter's automatic route, which picks a model per prompt.
+    pub const TRUSTEDROUTER_MODEL: &str = "trustedrouter/auto";
+    /// Env var holding a TrustedRouter API key.
+    pub const TRUSTEDROUTER_KEY_ENV: &str = "TRUSTEDROUTER_API_KEY";
 
     /// Workers AI's OpenAI-compatible base URL, with the account id left as
     /// [`CLOUDFLARE_ACCOUNT_ID_PLACEHOLDER`] for onboarding to fill in.
@@ -401,6 +410,7 @@ fn table() -> Vec<ProviderDescriptor> {
         ollama::descriptor(),
         openai::descriptor(),
         openai::openrouter::descriptor(),
+        openai::trustedrouter::descriptor(),
         xai::key_descriptor(),
         xai::oauth_descriptor(),
     ];
@@ -448,6 +458,7 @@ mod tests {
             "openai",
             "anthropic",
             "openrouter",
+            "trustedrouter",
             "xai",
             "xaioauth",
             "chatgptoauth",

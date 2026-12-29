@@ -170,6 +170,7 @@ mod tests {
             "claude",
             "xai",
             "openrouter",
+            "trustedrouter",
             "cloudflare",
             "chatgpt",
         ];

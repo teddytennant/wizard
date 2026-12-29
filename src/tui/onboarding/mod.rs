@@ -2251,6 +2251,7 @@ mod tests {
             ProviderKind::OLLAMA,
             ProviderKind::OPENAI,
             ProviderKind::OPENROUTER,
+            ProviderKind::TRUSTEDROUTER,
             ProviderKind::XAI,
             ProviderKind::XAI_OAUTH,
         ]
@@ -2430,6 +2431,9 @@ mod tests {
             crate::config::providers::OPENROUTER_MODEL
         );
         assert_ne!(openrouter.model(), "openrouter/auto");
+        // The same for TrustedRouter's own route.
+        let trustedrouter = rows.iter().find(|row| row.name == "trustedrouter").unwrap();
+        assert_ne!(trustedrouter.model(), "trustedrouter/auto");
     }
 
     #[test]

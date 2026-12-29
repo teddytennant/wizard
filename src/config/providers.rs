@@ -48,6 +48,9 @@ pub const ANTHROPIC_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 /// tool-calling turn to a model without tool support.
 pub const OPENROUTER_MODEL: &str = "anthropic/claude-sonnet-5.6";
 
+/// TrustedRouter's default here, a named model for the same reason.
+pub const TRUSTEDROUTER_MODEL: &str = "anthropic/claude-sonnet-5.6";
+
 /// One cloud provider that needs only a key.
 pub struct KeyProvider {
     pub label: &'static str,
@@ -108,6 +111,15 @@ pub fn key_providers(installed: &[ProviderKind]) -> Vec<KeyProvider> {
             base_url: defaults::OPENROUTER_BASE_URL,
             models: &[OPENROUTER_MODEL, defaults::OPENROUTER_MODEL],
             key_env: defaults::OPENROUTER_KEY_ENV,
+        },
+        KeyProvider {
+            label: "TrustedRouter",
+            short: "TrustedRouter",
+            name: "trustedrouter",
+            kind: ProviderKind::TRUSTEDROUTER,
+            base_url: defaults::TRUSTEDROUTER_BASE_URL,
+            models: &[TRUSTEDROUTER_MODEL, defaults::TRUSTEDROUTER_MODEL],
+            key_env: defaults::TRUSTEDROUTER_KEY_ENV,
         },
         KeyProvider {
             label: "Cloudflare Workers AI",

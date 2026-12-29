@@ -178,7 +178,7 @@ With no config, Wizard asks "How do you want to run Wizard?":
 - **Sign in with xAI**: browser sign-in, no API key. An xAI provider with no pinned model follows the newest flagship Grok; picking one with `/model` pins it.
 - **Sign in with ChatGPT**: browser sign-in on your ChatGPT plan. The model is `gpt-6-astra`, or `gpt-5.6-sol` on accounts it hasn't reached.
 - **Use your Claude subscription**: a Claude Pro or Max plan through Claude Code ([details](#using-a-claude-subscription)).
-- **Paste an API key**: pick the provider (Anthropic, OpenAI, xAI, OpenRouter, Cloudflare Workers AI, Gemini, DeepSeek, Groq, Mistral and more) and paste the key. If the provider's variable (`ANTHROPIC_API_KEY` and so on) is already exported, that provider is preselected and Enter keeps the variable. Wizard checks the key with one request; a rejected key comes back with the reason and nothing is saved, and a provider that doesn't answer within 3 seconds is saved unchecked. The last row, **Another OpenAI-compatible endpoint**, asks for a base URL (default `http://127.0.0.1:8080/v1`), a model id and an optional key, for vLLM, LM Studio, `llama-server` and similar servers.
+- **Paste an API key**: pick the provider (Anthropic, OpenAI, xAI, OpenRouter, TrustedRouter, Cloudflare Workers AI, Gemini, DeepSeek, Groq, Mistral and more) and paste the key. If the provider's variable (`ANTHROPIC_API_KEY` and so on) is already exported, that provider is preselected and Enter keeps the variable. Wizard checks the key with one request; a rejected key comes back with the reason and nothing is saved, and a provider that doesn't answer within 3 seconds is saved unchecked. The last row, **Another OpenAI-compatible endpoint**, asks for a base URL (default `http://127.0.0.1:8080/v1`), a model id and an optional key, for vLLM, LM Studio, `llama-server` and similar servers.
 - **Run a model locally**: shows the model and download size for this machine and asks before downloading. Wizard then installs and runs `llama-server` itself, or uses an Ollama install it finds ([details](byom.md)).
 
 Wizard writes `~/.wizard/config.toml` and opens the TUI. Esc goes back one screen; Ctrl-C quits without saving. While the transcript is empty, the card offers up to three starter prompts drawn from the directory: ↓ then Enter runs one.
@@ -201,7 +201,7 @@ Shift+Enter inserts a newline (Alt+Enter, Ctrl+J or `\` then Enter on terminals 
 
 `/provider` opens the provider list: every provider with its state (ready, needs key, signed out, not installed, not running), on the one in use. Enter switches. Del asks once and a second Del removes the provider and its stored key. The last row opens what can be added, with what is already on the machine first: an exported key such as `OPENAI_API_KEY`, a running Ollama, an installed `claude` or `cursor-agent`. Those add with Enter and nothing to type.
 
-Any other row asks only for what it needs: a key, typed hidden, for the providers that take one (xAI, Anthropic, OpenAI, OpenRouter, Google Gemini, DeepSeek, Groq, Mistral, Moonshot AI, Z.AI, MiniMax, Together AI, Fireworks AI, Cerebras), an account id and a token for Cloudflare Workers AI, a base URL and an optional key for any OpenAI-compatible server. The model starts as the provider's default, or the first one a server lists, and `/model` changes it. Wizard sends one request before it saves, so a key the provider refuses is never stored and the field asks again, and a server that doesn't answer is saved with a note saying so. Keys go to `~/.wizard/credentials.toml` (mode 0600). The list comes back on the provider that was added.
+Any other row asks only for what it needs: a key, typed hidden, for the providers that take one (xAI, Anthropic, OpenAI, OpenRouter, TrustedRouter, Google Gemini, DeepSeek, Groq, Mistral, Moonshot AI, Z.AI, MiniMax, Together AI, Fireworks AI, Cerebras), an account id and a token for Cloudflare Workers AI, a base URL and an optional key for any OpenAI-compatible server. The model starts as the provider's default, or the first one a server lists, and `/model` changes it. Wizard sends one request before it saves, so a key the provider refuses is never stored and the field asks again, and a server that doesn't answer is saved with a note saying so. Keys go to `~/.wizard/credentials.toml` (mode 0600). The list comes back on the provider that was added.
 
 This is the same in Wizard's own screen and in every look. A bare `/provider` opens the list; a typed `/provider add ...`, `use` or `remove` still runs as the commands below.
 
@@ -236,6 +236,10 @@ When a provider has both, the exported variable wins over the stored key.
 ### Using OpenRouter
 
 `/provider add openrouter openrouter https://openrouter.ai/api/v1 openrouter/auto OPENROUTER_API_KEY` adds it. `openrouter/auto` lets OpenRouter pick a model per prompt; any `vendor/model` id works instead. Wizard sends OpenRouter's `HTTP-Referer` and `X-Title` attribution headers.
+
+### Using TrustedRouter
+
+`/provider add trustedrouter <key>` adds [TrustedRouter](https://trustedrouter.com/console/api-keys); without a key it uses `$TRUSTEDROUTER_API_KEY`. Models are `vendor/model` ids, and `trustedrouter/auto` picks one per prompt. `/model` shows the text models of its [public list](https://api.trustedrouter.com/v1/models), which Wizard asks for without your key. Wizard sends an `X-Title: Wizard` header.
 
 ### Using Cloudflare Workers AI
 

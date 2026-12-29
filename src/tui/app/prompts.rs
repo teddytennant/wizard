@@ -297,6 +297,7 @@ mod tests {
             "Ollama",
             "OpenAI",
             "OpenRouter",
+            "TrustedRouter",
             "OpenAI-compatible server",
             "xAI (Grok)",
         ] {
