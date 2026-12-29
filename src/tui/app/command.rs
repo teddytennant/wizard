@@ -255,6 +255,8 @@ pub(super) struct CommandContext<'a> {
     pub(super) project_root: &'a Path,
     pub(super) mcp_path: &'a Path,
     pub(super) events: &'a EventLoop,
+    /// A current-provider picker row is a literal model ID, not `/model provider/id`.
+    pub(super) picked_current_model: bool,
 }
 
 impl CommandContext<'_> {
@@ -264,6 +266,13 @@ impl CommandContext<'_> {
     /// what it means everywhere. This surface supplies the verbs below.
     pub(super) async fn run(mut self, command: SlashCommand) {
         dispatch(command, &mut self).await;
+    }
+
+    /// Keep the shared model overrides and allowlist checks, without re-parsing
+    /// a slash in the selected model ID as a provider switch.
+    pub(super) async fn pick_current_model(mut self, model: String) {
+        self.picked_current_model = true;
+        self.run(SlashCommand::Model(Some(model))).await;
     }
 
     /// True (with a notice) when the agent cannot be touched right now,
@@ -365,8 +374,9 @@ impl CommandContext<'_> {
 
     /// Open the interactive model picker. It paints at once on the current
     /// model; the rest of the provider's list follows when it answers, then
-    /// each other ready provider's as `name/model` rows, so a slow or hanging
-    /// `/models` never freezes the screen. Esc drops the requests.
+    /// each other ready provider's. Qualify *every* row as `name/model`:
+    /// `router/openai/m` must stay distinct from `openai/m`, even when the
+    /// former is the initial row refreshed by `take_rows`.
     async fn open_model_picker(&mut self) {
         if self.agent_unavailable("switch models") {
             return;
@@ -376,8 +386,8 @@ impl CommandContext<'_> {
         let id = self.app.start_feed(PickerKind::Model);
         let client = Arc::clone(self.client);
         let tx = self.events.sender();
-        let listed = current.clone();
         let active = self.app.config.active().name;
+        let initial = format!("{active}/{current}");
         let others: Vec<ProviderConfig> = self
             .app
             .config
@@ -406,15 +416,15 @@ impl CommandContext<'_> {
                         // The open row is the current model; a tagged copy of
                         // it (`name:latest`) would be the same pick twice.
                         .filter(|model| {
-                            model.split(':').next() != Some(listed.as_str()) || **model == listed
+                            model.split(':').next() != Some(current.as_str()) || **model == current
                         })
                         .map(|model| PickerItem {
-                            current: *model == listed,
+                            current: *model == current,
                             detail: claude
                                 .then(|| crate::llm::claude_names::title(model, &models))
                                 .flatten()
                                 .unwrap_or_default(),
-                            value: model.clone(),
+                            value: format!("{active}/{model}"),
                         })
                         .collect();
                     (rows, notice)
@@ -437,7 +447,7 @@ impl CommandContext<'_> {
                     .iter()
                     .map(|model| PickerItem {
                         value: format!("{name}/{model}"),
-                        detail: name.clone(),
+                        detail: String::new(),
                         current: false,
                     })
                     .collect();
@@ -455,7 +465,7 @@ impl CommandContext<'_> {
             items: vec![PickerItem {
                 detail: String::new(),
                 current: true,
-                value: current,
+                value: initial,
             }],
             selected: 0,
             filter: String::new(),
@@ -1957,6 +1967,9 @@ impl CommandSurface for CommandContext<'_> {
     }
 
     async fn set_model(&mut self, tag: String) {
+        if self.picked_current_model {
+            return self.switch_model(tag);
+        }
         let other = super::session::on_another_provider(&tag, &self.app.config)
             .map(|(name, model)| (name.to_string(), model.to_string()));
         match other {
@@ -2264,6 +2277,7 @@ mod tests {
                 project_root: self.root.path(),
                 mcp_path: self.root.path(),
                 events: &self.events,
+                picked_current_model: false,
             }
         }
 
@@ -2282,6 +2296,68 @@ mod tests {
                 })
                 .unwrap_or_default()
         }
+    }
+
+    #[tokio::test]
+    async fn picker_keeps_a_router_model_distinct_from_a_provider_switch() {
+        use crate::tui::app::AppAction;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut rig = Rig::new().await;
+        let mut router = rig.app.config.active();
+        router.name = "trustedrouter".into();
+        router.model = "openai/gpt-5.4".into();
+        rig.app.status.model = router.model.clone();
+        rig.app.config.providers = vec![router];
+        rig.ctx().open_model_picker().await;
+
+        // Supply the second provider's rows ourselves, without a network request.
+        let mut direct = rig.app.config.active();
+        direct.name = "openai".into();
+        rig.app.config.providers.push(direct);
+        let id = rig.app.feed.as_ref().unwrap().id;
+        let row = |value: &str| PickerItem {
+            value: value.into(),
+            detail: String::new(),
+            current: false,
+        };
+        rig.app.take_rows(
+            id,
+            vec![row("trustedrouter/openai/gpt-5.4"), row("openai/gpt-5.4")],
+            true,
+            None,
+        );
+        let picker = rig.app.picker.as_ref().unwrap();
+        assert_eq!(picker.items.len(), 2);
+        assert_eq!(picker.items[1].value, "openai/gpt-5.4");
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let Some(AppAction::PickCurrentModel(model)) = rig.app.handle_key(enter).unwrap() else {
+            panic!("expected a literal model ID");
+        };
+        assert_eq!(model, "openai/gpt-5.4");
+        rig.ctx().pick_current_model(model).await;
+        assert_eq!(rig.app.config.active().name, "trustedrouter");
+        assert_eq!(
+            rig.app.rebuilding.as_deref(),
+            Some("switching to openai/gpt-5.4")
+        );
+    }
+
+    #[tokio::test]
+    async fn picker_still_checks_available_models() {
+        let mut rig = Rig::new().await;
+        let dir = rig.root.path().join(".wizard");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"availableModels":["allowed"]}"#,
+        )
+        .unwrap();
+        rig.ctx()
+            .pick_current_model("openai/nested/model".into())
+            .await;
+        assert!(rig.last_notice().contains("not in availableModels"));
+        assert!(rig.app.rebuilding.is_none());
     }
 
     /// `/resume` with an id nobody has used must not fall back to the latest

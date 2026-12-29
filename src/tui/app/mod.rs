@@ -3313,9 +3313,15 @@ impl App {
                     return Some(None);
                 };
                 let action = match picker.kind {
-                    PickerKind::Model => {
-                        AppAction::Command(SlashCommand::Model(Some(item.value.clone())))
-                    }
+                    // Every row includes its provider, even the initial current model.
+                    // Strip only that prefix; the model itself can contain more slashes.
+                    PickerKind::Model => match item
+                        .value
+                        .strip_prefix(&format!("{}/", self.config.active().name))
+                    {
+                        Some(model) => AppAction::PickCurrentModel(model.to_string()),
+                        None => AppAction::Command(SlashCommand::Model(Some(item.value.clone()))),
+                    },
                     PickerKind::Effort => {
                         let effort = match item.value.as_str() {
                             "low" => Some(ReasoningEffort::Low),
@@ -5051,6 +5057,8 @@ pub enum AppAction {
     Submit(crate::commands::Preprocessed),
     /// Execute a parsed slash command.
     Command(SlashCommand),
+    /// A literal model ID from the active provider's list.
+    PickCurrentModel(String),
     /// Interrupt the running turn (Ctrl-C): ask it to stop cooperatively, and
     /// abort its task if it does not (see [`INTERRUPT_GRACE`]).
     Interrupt,
