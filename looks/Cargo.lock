@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agent-core"
-version = "2026.12.28"
+version = "2026.12.29"
 dependencies = [
  "anyhow",
  "serde",
@@ -64,7 +64,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "backend-wizard"
-version = "2026.12.28"
+version = "2026.12.29"
 dependencies = [
  "agent-core",
  "anyhow",
@@ -2058,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "tuikit"
-version = "2026.12.28"
+version = "2026.12.29"
 dependencies = [
  "agent-core",
  "anyhow",
@@ -2430,7 +2430,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wizard-tui"
-version = "2026.12.28"
+version = "2026.12.29"
 dependencies = [
  "agent-core",
  "anyhow",

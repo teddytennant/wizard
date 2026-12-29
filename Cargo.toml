@@ -1,6 +1,6 @@
 [package]
 name = "wizard"
-version = "2026.12.28"
+version = "2026.12.29"
 edition = "2024"
 license = "MIT"
 description = "The fastest agent in your terminal."
