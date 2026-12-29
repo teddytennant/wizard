@@ -99,6 +99,8 @@ impl ProviderKind {
     pub const OPENROUTER: Self = Self::known("openrouter");
     /// TrustedRouter, with a plain API key.
     pub const TRUSTEDROUTER: Self = Self::known("trustedrouter");
+    /// MartLLM, with a plain API key.
+    pub const MARTLLM: Self = Self::known("martllm");
     /// xAI (Grok), with a plain API key.
     pub const XAI: Self = Self::known("xai");
     /// xAI via account sign-in (`wizard --login xai`).
@@ -137,6 +139,13 @@ pub mod defaults {
     pub const TRUSTEDROUTER_MODEL: &str = "trustedrouter/auto";
     /// Env var holding a TrustedRouter API key.
     pub const TRUSTEDROUTER_KEY_ENV: &str = "TRUSTEDROUTER_API_KEY";
+
+    /// MartLLM's Chat Completions base URL.
+    pub const MARTLLM_BASE_URL: &str = "https://api.martllm.com/v1";
+    /// MartLLM's default, a model that calls tools (MartLLM has no auto route).
+    pub const MARTLLM_MODEL: &str = "deepseek/deepseek-v4.1-flash";
+    /// Env var holding a MartLLM API key.
+    pub const MARTLLM_KEY_ENV: &str = "MARTLLM_API_KEY";
 
     /// Workers AI's OpenAI-compatible base URL, with the account id left as
     /// [`CLOUDFLARE_ACCOUNT_ID_PLACEHOLDER`] for onboarding to fill in.
@@ -411,6 +420,7 @@ fn table() -> Vec<ProviderDescriptor> {
         openai::descriptor(),
         openai::openrouter::descriptor(),
         openai::trustedrouter::descriptor(),
+        openai::martllm::descriptor(),
         xai::key_descriptor(),
         xai::oauth_descriptor(),
     ];
@@ -459,6 +469,7 @@ mod tests {
             "anthropic",
             "openrouter",
             "trustedrouter",
+            "martllm",
             "xai",
             "xaioauth",
             "chatgptoauth",

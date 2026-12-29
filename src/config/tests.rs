@@ -1014,6 +1014,12 @@ base_url = "https://api.trustedrouter.com/v1"
 model = "trustedrouter/auto"
 
 [[providers]]
+name = "mart"
+kind = "martllm"
+base_url = "https://api.martllm.com/v1"
+model = "deepseek/deepseek-v4.1-flash"
+
+[[providers]]
 name = "x"
 kind = "xai"
 base_url = "https://api.x.ai/v1"
@@ -1065,6 +1071,7 @@ model = "auto"
             "anthropic",
             "openrouter",
             "trustedrouter",
+            "martllm",
             "xai",
             "xaioauth",
             "chatgptoauth",
@@ -1220,6 +1227,10 @@ fn a_kinds_default_key_env_is_what_its_build_arm_used_to_pass() {
         Some(crate::llm::registry::defaults::TRUSTEDROUTER_KEY_ENV),
     );
     expect(
+        ProviderKind::MARTLLM,
+        Some(crate::llm::registry::defaults::MARTLLM_KEY_ENV),
+    );
+    expect(
         ProviderKind::XAI,
         Some(crate::llm::xai_oauth::DEFAULT_KEY_ENV),
     );
@@ -1248,6 +1259,7 @@ fn provider_kind_display_matches_serde_names() {
         (ProviderKind::ANTHROPIC, "anthropic"),
         (ProviderKind::OPENROUTER, "openrouter"),
         (ProviderKind::TRUSTEDROUTER, "trustedrouter"),
+        (ProviderKind::MARTLLM, "martllm"),
         (ProviderKind::XAI, "xai"),
         (ProviderKind::XAI_OAUTH, "xaioauth"),
         (ProviderKind::CLOUDFLARE, "cloudflare"),

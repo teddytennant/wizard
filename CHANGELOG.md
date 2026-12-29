@@ -13,6 +13,7 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 ### Added
 
 - TrustedRouter is a built-in provider, next to OpenRouter in `/provider` and the first-run setup. It reads `TRUSTEDROUTER_API_KEY` ([docs/getting-started.md](docs/getting-started.md#using-trustedrouter)).
+- MartLLM is a built-in provider, next to TrustedRouter in `/provider` and the first-run setup. It reads `MARTLLM_API_KEY` ([docs/getting-started.md](docs/getting-started.md#using-martllm)).
 
 ## [2026.12.28] - 2026-12-28
 

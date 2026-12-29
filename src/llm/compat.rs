@@ -171,6 +171,7 @@ mod tests {
             "xai",
             "openrouter",
             "trustedrouter",
+            "martllm",
             "cloudflare",
             "chatgpt",
         ];
