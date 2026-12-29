@@ -5,11 +5,16 @@
 //! The wire protocol is handled by [`crate::llm::wire::OpenAiProvider`]; this
 //! module supplies `kind = "trustedrouter"`, the `X-Title` header, and the two
 //! requests that differ from the rest of the family. The model list is open to
-//! everyone, so it is asked for without the key, and it cannot say whether a
-//! key is good, so [`LlmProvider::health`] asks `/key`. The defaults are in
+//! everyone, so both the picker and the tool probe use it without the key.
+//! To check the key, [`LlmProvider::health`] asks `/key`. The defaults are in
 //! `llm::registry::defaults`.
 
+use std::cmp::Reverse;
 use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Deserialize;
+use tokio::sync::OnceCell;
 
 use crate::llm::provider::LlmProvider;
 use crate::llm::registry::defaults::TRUSTEDROUTER_KEY_ENV as DEFAULT_KEY_ENV;
@@ -30,12 +35,27 @@ const KEY_PATH: &str = "/key";
 /// Prefix of the models that are TrustedRouter's own routes.
 const OWN_ROUTES: &str = "trustedrouter/";
 
+#[derive(Debug, Deserialize)]
+struct Catalog {
+    data: Vec<Model>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Model {
+    id: String,
+    created: Option<i64>,
+    // Missing or malformed capabilities must not hide other models.
+    #[serde(default)]
+    supported_parameters: serde_json::Value,
+}
+
 /// A client for one TrustedRouter key.
 #[derive(Debug)]
 pub struct TrustedRouter {
     chat: OpenAiProvider,
     /// The same endpoint with no key, for the open model list.
     open: OpenAiProvider,
+    catalog: OnceCell<Catalog>,
 }
 
 /// Build a fully-configured TrustedRouter client: vendor `trustedrouter` (so
@@ -53,6 +73,25 @@ pub fn provider(base_url: &str, model: &str, api_key: String) -> TrustedRouter {
     TrustedRouter {
         chat: client(api_key),
         open: client(String::new()),
+        catalog: OnceCell::new(),
+    }
+}
+
+impl TrustedRouter {
+    /// Startup probes tools first; a model switch lists first. Share one
+    /// successful response either way, but let a failed request be retried.
+    async fn catalog(&self) -> anyhow::Result<&Catalog> {
+        self.catalog
+            .get_or_try_init(|| async {
+                let mut catalog: Catalog = self.open.models_at(MODELS_PATH).await?;
+                // Newest first, but keep the router's own routes from filling
+                // the picker's limited number of rows.
+                catalog
+                    .data
+                    .sort_by_key(|m| (m.id.starts_with(OWN_ROUTES), Reverse(m.created)));
+                Ok(catalog)
+            })
+            .await
     }
 }
 
@@ -63,15 +102,19 @@ impl LlmProvider for TrustedRouter {
     }
 
     async fn supports_native_tools(&self, model: &str) -> anyhow::Result<bool> {
-        self.chat.supports_native_tools(model).await
+        // Don't hold up startup for the full chat timeout on a failed probe.
+        let catalog = tokio::time::timeout(Duration::from_secs(5), self.catalog()).await??;
+        Ok(catalog
+            .data
+            .iter()
+            .find(|m| m.id == model)
+            .and_then(|m| m.supported_parameters.as_array())
+            .is_some_and(|params| params.iter().any(|p| p == "tools")))
     }
 
-    /// The list opens with TrustedRouter's own routes, more of them than
-    /// `ProviderConfig::model_list_cap` lets a picker show, so they go last.
     async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        let mut models = self.open.list_models_at(MODELS_PATH).await?;
-        models.sort_by_key(|id| id.starts_with(OWN_ROUTES));
-        Ok(models)
+        let catalog = self.catalog().await?;
+        Ok(catalog.data.iter().map(|m| m.id.clone()).collect())
     }
 
     async fn chat_stream(&self, request: ChatRequest) -> anyhow::Result<ChatStream> {
@@ -153,32 +196,88 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_open_model_list_is_asked_for_without_the_key() {
-        // The second entry has none of the optional fields.
-        let (base_url, request) = serve_once(
-            "200 OK",
-            r#"{"data":[{"id":"trustedrouter/auto","created":0},
-                {"id":"anthropic/claude-sonnet-5.6"},{"id":"openai/gpt-6.3-astra","created":0}]}"#,
-        )
-        .await;
-        let provider = provider(&base_url, "m", "sk-tr-test".to_string());
-        let mut models = provider.list_models().await.expect("models");
-        // Its own routes come after everybody else's models.
-        assert_eq!(models.pop().as_deref(), Some("trustedrouter/auto"));
-        models.sort();
-        assert_eq!(
-            models,
-            ["anthropic/claude-sonnet-5.6", "openai/gpt-6.3-astra"]
-        );
-
-        let head = request.await.expect("one request");
+    fn assert_public_request(head: &str) {
         assert!(
             head.starts_with("get /v1/models?output_modalities=text&view=compact "),
             "{head}"
         );
         assert!(!head.contains("authorization"), "{head}");
         assert!(head.contains("x-title: wizard\r\n"), "{head}");
+    }
+
+    #[tokio::test]
+    async fn the_open_model_list_is_asked_for_without_the_key() {
+        let (base_url, request) = serve_once(
+            "200 OK",
+            r#"{"data":[
+                {"id":"trustedrouter/auto","created":3,"supported_parameters":["tools"]},
+                {"id":"vendor/older","created":1,"supported_parameters":["max_tokens"]},
+                {"id":"vendor/undated"},
+                {"id":"vendor/newer","created":2},
+                {"id":"vendor/also-undated","supported_parameters":null}
+            ]}"#,
+        )
+        .await;
+        let provider = provider(&base_url, "vendor/older", "sk-tr-test".to_string());
+        assert_eq!(
+            provider.list_models().await.expect("models"),
+            [
+                "vendor/newer",
+                "vendor/older",
+                "vendor/undated",
+                "vendor/also-undated",
+                "trustedrouter/auto"
+            ]
+        );
+        assert_public_request(&request.await.expect("one request"));
+
+        // The picker has already fetched the tools for every model.
+        assert!(
+            provider
+                .supports_native_tools("trustedrouter/auto")
+                .await
+                .unwrap()
+        );
+        for id in [
+            "vendor/older",
+            "vendor/undated",
+            "vendor/also-undated",
+            "vendor/unknown",
+        ] {
+            assert!(!provider.supports_native_tools(id).await.unwrap(), "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tools_are_probed_per_model_even_before_listing() {
+        let (base_url, request) = serve_once(
+            "200 OK",
+            r#"{"data":[
+                {"id":"vendor/a","supported_parameters":["max_tokens"]},
+                {"id":"vendor/b","supported_parameters":["max_tokens","tools"]},
+                {"id":"vendor/c","supported_parameters":"tools"}
+            ]}"#,
+        )
+        .await;
+        let provider = provider(&base_url, "vendor/b", "sk-tr-test".to_string());
+        assert!(!provider.supports_native_tools("vendor/a").await.unwrap());
+        assert_public_request(&request.await.expect("one request"));
+        assert!(provider.supports_native_tools("vendor/b").await.unwrap());
+        assert!(!provider.supports_native_tools("vendor/c").await.unwrap());
+        assert_eq!(
+            provider.list_models().await.unwrap(),
+            ["vendor/a", "vendor/b", "vendor/c"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_tool_probe_does_not_cache_an_empty_list() {
+        let (base_url, request) = serve_once("503 Service Unavailable", "unavailable").await;
+        let provider = provider(&base_url, "m", "sk-tr-test".to_string());
+        let err = provider.supports_native_tools("m").await.expect_err("503");
+        assert_eq!(crate::config::providers::status_of(&err), Some(503));
+        assert!(provider.catalog.get().is_none());
+        assert_public_request(&request.await.expect("one request"));
     }
 
     #[tokio::test]

@@ -270,8 +270,8 @@ impl OpenAiProvider {
         Ok(())
     }
 
-    /// The model ids the endpoint lists under `path`, newest first.
-    pub(crate) async fn list_models_at(&self, path: &str) -> Result<Vec<String>> {
+    /// Read a model list, letting providers retain any extra fields they need.
+    pub(crate) async fn models_at<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
         let response = self
             .send_authed(|| self.http.get(self.url(path)))
             .await
@@ -279,11 +279,10 @@ impl OpenAiProvider {
         if !response.status().is_success() {
             return Err(self.http_failure(response).await);
         }
-        let models: ModelsResponse = response
+        response
             .json()
             .await
-            .context("failed to parse /models response")?;
-        Ok(newest_first(models.data))
+            .context("failed to parse /models response")
     }
 
     /// Error for a non-success HTTP response, with the token source's hint
@@ -642,7 +641,8 @@ impl LlmProvider for OpenAiProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<String>> {
-        self.list_models_at("/models").await
+        let models: ModelsResponse = self.models_at("/models").await?;
+        Ok(newest_first(models.data))
     }
 
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream> {
