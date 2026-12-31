@@ -10,6 +10,10 @@ A release can carry a `<!-- headline: ... -->` line under its heading. The Wizar
 
 ## [Unreleased]
 
+### Added
+
+- AI API (aiapi.network) is a preset in `/provider` and the first-run setup. It reads `AIAPI_NETWORK_API_KEY` ([docs/getting-started.md](docs/getting-started.md#using-ai-api-aiapinetwork)).
+
 ## [2026.12.30] - 2026-12-30
 
 ### Added

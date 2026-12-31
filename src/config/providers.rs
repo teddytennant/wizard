@@ -136,6 +136,7 @@ pub fn key_providers(installed: &[ProviderKind]) -> Vec<KeyProvider> {
             label: preset.label,
             short: match preset.name {
                 "gemini" => "Gemini",
+                "aiapi-network" => "AI API",
                 _ => preset.label.split(' ').next().unwrap_or(preset.label),
             },
             name: preset.name,
