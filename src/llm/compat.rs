@@ -123,6 +123,14 @@ pub const PRESETS: &[CompatPreset] = &[
         key_env: "CEREBRAS_API_KEY",
         models: &["gpt-oss-120b"],
     },
+    CompatPreset {
+        name: "aiapi-network",
+        label: "AI API (aiapi.network)",
+        detail: "models from several labs via AIAPI_NETWORK_API_KEY",
+        base_url: "https://api.aiapi.network/v1",
+        key_env: "AIAPI_NETWORK_API_KEY",
+        models: &["deepseek-v4.1-flash", "glm-5.3-flash", "gpt-6.1-terra"],
+    },
 ];
 
 #[cfg(test)]

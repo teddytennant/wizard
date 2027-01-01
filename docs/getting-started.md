@@ -201,7 +201,7 @@ Shift+Enter inserts a newline (Alt+Enter, Ctrl+J or `\` then Enter on terminals 
 
 `/provider` opens the provider list: every provider with its state (ready, needs key, signed out, not installed, not running), on the one in use. Enter switches. Del asks once and a second Del removes the provider and its stored key. The last row opens what can be added, with what is already on the machine first: an exported key such as `OPENAI_API_KEY`, a running Ollama, an installed `claude` or `cursor-agent`. Those add with Enter and nothing to type.
 
-Any other row asks only for what it needs: a key, typed hidden, for the providers that take one (xAI, Anthropic, OpenAI, OpenRouter, TrustedRouter, Google Gemini, DeepSeek, Groq, Mistral, Moonshot AI, Z.AI, MiniMax, Together AI, Fireworks AI, Cerebras), an account id and a token for Cloudflare Workers AI, a base URL and an optional key for any OpenAI-compatible server. The model starts as the provider's default, or the first one a server lists, and `/model` changes it. Wizard sends one request before it saves, so a key the provider refuses is never stored and the field asks again, and a server that doesn't answer is saved with a note saying so. Keys go to `~/.wizard/credentials.toml` (mode 0600). The list comes back on the provider that was added.
+Any other row asks only for what it needs: a key, typed hidden, for the providers that take one (xAI, Anthropic, OpenAI, OpenRouter, TrustedRouter, Google Gemini, DeepSeek, Groq, Mistral, Moonshot AI, Z.AI, MiniMax, Together AI, Fireworks AI, Cerebras, AI API (aiapi.network)), an account id and a token for Cloudflare Workers AI, a base URL and an optional key for any OpenAI-compatible server. The model starts as the provider's default, or the first one a server lists, and `/model` changes it. Wizard sends one request before it saves, so a key the provider refuses is never stored and the field asks again, and a server that doesn't answer is saved with a note saying so. Keys go to `~/.wizard/credentials.toml` (mode 0600). The list comes back on the provider that was added.
 
 This is the same in Wizard's own screen and in every look. A bare `/provider` opens the list; a typed `/provider add ...`, `use` or `remove` still runs as the commands below.
 
@@ -240,6 +240,10 @@ When a provider has both, the exported variable wins over the stored key.
 ### Using TrustedRouter
 
 `/provider add trustedrouter <key>` adds [TrustedRouter](https://trustedrouter.com/console/api-keys); without a key it uses `$TRUSTEDROUTER_API_KEY`. Models are `vendor/model` ids, and `trustedrouter/auto` picks one per prompt. `/model` shows the text models of its [public list](https://api.trustedrouter.com/v1/models), which Wizard asks for without your key. Wizard sends an `X-Title: Wizard` header.
+
+### Using AI API (aiapi.network)
+
+`/provider add aiapi-network <key>` adds [AI API (aiapi.network)](https://aiapi.network/keys), a hosted API for models from several labs; without a key it uses `$AIAPI_NETWORK_API_KEY`. The model starts as `deepseek-v4.1-flash`. `/model` lists every model the key can use, image and audio models included.
 
 ### Using Cloudflare Workers AI
 
