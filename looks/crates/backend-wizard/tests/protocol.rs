@@ -315,6 +315,8 @@ fn subagent_rows_are_asked_for_and_passed_on() {
         .collect();
     assert_eq!(lists.len(), 2, "another session's rows are not ours");
     assert_eq!(lists[0][1].activity, "execute: cargo test");
+    assert_eq!(lists[0][1].run, 2);
+    assert_eq!(lists[0][1].task, "t");
     assert!(lists[0][1].background && !lists[0][0].background);
     assert_eq!(lists[1][0].failed.as_deref(), Some("401 Unauthorized"));
     assert_eq!((lists[1][0].started, lists[1][0].ended), (100, Some(104)));
@@ -1377,4 +1379,34 @@ fn a_reply_that_was_cut_off_replays_as_interrupted() {
             HistoryItem::Interrupted
         ]
     );
+}
+
+#[test]
+fn shell_snapshots_replace_only_their_own_session() {
+    let mut run = ready();
+    assert_eq!(run.sent[0]["params"]["_meta"]["wizard"]["taskRows"], true);
+    drain(&mut run);
+    let update = |session: &str, active: Value| {
+        json!({"jsonrpc":"2.0", "method":"_wizard/tasks",
+        "params":{"sessionId":session,"running":active.as_array().unwrap().len(),"active":active,"ended":[]}})
+    };
+    for (sid, tail) in [("s1", "a"), ("s2", "b"), ("s2", "c")] {
+        run.line(&update(
+            sid,
+            json!([{"id":1,"command":"make","tail":tail,"elapsed":9}]),
+        ));
+    }
+    run.line(&update("s1", json!([])));
+    let snapshots: Vec<_> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Shells(shells) => Some(shells),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(snapshots[2].len(), 2);
+    assert_eq!(snapshots[3].len(), 1);
+    assert_eq!(snapshots[3][0].session, "s2");
+    assert_eq!(snapshots[3][0].tail, "c");
 }

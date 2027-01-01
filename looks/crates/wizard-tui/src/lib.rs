@@ -7,6 +7,7 @@ pub mod feel;
 pub mod files;
 pub mod finder;
 pub mod full;
+mod jobs;
 pub mod kept;
 pub mod keys;
 pub mod live;

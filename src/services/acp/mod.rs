@@ -151,6 +151,7 @@ pub async fn run(config: Config) -> Result<()> {
         questions: std::sync::atomic::AtomicBool::new(false),
         told_config_problems: std::sync::atomic::AtomicBool::new(false),
         task_news: std::sync::atomic::AtomicBool::new(false),
+        task_rows: std::sync::atomic::AtomicBool::new(false),
         ui_asked: Arc::default(),
         prompting: std::sync::Mutex::new(None),
     });
@@ -222,6 +223,9 @@ pub async fn run(config: Config) -> Result<()> {
                 init_state
                     .task_news
                     .store(asked("tasks"), Ordering::Relaxed);
+                init_state
+                    .task_rows
+                    .store(asked("taskRows"), Ordering::Relaxed);
                 if asked("questions") && !init_state.questions.swap(true, Ordering::Relaxed) {
                     listen_to_extensions(Arc::clone(&init_state));
                 }
@@ -640,6 +644,8 @@ struct State {
     told_config_problems: std::sync::atomic::AtomicBool,
     /// The client asked (`wizard.tasks`) to be told when background commands start and end.
     task_news: std::sync::atomic::AtomicBool,
+    /// Only a client asking for live rows receives command output.
+    task_rows: std::sync::atomic::AtomicBool,
     /// The look a `/ui` asked about before ending background work, until something else is sent.
     ui_asked: Arc<std::sync::Mutex<Option<crate::tui::skin::Skin>>>,
     /// The client asked (`wizard.questions`) to be put the `interview` tool's
@@ -755,7 +761,13 @@ impl State {
             }
             sent.is_ok()
         };
-        entry.tasks = Some(TaskWatch::start(registry, id.to_string(), replaced, tell));
+        entry.tasks = Some(TaskWatch::start(
+            registry,
+            id.to_string(),
+            replaced,
+            self.task_rows.load(Ordering::Relaxed),
+            tell,
+        ));
     }
 
     /// For `/ui` in session `id`, which is `replying` or not: whether the client is a look (it
@@ -889,10 +901,17 @@ impl TaskWatch {
         registry: Arc<TaskRegistry>,
         session: String,
         replaced: bool,
+        rows: bool,
         tell: impl FnMut(Value) -> bool + Send + 'static,
     ) -> Self {
         let mut task = tokio::task::JoinSet::new();
-        task.spawn(watch_tasks(Arc::clone(&registry), session, replaced, tell));
+        task.spawn(watch_tasks(
+            Arc::clone(&registry),
+            session,
+            replaced,
+            rows,
+            tell,
+        ));
         Self {
             registry,
             _task: task,
@@ -902,11 +921,13 @@ impl TaskWatch {
 
 /// Tell the client about a session's background commands as they change, until `tell` fails.
 /// Nothing else reaches a client between turns, so it would go on showing one that had ended.
-/// It sleeps until the registry wakes it.
+/// With `taskRows` also sample output once a second while a shell runs. Reading the tail
+/// does not drain any of the notifications the agent is waiting for.
 async fn watch_tasks(
     tasks: Arc<TaskRegistry>,
     session: String,
     replaced: bool,
+    rows: bool,
     mut tell: impl FnMut(Value) -> bool,
 ) {
     let mut ran = if replaced { usize::MAX } else { 0 };
@@ -926,15 +947,42 @@ async fn watch_tasks(
                                    "status": t.status.describe()})
             })
             .collect();
-        if running != ran || !ended.is_empty() {
+        let polling = rows && running > 0;
+        if running != ran || !ended.is_empty() || polling {
             ran = running;
-            if !tell(serde_json::json!(
-                {"sessionId": session, "running": running, "ended": ended}
-            )) {
+            let mut params =
+                serde_json::json!({"sessionId": session, "running": running, "ended": ended});
+            if rows {
+                params["active"] = Value::Array(
+                    all.iter()
+                        .filter(|t| !t.status.is_finished())
+                        .map(|t| {
+                            let tail = tasks
+                                .output(t.id, 2048)
+                                .map(|(_, tail)| tail)
+                                .unwrap_or_default();
+                            serde_json::json!({
+                                "id": t.id,
+                                "command": truncate(&t.command, 1024),
+                                "elapsed": t.started.elapsed().as_secs(),
+                                "tail": tail,
+                            })
+                        })
+                        .collect(),
+                );
+            }
+            if !tell(params) {
                 return;
             }
         }
-        changed.await;
+        if polling {
+            tokio::select! {
+                _ = &mut changed => (),
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => (),
+            }
+        } else {
+            changed.await;
+        }
     }
 }
 
@@ -3687,9 +3735,13 @@ mod tests {
         use crate::tools::tasks::TaskStatus;
         let registry = Arc::new(TaskRegistry::new());
         let (told, mut news) = mpsc::unbounded_channel();
-        let watch = TaskWatch::start(Arc::clone(&registry), "s".into(), false, move |params| {
-            told.send(params).is_ok()
-        });
+        let watch = TaskWatch::start(
+            Arc::clone(&registry),
+            "s".into(),
+            false,
+            false,
+            move |params| told.send(params).is_ok(),
+        );
         tokio::task::yield_now().await;
         assert!(news.try_recv().is_err(), "nothing to say yet");
 
@@ -3704,11 +3756,39 @@ mod tests {
         let _second = registry.add_virtual("sleep 9");
         let second = news.recv().await.expect("told");
         assert_eq!(second["running"], 1);
+        assert!(second.get("active").is_none());
         assert_eq!(second["ended"], serde_json::json!([]));
 
         drop(watch);
         // its end of the channel goes with it
         assert!(news.recv().await.is_none());
         assert_eq!(Arc::strong_count(&registry), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shell_rows_follow_output_between_turns_and_stop_on_exit() {
+        use crate::tools::tasks::TaskStatus;
+        let registry = Arc::new(TaskRegistry::new());
+        let (told, mut news) = mpsc::unbounded_channel();
+        let _watch = TaskWatch::start(
+            Arc::clone(&registry),
+            "s".into(),
+            false,
+            true,
+            move |params| told.send(params).is_ok(),
+        );
+        let (id, _kill) = registry.add_virtual("make check");
+        let first = news.recv().await.unwrap();
+        assert_eq!(first["active"][0]["command"], "make check");
+        registry.append_output(id, "x".repeat(4096).as_bytes());
+        let next = news.recv().await.unwrap();
+        assert_eq!(next["active"][0]["tail"], "x".repeat(2048));
+        registry.finish_virtual(id, TaskStatus::Done(0));
+        let last = news.recv().await.unwrap();
+        assert_eq!(last["active"], serde_json::json!([]));
+        assert_eq!(last["ended"][0]["id"], id);
+        tokio::time::advance(std::time::Duration::from_secs(3)).await;
+        tokio::task::yield_now().await;
+        assert!(news.try_recv().is_err());
     }
 }

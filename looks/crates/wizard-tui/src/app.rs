@@ -367,6 +367,8 @@ pub struct App {
     pub calls: HashMap<String, ToolCall>,
     pub todos: Vec<Todo>,
     pub subagents: Vec<agent_core::Subagent>,
+    pub shells: Vec<agent_core::Shell>,
+    pub(crate) inspecting: Option<crate::jobs::Id>,
     pub usage: Usage,
     pub pending: Option<Pending>,
     /// Prompts typed while a turn runs, sent in order when it ends.
@@ -622,6 +624,8 @@ impl App {
             calls: HashMap::new(),
             todos: Vec::new(),
             subagents: Vec::new(),
+            shells: Vec::new(),
+            inspecting: None,
             usage: Usage::default(),
             pending: None,
             queue: Vec::new(),
@@ -1032,7 +1036,14 @@ impl App {
             Event::TurnEnd(stop) => self.end_turn(stop),
             Event::Notice { level, text } => self.on_notice(level, text),
             // drawn above the composer, not in the transcript
-            Event::Subagents(runs) => self.subagents = runs,
+            Event::Subagents(runs) => {
+                self.subagents = runs;
+                crate::jobs::refresh(self);
+            }
+            Event::Shells(shells) => {
+                self.shells = shells;
+                crate::jobs::refresh(self);
+            }
             Event::Loading(text) => self.loading = (!text.is_empty()).then_some(text),
             Event::SigningIn(on) => {
                 self.signing_in = on;
@@ -1079,6 +1090,7 @@ impl App {
                 self.set_progress(Progress::Error);
             }
             Event::Permission(mut req) => {
+                self.inspecting = None;
                 self.flush_text(true);
                 let (diff, replaces) =
                     agent_core::permit::proposed(&req.tool, &req.input, &self.cwd);

@@ -153,7 +153,8 @@ pub struct Core {
     /// The last `/status` answer, which a change in background commands updates.
     usage: agent_core::Usage,
     /// Background commands running, by session, as `_wizard/tasks` last said.
-    tasks_running: std::collections::HashMap<String, usize>,
+    tasks_running: HashMap<String, usize>,
+    shells: Vec<agent_core::Shell>,
     /// A session switch asked for while the hidden usage probe ran: made once it ends.
     /// `Some(None)` is a new session.
     switch_after_probe: Option<Option<String>>,
@@ -205,6 +206,7 @@ impl Core {
             served_by: None,
             usage: Default::default(),
             tasks_running: Default::default(),
+            shells: Vec::new(),
             commands: Vec::new(),
             custom: Vec::new(),
             tools: HashMap::new(),
@@ -317,7 +319,7 @@ impl Core {
                 "protocolVersion": 1,
                 "clientCapabilities": {},
                 "clientInfo": {"name": "wizard", "version": env!("CARGO_PKG_VERSION")},
-                "_meta": {"wizard": {"unknownCommands": self.answer_unknown, "subagents": true, "questions": true, "tasks": true, "signIn": true}},
+                "_meta": {"wizard": {"unknownCommands": self.answer_unknown, "subagents": true, "questions": true, "tasks": true, "taskRows": true, "signIn": true}},
             }),
             Pending::Initialize,
         );
@@ -945,8 +947,24 @@ impl Core {
             );
         }
         let running = params.get("running").and_then(Value::as_u64).unwrap_or(0) as usize;
-        self.tasks_running
-            .insert(str_of(params, "sessionId").to_string(), running);
+        let session = str_of(params, "sessionId");
+        if let Some(active) = params["active"].as_array() {
+            self.shells.retain(|shell| shell.session != session);
+            self.shells
+                .extend(active.iter().map(|row| agent_core::Shell {
+                    session: session.into(),
+                    id: row["id"].as_u64().unwrap_or_default(),
+                    command: str_of(row, "command").into(),
+                    elapsed: row["elapsed"].as_u64().unwrap_or_default(),
+                    tail: str_of(row, "tail").into(),
+                }));
+            self.shells
+                .sort_by(|a, b| (&a.session, a.id).cmp(&(&b.session, b.id)));
+            self.emit(Event::Shells(self.shells.clone()));
+        }
+        if self.tasks_running.insert(session.into(), running) == Some(running) {
+            return;
+        }
         self.usage.background_tasks = self.tasks_running.values().sum();
         // the status answer that is on its way counts them too
         if self.probe.is_none() {

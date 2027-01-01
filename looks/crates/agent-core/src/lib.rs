@@ -237,9 +237,25 @@ pub struct Todo {
     pub active: Option<String>,
 }
 
+/// A running shell. Task numbers are local to the session that started it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Shell {
+    pub session: String,
+    pub id: u64,
+    pub command: String,
+    pub elapsed: u64,
+    pub tail: String,
+}
+
 /// One subagent run, as the backend reports it. [`subagents::rows`] words it for the screen.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Subagent {
+    #[serde(default)]
+    pub run: u64,
+    #[serde(default)]
+    pub task: String,
+    #[serde(default)]
+    pub recent: Vec<String>,
     pub name: String,
     /// What it is doing now: the tool it runs, or `thinking`.
     pub activity: String,
@@ -494,6 +510,8 @@ pub enum Event {
     /// Sent again every second while [`subagents::live`], so a look that redraws on events
     /// keeps the clocks moving.
     Subagents(Vec<Subagent>),
+    /// Live preview only, never appended to the conversation.
+    Shells(Vec<Shell>),
     /// What the backend is waiting for before it can answer, and how far that has got: a
     /// local model on its way. It replaces the line before it, and an empty one ends it.
     /// [`Request::Cancel`] gives up on it.

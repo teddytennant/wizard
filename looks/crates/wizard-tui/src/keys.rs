@@ -107,6 +107,9 @@ fn press(app: &mut App, mut key: KeyEvent) {
     if app.menu.is_some() && menu_key(app, key) {
         return;
     }
+    if app.menu.is_none() && app.pending.is_none() && crate::jobs::key(app, key) {
+        return;
+    }
     if app.stoppable() && turn_key(app, key) {
         return;
     }

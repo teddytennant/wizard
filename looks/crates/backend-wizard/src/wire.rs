@@ -731,6 +731,15 @@ pub fn subagents(params: &Value) -> Vec<agent_core::Subagent> {
     rows.into_iter()
         .flatten()
         .map(|row| agent_core::Subagent {
+            run: row["run"].as_u64().unwrap_or_default(),
+            task: str_of(row, "task").into(),
+            recent: row["recent"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
             name: str_of(row, "name").to_string(),
             activity: str_of(row, "activity").to_string(),
             background: row.get("background").and_then(Value::as_bool) == Some(true),

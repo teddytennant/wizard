@@ -74,12 +74,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         ]);
         bottom.extend(text::wrap(&said, cols, INDENT));
     }
-    for row in agent_core::subagents::lines(&app.subagents, cols.saturating_sub(INDENT)) {
-        bottom.push(Line::new(vec![
-            plain(" ".repeat(INDENT)),
-            span(row, style::dim()),
-        ]));
-    }
+    bottom.extend(crate::jobs::rows(app));
     for q in &app.steering {
         bottom.push(
             Line::new(vec![
@@ -1046,7 +1041,7 @@ fn footer(app: &App) -> Line {
     if !app.branch.is_empty() {
         parts.push(plain(format!("⎇ {}", app.branch)));
     }
-    if app.usage.background_tasks > 0 {
+    if app.shells.is_empty() && app.usage.background_tasks > 0 {
         parts.push(span(
             format!(
                 "{} shell{}",
@@ -1615,6 +1610,8 @@ fn help_rows(cols: usize) -> Vec<Line> {
         ("esc", "stop the turn · close"),
         ("esc esc", "rewind to an earlier message"),
         ("↑ ↓", "earlier messages · ↑ edits the queue"),
+        ("↓  ctrl+t", "inspect shells and agents · esc closes"),
+        ("ctrl+b", "move a running command to the background"),
         ("ctrl+r", "search what you sent"),
         ("/  @  !", "commands · files · shell"),
         ("ctrl+o", "the whole session, nothing cut"),

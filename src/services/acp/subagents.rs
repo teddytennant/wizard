@@ -43,6 +43,8 @@ struct Row {
     background: bool,
     /// The tool it is running, or [`THINKING`].
     activity: String,
+    /// Last few completed tools, oldest first.
+    recent: Vec<String>,
     started: u64,
     ended: Option<u64>,
     /// Why it did not finish its task, when it did not.
@@ -79,6 +81,7 @@ impl Board {
                     task: task.lines().next().unwrap_or_default().to_string(),
                     background: bg.is_some(),
                     activity: THINKING.to_string(),
+                    recent: Vec::new(),
                     started: now,
                     ended: None,
                     failed: None,
@@ -90,7 +93,13 @@ impl Board {
                 }
             }
             AgentEvent::SubagentRunToolFinished { run, .. } => {
-                if let Some(row) = rows.iter_mut().find(|row| row.run == *run) {
+                if let Some(row) = rows.iter_mut().find(|row| row.run == *run)
+                    && row.activity != THINKING
+                {
+                    if row.recent.len() == 3 {
+                        row.recent.remove(0);
+                    }
+                    row.recent.push(super::truncate(&row.activity, 256));
                     row.activity = THINKING.to_string();
                 }
             }
@@ -189,6 +198,15 @@ mod tests {
         assert_eq!(rows[1]["background"], true);
         assert!(rows[1]["activity"].as_str().unwrap().contains("cargo test"));
 
+        let rows = board
+            .apply(&AgentEvent::SubagentRunToolFinished {
+                run: 2,
+                name: "execute".to_string(),
+                output: crate::tools::ToolOutput::ok(""),
+            })
+            .unwrap();
+        assert_eq!(rows[1]["recent"][0], "execute: cargo test");
+        assert_eq!(rows[1]["activity"], THINKING);
         let rows = board.apply(&done(1, true, None)).unwrap();
         assert!(rows[0]["ended"].is_u64());
         assert!(rows[0]["failed"].is_null());

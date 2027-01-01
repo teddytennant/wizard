@@ -4366,3 +4366,63 @@ fn a_resumed_reply_that_was_cut_off_says_so() {
     let sb = scrollback(&mut app);
     assert!(sb.contains("◼ Stopped"), "{sb}");
 }
+
+#[test]
+fn inspect_jobs_without_cancelling_or_losing_the_draft() {
+    let (mut app, mut rx) = app();
+    let live = |app: &mut App| -> String {
+        wizard_tui::live::build(app)
+            .0
+            .iter()
+            .map(|l| l.text() + "\n")
+            .collect()
+    };
+    typed(&mut app, "test");
+    key(&mut app, KeyCode::Enter);
+    let mut shell = agent_core::Shell {
+        id: 2,
+        session: String::new(),
+        command: "make check".into(),
+        elapsed: 68,
+        tail: "\x1b[31mfirst\x1b[m".into(),
+    };
+    app.on_event(Event::Shells(vec![shell.clone()]));
+    let agent = agent_core::Subagent {
+        run: 7,
+        task: "find a bug".into(),
+        recent: vec!["read lib.rs".into()],
+        ..agent_core::subagents::sample().remove(0)
+    };
+    app.on_event(Event::Subagents(vec![agent]));
+    let text = live(&mut app);
+    assert!(
+        text.contains("1 background shell · 1 agent   ↓ inspect")
+            && text.contains("1:08  make check"),
+        "{text}"
+    );
+    key(&mut app, KeyCode::Down);
+    let text = live(&mut app);
+    assert!(text.contains("first") && !text.contains('\x1b'), "{text}");
+    shell.tail = "second".into();
+    app.on_event(Event::Shells(vec![shell]));
+    assert!(live(&mut app).contains("second"));
+    key(&mut app, KeyCode::Up);
+    app.on_event(Event::Shells(vec![]));
+    let text = live(&mut app);
+    assert!(
+        text.contains("find a bug") && text.contains("read lib.rs") && text.contains("1/1"),
+        "{text}"
+    );
+    key(&mut app, KeyCode::Esc);
+    assert!(!live(&mut app).contains("find a bug"));
+    typed(&mut app, "next");
+    keys::on_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
+    );
+    assert!(live(&mut app).contains("find a bug"));
+    app.on_event(Event::Subagents(vec![]));
+    assert!(!live(&mut app).contains("switch   esc close"));
+    assert_eq!(app.editor.text(), "next");
+    assert_eq!(sent(&mut rx), [Request::Prompt("test".into())]);
+}
