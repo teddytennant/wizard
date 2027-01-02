@@ -122,6 +122,19 @@ pub fn key_providers(installed: &[ProviderKind]) -> Vec<KeyProvider> {
             key_env: defaults::TRUSTEDROUTER_KEY_ENV,
         },
         KeyProvider {
+            label: "MartLLM",
+            short: "MartLLM",
+            name: "martllm",
+            kind: ProviderKind::MARTLLM,
+            base_url: defaults::MARTLLM_BASE_URL,
+            models: &[
+                defaults::MARTLLM_MODEL,
+                "z-ai/glm-5.1",
+                "moonshotai/kimi-k3",
+            ],
+            key_env: defaults::MARTLLM_KEY_ENV,
+        },
+        KeyProvider {
             label: "Cloudflare Workers AI",
             short: "Cloudflare",
             name: "cloudflare",

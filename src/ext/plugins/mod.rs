@@ -296,6 +296,7 @@ mod tests {
             "chatgptoauth",
             "cloudflare",
             "llamacpp",
+            "martllm",
             "ollama",
             "openai",
             "openrouter",

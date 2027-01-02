@@ -298,6 +298,7 @@ mod tests {
             "OpenAI",
             "OpenRouter",
             "TrustedRouter",
+            "MartLLM",
             "OpenAI-compatible server",
             "xAI (Grok)",
         ] {

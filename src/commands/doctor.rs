@@ -3338,6 +3338,7 @@ mod tests {
             crate::llm::xai_oauth::DEFAULT_KEY_ENV,
             crate::llm::registry::defaults::OPENROUTER_KEY_ENV,
             crate::llm::registry::defaults::TRUSTEDROUTER_KEY_ENV,
+            crate::llm::registry::defaults::MARTLLM_KEY_ENV,
             crate::llm::registry::defaults::CLOUDFLARE_KEY_ENV,
         ] {
             // Wizard's own defaults are in the list on purpose: a default

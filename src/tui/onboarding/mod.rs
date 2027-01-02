@@ -2248,6 +2248,7 @@ mod tests {
             ProviderKind::CLAUDE_CODE,
             ProviderKind::CLOUDFLARE,
             ProviderKind::LLAMACPP,
+            ProviderKind::MARTLLM,
             ProviderKind::OLLAMA,
             ProviderKind::OPENAI,
             ProviderKind::OPENROUTER,

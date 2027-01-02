@@ -1,6 +1,6 @@
 //! The OpenAI-compatible family: `https://api.openai.com`'s own
 //! Chat Completions endpoint, whatever else a user configures as
-//! `kind = "openai"`, and [`openrouter`] and [`trustedrouter`].
+//! `kind = "openai"`, and [`openrouter`], [`trustedrouter`] and [`martllm`].
 //!
 //! Almost nothing about talking to OpenAI is peculiar to OpenAI. The request
 //! shape, the SSE decoding, the bearer-token seam, the retry classification
@@ -23,6 +23,7 @@
 //! host alone, [`Routed`] sends those models through the Responses client the
 //! ChatGPT provider already has, authorized by the same API key.
 
+pub mod martllm;
 pub mod openrouter;
 pub mod trustedrouter;
 
